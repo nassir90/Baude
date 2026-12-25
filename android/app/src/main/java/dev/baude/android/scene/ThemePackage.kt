@@ -59,7 +59,7 @@ class ThemePackage(val dir: File, val manifest: JSONObject) {
         }
 
         /** Whether version a is newer than b, their numbers compared in turn ("2026.11.29.1915" > "2025.12.1");
-         * any version is newer than none. As baudelib.themes.newer. */
+         * any version is newer than none. */
         fun newer(a: String?, b: String?): Boolean {
             fun parts(v: String?) = Regex("\\d+").findAll(v.orEmpty()).map { it.value.toBigInteger() }.toList()
             if (a.isNullOrEmpty()) return false

@@ -1,4 +1,4 @@
-//! A task's variables (baudelib/taskvars.py): names a task declares, each with a type, bound once for the task;
+//! A task's variables: names a task declares, each with a type, bound once for the task;
 //! what's offered as one's bound is what this host has of that type, and one bound to what isn't there now is
 //! warned of (on the task's page, and in a run's log as it starts). The run starts all the same.
 

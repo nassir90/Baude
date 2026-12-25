@@ -8,6 +8,8 @@ export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
 export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin
 export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.sock
 export BAUDE_SSH=false BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1
+# (on Linux: on the display it's given, xvfb-run's, not a Wayland session's)
+unset WAYLAND_DISPLAY
 export RECORD_DATA="$sandbox/records"
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR" "$RECORD_DATA"
 echo '{"signal_chats":{"sample":[false,false]}}' > "$XDG_CONFIG_HOME/baude/settings.json"
@@ -85,13 +87,15 @@ import subprocess,sys
 data=subprocess.check_output(["ffmpeg","-v","error","-i",sys.argv[1],"-vf","scale=1100:720","-pix_fmt","rgb24","-f","rawvideo","-"])
 # Find blue highlight runs in the note, between its title and the next heading.
 bands=[]
-for y in range(117,335):
-    xs=[]
+for y in range(117,400):
+    xs,blue=[],[]
     for x in range(250,660):
         i=(1100*y+x)*3
         r,g,b=data[i:i+3]
-        if b-r>32 and g-r>12:
-            xs.append(x)
+        blue.append(b-r>32 and g-r>12)
+        # (three in a row: a letter's own edge can have one)
+        if all(blue[-3:]) and len(blue)>2:
+            xs.extend([x-2,x-1,x])
     if len(xs)<4:
         continue
     if not bands or bands[-1][1]+1<y:
@@ -100,6 +104,8 @@ for y in range(117,335):
     band[1]=y
     band[2]=min(band[2],min(xs))
     band[3]=max(band[3],max(xs))
+# (a letter's edge has a blue row or two; where the lines are depends on the font)
+bands=[b for b in bands if b[1]-b[0]>=6]
 print("Painted selection bands",bands)
 assert len(bands)==5, bands
 heading,body,blank,first,last=bands
@@ -107,7 +113,8 @@ heading,body,blank,first,last=bands
 assert heading[1]-heading[0]>body[1]-body[0] and heading[2]==body[2]
 assert blank[3]-blank[2]<10 and blank[2]==body[2]
 assert first[2]==last[2] and 12<=first[2]-body[2]<=14
-assert 95<last[3]-last[2]<120 and last[3]<first[3]<body[3]
+# ("Take the bridge" beside the whole of "The upper path is clear.")
+assert .55<(last[3]-last[2])/(first[3]-first[2])<.72 and last[3]<first[3]<body[3]
 for top,bottom,left,right in (first,last):
     ink=min(x for y in range(top,bottom+1) for x in range(left,right)
             if data[(1100*y+x)*3]<130)

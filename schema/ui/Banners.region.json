@@ -4,27 +4,10 @@
     "baude"
   ],
   "code": [
-    "windowremote.py:WindowRemote.update_banner",
-    "windowremote.py:WindowRemote.banner_text",
-    "windowremote.py:WindowRemote.host_apart_said",
-    "windowremote.py:WindowRemote.show_retry",
-    "windowremote.py:WindowRemote.drop",
-    "baudewindow.py:BaudeWindow.live_elsewhere",
-    "sessionlist.py:stopping_said",
-    "baude.py:BaudeApp.show_update_bars",
-    "baude.py:BaudeApp.update_now",
-    "sidebarmenu.py:SidebarMenu.show_host_state",
-    "chatparts.py:UpdateBar",
-    "chatparts.py:HostState",
-    "meshui.py:HostApart",
-    "chatparts.py:ShutBar",
     "ChatBanner.kt:Away",
     "Mesh.kt:Mesh.reach",
-    "windowproc.py:WindowProc.subscription_off",
     "ChatBanner.kt:subscriptionOff",
-    "baudewindow.py:BaudeWindow.show_resume",
-    "CutShort.kt:ResumeLine",
-    "baudelib/hostresume.py"
+    "CutShort.kt:ResumeLine"
   ],
   "copy": [
     "host_status",
@@ -37,7 +20,7 @@
   "parts": [
     {
       "name": "chat banner",
-      "shows": "A full-width strip (an Adw banner) revealed with a slide under the header and above the chat, one title line (markup) and an optional button at its right. It is hidden when nothing applies. When several things apply, the one shown is the first of: host gone, chat missing, active elsewhere, connection dropped, subscription disabled or exhausted, API retrying, daemon/app older. The composer's send button is switched off while the host is gone, the chat is missing, the connection dropped, or the chat's subscription is disabled.",
+      "shows": "A full-width strip (an Adw banner) revealed with a slide under the header and above the chat, one title line (markup) and an optional button at its right. It is hidden when nothing applies. When several things apply, the one shown is the first of: host gone, chat missing, active elsewhere, connection dropped, subscription disabled or exhausted, API retrying, daemon/app older. The composer's send button is switched off while the host is gone, the chat is missing, the connection dropped, or the chat's subscription is disabled. The Rust desktop app says the same, in the same order, as one muted line over the message box with a small button beside it, not a strip.",
       "parts": [
         {
           "name": "host gone",
@@ -366,15 +349,6 @@
       "name": "no banner",
       "shows": "The strip is hidden, no room is taken"
     }
-  ],
-  "scenes": [
-    "56-host-older",
-    "53d-live-tail",
-    "55r-network-host-gone",
-    "55r2-network-host-unknown",
-    "55t-network-host-deactivated",
-    "55c-network-session-asking",
-    "55x2-network-desktop-elsewhere"
   ],
   "decisions": [
     {

@@ -1,12 +1,24 @@
-# Checks that Baude for the Web (rust/web) still compiles. It shares client-core with the desktop apps, and the release
-# workflow doesn't build it, so a desktop-only change there broke it unnoticed (#1940). Apart from the release
-# workflow, whose waiting runs are cancelled by newer pushes, and which this mustn't hold up.
+# Checks that everything made from rust/ still compiles: Baude for the Web (rust/web), which the release workflow
+# doesn't build (a desktop-only change in client-core broke it unnoticed, #1940), and every app the release workflow
+# does build (a changed function in client-core broke Record's window, which no check on the PR compiled, #2079).
+# Apart from the release workflow, whose waiting runs are cancelled by newer pushes, and which this mustn't hold up.
 name: Web check
 
 on:
   push:
     branches: [main]
-    paths: &paths ["rust/**", "schema/**", ".github/workflows/web-check.yml"]
+    # (rust/, and what its crates compile in from beside it: include_str!, include_bytes! and build scripts)
+    paths: &paths
+      - rust/**
+      - schema/**
+      - fonts/**
+      - themes/**
+      - vendor/**
+      - pi-claude/**
+      - tools/**
+      - site/docs/tasks.md
+      - tests/parity/fixtures/gallery/docs/flow.png
+      - .github/workflows/web-check.yml
   pull_request:
     paths: *paths
 
@@ -35,3 +47,43 @@ jobs:
       - name: cargo check
         working-directory: rust
         run: cargo check --locked -p baude-web --target wasm32-unknown-unknown
+
+  # The apps, each command with the packages and features of one of rust-release.yml's Linux builds, so a crate that
+  # only compiles with another app's features on is found too. An app added there is added here.
+  apps:
+    name: Every app
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    steps:
+      - name: Linux build dependencies
+        run: |
+          sudo apt-get update -q
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends \
+            clang libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-dev libx11-xcb-dev libxcb1-dev \
+            libfontconfig-dev libfreetype-dev libvulkan-dev libasound2-dev libzstd-dev libgtk-3-dev \
+            libwebkit2gtk-4.1-dev
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      # (one cache of the checked dependencies: saved from main, read by every PR. rust-release.yml's prune-caches
+      # deletes the older ones, by this job's name)
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust
+          key: check
+          save-if: ${{ github.event_name == 'push' }}
+      - name: The daemon
+        working-directory: rust
+        run: cargo check --locked -p baude-daemon --features integrations
+      - name: The desktop app
+        if: ${{ !cancelled() }}
+        working-directory: rust
+        run: cargo check --locked -p frontend-gpui --features gpui
+      - name: Emission, Multiplex and Record
+        if: ${{ !cancelled() }}
+        working-directory: rust
+        run: cargo check --locked -p emission -p multiplex -p record --features "emission/gpui,multiplex/gpui,record/gpui"

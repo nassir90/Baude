@@ -7,7 +7,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Ongoing Feedback's data (fixview.FixesPage's): the feedback and where each stands, read through the first host of
+/** Ongoing Feedback's data: the feedback and where each stands, read through the first host of
  * yours that's up and takes fixes (as it has the gh), and the notes kept on this phone, not filed yet. */
 object Fixes {
     val ONGOING = listOf("ready", "working", "open", "filed", "saved")
@@ -53,7 +53,7 @@ object Fixes {
         }
     }
 
-    /** What a note is as an item of the list (fixview.note_item): its first line the title, the rest the body. */
+    /** What a note is as an item of the list: its first line the title, the rest the body. */
     private fun noteItem(n: JSONObject): JSONObject {
         val text = n.optString("text")
         val first = text.lines().map { it.trim().trimStart('#').trim() }.firstOrNull { it.isNotEmpty() }.orEmpty()
@@ -70,7 +70,7 @@ object Fixes {
             .put("working", JSONObject.NULL).put("here", false).put("error", JSONObject.NULL).put("status", "saved")
     }
 
-    /** The issues and the notes, in the order they're listed (fixes.sort_key). */
+    /** The issues and the notes, in the order they're listed. */
     fun all(): List<JSONObject> {
         val noted = Outbox.listed().map(::noteItem)
         return (items + noted).sortedWith(compareBy({ ONGOING.indexOf(it.optString("status")).let { i -> if (i < 0) ONGOING.size else i } },
@@ -89,7 +89,7 @@ object Fixes {
     /** What the feedback was read from, as the foot says it. */
     fun readFrom(): String = (locations.ifEmpty { listOfNotNull(repo) }).joinToString(", ") { it.substringAfterLast('/') }
 
-    /** Whether its open PR is from this repository's fix/<key>, so a round can go on from it (fixes.ours). */
+    /** Whether its open PR is from this repository's fix/<key>, so a round can go on from it. */
     fun ours(item: JSONObject): Boolean {
         val pr = item.optJSONObject("pr") ?: return false
         return pr.optString("state") == "OPEN" && pr.optString("head") == "fix/${key(item)}" && !pr.optBoolean("cross")
@@ -143,7 +143,7 @@ object Fixes {
         }
     }
 
-    /** Read again while the page is shown: often while a round runs, else every minute (fixview.tick). */
+    /** Read again while the page is shown: often while a round runs, else every minute. */
     suspend fun poll() {
         while (true) {
             kotlinx.coroutines.delay(POLL_WORKING_MS)

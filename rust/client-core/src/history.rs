@@ -1,5 +1,5 @@
 //! A chat's transcript as the blocks a window shows (what the user said, Claude's replies and thinking, its tool
-//! calls with what they gave back), and how a tool call is described (toolcards.py).
+//! calls with what they gave back), and how a tool call is described.
 
 use baude_wire::text::{strip_reminders, unescape};
 use std::collections::{BTreeMap, BTreeSet};
@@ -8,10 +8,14 @@ use serde::Deserialize;
 // Raw Claude stream-json `tool_use.input` objects have per-tool schemas.
 use serde_json::Value;
 
-use crate::{copy::say, state::Transcript};
+use crate::{
+    copy::say,
+    side_panel::told::{TaskNotification, started, task_notification},
+    state::Transcript,
+};
 
 /// Claude Code's note, kept as a message of yours, that a turn was stopped ("[Request interrupted by user]", "… for
-/// tool use]"): not something you typed, so not shown as yours (transcripts._stopped_mark).
+/// tool use]"): not something you typed, so not shown as yours.
 fn stopped_mark(text: &str) -> bool {
     text.trim_start().starts_with("[Request interrupted by user")
 }
@@ -20,24 +24,23 @@ fn stopped_mark(text: &str) -> bool {
 pub enum ChatBlock {
     User(String),
     /// What a chat started from outside (another chat, a Bot, a script, the desktop app) was first asked: at its
-    /// top under "Started with this prompt", not as yours (composerview.start_prompt_view, transcripts.started_outside).
+    /// top under "Started with this prompt", not as yours.
     StartPrompt(String),
     Reply(String),
     Thinking(String),
     Tool(ToolCall),
-    /// Where Claude Code compacted the conversation: a quiet line, its summary folded under it (chatparts.CompactMark).
+    /// Where Claude Code compacted the conversation: a quiet line, its summary folded under it.
     Compaction(Compaction),
-    /// A background task's ending, as one quiet line (a <task-notification>: chatparts.task_note_line).
+    /// A background task's ending, as one quiet line (a <task-notification>).
     TaskNote(TaskNote),
     /// Something said to the chat that isn't typed, folded under its title (a <ci-monitor-event>).
     Fold { title: String, text: String },
-    /// An Inbox answer as its asker's told it (a <baude-inbox> block): drawn as a card, not its markup (inboxreply).
+    /// An Inbox answer as its asker's told it (a <baude-inbox> block): drawn as a card, not its markup.
     InboxReply(InboxReply),
     /// What Claude Code says in place of a reply that didn't come ("API Error: …"): red, "API Error" bold
-    /// (toolcards.api_error_label).
     ApiError(String),
     /// Where a turn was stopped (Claude Code's "[Request interrupted by user]"), said once, quietly, when no call it
-    /// stopped says so itself (windowview's stopped note).
+    /// stopped says so itself.
     Interrupted,
     /// One of Claude Code's own events said as a quiet line (claude_events: a commit, a push, background agents stopped,
     /// a warning…), a commit's or a push's with where to see it on the Git page.
@@ -45,7 +48,7 @@ pub enum ChatBlock {
     /// The pictures sent with a message (pasted or attached), in order, beside its text: drawn on the person's side, stepped through
     /// with the chat's other pictures in the large view.
     Pictures(Vec<ToolImage>),
-    /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed" (toolcards.ToolGroup):
+    /// A run of tool calls one after another, folded into one line, "› 5 tool calls, 1 failed":
     /// made as it's drawn (grouped), never read from a transcript.
     Tools(ToolRun),
 }
@@ -60,7 +63,7 @@ pub struct Note {
     pub artifact_url: Option<String>,
 }
 
-/// A folder Claude doesn't trust yet, and the .claude.json its trust is written to (claudetrust.untrusted).
+/// A folder Claude doesn't trust yet, and the .claude.json its trust is written to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TrustAsk {
     pub folder: String,
@@ -68,7 +71,7 @@ pub struct TrustAsk {
 }
 
 /// (the folder, the .claude.json to say it in, how many rules are ignored) for Claude's line saying a workspace isn't
-/// trusted, else None (claudetrust.untrusted).
+/// trusted, else None.
 pub fn untrusted(text: &str) -> Option<(String, String, u64)> {
     static SAID: std::sync::OnceLock<regex_lite::Regex> = std::sync::OnceLock::new();
     let said = SAID.get_or_init(|| {
@@ -151,7 +154,7 @@ pub fn inbox_asks_by_call(blocks: &[std::sync::Arc<ChatBlock>]) -> std::collecti
     latest.into_iter().map(|(ask, call)| (call.clone(), ask)).collect()
 }
 
-/// blocks as they're drawn (windowview.add_activity): two or more tool calls in a row, with nothing said between
+/// blocks as they're drawn: two or more tool calls in a row, with nothing said between
 /// them, folded into one Tools block; a run of the same blocks as one in before (what was drawn last) is that one,
 /// so it's seen unchanged and not drawn again.
 pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<ChatBlock>]) -> Vec<std::sync::Arc<ChatBlock>> {
@@ -191,7 +194,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
     out
 }
 
-/// What a run's line says (toolcards.ToolGroup.refresh): "5 tool calls, 1 failed, 1 interrupted".
+/// What a run's line says: "5 tool calls, 1 failed, 1 interrupted".
 pub fn run_line(run: &ToolRun) -> String {
     let tools: Vec<&ToolCall> = run.calls().collect();
     let failed = tools.iter().filter(|t| t.failed).count();
@@ -206,7 +209,7 @@ pub fn run_line(run: &ToolRun) -> String {
     line
 }
 
-/// An Inbox answer's parts (inboxreply.parse): the ask's title, the task it's from, who pressed (a Bot), the button
+/// An Inbox answer's parts: the ask's title, the task it's from, who pressed (a Bot), the button
 /// pressed, the form's values, what the person wrote, that they dismissed it, the ask itself.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct InboxReply {
@@ -290,15 +293,10 @@ fn tag_attr(text: &str, name: &str) -> Option<String> {
     Some(unescape(&head[from..to]))
 }
 
-/// What a <task-notification> says, as its line (transcripts.task_notification, chatparts.task_note_line).
-fn task_note(text: &str) -> Option<TaskNote> {
-    let text = text.trim_start();
-    if !text.starts_with("<task-notification>") {
-        return None;
-    }
-    let body = tag(text, "task-notification")?;
-    let status = tag(body, "status").filter(|s| !s.is_empty()).unwrap_or("completed");
-    let summary = tag(body, "summary").map(unescape).unwrap_or_default();
+/// What a <task-notification> says, as its line.
+fn task_note(told: &TaskNotification) -> TaskNote {
+    let status = if told.status.is_empty() { "completed" } else { &told.status };
+    let summary = unescape(&told.summary);
     let what = if summary.starts_with("Agent") || summary.starts_with("Subagent") {
         say("common.agent", &[])
     } else {
@@ -322,10 +320,10 @@ fn task_note(text: &str) -> Option<TaskNote> {
     if let Some(code) = summary.split("exit code ").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|c| !c.is_empty()) {
         ending = say("task_notes.ending_exit", &[("ending", ending.as_str().into()), ("code", code.as_str().into())]);
     }
-    Some(TaskNote { what, desc, ending, failed: matches!(status, "failed" | "killed" | "error") })
+    TaskNote { what, desc, ending, failed: matches!(status, "failed" | "killed" | "error") }
 }
 
-/// What a <ci-monitor-event> says (transcripts.ci_event): its title (what happened: its second paragraph's first
+/// What a <ci-monitor-event> says: its title (what happened: its second paragraph's first
 /// words) and all of it.
 fn ci_event(text: &str) -> Option<(String, String)> {
     let rest = text.trim_start().strip_prefix("<ci-monitor-event>")?;
@@ -405,8 +403,8 @@ fn said(text: &str) -> Option<ChatBlock> {
     if let Some(reply) = inbox_reply(text).or_else(|| inbox_reply(unsent.trim())) {
         return Some(ChatBlock::InboxReply(reply));
     }
-    if let Some(note) = task_note(text) {
-        return Some(ChatBlock::TaskNote(note));
+    if let Some(told) = task_notification(text) {
+        return Some(ChatBlock::TaskNote(task_note(&told)));
     }
     if let Some((title, text)) = ci_event(text) {
         return Some(ChatBlock::Fold { title, text });
@@ -477,7 +475,7 @@ pub struct CompactMeta {
 }
 
 impl Compaction {
-    /// What its line says (chatparts.compact_text and CompactMark's states): "Conversation compacted automatically ·
+    /// What its line says: "Conversation compacted automatically ·
     /// 167k tokens of context → 18k · 41s"; "Compacting the conversation"; "Compaction failed: …".
     pub fn line(&self) -> String {
         match &self.state {
@@ -509,7 +507,7 @@ impl Compaction {
                     });
                 }
                 if let Some(ms) = meta.duration_ms.filter(|ms| *ms >= 1000.0) {
-                    parts.push(crate::telemetry_page::span(ms / 1000.0));
+                    parts.push(crate::when::span(ms / 1000.0));
                 }
                 parts.join(" · ")
             }
@@ -517,7 +515,7 @@ impl Compaction {
     }
 }
 
-/// A compaction's summary as it's read (transcripts.summary_tools): its text without the list of tools the
+/// A compaction's summary as it's read: its text without the list of tools the
 /// conversation had used that Claude Code puts in it (<tools-used-before-summary>, in a <system-reminder> or not;
 /// a reminder left with nothing else in it goes too), and those tools' names.
 pub fn summary_tools(text: &str) -> (String, Vec<String>) {
@@ -563,6 +561,19 @@ pub struct ToolCall {
     pub ended: bool,
     /// Its turn was stopped before it gave anything back (a stop ended it, not just a turn's end).
     pub interrupted: bool,
+    /// The task it goes on as in the background, once its result has said so.
+    pub background: Option<Background>,
+}
+
+/// A call going on in the background, past its first result (which only says it started): a command or a subagent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Background {
+    /// Its task's id, as its chat's listing names those running.
+    pub task: String,
+    /// The file a command writes its output to; a subagent has none.
+    pub output_file: Option<String>,
+    /// It ended, and its call's output is what it came to.
+    pub over: bool,
 }
 
 /// A picture in a tool's result: its bytes as the file held them (PNG, JPEG, GIF, WebP) and their media type.
@@ -614,12 +625,19 @@ impl ToolCall {
             failed: false,
             ended: false,
             interrupted: false,
+            background: None,
         }
     }
 
-    /// Whether it's still running: no output yet, and its turn not over.
+    /// Whether it's still running: no output yet, and its turn not over; or it went on in the background and hasn't
+    /// ended.
     pub fn running(&self) -> bool {
-        self.output.is_none() && !self.ended
+        self.output.is_none() && !self.ended || self.in_background()
+    }
+
+    /// Whether it's running in the background, its first result come.
+    pub fn in_background(&self) -> bool {
+        self.background.as_ref().is_some_and(|b| !b.over)
     }
 
     pub fn is_shell(&self) -> bool {
@@ -627,11 +645,11 @@ impl ToolCall {
     }
 
     /// Whether Claude Code could move it to the background (its Ctrl+B, background_tasks by its call): a command or a
-    /// subagent still running in the foreground (toolcards.offer_background).
+    /// subagent still running in the foreground.
     pub fn backgroundable(&self) -> bool {
         let base = self.name.rsplit("__").next().unwrap_or(&self.name);
         // BashOutput reads an existing job. It uses the shell card but cannot itself be moved.
-        self.running() && !self.interrupted && matches!(base, "Bash" | "PowerShell" | "Agent" | "Task")
+        self.running() && !self.in_background() && !self.interrupted && matches!(base, "Bash" | "PowerShell" | "Agent" | "Task")
     }
 }
 
@@ -682,6 +700,15 @@ struct TranscriptRow {
     /// A status row's status: absent, null (one ended) or a word ("compacting").
     #[serde(default, deserialize_with = "present")]
     status: Option<Option<String>>,
+    /// A background task's ending, as it happens: which, its call, what it came to and the file it wrote.
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    tool_use_id: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    output_file: Option<String>,
     #[serde(default)]
     compact_result: Option<String>,
     #[serde(default)]
@@ -733,7 +760,7 @@ struct TranscriptRow {
     attachment: Option<RowAttachment>,
 }
 
-/// An attachment row's: a message sent mid-turn, as Claude Code keeps it (transcripts.queued_item).
+/// An attachment row's: a message sent mid-turn, as Claude Code keeps it.
 #[derive(Clone, Debug, Default, Deserialize)]
 struct RowAttachment {
     #[serde(default, rename = "type")]
@@ -883,8 +910,9 @@ pub struct ChatHistory {
     /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
     /// is drawn again whole when this changes.
     pub rebuilds: u64,
-    /// The block saying the API's being retried, while it's the last: the next retry says so in its place.
-    retry_at: Option<usize>,
+    /// The model's API being tried again, and which attempt it is: what the line over the box says (chat_line) till the
+    /// next thing comes, or the turn's over. Nothing of it is kept in the chat.
+    pub retrying: Option<String>,
     /// The turn going on was stopped: its end, an error, is the stop's, not a failure to say.
     stopped: bool,
     /// A prompt's been taken in: a later one, started from outside or not, is never the start prompt.
@@ -972,7 +1000,7 @@ impl ChatHistory {
 }
 
 impl ChatHistory {
-    /// The calls of the chat Claude Code could move to the background now (send now's: windowdrafts.move_foreground).
+    /// The calls of the chat Claude Code could move to the background now (send now's).
     /// A call waiting on a permission (one of `asks`) is left as it is.
     pub fn backgroundable(&self, asks: &[crate::wire::types::Ask]) -> Vec<String> {
         let free = |t: &&ToolCall| t.backgroundable() && crate::tool_view::ask_for(t, asks).is_none();
@@ -1011,7 +1039,11 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
-        replaced || earlier
+        // (what was said here before the first of its pages came, as the app starts on a message to send again: they're
+        // before it)
+        let before = self.pages.is_empty() && self.live > 0 && !transcript.chunks.is_empty()
+            && transcript.live.iter().take(self.live).all(|f| f.kind == crate::state::LiveKind::Said);
+        replaced || earlier || before
     }
 
     /// Take under the network lock, then apply to this same history after releasing it.
@@ -1157,7 +1189,7 @@ impl ChatHistory {
     /// One of Claude Code's own events (a system row of a subtype not drawn otherwise) said as a note, once
     /// (claude_events): the repository changing (vcs_state_changed) with where to see it on the Git page; background
     /// agents stopped, the disk full, a warning's or an error's own words; nothing for the rest. True if it was one.
-    fn event_note(&mut self, row: &TranscriptRow) -> bool {
+    fn event_note(&mut self, row: &TranscriptRow, live: bool) -> bool {
         if row.kind != "system" {
             return false;
         }
@@ -1165,8 +1197,7 @@ impl ChatHistory {
         if row.uuid.as_deref().is_some_and(|id| !self.seen.insert(id.to_owned())) {
             return true;
         }
-        // (Claude Code retrying the model's API: one quiet line, its attempt counted in place as it tries again, not a
-        // line per try: windowremote's show_retry, quiet; a subagent's its own to wait out)
+        // (Claude Code retrying the model's API: said over the box while it lasts; a subagent's its own to wait out)
         if event == "api_retry" {
             let what = match row.error_status {
                 Some(status) => say("chat_banner.api_status", &[("status", (status as i64).into())]),
@@ -1179,18 +1210,18 @@ impl ChatHistory {
                 ),
                 _ => say("chat_banner.retrying", &[("what", what.as_str().into())]),
             };
-            let note = ChatBlock::Note(Note { text, artifact_url: None, git: None, trust: None });
-            match self.retry_at.filter(|&at| at + 1 == self.blocks.len()) {
-                Some(at) => {
-                    self.blocks[at] = note;
-                    // (a settled block changed: drawn again)
-                    self.touched.insert(at);
-                }
-                None => {
-                    self.blocks.push(note);
-                    self.retry_at = Some(self.blocks.len() - 1);
-                }
-            }
+            self.retrying = Some(text).filter(|_| live);
+            return true;
+        }
+        if event == "task_notification" {
+            self.task_ended(&TaskNotification {
+                status: row.status.clone().flatten().unwrap_or_default(),
+                summary: row.summary.clone().unwrap_or_default(),
+                task_id: row.task_id.clone().unwrap_or_default(),
+                tool_use_id: row.tool_use_id.clone().unwrap_or_default(),
+                output_file: row.output_file.clone().unwrap_or_default(),
+                ..TaskNotification::default()
+            });
             return true;
         }
         if event == "vcs_state_changed" {
@@ -1221,7 +1252,7 @@ impl ChatHistory {
 
     /// One transcript row taken in; live: one the chat sent since it was attached (a persisted page's rows are
     /// older than what's streaming in, so they don't end it).
-    /// A row of a compaction's (chatparts.compact_said; transcripts' compact_boundary and isCompactSummary), taken
+    /// A row of a compaction's (transcripts' compact_boundary and isCompactSummary), taken
     /// into its mark: true if it was one.
     fn compaction(&mut self, row: &TranscriptRow) -> bool {
         // (the mark still running, the last block, if there is one)
@@ -1333,6 +1364,12 @@ impl ChatHistory {
             || a.command_mode.as_deref().is_some_and(|m| m != "prompt")
             || a.origin.as_ref().and_then(|o| o.kind.as_deref()) == Some("task-notification")
         {
+            // (a task that ended mid-turn: its call says so)
+            if let Some(RowContent::Text(text)) = &a.prompt
+                && let Some(told) = task_notification(text)
+            {
+                self.task_ended(&told);
+            }
             return;
         }
         let uuid = a.source_uuid.clone().filter(|u| !u.is_empty()).or_else(|| row.uuid.clone()).unwrap_or_default();
@@ -1415,6 +1452,18 @@ impl ChatHistory {
         if row.kind == "last-prompt" && row.rewound == Some(true) {
             return self.rewind(row.leaf_uuid.as_deref());
         }
+        // (no record of the chat's: what a message is reverted to is never a note)
+        if row.kind == "_note" {
+            if let Some(text) = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                self.note(text.to_owned());
+            }
+            return;
+        }
+        if live && self.retrying.is_some() && row.parent_tool_use_id.is_none()
+            && matches!(row.kind.as_str(), "stream_event" | "assistant" | "user" | "result" | "_said")
+        {
+            self.retrying = None;
+        }
         let id = row.uuid.clone();
         let (before, user) = (self.blocks.len(), row.kind == "user");
         let sent = matches!(row.kind.as_str(), "_said" | "attachment");
@@ -1442,7 +1491,7 @@ impl ChatHistory {
         }
     }
 
-    /// A revert (claude's rewind_conversation, transcripts.rewind_mark): what came after the last record it keeps
+    /// A revert (claude's rewind_conversation): what came after the last record it keeps
     /// (kept; none: nothing kept) gone from the chat, the transcript only ever appended to; drawn again whole.
     fn rewind(&mut self, kept: Option<&str>) {
         let to = match kept {
@@ -1465,7 +1514,6 @@ impl ChatHistory {
         self.user_marks.retain(|at, _| *at < to);
         self.said_at.retain(|_, at| *at < to);
         self.local_said.retain(|(_, at)| at.is_none_or(|at| at < to));
-        self.retry_at = self.retry_at.filter(|&at| at < to);
         self.touched.retain(|&at| at < to);
         // (a stop it dropped isn't the turn's going on)
         self.stopped = false;
@@ -1474,12 +1522,12 @@ impl ChatHistory {
 
     fn take_row(&mut self, row: TranscriptRow, live: bool) {
         self.pictures_open = false;
-        // (what the agent's program wrote to stderr, its host passing it on: a quiet line, windowdrafts' h_stderr)
+        // (what the agent's program wrote to stderr, its host passing it on: a quiet line)
         // (Claude Code's own said as its stderr; another program's, and the host's own notes, as they are)
         if row.kind == "_stderr" {
             if let Some(text) = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
                 // (Claude ignoring the folder's rules as it isn't trusted: said plainly, Trust This Folder beside it,
-                // not a line telling you to edit JSON: windowdrafts' untrusted_note)
+                // not a line telling you to edit JSON)
                 if row.claude == Some(true)
                     && let Some((folder, config, n)) = untrusted(text)
                 {
@@ -1575,7 +1623,7 @@ impl ChatHistory {
             }
             return;
         }
-        if self.event_note(&row) {
+        if self.event_note(&row, live) {
             return;
         }
         if row.kind == "attachment" {
@@ -1669,8 +1717,7 @@ impl ChatHistory {
         if role == "result" || prompt {
             self.end_open(stop);
         }
-        // (a turn that failed, not stopped: why, in a quiet line, unless it only repeats the reply it ended on:
-        // windowremote's turn_error)
+        // (a turn that failed, not stopped: why, in a quiet line, unless it only repeats the reply it ended on)
         if role == "result"
             && row.is_error == Some(true)
             && !stopped
@@ -1728,7 +1775,7 @@ impl ChatHistory {
                         self.blocks.push(ChatBlock::Interrupted);
                     }
                 }
-                RowContent::Text(text) if user => self.blocks.extend(said(&text)),
+                RowContent::Text(text) if user => self.said_or_ended(&text),
                 RowContent::Text(text) if !text.is_empty() => self.blocks.push(ChatBlock::Reply(text)),
                 RowContent::Blocks(blocks) => {
                     for block in &blocks {
@@ -1777,11 +1824,44 @@ impl ChatHistory {
         }
     }
 
+    /// What a message of yours is drawn as; a background task's ending, on its call's card instead while the chat has
+    /// it.
+    fn said_or_ended(&mut self, text: &str) {
+        if !task_notification(text).is_some_and(|told| self.task_ended(&told)) {
+            self.blocks.extend(said(text));
+        }
+    }
+
+    /// A background task's ending put on its call: what it came to in place of the result that said it had started.
+    /// False if its call isn't in the chat.
+    fn task_ended(&mut self, told: &TaskNotification) -> bool {
+        let Some(&index) = self.tools.get(&told.tool_use_id).filter(|_| !told.tool_use_id.is_empty()) else { return false };
+        let Some(ChatBlock::Tool(tool)) = self.blocks.get_mut(index) else { return false };
+        // (told twice, as it happens and by the transcript: the one with what it came to wins)
+        let came_to = Some(&told.result).filter(|r| !r.is_empty()).unwrap_or(&told.summary);
+        let began = tool.background.take();
+        let first = began.as_ref().is_none_or(|b| !b.over);
+        if !came_to.is_empty() && (first || !told.result.is_empty()) {
+            tool.output = Some(unescape(came_to));
+        }
+        tool.failed = !matches!(told.status.as_str(), "" | "completed");
+        tool.background = Some(Background {
+            task: told.task_id.clone(),
+            output_file: Some(told.output_file.clone())
+                .filter(|f| !f.is_empty())
+                .or_else(|| began.and_then(|b| b.output_file))
+                .filter(|_| tool.is_shell()),
+            over: true,
+        });
+        self.touched.insert(index);
+        true
+    }
+
     fn block(&mut self, block: &ContentBlock, user: bool) {
         match block.kind.as_str() {
             "text" => {
                 match block.text.as_deref().filter(|t| !t.is_empty()) {
-                    Some(text) if user => self.blocks.extend(said(text)),
+                    Some(text) if user => self.said_or_ended(text),
                     Some(text) => self.blocks.push(ChatBlock::Reply(text.into())),
                     None => {}
                 }
@@ -1823,10 +1903,13 @@ impl ChatHistory {
                     .as_deref()
                     .and_then(|id| self.tools.get(id))
                     && let Some(ChatBlock::Tool(tool)) = self.blocks.get_mut(*index)
+                    // (a task over before its call's result said it had started: the ending stays)
+                    && tool.background.as_ref().is_none_or(|b| !b.over)
                 {
                     tool.output = Some(content_text(block.content.as_ref()));
                     tool.images = content_images(block.content.as_ref());
                     tool.failed = block.is_error == Some(true);
+                    tool.background = tool.output.as_deref().filter(|_| !tool.failed).and_then(started).map(|(task, output_file)| Background { task, output_file, over: false });
                     if !tool.failed && tool.name.rsplit("__").next() == Some("Artifact")
                         && let Some(info) = crate::side_panel::artifacts::Artifacts::publication(
                             &tool.input, tool.output.as_deref().unwrap_or_default(), false,
@@ -1913,7 +1996,7 @@ pub fn is_shell(name: &str) -> bool {
     matches!(base(name), "Bash" | "BashOutput" | "PowerShell")
 }
 
-/// The schema/copy key of what a card's input toggle says (toolcards._input_word): Command, Prompt, Diff or Input.
+/// The schema/copy key of what a card's input toggle says: Command, Prompt, Diff or Input.
 pub fn input_key(name: &str) -> &'static str {
     match base(name) {
         "Bash" | "BashOutput" | "PowerShell" => "common.command",
@@ -1924,9 +2007,9 @@ pub fn input_key(name: &str) -> &'static str {
 }
 
 /// Whether a call's whole result is only that it went through (an edit or write made, a skill started): no Output
-/// to open, the card says it already (toolcards.said_nothing).
+/// to open, the card says it already.
 pub fn said_nothing(name: &str, output: &str, failed: bool) -> bool {
-    // (Python's, its lookaheads and all: a path with " (" after it is something more than the sentence)
+    // (a path with " (" after it is something more than the sentence)
     static FILE_WRITTEN: std::sync::LazyLock<fancy_regex::Regex> = std::sync::LazyLock::new(|| {
         fancy_regex::Regex::new(concat!(
             r"^(?:The file (?:(?! \()[^\n])+ has been updated successfully\.",
@@ -1947,7 +2030,7 @@ pub fn input_word(name: &str) -> String {
     say(input_key(name), &[])
 }
 
-/// A tool's name as it's shown (toolnames.label, the one copy in baude-toolnames, as the host's own): an MCP
+/// A tool's name as it's shown (the one copy in baude-toolnames, as the host's own): an MCP
 /// server's tool as "Server / Tool" (one known only by an id: "MCP / Tool"), any other as it is.
 pub fn tool_label(name: &str) -> String {
     baude_toolnames::mcp_label(name, &say("tool_calls.mcp", &[])).unwrap_or_else(|| name.to_owned())
@@ -1969,7 +2052,7 @@ pub(crate) fn selected_tools(name: &str, input: &Value) -> Option<Vec<String>> {
     (!labels.is_empty()).then_some(labels)
 }
 
-/// One line on what a call is for (toolcards.summarize_tool): Claude's description, or what it touches; a command
+/// One line on what a call is for: Claude's description, or what it touches; a command
 /// without a description gets nothing. (input: the tool's own arguments, free form; only those named are read)
 pub fn summarize_tool(name: &str, input: &Value) -> String {
     if let Some(labels) = selected_tools(name, input) {
@@ -2116,6 +2199,23 @@ mod tests {
         assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(p), ChatBlock::User(t)]
             if &p[0].data[..] == b"GIF8" && t == "new"));
         assert!(!history.update(&transcript));
+    }
+
+    #[test]
+    fn a_message_said_before_the_first_page_comes_is_after_it() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(val(r#"{"type":"_said","uuid":"m1","message":{"content":"buy milk"}}"#));
+        let mut history = ChatHistory::read(&transcript);
+        let said = |history: &ChatHistory| history.blocks.iter().filter_map(|b| match b {
+            ChatBlock::User(text) => Some(text.to_string()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(said(&history), ["buy milk"]);
+        let first = page(0, &[r#"{"type":"user","uuid":"m0","message":{"content":"list the files"}}"#]);
+        transcript.size = first.size;
+        transcript.chunks.insert(0, first);
+        assert!(history.update(&transcript));
+        assert_eq!(said(&history), ["list the files", "buy milk"]);
     }
 
     #[test]
@@ -2449,7 +2549,7 @@ mod tests {
         );
         assert_eq!(summarize_tool("Read", &val(r#"{"file_path":"/a/b"}"#)), "/a/b");
         assert_eq!(tool_label("mcp__chat_tools__ask_user"), "Chat Tools / Ask user");
-        // (BaudeInternal#678: as pre-Sayonara's toolnames named them)
+        // (BaudeInternal#678)
         assert_eq!(tool_label("mcp__chat__ask_user"), "Chat / Ask user");
         assert_eq!(tool_label("mcp__mesh__call_op"), "Mesh / Call operation");
         assert_eq!(tool_label("mcp__emission__tabs_context"), "Emission / Tabs");
@@ -2643,6 +2743,41 @@ mod turn_tests {
     }
 
     #[test]
+    fn a_background_task_ends_on_its_calls_card_and_only_without_one_as_a_line() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let ending = |uuid: &str, status: &str| {
+            let text = format!("<task-notification>\n<task-id>b7</task-id>\n<tool-use-id>t1</tool-use-id>\n<output-file>/tmp/b7.output</output-file>\n<status>{status}</status>\n<summary>Background command \"Build\" ended (exit code 2)</summary>\n</task-notification>");
+            serde_json::json!({"type": "user", "uuid": uuid, "message": {"content": text}})
+        };
+        let call = |history: &ChatHistory| match &history.blocks[0] {
+            ChatBlock::Tool(tool) => tool.clone(),
+            other => panic!("{other:?}"),
+        };
+        let mut transcript = Transcript::default();
+        transcript.push_live(v(r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make","run_in_background":true}}]}}"#));
+        transcript.push_live(v(r#"{"type":"user","uuid":"r1","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Command running in background with ID: b7. Output is being written to: /tmp/b7.output."}]}}"#));
+        transcript.push_live(v(r#"{"type":"result","uuid":"e1"}"#));
+        let mut history = ChatHistory::read(&transcript);
+        let started = call(&history);
+        assert!(started.running() && started.in_background() && !started.backgroundable(), "past its turn's end: {started:?}");
+        assert_eq!(started.background.as_ref().unwrap().output_file.as_deref(), Some("/tmp/b7.output"));
+
+        // (as it happens, then as the transcript tells it: one ending, on the card)
+        transcript.push_live(v(r#"{"type":"system","subtype":"task_notification","uuid":"n1","task_id":"b7","tool_use_id":"t1","status":"failed","summary":"Build failed","output_file":"/tmp/b7.output"}"#));
+        transcript.push_live(ending("n2", "failed"));
+        history.update(&transcript);
+        assert_eq!(history.blocks.len(), 1, "{:?}", history.blocks);
+        assert!(history.touched.contains(&0));
+        let over = call(&history);
+        assert!(over.failed && !over.running());
+        assert_eq!(over.output.as_deref(), Some("Build failed"));
+
+        let mut alone = Transcript::default();
+        alone.push_live(ending("n3", "completed"));
+        assert!(matches!(ChatHistory::read(&alone).blocks.as_slice(), [ChatBlock::TaskNote(note)] if note.ending == "finished (exit 2)"));
+    }
+
+    #[test]
     fn what_isnt_typed_isnt_drawn_as_yours() {
         let note = "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<summary>Background command \"Rebuild the app\" completed (exit code 0)</summary>\n</task-notification>";
         let Some(ChatBlock::TaskNote(n)) = said(note) else { panic!("{:?}", said(note)) };
@@ -2791,9 +2926,28 @@ mod turn_tests {
         }
         let history = ChatHistory::read(&transcript);
         let notes: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::Note(n) => Some(n.text.as_str()), _ => None }).collect();
-        assert_eq!(notes.len(), 2, "{notes:?}");
-        assert!(notes[0].contains("attempt 2 of 10"), "{}", notes[0]);
-        assert_eq!(notes[1], say("chat_notes.turn_error", &[("why", "error_max_turns".into())]));
+        assert_eq!(notes, [say("chat_notes.turn_error", &[("why", "error_max_turns".into())])]);
+        assert_eq!(history.retrying, None, "its turn's over");
+    }
+
+    #[test]
+    fn an_api_retry_is_said_only_while_it_lasts() {
+        let mut transcript = Transcript::default();
+        let mut history = ChatHistory::default();
+        let mut after = |row: &str| {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+            history.update(&transcript);
+            history.retrying.clone()
+        };
+        after(r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"go"}}"#);
+        after(r#"{"type":"system","subtype":"api_retry","uuid":"r1","attempt":1,"max_retries":10,"error_status":529}"#);
+        let said = after(r#"{"type":"system","subtype":"api_retry","uuid":"r2","attempt":2,"max_retries":10,"error_status":529}"#);
+        assert_eq!(said.as_deref(), Some("The API returned 529: retrying, attempt 2 of 10"));
+        // (a subagent's own retry, and what it does meanwhile, says nothing of the chat's)
+        let kept = after(r#"{"type":"system","subtype":"api_retry","uuid":"r3","attempt":1,"max_retries":10,"parent_tool_use_id":"t1"}"#);
+        assert_eq!(kept, said);
+        let gone = after(r#"{"type":"assistant","uuid":"a1","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"Here"}]}}"#);
+        assert_eq!(gone, None);
     }
 
     #[test]

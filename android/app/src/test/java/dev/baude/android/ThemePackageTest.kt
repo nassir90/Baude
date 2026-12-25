@@ -13,7 +13,7 @@ import java.io.ByteArrayOutputStream
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
-/** A theme package installed from its file (tools/themes/sample.py's Lanterns): unpacked, its scene's model read
+/** A theme package installed from its file (a sample, Lanterns): unpacked, its scene's model read
  * with its instances and hook, its colours worked out as a host's theme's, and drawn when it's picked. */
 @RunWith(RobolectricTestRunner::class)
 class ThemePackageTest {

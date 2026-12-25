@@ -1,4 +1,4 @@
-//! Where a line of Python is (codeview.python_context, P224-2): the classes and functions around it, outermost first
+//! Where a line of Python is (P224-2): the classes and functions around it, outermost first
 //! (a code page's breadcrumbs: module › class A › def f), and the class it belongs to (or, for a plain function, a
 //! class of this module its signature names: "Related class") with its bases, decorators, the first paragraph of its
 //! docstring, its lines and its members (each a chip to jump to). Read with Python's own grammar (tree-sitter's).
@@ -13,7 +13,7 @@ pub struct Crumb {
     pub line: usize,
 }
 
-/// The class a line belongs to (Python's dict of it).
+/// The class a line belongs to.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Class {
     pub name: String,
@@ -30,7 +30,7 @@ pub struct Class {
     pub related: bool,
 }
 
-/// Whether path is Python's (python_context reads it).
+/// Whether path is a Python file (python_context reads it).
 pub fn is_python(path: &str) -> bool {
     path.ends_with(".py") || path.ends_with(".pyi")
 }
@@ -218,7 +218,7 @@ fn identifiers(node: Node, src: &[u8], out: &mut Vec<String>) {
     }
 }
 
-/// A class's members (Python's: its methods, its annotated fields, its other names assigned, its inner classes).
+/// A class's members (its methods, its annotated fields, its other names assigned, its inner classes).
 fn members(class: Node, src: &[u8]) -> Vec<Crumb> {
     let mut out = Vec::new();
     for item in body_children(class) {
@@ -243,7 +243,7 @@ fn members(class: Node, src: &[u8]) -> Vec<Crumb> {
             }
             continue;
         }
-        // (a = b = 1: each target a name (Python's targets); a, b = …: not names (a tuple))
+        // (a = b = 1: each target a name; a, b = …: not names (a tuple))
         let mut target = Some(assign);
         while let Some(a) = target {
             if let Some(l) = a.child_by_field_name("left")

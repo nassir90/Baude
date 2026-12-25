@@ -1,4 +1,4 @@
-//! A host's health, as its heads show it (Python's hosthealth): what's wrong on this machine now (memory pressure,
+//! A host's health, as its heads show it: what's wrong on this machine now (memory pressure,
 //! disk pressure), whether its last run was OOM killed, and the memory it and its agents take. Looked at again every
 //! LOOK_S by one timer task, the work off the runtime's threads; heads told when what's wrong changes.
 

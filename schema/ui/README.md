@@ -24,7 +24,7 @@ Plain JSON, two-space indent, no `x-` keys. Fields, in this order, each left out
 - `apps`: which apps have it: `baude`, `record`, `phone`. An entry with only `phone` is a phone-only feature the owner
   asked for.
 - `opens`: every way a user reaches it (a menu path with `→`, a key, a click).
-- `code`: where it's built, `file.py:Class.method` (never line numbers).
+- `code`: where it's built, `File.kt:Class.method` or `crate/src/file.rs:function` (never line numbers).
 - `copy`: the `schema/copy` files its wording comes from.
 - `phone`: an override (below).
 - `parts`: every row, button, field and section, in screen order. Each has `name`, `shows`, and as they apply `copy`
@@ -34,7 +34,7 @@ Plain JSON, two-space indent, no `x-` keys. Fields, in this order, each left out
 - `removed`: parts taken out on purpose, so no app brings them back: each `{name, apps, why, decided}`, `apps` naming
   every app it's gone from (`baude`, `record`, `phone`).
 - `decisions`: the owner's complaints and corrections an entry or part answers, so no app repeats the mistake: each `{said, rule, decided, source}`, `rule` written to hold for every app, `source` what it can be audited by: `{"issue": "BaudeInternal#N"}` or `{"session": …, "message": <the owner's message's uuid>}`. A decision a later one replaces stays as it was, with `superseded` (the date), and the later one says which it supersedes.
-- `scenes`: `tests/screenshots.py` scenes that show it.
+- `scenes`: the phone's screenshot tests' scenes that show it (`android/.../screenshots/`).
 
 ## Overrides: where the phone differs on purpose
 
@@ -147,11 +147,11 @@ An entry or a part may carry:
   (the phone's app its own host), as it happens and each with its own time: each chat opened, in front, left, each turn
   sent and ended (how long, model, effort, tokens), by the chat's host id and session id; a host keeps its own sessions'
   turn ends too, samples its machine and its processes every 5 seconds, and, while its line profiling is switched on
-  too, keeps line profiles (line_profiler, optional) of what each process profiles: the developers' pick shipped with
-  the code (lineprofile.DEFAULTS), or what telemetry_set from any member of the mesh names in its place for that host;
+  too, keeps line profiles of what each process profiles: the ones
+  its counts say took longest, or what telemetry_set from any member of the mesh names in its place for that host;
   no app asks the user to name functions. All of it only while that host's telemetry is on, switched at run time from
   Settings → Telemetry or telemetry_set. Any member reads any host's over a stretch (telemetry_read), so one machine
-  pulls every host's and puts them together by time (baudelib/telemetry.py's gather); a chat's size is worked out
+  pulls every host's and puts them together by time; a chat's size is worked out
   from its transcript when asked (chat_size), never kept. No screen time or menu counts. Nothing is sent outside the
   mesh. The owner: "Once a minute is completely bonkers and quite useless", "Sreen time is a pretty useless metric,
   how is that going to help me make the app better (in isolation)", "Store chat activity yes with timestamps", "Yes
@@ -160,7 +160,7 @@ An entry or a part may carry:
   Source: `[{"issue": "BaudeInternal#205"}, {"session": "b3845b21-55ac-4aab-a769-fb8517403c51", "message":
   "41aef9c4-02f6-4496-ac8a-bb9737df5262"}, {"issue": "BaudeInternal#228"}, {"issue": "BaudeInternal#285"}]`.
 - **A program is found where its installer put it.** A host finds a program (schema/deps' which) on PATH, else in the
-  folders installers use (baudelib.BIN_FOLDERS, put after PATH as each process starts: ~/.local/bin, Homebrew's,
+  folders installers use (put after PATH as each process starts: ~/.local/bin, Homebrew's,
   /usr/local/bin, npm's and bun's global ones), so one started by launchd or ssh with a short PATH finds what's
   installed, and what that runs (an npm launcher's node) too; every program's found so, Codex as Antigravity and
   Claude. The owner asked that Codex look in ~/.local/bin as Gemini does, not only on PATH (paraphrased). Source:
@@ -220,8 +220,7 @@ An entry or a part may carry:
 - **An MCP tool is named "Server / Tool".** Wherever an app names a tool of an MCP server (mcp__<server>__<tool>):
   its card, Meta's card for another server's tool, a ToolSearch's "select:" list, a permission prompt and its Always
   allow, a denied note, a notification, it says "<Server> / <Tool>" ("Mesh / Tasks"), never the raw name or query. The
-  names come from what's structured: Baude's own servers' titles (their serverInfo.title and tools/list title,
-  baudelib/toolnames.py) and the servers' configured names Claude Code reports (system init's mcp_servers), which a
+  names come from what's structured: Baude's own servers' titles (their serverInfo.title and tools/list title) and the servers' configured names Claude Code reports (system init's mcp_servers), which a
   host keeps and says in its info's tool_names; the name split into words is only the fallback. The owner asked for
   human-readable, namespaced MCP names such as "Mesh / Tool" in place of ToolSearch's raw select:mcp__mesh__tasks,
   ideally from the JSON rather than split from underscores (2026-11-26). Source: `[{"issue": "BaudeInternal#257"}]`.
@@ -262,8 +261,7 @@ An entry or a part may carry:
   Files had one (2026-11-14). Source: `[{"issue": "BaudeInternal#88"}, {"issue": "BaudeInternal#90"}]`.
 - **Corners follow the look.** Every rounded corner an app draws (a bubble, the message box, a card, a table, a code
   block, a search field, a popover, Meta's forms such as Add a host) is held to one roundness: libadwaita's by default,
-  and on the desktop apps under a GTK theme the radius the theme draws its own buttons with (theming.py:
-  _probe_corners): square under Windows 95, a few pixels under XP, so nothing stays rounded under a square theme; where
+  and on the desktop apps under a GTK theme the radius the theme draws its own buttons with: square under Windows 95, a few pixels under XP, so nothing stays rounded under a square theme; where
   the theme's title bar is another colour than the window's frame, the frame shows above the inside as well as round it.
   The phone has one roundness. The owner found the search bars immune to the border-radius preference and the inside
   touching the title bar (2026-11-14), and Meta's Add a host form ignoring Windows 95's square corners (2026-11-17).
@@ -285,7 +283,7 @@ An entry or a part may carry:
   be designed for Android closing its connections, with more caching (2026-11-26). Source: `[{"issue":
   "BaudeInternal#243"}]`.
 - **Missing programs are the dependency store's to say.** Before any app or host runs a program that may not be
-  installed (claude, codex, gh, git, kubectl, Docker, …), it asks baudelib/deps (schema/deps, what Settings →
+  installed (claude, codex, gh, git, kubectl, Docker, …), it asks the dependency store (schema/deps, what Settings →
   Dependencies lists) whether it's there; where it isn't, the feature shows what the store says of it (its Missing
   state, its Dependencies row, or the same in a line: "Codex CLI isn't installed: npm install -g @openai/codex"),
   never the run's OS error ("No such file or directory"). The owner found Subscriptions showing that raw error while

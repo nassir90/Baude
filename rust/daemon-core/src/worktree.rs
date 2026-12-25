@@ -1,4 +1,4 @@
-//! A chat's folder that's gone (baudelib/worktree.py): a .claude/worktrees/<name> worktree (Claude Code's and Claude
+//! A chat's folder that's gone: a .claude/worktrees/<name> worktree (Claude Code's and Claude
 //! Desktop's) made again from its branch, as Claude Desktop does when it resumes a session whose worktree it removed
 //! as it archived it; else what to do instead, said in a line (Gone).
 
@@ -89,7 +89,7 @@ pub(crate) fn missing(path: &str) -> Gone {
     }
 }
 
-/// git in root, as selfupdate.git runs it: what it printed, stripped, or None if it failed.
+/// git in root: what it printed, stripped, or None if it failed.
 fn git(root: &str, args: &[&str], timeout: u64) -> Option<String> {
     let mut cmd = Command::new("git");
     cmd.arg("-C")
@@ -273,7 +273,7 @@ pub(crate) fn note(path: &str, branch: &str) -> Value {
         },
         |(_, n)| n,
     );
-    json!({"type": "_note", "text": format!("worktree {name} was removed: made again from its branch {branch}")})
+    json!({"type": "_note", "text": format!("Worktree {name} was removed: made again from its branch {branch}")})
 }
 
 /// The error a request whose chat's folder is gone is answered with: what to do, said as it is, and why and where.

@@ -3,31 +3,6 @@
   "apps": [
     "baude"
   ],
-  "code": [
-    "composerview.py:Composer",
-    "composerview.py:ComposerView",
-    "composerview.py:ComposerMarkdown",
-    "composerview.py:sends",
-    "composerview.py:newline_key",
-    "composerview.py:tab_key",
-    "composerview.py:wrap_selection",
-    "chatparts.py:Exhausted",
-    "windowproc.py:WindowProc.on_key",
-    "windowproc.py:WindowProc.on_send",
-    "windowproc.py:WindowProc.queue_message",
-    "windowproc.py:WindowProc.show_held",
-    "windowproc.py:WindowProc.show_composer",
-    "windowproc.py:WindowProc.paste_attachment",
-    "windowproc.py:WindowProc.on_drop",
-    "windowproc.py:WindowProc.refresh_attach_strip",
-    "chatinput.py:Attachment",
-    "chatinput.py:attachment_widget",
-    "chatparts.py:QueuedTurn",
-    "chatparts.py:HeldTurn",
-    "windowdrafts.py:WindowDrafts.open_host_draft",
-    "windowdrafts.py:WindowDrafts.draft_typed",
-    "windowdrafts.py:WindowDrafts.host_draft_in"
-  ],
   "copy": [
     "composer",
     "attachments",
@@ -419,18 +394,6 @@
       "name": "revert pending",
       "shows": "After Revert on a sent message the text is in the box for editing; Enter-send commits the revert then sends; Esc cancels it"
     }
-  ],
-  "scenes": [
-    "40-composer-markdown",
-    "41-composer-code-fence",
-    "42-composer-attachments",
-    "43-slash-completer",
-    "44-completer-filter",
-    "45-completer-picked",
-    "03-working",
-    "53d-live-tail",
-    "63-zoomed",
-    "01-empty"
   ],
   "decisions": [
     {

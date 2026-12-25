@@ -13,7 +13,7 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
-/** What this app holds, in a memory snapshot (baudelib/memsnap.py's, the phone's way; a TelemetryMemory row):
+/** What this app holds, in a memory snapshot (the phone's way; a TelemetryMemory row):
  * Runtime's heap, Debug's native heap and Debug.MemoryInfo's summary (its PSS by kind), the last level Android asked it
  * to trim its memory to, and what each of its caches and lists holds, as they've registered (hold: a name, how many,
  * about how many bytes), each with its change since the snapshot before. TelemetryStore takes one with its process's
@@ -109,7 +109,7 @@ object MemorySnap {
         return row.put("took", Math.round((System.nanoTime() - began) / 1e5) / 1e4)
     }
 
-    // ---- as the Telemetry page shows them (memsnap.by_process, growing, said_count: the same)
+    // ---- as the Telemetry page shows them (growing, said_count: the same)
     class Shown(val app: String, val pid: Long?, val totals: Map<String, Long>, val objects: Long?, val trim: Long?,
                 val grew: List<Triple<String, Long, Long>>, val sites: List<Msg.TelemetrySite>)
 

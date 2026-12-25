@@ -8,10 +8,10 @@ import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
 
-/** The code fonts (fontsetup.CODE_FONTS: the open fonts under fonts/, bundled in the APK as assets), the one Settings →
+/** The code fonts (the open fonts under fonts/, bundled in the APK as assets), the one Settings →
  * Code Font picked drawn as the code font (Type.mono) from the app's next start, as Baude's is. */
 object CodeFont {
-    const val DEFAULT = "JetBrains Mono" // (fontsetup.DEFAULT_CODE_FONT)
+    const val DEFAULT = "JetBrains Mono"
 
     /** A font's files in assets/fonts/<folder>: upright, italic and bold where it has files of its own (a variable
      * font's "-VF" file is every weight). */

@@ -1,4 +1,4 @@
-//! Auto-fix (Python's baudelib/autofix.py): a chat's host following the pull request of the chat's branch for it.
+//! Auto-fix: a chat's host following the pull request of the chat's branch for it.
 //! Turned on (autofix, on true), the host finds the open pull request of the branch checked out in the chat's folder,
 //! and every EVERY seconds while it's on reads where it stands. A check newly failing, a merge conflict, or a comment
 //! made since (not one the host's gh login made during one of the chat's turns) is sent the chat from Auto-fix,
@@ -243,7 +243,7 @@ fn git(cwd: &Path, args: &[&str]) -> String {
         .unwrap_or_default()
 }
 
-/// gitread.github_repo: owner/name of the GitHub repository origin points at.
+/// The owner/name of the GitHub repository origin points at.
 fn github_repo(top: &Path) -> Option<String> {
     let url = git(top, &["remote", "get-url", "origin"]);
     let at = url.find("github.com")? + "github.com".len();

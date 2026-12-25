@@ -3,15 +3,6 @@
   "apps": [
     "baude"
   ],
-  "code": [
-    "baudewindow.py:BaudeWindow.__init__",
-    "windowdrafts.py:WindowDrafts.show_title",
-    "windowdrafts.py:WindowDrafts.sync_models",
-    "windowdrafts.py:WindowDrafts.sync_providers",
-    "windowdrafts.py:WindowDrafts.sync_effort_choices",
-    "windowdrafts.py:WindowDrafts.sync_local",
-    "windowdrafts.py:WindowDrafts.sync_mode"
-  ],
   "copy": [
     "chat_header",
     "mode_effort",
@@ -248,13 +239,6 @@
       "name": "new chat",
       "shows": "Title reads \"New session\""
     }
-  ],
-  "scenes": [
-    "01-empty",
-    "60-effort-unavailable",
-    "60m-models-any-case",
-    "55h-network-models",
-    "63-zoomed"
   ],
   "decisions": [
     {

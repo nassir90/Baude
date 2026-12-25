@@ -33,7 +33,7 @@ import org.json.JSONObject
 /** One of a Bot's docs or folders (BaudeInternal#356), by its path in docs/. */
 data class DocEntry(val path: String, val directory: Boolean)
 
-/** The pages a docs listing has, as Record's are (recordstore.page_paths: Work.md and Work/Plans.md are Work and its
+/** The pages a docs listing has, as Record's are (Work.md and Work/Plans.md are Work and its
  * sub-page Work:Plans): each .md file's and each folder's (a parent with nothing written yet when it has no file),
  * sorted as Record sorts them; and those with a file. */
 fun docPages(entries: List<DocEntry>): Pair<List<String>, Set<String>> {

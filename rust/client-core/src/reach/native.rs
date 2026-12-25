@@ -151,13 +151,13 @@ pub(super) async fn open(endpoint: &Endpoint) -> Result<Opened, Error> {
     })
 }
 
-/// Resolve the same local socket name as the Python desktop without creating directories.
+/// The local socket's name, without creating directories.
 #[cfg(unix)]
 pub fn socket_path() -> io::Result<PathBuf> {
     Ok(runtime_dir()?.join("host.sock"))
 }
 
-/// Where the host process listens and ssh keeps its shared connections, as `wire.runtime_dir` has it.
+/// Where the host process listens and ssh keeps its shared connections.
 #[cfg(unix)]
 pub fn runtime_dir() -> io::Result<PathBuf> {
     // (a test's own, with no host process there: one that found this user's had it link to places the test made up)
@@ -315,7 +315,7 @@ async fn local(_path: &Path) -> Result<Box<dyn Transport>, Error> {
     Err(socket_path().unwrap_err().into())
 }
 
-/// Where ssh keeps its shared connection to a destination, as `wire.control_path` has it: short enough for the
+/// Where ssh keeps its shared connection to a destination: short enough for the
 /// socket ssh makes beside it, in a folder only this user can use. None if no folder has room.
 #[cfg(unix)]
 fn control_path(destination: &str) -> Option<PathBuf> {

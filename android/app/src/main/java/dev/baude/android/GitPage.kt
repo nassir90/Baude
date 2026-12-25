@@ -251,7 +251,7 @@ fun ago(at: Long): String {
     return Wording.Time.justNow
 }
 
-/** A length of time said short, to the nearest second (wording.span): 45s, 2m 5s, 1h 12m. */
+/** A length of time said short, to the nearest second: 45s, 2m 5s, 1h 12m. */
 fun span(seconds: Double): String {
     val s = Math.rint(seconds).toLong()
     return when {
@@ -449,7 +449,7 @@ fun GitPage(hostId: String, sid: String, here: Boolean, openPage: (String) -> Un
     }
 }
 
-/** The Auto-fix toggle (baudelib/autofix.py, on the chat's host): switched, it's turned on or off there, as it
+/** The Auto-fix toggle (on the chat's host): switched, it's turned on or off there, as it
  * answers; on: as the host lists it. */
 @Composable
 private fun AutofixRow(hostId: String, sid: String, on: Boolean) {

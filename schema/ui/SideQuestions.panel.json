@@ -5,7 +5,6 @@
     "Side panel page button \"Side questions\"",
     "/btw <question> typed in the chat's composer and sent (works even mid-turn; doesn't interrupt; the composer is emptied; the panel opens on this page with the new question open under its line). /btw with nothing after it does nothing."
   ],
-  "code": ["sidequestion.py:SideQuestion", "sidepanel.py:SidePanel.ask_typed", "sidepanel.py:SidePanel.add_side_question", "sidepanel.py:SidePanel.open_side_question", "sidepanel.py:SidePanel.close_side_question", "windowdrafts.py:WindowDrafts.ask_side_question"],
   "copy": ["side_questions", "side_panel"],
   "parts": [
     {
@@ -80,6 +79,5 @@
   "removed": [
     {"name": "'New side question' title on a question not yet asked", "apps": ["baude"], "why": "The owner asked to drop the 'New side question' copy.", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#84"}]},
     {"name": "\"No side questions\" placeholder", "apps": ["baude"], "why": "The owner: not needed; the new-question box fills the empty space well enough (other empty states stay)", "decided": "2026-11-14", "source": [{"issue": "BaudeInternal#92"}]}
-  ],
-  "scenes": ["75-side-questions", "75b-side-question-new", "75c-side-questions-rows", "75d-side-question-full", "75e-side-questions-empty"]
+  ]
 }

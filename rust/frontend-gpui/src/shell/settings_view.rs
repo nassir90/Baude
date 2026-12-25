@@ -1,4 +1,4 @@
-//! Settings (☰ → Settings…, Ctrl+, / ⌘,) in GPUI, as baudewindow.SettingsDialog draws it: 820 wide, the page
+//! Settings (☰ → Settings…, Ctrl+, / ⌘,) in GPUI: 820 wide, the page
 //! switcher across its header; General's Meta group, general rows, sizes and Send Feedback; the other pages in
 //! host_pages. What each row shows and writes is client-core's; the accent and theme picked are applied here.
 

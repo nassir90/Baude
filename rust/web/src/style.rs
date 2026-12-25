@@ -1,4 +1,4 @@
-//! The look (theming.py, the GTK frontend's style.rs): every design token from schema/tokens as a CSS custom
+//! The look (the GTK frontend's style.rs): every design token from schema/tokens as a CSS custom
 //! property (`--libadwaita-view_bg_color`, `--radius-card`), light and dark as the browser prefers, resolved by
 //! baude-theme as the desktop resolves them, under Baude for the Web's stylesheet.
 

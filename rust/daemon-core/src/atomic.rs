@@ -14,7 +14,7 @@ use std::{
 /// Paths a full disk kept from being written, said once each till they're written again.
 static SAID: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-/// How a file's written: Python's mode (None: 0o666 less the umask), and whether a full disk is an error.
+/// How a file's written: its mode (None: 0o666 less the umask), and whether a full disk is an error.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Options {
     pub mode: Option<u32>,

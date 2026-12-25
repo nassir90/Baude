@@ -1,4 +1,4 @@
-//! The tools of an agent that runs on another host (agentproxy's ProxiedProc), as Python's hosttools: Read, Write,
+//! The tools of an agent that runs on another host: Read, Write,
 //! Edit, Bash, Grep and Glob, an MCP server on stdin and stdout run on the chat's host, in the chat's folder
 //! (`baude-daemon tools --cwd <folder> --only <names>`). Each is called by the agent as mcp__host__<tool>, asked for
 //! first as any tool of its is.
@@ -223,7 +223,7 @@ struct Args {
     glob: Option<String>,
 }
 
-/// Text as Python's text mode reads it: \r\n and \r as \n.
+/// Text with one kind of line end: \r\n and \r as \n.
 fn universal(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
@@ -453,7 +453,7 @@ impl Tools {
             read_err.join().unwrap_or_default(),
         );
         let Some(status) = status else {
-            // (Python's TimeoutExpired keeps what was said as bytes, never given back)
+            // (what was said before the timeout isn't given back)
             return Ok(format!("{}\n(stopped after {timeout} s)", cut("")));
         };
         let (out, err) = (

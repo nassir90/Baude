@@ -1,4 +1,4 @@
-//! Files' thumbnails from the system's thumbnailer, as the file manager shows them (thumbs.py): QuickLook's on macOS,
+//! Files' thumbnails from the system's thumbnailer, as the file manager shows them: QuickLook's on macOS,
 //! and on Linux the freedesktop thumbnail cache (~/.cache/thumbnails), filled by the thumbnailers installed for it
 //! (*.thumbnailer, as Nautilus runs them) when it hasn't one yet. Made off the main loop by two workers, what was
 //! asked for last first; kept (the latest, up to KEPT_BYTES) until the file changes.

@@ -2,7 +2,6 @@
   "description": "The menu under the header's provider button, which lists where the chat's model can run: each host that has it as a section, the host's name as the section heading and its providers under it. Called the provider picker in the header.",
   "apps": ["baude"],
   "opens": ["header provider button"],
-  "code": ["pickers.py:HostPicker", "windowdrafts.py:WindowDrafts.sync_providers", "windowdrafts.py:WindowDrafts.on_provider_changed", "windowdrafts.py:WindowDrafts.move_to"],
   "copy": ["chat_header"],
   "parts": [
     {
@@ -27,6 +26,5 @@
     {"name": "hidden", "shows": "The chat is on one of Claude's own models: the picker isn't shown"},
     {"name": "only one", "shows": "Only one provider has the model: the button is greyed (can't be pressed); tooltip \"Where the chat's model runs (the only one that has it)\""},
     {"name": "several", "shows": "Tooltip \"Where the chat's model runs\"; enabled"}
-  ],
-  "scenes": ["55h-network-models", "55l2-network-host-picker"]
+  ]
 }

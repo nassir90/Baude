@@ -1,7 +1,7 @@
 //! The host's own ops of BaudeInternal#603's modules (accounts, providers, models, telemetry, themes, deps,
-//! updates, trust_folder), routed from server.rs's dispatch. Each op is checked against its access rule first, as
-//! Python's access.OPS has it, then answered at once or on a blocking task of its own (where Python's handler takes a
-//! thread: a CLI run, the network, a scan), its reply sent on the connection when it's ready.
+//! updates, trust_folder), routed from server.rs's dispatch. Each op is checked against its access rule first,
+//! then answered at once or on a blocking task of its own
+//! (a CLI run, the network, a scan), its reply sent on the connection when it's ready.
 
 use baude_wire::types as wire;
 use serde_json::Value;
@@ -10,7 +10,7 @@ use baude_wire::{Outgoing, Request};
 
 use crate::server::{Host, Req, Sender, Server, denied, failed};
 
-/// The access rule a request's checked for, as Python's access.OPS has it for these modules' ops.
+/// The access rule a request's checked for.
 fn rule(request: &Request) -> Option<&'static str> {
     Some(match request {
         Request::TrustFolder(_) => "shell",
@@ -216,9 +216,9 @@ pub(crate) struct Setup {
     pub telemetry: Option<std::sync::Arc<crate::telemetry::Telemetry>>,
     /// Sign-ins running on a connection: (kind, its connection) -> the program.
     pub running: std::collections::BTreeMap<(&'static str, u64), crate::accounts::Running>,
-    /// Chats whose claude session's been remembered on their account (claude.py's remember_profile, once each).
+    /// Chats whose claude session's been remembered on their account (once each).
     pub remembered: std::collections::BTreeSet<String>,
-    /// When the usage limit that last refused a chat's turn resets (claude.py's limit_reset), by session.
+    /// When the usage limit that last refused a chat's turn resets, by session.
     pub limit_resets: std::collections::BTreeMap<String, f64>,
     /// What's held for chats whose transcript the host keeps (hostkept.rs).
     pub kept: std::collections::BTreeMap<String, crate::hostkept::Kept>,
@@ -231,11 +231,13 @@ pub(crate) struct Setup {
     /// Who's asked for the restart kept ("head", "update"), and the commit an update's onto (selfupdate.rs).
     pub restart_owners: std::collections::BTreeSet<&'static str>,
     pub restart_to: Option<String>,
+    /// Since when the updater's own restart has waited (selfupdate::overdue).
+    pub update_since: Option<std::time::Instant>,
     /// info's update: what its updater waits to restart onto ({to, waiting}), or None.
     pub update: Option<baude_wire::types::Update>,
     /// The host's socket (what an agent's MCP relays connect to).
     pub socket: std::path::PathBuf,
-    /// This machine's providers that run models, as last looked at (providers.local_providers: the mesh's local).
+    /// This machine's providers that run models, as last looked at (the mesh's local).
     pub providers: Vec<wire::Provider>,
 }
 
@@ -283,7 +285,7 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
     crate::hostresume::watch(host);
 }
 
-/// The host's health looked at: usage alerts worked out again with it (Python's health.watch).
+/// The host's health looked at: usage alerts worked out again with it.
 pub(crate) fn health_looked(server: &mut Server) {
     crate::usagealerts::look(server);
 }
@@ -306,7 +308,7 @@ fn refresh_providers(host: &Host) {
     });
 }
 
-/// A provider as the mesh is told of it (mesh.py's published): what it is and its models, no address or key.
+/// A provider as the mesh is told of it: what it is and its models, no address or key.
 pub(crate) fn published(p: &wire::Provider) -> wire::Provider {
     let cut = |s: &str, n: usize| -> String { s.chars().take(n).collect() };
     let models: Vec<wire::ProviderModel> = p
@@ -363,7 +365,7 @@ pub(crate) fn published(p: &wire::Provider) -> wire::Provider {
     }
 }
 
-/// This machine's providers for its info (mesh.providers_here): as published, with their base_url.
+/// This machine's providers for its info: as published, with their base_url.
 pub(crate) fn providers_here(server: &Server) -> Vec<wire::Provider> {
     server
         .setup
@@ -458,7 +460,7 @@ fn local_chats(server: &Server) -> Vec<crate::localmodels::LocalChat> {
 }
 
 
-/// A connection's latest requests (Python's Conn.asked): each one's req, op and trace, the latest 64; and what its
+/// A connection's latest requests: each one's req, op and trace, the latest 64; and what its
 /// hello said it is, for one with no trace of its own.
 #[derive(Default)]
 pub(crate) struct Asked {
@@ -506,7 +508,7 @@ impl Asked {
 }
 
 /// An error answered on a connection, kept as the host's own (telemetry's errors) with the op it answered and its
-/// request's trace (who sent it: its trace's from, else the connection's own), as Python's wire_errored keeps it.
+/// request's trace (who sent it: its trace's from, else the connection's own).
 // (msg: the line as it's written to the head, the wire's: its error's fields read)
 pub(crate) fn errored(host: &Host, conn: u64, asked: &Asked, msg: &Value) {
     if msg["op"] != "error" {
@@ -579,7 +581,7 @@ fn untraced(asked: &Asked, origin: Option<String>, host_id: &str) -> wire::Trace
     }
 }
 
-/// errorbook.plain: text's first line, as an error's message says it.
+/// Text's first line, as an error's message says it.
 fn errorbook_plain(text: &str) -> String {
     let text = str::trim(text);
     crate::text::splitlines(text)
@@ -588,7 +590,7 @@ fn errorbook_plain(text: &str) -> String {
         .unwrap_or_default()
 }
 
-/// errorbook.shape: the first line with numbers, addresses and ids each a #.
+/// The first line with numbers, addresses and ids each a #.
 fn errorbook_shape(text: &str) -> String {
     static NUMBERS: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
     let re = NUMBERS.get_or_init(|| {
@@ -600,8 +602,7 @@ fn errorbook_shape(text: &str) -> String {
         .collect()
 }
 
-/// A chat's agent on a program that isn't claude (serversessions.py's ensure_proc for them): Codex's App Server
-/// (codex.rs), said to the session as claude's stream-json. Why it can't start, said.
+/// A chat's agent on a program that isn't claude: Codex's App Server (codex.rs), said to the session as claude's stream-json. Why it can't start, said.
 pub(crate) fn spawn_adapter(
     server: &mut Server,
     session: &mut crate::state::Session,
@@ -627,6 +628,7 @@ pub(crate) fn spawn_adapter(
                 model,
                 resume: cli_id.clone().filter(|_| !ephemeral),
                 ephemeral,
+                reads: !session.meta.app_tools.is_empty(),
                 catalog,
                 mode: crate::codex::mode(session.meta.mode.as_deref()).to_owned(),
                 recover_empty: cli_id.is_some() && codex_empty_thread(server, session),

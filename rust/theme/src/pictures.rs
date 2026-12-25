@@ -1,4 +1,4 @@
-//! The small pictures a skin's CSS puts on cards (themeskin._pictures), drawn once at 2× into a folder: the postcard's
+//! The small pictures a skin's CSS puts on cards, drawn once at 2× into a folder: the postcard's
 //! stamp (and postmarked), the tag's hole and twine, the perforated rule, the ticket's stub, and a Bot card's bow,
 //! bauble, holly and star in gold and in the stamp's red.
 

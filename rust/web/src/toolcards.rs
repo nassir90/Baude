@@ -1,4 +1,4 @@
-//! A tool call as toolcards.ToolCard draws it: one line, its name in bold, the toggles that open what it was
+//! A tool call's card: one line, its name in bold, the toggles that open what it was
 //! given and what came back (Output once there's some, Error for a failed one), a line on what it's for, and a
 //! spinner while it runs; what the toggles open goes under it. A failed one's border is red.
 
@@ -24,7 +24,7 @@ pub fn ToolCard(tool: ToolCall) -> impl IntoView {
     view! { <Call tool=tool/> }.into_any()
 }
 
-/// An ask a chat's model made, shown under its call as the Inbox shows it (inboxview.AskInChat): its title and a
+/// An ask a chat's model made, shown under its call as the Inbox shows it: its title and a
 /// quiet Reply, then the ask cut a few lines down, live; once it's answered or gone, the call's own card and
 /// "Answered in the Inbox".
 #[component]

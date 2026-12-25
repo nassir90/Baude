@@ -4,7 +4,7 @@
 //! and added beside it under the same family, as a theme package ships static weights. macOS draws a variable
 //! font's weights itself.
 //!
-//! The desktop's fonts are GTK's (org.gnome.desktop.interface), the ones the Python app's text is in.
+//! The desktop's fonts are GTK's (org.gnome.desktop.interface).
 
 use std::borrow::Cow;
 
@@ -64,8 +64,8 @@ pub fn plain_without_ligatures(family: &str) -> bool {
     ONLY_LIGATURES.contains(&family)
 }
 
-/// Relative sizes measured for these families against the body font
-/// (fontsetup.CODE_FONTS). Keep unknown user fonts at the old ratio.
+/// Relative sizes measured for these families against the body font.
+/// Keep unknown user fonts at the old ratio.
 pub(crate) fn code_scale(name: &str) -> f32 {
     match name {
         "JetBrains Mono" => 0.828,

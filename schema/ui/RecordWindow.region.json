@@ -3,12 +3,6 @@
   "apps": [
     "record"
   ],
-  "code": [
-    "recordwindow.py:Window.__init__",
-    "recordwindow.py:Window._tab_shown",
-    "recordwindow.py:Window.state",
-    "recordwindow.py:Window.restore"
-  ],
   "copy": [
     "window",
     "update_bar",

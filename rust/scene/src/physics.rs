@@ -1,5 +1,5 @@
 //! Boxes that fall, tumble and rest on the ground (presents under the tree), or float about a home of their own
-//! (bubbles, with scene.json's physics.hover): scenephysics.py, ported. Impulses at the boxes' corners, friction, a
+//! (bubbles, with scene.json's physics.hover). Impulses at the boxes' corners, friction, a
 //! pillar (the tree's trunk) and walls; boxes push each other apart, round bodies as balls do. Pulling one about on a
 //! string isn't ported yet: the scene's drawn at rest.
 
@@ -103,7 +103,7 @@ pub struct Physics {
     pub face: Option<Vec3>,
     clock: f32,
     pub bodies: Vec<Body>,
-    /// The body held and pulled about on a string (scenephysics.Pull).
+    /// The body held and pulled about on a string.
     pub pull: Option<Pull>,
 }
 
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn a_dropped_box_comes_to_rest_on_the_ground() {
-        // (as scenephysics.py's does: on the ground, barely moving; it creeps, never quite asleep, there too)
+        // (on the ground, barely moving; it creeps, never quite asleep, there too)
         let mut ph = Physics::new(0.0, None, None);
         let mut b = Body::new(Vec3::new(0.3, 0.2, 0.3), 1.0);
         b.p = Vec3::new(0.0, 1.0, 0.0);

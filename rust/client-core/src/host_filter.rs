@@ -1,4 +1,4 @@
-//! The Hosts filter Settings' pages share (hostfilter.HostsFilter): the hosts reached now, picked as the Git page's
+//! The Hosts filter Settings' pages share: the hosts reached now, picked as the Git page's
 //! branches are (a click picks one alone and closes; Shift, Ctrl or ⌘ adds or takes out, the menu left open; none
 //! picked, or every one, is all), the pick kept in settings.json under the page's key ("subscription_hosts",
 //! "deps_hosts", "access_hosts"). With nothing kept: the host picked beside New session.
@@ -36,7 +36,7 @@ impl HostChoice {
     }
 }
 
-/// This machine's name, as every host is written (sessionlist.THIS_MACHINE).
+/// This machine's name, as every host is written.
 pub fn this_machine() -> String {
     say("senders.local", &[])
 }

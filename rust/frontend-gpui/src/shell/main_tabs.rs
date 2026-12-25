@@ -1,10 +1,10 @@
-//! The main area's tabs (panels.MainTabs as Baude's chat view had them, P224-2): the chat, pinned first and never
-//! closed; a file's code each in a tab of its own (windowsignal.show_code: a file link in a reply, a file clicked on
+//! The main area's tabs (P224-2): the chat, pinned first and never
+//! closed; a file's code each in a tab of its own (a file link in a reply, a file clicked on
 //! the Files page, a name in Signal); ☰ → Ongoing Feedback's page. The bar shows only while there's more than the chat.
 //! What's been shown is kept as a browser keeps its history (a file's code at each line it was shown at): ⌥⌘← and ⌥⌘→
 //! go back and forward through it, a tab closed since opened again; ⌘W closes the tab in front (the chat stays);
 //! ⌥⌘↑ from a file's code shows its folder on the Files page, the file selected. Nothing but the chat comes back
-//! after a restart, as Python's.
+//! after a restart.
 
 use frontend_gpui::code_view::{CodeEvent, CodeView};
 use frontend_gpui::tab_strip::{TabActions, TabLook};
@@ -133,8 +133,8 @@ impl Shell {
         t.hist_at = t.history.len() - 1;
     }
 
-    /// A file's code in a tab of its own, at line (1-based; one open already: shown, at line), beside the chat
-    /// (windowsignal.show_code). False if it isn't one to read here (a folder, a binary or very big file).
+    /// A file's code in a tab of its own, at line (1-based; one open already: shown, at line), beside the chat.
+    /// False if it isn't one to read here (a folder, a binary or very big file).
     pub(super) fn show_code(&mut self, path: &str, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let real = std::fs::canonicalize(path).map_or_else(|_| path.to_owned(), |p| p.to_string_lossy().into_owned());
         // (the main area's own: Meta, Shared docs, the Inbox put away to show it)
@@ -187,7 +187,7 @@ impl Shell {
     }
 
     /// A file link's (or Signal's, or the Files page's) wish to show a file: in a code tab as the window's next drawn,
-    /// unless settings.json says "code_viewer": false (markdownview.open_code); false then (the caller opens it in
+    /// unless settings.json says "code_viewer": false; false then (the caller opens it in
     /// the editor).
     pub(super) fn want_code(&mut self, path: &str, line: Option<usize>, cx: &mut Context<Self>) -> bool {
         if self.area.settings.rest.get("code_viewer").and_then(serde_json::Value::as_bool) == Some(false) {
@@ -199,7 +199,7 @@ impl Shell {
     }
 
     /// What's been asked to show as code since the window was last drawn: shown, or (not one to read here) opened in
-    /// the editor or its app (markdownview.open_code).
+    /// the editor or its app.
     pub(super) fn take_code_wanted(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some((path, line)) = self.side.files.update(cx, |files, _| files.take_code()) {
             self.main_tabs.code_wanted = Some((path, line));
@@ -212,7 +212,7 @@ impl Shell {
         }
     }
 
-    /// ☰ → Ongoing Feedback: its tab, opened or shown (windowsignal.open_fixes).
+    /// ☰ → Ongoing Feedback: its tab, opened or shown.
     pub(super) fn open_fixes_tab(&mut self, cx: &mut Context<Self>) {
         self.aside = None;
         self.view.inbox_open = false;
@@ -247,7 +247,7 @@ impl Shell {
 
     /// ⌘W: the tab in front closed, unless it's the chat's. Whether one was.
     pub(super) fn close_current_tab(&mut self, cx: &mut Context<Self>) -> bool {
-        // (the tabs shown are the ones ⌘W closes in (baudewindow.shown_tabs): Meta's or the Shared docs' page has none;
+        // (the tabs shown are the ones ⌘W closes in: Meta's or the Shared docs' page has none;
         // the Inbox's, the ask in front (its list stays))
         if self.aside.is_some() {
             return false;

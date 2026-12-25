@@ -1,4 +1,4 @@
-//! How Signal settles a name (signalresolve.SignalResolve, lookup's finders): each resolver reads the repository (git,
+//! How Signal settles a name (lookup's finders): each resolver reads the repository (git,
 //! its files) and returns a Ref whose locations are anchored afterwards. Only reads: nothing here writes the folder.
 
 use std::{
@@ -41,7 +41,7 @@ fn rx(p: &str) -> Regex {
     Regex::new(p).expect("a resolver's pattern")
 }
 
-/// The GitHub repository (owner/name) a checkout's origin is, if it's on GitHub (gitview.github_repo).
+/// The GitHub repository (owner/name) a checkout's origin is, if it's on GitHub.
 pub fn github_repo(top: &str) -> Option<String> {
     let url = git_out(top, &["remote", "get-url", "origin"])?;
     static GH: LazyLock<Regex> =
@@ -110,7 +110,7 @@ impl Repo {
         self.files.as_ref().unwrap()
     }
 
-    /// git grep over the folder's files: [(path, line, text)] (lookup._grep). Outside a git checkout, never the home
+    /// git grep over the folder's files: [(path, line, text)]. Outside a git checkout, never the home
     /// folder or / (every file under them read); its lines read as they come and the search stopped at limit, or
     /// after GREP_MOST, so a big folder neither holds the caller nor fills memory.
     pub fn grep(&self, args: &[&str], paths: &[&str], limit: usize) -> Vec<(String, i64, String)> {
@@ -1742,7 +1742,7 @@ mod tests {
 
 // ------------------------------------------------------------------------------ tool schemas (ToolCatalog) --
 
-/// Where tool schemas are kept, a folder per Claude Code version (signalrefs.tool_dir).
+/// Where tool schemas are kept, a folder per Claude Code version.
 pub fn tool_dir() -> std::path::PathBuf {
     crate::folders::data().join("baude/tool-schemas")
 }
@@ -2027,7 +2027,7 @@ pub fn tool_fetch() -> Result<String, String> {
     ))
 }
 
-// ------------------------------------------------------------------- where a name runs (lookupkube.kube_running) --
+// ------------------------------------------------------------------- where a name runs --
 
 /// A workload running in one of your local clusters.
 #[derive(Clone, Debug, PartialEq)]

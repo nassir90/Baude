@@ -1,4 +1,4 @@
-//! The one host list (hostfilter.HostsFilter's, as the sidebar's "All hosts" filter has it; GTK's host_list): a search
+//! The one host list (as the sidebar's "All hosts" filter has it; GTK's host_list): a search
 //! over the hosts, each row its icon and name, lit while it's picked, all at one text size. A click picks one and
 //! closes it; where several may be picked (a filter) Shift, Ctrl or ⌘ adds it and it stays open. The Hosts and Groups
 //! filters, New session's host and ☰'s Terminal, Browser… hosts all use it, so they never drift apart.

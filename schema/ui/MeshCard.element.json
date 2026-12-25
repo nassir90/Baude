@@ -6,12 +6,6 @@
   "opens": [
     "A call of mcp__mesh__start_session (start_subagent in older chats) or mcp__mesh__message_chat"
   ],
-  "code": [
-    "windowremote.py:MeshCard",
-    "windowview.py:WindowView.open_mesh_chat",
-    "windowview.py:WindowView.add_activity",
-    "baudelib/meshtools.py"
-  ],
   "copy": [
     "meta",
     "common"

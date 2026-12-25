@@ -1,4 +1,4 @@
-//! macOS's cursor shown for GTK's name for it (pointers.show's), and the magnifying glass over images. GDK tells macOS
+//! macOS's cursor shown for GTK's name for it, and the magnifying glass over images. GDK tells macOS
 //! a new cursor only for the window it was last told the pointer came into, and any leave (a popover's too) clears
 //! that: from then on a widget's cursor changes and macOS still shows the old one, till the pointer leaves the window
 //! and comes back. A head shows GTK's cursor through here on each move of the pointer. Nothing elsewhere.

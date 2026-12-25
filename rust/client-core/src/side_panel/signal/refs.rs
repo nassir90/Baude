@@ -1,4 +1,4 @@
-//! A name Signal knows (lookup.Ref): what it is, how far its lookup got, where it is; and what each view says of it
+//! A name Signal knows: what it is, how far its lookup got, where it is; and what each view says of it
 //! (its summary, its list line, its status line, its kind's word, its logo).
 
 use serde::{Deserialize, Serialize};

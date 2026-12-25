@@ -1,4 +1,4 @@
-//! The main area's tab bar (panels.MainTabs' Adw.TabBar), Baude's and Record's alike: each tab its icon and its name,
+//! The main area's tab bar (as Adw.TabBar), Baude's and Record's alike: each tab its icon and its name,
 //! the one in front a shade darker with its ×; the middle button closes one; dragged, it moves to where it's dropped
 //! (libadwaita's tab bar's, as Emission's tabs: B-101). A tab that can't be closed (Baude's chat, pinned first) has no
 //! × and isn't dragged, nor is one dropped before it.

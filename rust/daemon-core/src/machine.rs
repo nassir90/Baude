@@ -1,8 +1,8 @@
-//! The machine as baudelib/telemetry.py samples it, without starting a program where it can help it: its memory,
+//! The machine as telemetry samples it, without starting a program where it can help it: its memory,
 //! swap and memory pressure (macOS's host_statistics64 and sysctl, Linux's /proc), its processes' CPU and memory
 //! (libproc's proc_pidinfo, /proc), their command lines, the home folder's disk, the disks' bytes read and written
 //! (IOKit's registry, /proc/diskstats), the battery (IOKit's AppleSmartBattery, /sys) and how long since the last input (macOS's
-//! CoreGraphics, found at run time as Python's ctypes finds it).
+//! CoreGraphics, found at run time).
 
 #[cfg(target_os = "linux")]
 use std::fs;
@@ -27,7 +27,7 @@ pub(crate) fn load() -> Option<Vec<f64>> {
     }
 }
 
-/// Python's round(x, places): the exact value rounded half to even.
+/// x to so many places: the exact value rounded half to even.
 pub(crate) fn round(x: f64, places: usize) -> f64 {
     format!("{x:.places$}").parse().unwrap_or(x)
 }

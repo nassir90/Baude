@@ -1,4 +1,4 @@
-//! The Kubernetes view's data (kubedata.py's part hostkube reaches): kubectl's answers as Freelens' pages and columns,
+//! The Kubernetes view's data: kubectl's answers as Freelens' pages and columns,
 //! what a failure means (diagnose), a pod's containers and status, an object's references in its YAML, a custom
 //! resource's printer columns (a JSONPath subset read here, no eval), and Home's totals of the stack's CPU and memory.
 //!
@@ -20,11 +20,11 @@ use serde_json::{Map, Value, json};
 
 use super::{
     kubeconfig::{
-        self as lk, KErr, kube_fmt_age, kube_get, kube_run, kube_run_opt, kube_seconds, loads,
+        self as lk, KErr, kube_get, kube_run, kube_run_opt, kube_seconds, loads,
     },
     py,
 };
-use crate::wording::say;
+use crate::{lookupkube::fmt_age, wording::say};
 
 pub(crate) const KUBE_REFRESH_S: u64 = 10;
 pub(crate) const KUBE_LOG_TAIL: i64 = 500;
@@ -56,7 +56,7 @@ pub(crate) fn get<'a>(o: &'a Value, k: &str) -> Option<&'a Value> {
     o.as_object()?.get(k).filter(|v| !v.is_null())
 }
 
-/// a or b, as Python's.
+/// a or b.
 fn or<'a>(a: Option<&'a Value>, b: Option<&'a Value>) -> Option<&'a Value> {
     match a {
         Some(v) if py::truthy(v) => Some(v),
@@ -446,25 +446,6 @@ pub(crate) fn quantity(text: &str) -> Option<f64> {
     Some(n * scale)
 }
 
-/// wording.format_bytes(n, "iec").
-pub(crate) fn fmt_bytes(n: Option<f64>) -> String {
-    let Some(n) = n else {
-        return "N/A".into();
-    };
-    let mut v = n.max(0.0);
-    let units = ["B", "KiB", "MiB", "GiB", "TiB"];
-    let mut i = 0;
-    while i < units.len() - 1 && v >= 1024.0 {
-        v /= 1024.0;
-        i += 1;
-    }
-    if i == 0 {
-        format!("{v:.0}{}", units[i])
-    } else {
-        format!("{v:.1}{}", units[i])
-    }
-}
-
 // ---------------------------------------------------------------- pods (typed: pod.rs)
 /// How a status reads: "ok", "warn" or "bad", or None.
 pub(crate) fn kube_status_tone(text: &str) -> Option<&'static str> {
@@ -592,7 +573,7 @@ fn age_col(title: &str, path: &'static [&'static str]) -> Col {
     col(title, Some("age"), move |o, c| {
         let s = kube_seconds(ks(o, path), c.now);
         Some((
-            json!(kube_fmt_age(s)),
+            json!(fmt_age(s)),
             Key::V(s.map_or(Value::Null, py::float)),
         ))
     })
@@ -710,7 +691,7 @@ fn mem_col(f: Usage) -> Col {
     col("Memory", None, move |o, c| {
         let v = f(o, c, 1).flatten();
         Some((
-            json!(fmt_bytes(v)),
+            json!(baude_units::iec(v)),
             Key::V(v.map_or(json!(-1), |v| json!(v))),
         ))
     })
@@ -1338,7 +1319,7 @@ fn jp_descend(n: &Value, name: &str, out: &mut Vec<Value>) {
     }
 }
 
-/// Python's list slicing n[a:b:c] (None: a step of 0, a ValueError).
+/// The items of n a slice [a:b:c] takes, negative places counted from the end (None: a step of 0).
 fn py_slice(n: &[Value], a: Option<i64>, b: Option<i64>, c: Option<i64>) -> Option<Vec<Value>> {
     let len = n.len() as i64;
     let step = c.unwrap_or(1);
@@ -1374,7 +1355,7 @@ fn py_slice(n: &[Value], a: Option<i64>, b: Option<i64>, c: Option<i64>) -> Opti
     Some(out)
 }
 
-/// The values at a JSONPath's steps in o ([] where it has none); None where Python raises.
+/// The values at a JSONPath's steps in o ([] where it has none); None where the path can't be read.
 fn jsonpath_find(o: &Value, steps: &[Step]) -> Option<Vec<Value>> {
     if steps.is_empty() {
         return Some(vec![]);
@@ -1459,7 +1440,7 @@ fn printer_cell(values: &[Value], kind: &str, now: f64) -> (String, Value) {
         } else {
             None
         };
-        return (kube_fmt_age(s), s.map_or(Value::Null, py::float));
+        return (fmt_age(s), s.map_or(Value::Null, py::float));
     }
     if (kind == "integer" || kind == "number") && v.is_number() {
         let n = if kind == "integer" && py::f(v).fract() == 0.0 && !py::is_int(v) {
@@ -1535,13 +1516,13 @@ static CONDITION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 /// A column from a printer column ({name, type, jsonPath}).
-/// A field read as Python's `x or None` then str() has it: its text if it's truthy, else none.
+/// A field as text: its text if it's truthy, else none.
 fn said_if_truthy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
     let v = Value::deserialize(d).unwrap_or(Value::Null);
     Ok(py::truthy(&v).then(|| py::str_of(&v)))
 }
 
-/// A number read as Python's float of `x or 0` has it.
+/// A field as a number, 0 where it's empty.
 fn f_if_truthy<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
     let v = Value::deserialize(d).unwrap_or(Value::Null);
     Ok(if py::truthy(&v) { py::f(&v) } else { 0.0 })
@@ -1989,7 +1970,7 @@ fn sections() -> Vec<(&'static str, Vec<Arc<Page>>)> {
                             col("Duration", None, |o, c| {
                                 let d = job_duration(o, c);
                                 Some((
-                                    json!(kube_fmt_age(d)),
+                                    json!(fmt_age(d)),
                                     Key::V(match d {
                                         Some(d) if d != 0.0 => py::float(d),
                                         _ => json!(0),
@@ -2624,7 +2605,7 @@ fn sections() -> Vec<(&'static str, Vec<Arc<Page>>)> {
                         let s =
                             kube_seconds(or(get(o, "lastTimestamp"), get(o, "eventTime")), c.now);
                         Some((
-                            json!(kube_fmt_age(s)),
+                            json!(fmt_age(s)),
                             Key::V(s.map_or(Value::Null, py::float)),
                         ))
                     }),
@@ -3476,7 +3457,7 @@ fn share(n: Option<f64>, of: Option<f64>) -> String {
     }
 }
 
-/// Python's round(x, 2).
+/// x to 2 places, ties to even.
 fn round2(x: f64) -> f64 {
     format!("{x:.2}").parse().unwrap_or(x)
 }
@@ -3493,10 +3474,10 @@ fn kube_use(
     allocatable: Option<f64>,
     memory: bool,
 ) -> wire::KubeUse {
-    let fmt = |v: Option<f64>| if memory { fmt_bytes(v) } else { fmt_cores(v) };
+    let fmt = |v: Option<f64>| if memory { baude_units::iec(v) } else { fmt_cores(v) };
     let alloc = match allocatable {
         None => String::new(),
-        Some(a) if memory => fmt_bytes(Some(a)),
+        Some(a) if memory => baude_units::iec(Some(a)),
         Some(a) => {
             let n = if a % 1.0 != 0.0 {
                 json!(round2(a))
@@ -3555,7 +3536,7 @@ fn fmt_cell(kind: wire::KubeShareColumnKind, n: Option<f64>, none: &str) -> Stri
         (K::Share, Some(n)) => format!("{}%", py::round(n)),
         (K::Count, n) => format!("{}", n.unwrap_or(0.0) as i64),
         (_, None) => none.into(),
-        (K::Bytes, n) => fmt_bytes(n),
+        (K::Bytes, n) => baude_units::iec(n),
         (_, n) => fmt_cores(n),
     }
 }
@@ -3737,7 +3718,7 @@ mod tests {
         assert_eq!(col_title("Up-to-date"), "Up-to-date");
         assert_eq!(kube_quantity(Some(&json!("250m"))), Some(0.25));
         assert_eq!(kube_quantity(Some(&json!("1Ki"))), Some(1024.0));
-        assert_eq!(fmt_bytes(Some(134217728.0)), "128.0MiB");
+        assert_eq!(baude_units::iec(Some(134217728.0)), "128.0MiB");
         let steps = kube_jsonpath(r#".status.conditions[?(@.type=="Ready")].status"#).unwrap();
         let o = json!({"status": {"conditions": [{"type": "A", "status": "x"}, {"type": "Ready", "status": "True"}]}});
         assert_eq!(jsonpath_find(&o, &steps).unwrap(), vec![json!("True")]);

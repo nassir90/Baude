@@ -1,4 +1,4 @@
-//! Multiplex: Baude's terminal, a window of its own with tabs of terminals (multiplex.py). Each is one a Bot can
+//! Multiplex: Baude's terminal, a window of its own with tabs of terminals. Each is one a Bot can
 //! find, read and type into with its terminal tools (through this process's socket, client_core::terminal::link),
 //! its edges glowing while it does. Drawn by GPUI (alacritty_terminal).
 //!

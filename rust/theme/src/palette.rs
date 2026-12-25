@@ -337,7 +337,7 @@ fn resolve_alias<'a>(
     Ok(rgba)
 }
 
-/// A CSS template with each `{group.token}` in it the token's CSS value, as `baudelib.tokens.css` makes it:
+/// A CSS template with each `{group.token}` in it the token's CSS value:
 /// libadwaita's colours by name (`@view_bg_color`), other colours as their GTK extension writes them, dimensions and
 /// durations with their unit, numbers and weights as they are. Read from the resolver's default context.
 pub fn css_template(template: &str) -> Result<String, Error> {
@@ -346,7 +346,7 @@ pub fn css_template(template: &str) -> Result<String, Error> {
 }
 
 /// The builtin tokens in the resolver's default context, merged and flattened once: they're compiled in, and read
-/// for each dimension a widget's drawn with (widgets' px), they were parsed again from their JSON each time.
+/// for each dimension a widget's drawn with, they were parsed again from their JSON each time.
 fn default_tokens() -> Result<&'static BTreeMap<String, Token<'static>>, Error> {
     static TREE: OnceLock<Value> = OnceLock::new();
     static FLAT: OnceLock<BTreeMap<String, Token<'static>>> = OnceLock::new();

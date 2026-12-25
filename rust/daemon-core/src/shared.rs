@@ -1,4 +1,4 @@
-//! Shared (Python's shared.py, BaudeInternal#448): the docs and skills every agent on every host is told of. A
+//! Shared (BaudeInternal#448): the docs and skills every agent on every host is told of. A
 //! notebook of its own, no chat's or Bot's: a folder on the host that keeps it (state_dir/shared, laid out as a
 //! Bot's docs are, answered by bot_docs and memory with session SESSION), edited by the person, an agent's writes
 //! being changes for them to accept. The host that keeps it is the one whose notebook has pages: this one if its own

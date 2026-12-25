@@ -1,6 +1,6 @@
-//! What Signal asks the chat's host (the Python host, over the wire, as the phone and other heads do): the running
-//! databases' tables and columns (databases: signalrefs.db_named, db_locate, db_prefetch), and the name catalogue
-//! (catalogue: lookup.items, what @ and ⌘K list: the folder's files, branches, Kubernetes objects, your contexts,
+//! What Signal asks the chat's host (over the wire, as the phone and other heads do): the running
+//! databases' tables and columns (databases), and the name catalogue
+//! (catalogue: what @ and ⌘K list: the folder's files, branches, Kubernetes objects, your contexts,
 //! the workloads running in your clusters, the databases' tables, the GitHub pull requests and issues). Asked from
 //! Signal's worker (blocking on the frontend's runtime), kept a while (CATALOGUE_TTL).
 
@@ -22,7 +22,7 @@ use super::{
 };
 use crate::connection::Client;
 
-/// How long what's running is kept before it's asked again (lookup.CATALOGUE_TTL).
+/// How long what's running is kept before it's asked again.
 pub const TTL: Duration = Duration::from_secs(120);
 
 /// The host a Signal asks: its connection, and the runtime that drives it.
@@ -306,7 +306,7 @@ impl Signal {
         Some(r)
     }
 
-    /// The catalogue of the folder (lookup.items, made by the host: Catalogue): its names and where each is known from,
+    /// The catalogue of the folder (made by the host: Catalogue): its names and where each is known from,
     /// and the running databases' tables. Asked again after TTL.
     pub fn catalogue(&self) -> BTreeMap<String, Entry> {
         if let Some((at, cat)) = &self.live.lock().unwrap().catalogue
@@ -480,7 +480,7 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, tables: &[Table]) -> Ref {
     r
 }
 
-/// A catalogue reply's names (lookup.items): each name, its kind and where it's known from (its sources, its path, its
+/// A catalogue reply's names: each name, its kind and where it's known from (its sources, its path, its
 /// GitHub issue or pull request). Signal's catalogue, and Record's # list (the folder's issues and pull requests).
 pub fn catalogue_entries(reply: CatalogueReply) -> BTreeMap<String, Entry> {
     let mut cat: BTreeMap<String, Entry> = BTreeMap::new();

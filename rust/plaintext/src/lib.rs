@@ -26,7 +26,7 @@ pub fn line(source: &str, most: usize) -> String {
 fn words(source: &str, most: usize, constructs: Constructs) -> String {
     let source = source.trim_start();
     let source = &source[..source.floor_char_boundary(most * READ)];
-    if source.lines().any(|line| opens(line) > NESTED) {
+    if too_nested(source) {
         return cut(source, most);
     }
     // (one tilde is "about", 5~10, not struck through)
@@ -35,6 +35,11 @@ fn words(source: &str, most: usize, constructs: Constructs) -> String {
     let mut out = String::new();
     write(&tree, source, &mut out);
     cut(&out, most)
+}
+
+/// Whether a text opens more quotes and list items inside each other than can be read as Markdown.
+pub fn too_nested(source: &str) -> bool {
+    source.lines().any(|line| opens(line) > NESTED)
 }
 
 /// At most how many quotes and list items a line opens: `> - 1. a` three.

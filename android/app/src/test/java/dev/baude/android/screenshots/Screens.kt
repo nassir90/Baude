@@ -34,6 +34,7 @@ import dev.baude.android.Settings
 import dev.baude.android.SettingsScreen
 import dev.baude.android.Update
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -101,6 +102,9 @@ abstract class Screens(private val theme: String) {
     }
 
     @After fun down() {
+        // (its screen let go of: left composed, it took what the next test put in the same ask's box)
+        (activity.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0) as? androidx.compose.ui.platform.ComposeView)
+            ?.disposeComposition()
         if (sheet.isNotEmpty()) {
             dev.baude.android.ThemeScene.active.value = null
             dev.baude.android.ThemeScene.skin.value = null
@@ -119,6 +123,7 @@ abstract class Screens(private val theme: String) {
         Mesh.pictures.clear()
         Pictures.authors(emptyMap())
         dev.baude.android.Inbox.clear()
+        dev.baude.android.Replies.clear()
         dev.baude.android.FeedbackDraft.clear()
     }
 
@@ -728,7 +733,7 @@ abstract class Screens(private val theme: String) {
         screen("40i-telemetry-links")
     }
 
-    // (the same page's Memory: each process's memory and Python objects as its latest snapshot has them, Baude's
+    // (the same page's Memory: each process's memory and objects as its latest snapshot has them, Baude's
     // opened to what grew most over the last 10 minutes, then its totals; Trace Memory off)
     @Test fun telemetryMemory() {
         telemetryFixture(memory = true)
@@ -761,19 +766,6 @@ abstract class Screens(private val theme: String) {
         return windows().flatMap(::roots).flatMap { all(it.semanticsOwner.unmergedRootSemanticsNode) }.first { n ->
             n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == text }
         }.positionInRoot.y // (unclipped: boundsInRoot is cut to what shows)
-    }
-
-    // (the foot on a host without line_profiler: what's missing and how it's installed, in Line Profiling's place)
-    @Test fun telemetryNoProfiler() {
-        telemetryFixture(profiler = false)
-        show {
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
-                .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true).requiredHeight(1500.dp)) {
-                dev.baude.android.TelemetryPage()
-            }
-        }
-        laidOut()
-        screen("40f-telemetry-no-profiler")
     }
 
     // (Settings → Access on a host: each capability's rule, Chosen Members with a switch for each member it knows of)
@@ -951,19 +943,16 @@ abstract class Screens(private val theme: String) {
         }
     }
 
-    private fun telemetryFixture(profiler: Boolean = true, memory: Boolean = false) {
+    private fun telemetryFixture(memory: Boolean = false) {
         FixtureConnection.up(activity, Mesh.hosts.first()) { m ->
-            if (m.optString("op") == "deps") return@up org.json.JSONObject().put("op", "deps").put("req", m.opt("req"))
-                .put("deps", org.json.JSONArray(listOf(org.json.JSONObject().put("dep", "line_profiler").put("name", "line_profiler")
-                    .put("where", "host").put("present", false).put("fix", "sudo apt install python3-line-profiler"))))
             if (m.optString("op") != "telemetry_read") return@up null
             val now = System.currentTimeMillis() / 1000.0
             val rng = java.util.Random(7)
-            val state = org.json.JSONObject().put("on", true).put("line_profiler", profiler).put("line_profiling", true)
+            val state = org.json.JSONObject().put("on", true).put("line_profiler", true).put("line_profiling", true)
                 .put("machine", true)
                 .apply { if (memory) put("trace_memory", false) }
                 .put("profiling", org.json.JSONArray(listOf(org.json.JSONObject().put("app", "host").put("default", true)
-                    .put("functions", org.json.JSONArray(listOf("baudelib.telemetry.Telemetry.sample"))))))
+                    .put("functions", org.json.JSONArray(listOf("daemon_core::telemetry::sample"))))))
             val out = org.json.JSONObject().put("op", "telemetry_read").put("req", m.opt("req")).put("host", Mesh.hosts.first().id)
                 .put("state", state)
             when (m.optJSONArray("what")?.optString(0)) {
@@ -1084,10 +1073,10 @@ abstract class Screens(private val theme: String) {
                 }
                 "profiles" -> out.put("profiles", org.json.JSONArray(listOf(org.json.JSONObject().put("at", now - 30)
                     .put("from", now - 60).put("app", "host").put("lines", org.json.JSONArray(listOf(
-                        org.json.JSONObject().put("file", "baudelib/telemetry.py").put("line", 271).put("function", "sample")
-                            .put("code", "stats = proc_stats(sorted(pids))").put("hits", 120).put("seconds", 0.912),
-                        org.json.JSONObject().put("file", "baudelib/telemetry.py").put("line", 131).put("function", "_mac_memory")
-                            .put("code", "if libc.host_statistics64(host, 4, ctypes.byref(vm), ctypes.byref(count)) == 0:")
+                        org.json.JSONObject().put("file", "daemon-core/src/telemetry.rs").put("line", 271).put("function", "sample")
+                            .put("code", "let stats = proc_stats(&pids);").put("hits", 120).put("seconds", 0.912),
+                        org.json.JSONObject().put("file", "daemon-core/src/machine.rs").put("line", 131).put("function", "mac_memory")
+                            .put("code", "if unsafe { host_statistics64(host, 4, vm, &mut count) } == 0 {")
                             .put("hits", 120).put("seconds", 0.402)))),
                     org.json.JSONObject().put("at", now - 30).put("from", now - 60).put("app", "record").put("lines", org.json.JSONArray(listOf(
                         org.json.JSONObject().put("file", "recordstore.py").put("line", 498).put("function", "take")
@@ -1159,9 +1148,8 @@ abstract class Screens(private val theme: String) {
                     dep("kubeconfig", "kubeconfig", false, null, "window.kubernetes").put("check", true)
                         .put("link", "https://kubernetes.io/docs/concepts/configuration/organize-cluster-access-kubeconfig/"),
                     docker.put("group", "window.database_schemas"),
-                    dep("vte", "VTE", true, "sudo apt install gir1.2-vte-3.91", "deps.multiplex").put("where", "app"),
                     dep("xvfb", "Xvfb", true, "sudo apt install xvfb", "deps.multiplex"),
-                    dep("webkit", "WebKitGTK", true, "sudo apt install gir1.2-webkit-6.0", "mesh_versions.emission").put("where", "app"),
+                    dep("webkit", "WebKitGTK", true, "sudo apt install libwebkit2gtk-4.1-0", "mesh_versions.emission").put("where", "app"),
                     dep("node", "Node.js", true, "sudo apt install nodejs npm", "side_panel.signal").put("where", "app"))))
                 "deciders" -> r.put("what", "list").put("deciders", org.json.JSONArray(listOf( // (one answering, one not)
                     org.json.JSONObject().put("value", "triage").put("id", "triage").put("name", "Triage")
@@ -1648,6 +1636,172 @@ abstract class Screens(private val theme: String) {
         show { dev.baude.android.AskScreen("h1", "deploy", {}) }
         laidOut()
         screen("inbox-ask-thread-reply")
+    }
+
+    // (BaudeInternal#754: a reply whose answer was lost (its host had it, then the link went), shown under the ask as not
+    // confirmed; the link back, sent again by its id, and taken once)
+    @Test @Config(qualifiers = "+h1300dp") fun inboxReplyLost() {
+        inboxFixture()
+        val said = replies { null }
+        var closed = 0
+        show { dev.baude.android.AskScreen("h1", "deploy", { closed++ }) }
+        reply("Buy oat milk")
+        screen("inbox-reply-lost")
+        println("lost: sent ${said.size}, box '${dev.baude.android.Inbox.draft("h1", "deploy").value}', on screen ${shows("Buy oat milk")}, closed $closed")
+        assertEquals(1 to true, said.size to shows("Buy oat milk"))
+        linkBack()
+        println("back: sent ${said.map { it.optString("id") }}, on screen ${shows("Buy oat milk")}, closed $closed")
+        assertEquals(2, said.size)
+        assertEquals(1, said.map { it.getString("id") }.toSet().size)
+        assertEquals(listOf(false, true), listOf(shows("Buy oat milk"), closed == 1))
+    }
+
+    // (cancelled while the link's down: back in the box with its file, not sent again)
+    @Test @Config(qualifiers = "+h1300dp") fun inboxReplyCancelled() {
+        inboxFixture()
+        val said = replies { null }
+        show { dev.baude.android.AskScreen("h1", "deploy", {}) }
+        dev.baude.android.Inbox.files("h1", "deploy").add(dev.baude.android.Picked("list.pdf", "application/pdf", byteArrayOf(1, 2)))
+        reply("Buy oat milk")
+        assertEquals(0, dev.baude.android.Inbox.files("h1", "deploy").size)
+        tap(dev.baude.android.Wording.Common.cancel)
+        laidOut()
+        screen("inbox-reply-cancelled")
+        linkBack()
+        assertEquals("Buy oat milk", dev.baude.android.Inbox.draft("h1", "deploy").value)
+        assertEquals(listOf("list.pdf"), dev.baude.android.Inbox.files("h1", "deploy").map { it.name })
+        assertEquals(1, said.size)
+    }
+
+    // (the app ended before the host was back: started again, still shown, with its file, and sent by the same id)
+    @Test @Config(qualifiers = "+h1300dp") fun inboxReplyKept() {
+        inboxFixture()
+        val said = replies { null }
+        show { dev.baude.android.AskScreen("h1", "deploy", {}) }
+        dev.baude.android.Inbox.files("h1", "deploy").add(dev.baude.android.Picked("list.pdf", "application/pdf", byteArrayOf(1, 2)))
+        reply("Buy oat milk")
+        reply("And bread")
+        dev.baude.android.Replies.start(activity.filesDir)
+        laidOut()
+        assertEquals(listOf(true, true), listOf(shows("Buy oat milk"), shows("And bread")))
+        linkBack()
+        assertEquals(listOf("Buy oat milk", "Buy oat milk", "And bread"), said.map { it.getString("text") })
+        assertEquals(said[0].getString("id"), said[1].getString("id"))
+        assertEquals(1, said[1].getJSONArray("attachments").length())
+        assertEquals(0, java.io.File(activity.filesDir, "replies").list()!!.size)
+    }
+
+    // (two cancelled, back in the order they were written, after what's in the box, though it has the same word in it; one
+    // left when its host's taken off the phone: gone from the disk too)
+    @Test @Config(qualifiers = "+h1300dp") fun inboxRepliesCancelled() {
+        inboxFixture()
+        val said = replies { null }
+        show { dev.baude.android.AskScreen("h1", "deploy", {}) }
+        for (t in listOf("no", "wait", "third")) reply(t)
+        dev.baude.android.Inbox.incoming("h1", "deploy").value = "not yet"
+        for (i in 0 until 50) if (!written("not yet")) laidOut()
+        for (t in listOf("no", "wait")) {
+            dev.baude.android.Replies.cancel(dev.baude.android.Replies.of("h1", "deploy").first { it.text == t })
+            sent() // (the one behind it tried, its host still away)
+        }
+        for (i in 0 until 50) if (!written("not yet\n\nno\n\nwait")) laidOut()
+        assertEquals("not yet\n\nno\n\nwait", dev.baude.android.Inbox.draft("h1", "deploy").value)
+        dev.baude.android.Replies.forget("h1")
+        linkBack()
+        assertEquals(1, said.size)
+        dev.baude.android.Replies.start(activity.filesDir)
+        assertEquals(0, dev.baude.android.Replies.of("h1", "deploy").size)
+    }
+
+    // (written in its chat's box (Reply on the ask): shown in the chat; cancelled, back in that box, still a reply to it)
+    @Test fun inboxReplyFromChat() {
+        inboxFixture()
+        val said = replies { null }
+        dev.baude.android.Queue.setDraft("h1/a", null)
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        dev.baude.android.Replying.chats["h1/a"] = dev.baude.android.Replying.To("h1", "deploy", "Deploy site to prod?")
+        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+        dev.baude.android.Replying.send(chat, "Buy oat milk")
+        sent()
+        assertEquals(listOf(true, null, 1), listOf(shows("Buy oat milk"), dev.baude.android.Replying.of(chat), said.size))
+        screen("inbox-reply-from-chat")
+        tap(dev.baude.android.Wording.Common.cancel)
+        for (i in 0 until 50) if (!written("Buy oat milk")) laidOut()
+        assertEquals(listOf(true, "deploy"), listOf(written("Buy oat milk"), dev.baude.android.Replying.of(chat)?.ask))
+        linkBack()
+        assertEquals(1, said.size)
+    }
+
+    // (sent again to a host that says no, or to one that would take it twice: back in the box)
+    @Test @Config(qualifiers = "+h1300dp") fun inboxReplyRefused() {
+        for (old in listOf(false, true)) {
+            inboxFixture()
+            val said = replies(once = !old) { Msg.Error(error = "no longer waiting").json() }
+            show { dev.baude.android.AskScreen("h1", "deploy", {}) }
+            reply("Buy oat milk")
+                assertEquals(!old, shows(dev.baude.android.Wording.Unanswered.lost(host = "workshop")))
+            linkBack()
+            assertEquals("Buy oat milk", dev.baude.android.Inbox.draft("h1", "deploy").value)
+            assertEquals(if (old) 1 else 2, said.size)
+            assertEquals(!old, said[0].has("id"))
+            dev.baude.android.Inbox.clear()
+        }
+    }
+
+    private var linked = false
+
+    /** What h1 is sent for its asks: the first with its answer lost, none till its link's back, then each taken (or as
+     * then says). */
+    private fun replies(once: Boolean = true, then: (org.json.JSONObject) -> org.json.JSONObject?): List<org.json.JSONObject> {
+        linked = false
+        val said = ArrayList<org.json.JSONObject>()
+        val c = FixtureConnection.up(activity, Mesh.hosts.first { it.id == "h1" }) { m ->
+            if (m.optString("op") != dev.baude.android.Op.INBOX_SAY) null
+            else {
+                if (!linked && said.isNotEmpty()) Msg.Error(error = dev.baude.android.Connection.NOT_CONNECTED).json()
+                else {
+                    said.add(m)
+                    if (!linked) Msg.Error(error = dev.baude.android.Connection.WENT).json()
+                    else then(m) ?: org.json.JSONObject().put("op", "ok")
+                }
+            }
+        }
+        c.info = Msg.Info.from(c.info!!.json().put("takes_once", once))
+        dev.baude.android.Replies.clear()
+        java.io.File(activity.filesDir, "replies").deleteRecursively()
+        dev.baude.android.Replies.start(activity.filesDir)
+        return said
+    }
+
+    private fun reply(text: String) {
+        dev.baude.android.Inbox.incoming("h1", "deploy").value = text
+        for (i in 0 until 50) if (!written(text)) laidOut()
+        laidOut()
+        tap(dev.baude.android.Wording.Inbox.sendTo(bot = "Juniper"))
+        sent()
+    }
+
+    private fun written(text: String) = nodes().any { it.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.EditableText) { androidx.compose.ui.text.AnnotatedString("") }.text == text }
+
+    private fun shows(text: String) = nodes().any { n ->
+        n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { text in it.text }
+    }
+
+    /** Each asked of its host, and answered (kept and encoded on a thread of its own first). */
+    private fun sent() {
+        for (i in 0 until 100) {
+            laidOut()
+            if (dev.baude.android.Replies.idle) return
+            Thread.sleep(20)
+        }
+        error("still being sent")
+    }
+
+    private fun linkBack() {
+        linked = true
+        for (l in Mesh.listeners.toList()) l("h1", org.json.JSONObject().put("op", "connected"))
+        sent()
     }
 
     @Test @Config(qualifiers = "+h1300dp") fun inboxAskRoute() {
@@ -3803,7 +3957,7 @@ private val HOST_KEY = byteArrayOf(0, 0, 0, 11) + "ssh-ed25519".toByteArray() + 
 private val WORK = org.json.JSONObject().put("id", "w1").put("provider", "claude").put("name", "Work").put("kind", "folder")
 private val HOME_ACCOUNT = org.json.JSONObject().put("id", "h2").put("provider", "claude").put("name", "Home").put("kind", "folder")
 
-/** The themes workshop's host lists (scenes_themes.py's, as baudelib/themes.py works them out). */
+/** The themes workshop's host lists. */
 private const val THEMES_JSON = """[{"name":"Forest","css":"","light":{"baude.frame":"#dde8d9","baude.inside":"#f6faf3","baude.raised":"#1f33200f","libadwaita.sidebar_bg_color":"#dde8d9","libadwaita.view_bg_color":"#f6faf3","libadwaita.window_bg_color":"#e7efe3","libadwaita.window_fg_color":"#1f3320","libadwaita.view_fg_color":"#1f3320","libadwaita.accent_bg_color":"#3a8a4a","libadwaita.dialog_bg_color":"#f6faf3"},"dark":{"baude.frame":"#1a2419","baude.inside":"#121a12","baude.raised":"#dbe9d60f","libadwaita.sidebar_bg_color":"#1a2419","libadwaita.view_bg_color":"#121a12","libadwaita.window_bg_color":"#162015","libadwaita.window_fg_color":"#dbe9d6","libadwaita.view_fg_color":"#dbe9d6","libadwaita.accent_bg_color":"#3f8f4f","libadwaita.dialog_bg_color":"#1a2419"}},{"name":"Midnight","css":".user-bubble { border-radius: 4px; }\n","light":{"baude.frame":"#dfe6f3","baude.inside":"#f5f8fd","baude.raised":"#1b25400f","libadwaita.sidebar_bg_color":"#dfe6f3","libadwaita.view_bg_color":"#f5f8fd","libadwaita.window_bg_color":"#e8eef8","libadwaita.window_fg_color":"#1b2540","libadwaita.view_fg_color":"#1b2540","libadwaita.accent_bg_color":"#2f6fdb","libadwaita.dialog_bg_color":"#f5f8fd"},"dark":{"baude.frame":"#141b2d","baude.inside":"#0d1220","baude.raised":"#dbe4f50f","libadwaita.sidebar_bg_color":"#141b2d","libadwaita.view_bg_color":"#0d1220","libadwaita.window_bg_color":"#111827","libadwaita.window_fg_color":"#dbe4f5","libadwaita.view_fg_color":"#dbe4f5","libadwaita.accent_bg_color":"#2a8fa6","libadwaita.dialog_bg_color":"#141b2d"}},{"name":"Sepia","css":"","light":{"baude.frame":"#ede3cf","baude.inside":"#fbf6ea","baude.raised":"#3b2f220f","libadwaita.sidebar_bg_color":"#ede3cf","libadwaita.view_bg_color":"#fbf6ea","libadwaita.window_bg_color":"#f3ead7","libadwaita.window_fg_color":"#3b2f22","libadwaita.view_fg_color":"#3b2f22","libadwaita.accent_bg_color":"#b5651d","libadwaita.dialog_bg_color":"#fbf6ea"},"dark":{"baude.frame":"#2b241c","baude.inside":"#1f1a14","baude.raised":"#efe3cc0f","libadwaita.sidebar_bg_color":"#2b241c","libadwaita.view_bg_color":"#1f1a14","libadwaita.window_bg_color":"#261f18","libadwaita.window_fg_color":"#efe3cc","libadwaita.view_fg_color":"#efe3cc","libadwaita.accent_bg_color":"#c07a30","libadwaita.dialog_bg_color":"#2b241c"}}]"""
 
 /** What claude says when its sign-in has run out and can't be renewed. */

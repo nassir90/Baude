@@ -1,7 +1,7 @@
 //! Settings' host pages, Baude's and Record's: Subscriptions (the ledger, Group By, Sort By, Add Subscription, the Hosts
 //! filter, each card's ⋮), Dependencies (with Deciders), Telemetry (every group, its year grid, the processes' table)
-//! and Access (each capability's email-To fields, Host Groups), drawn from client-core's models as the Python pages
-//! are; the page switcher over them. The window keeps their state (HostPages) and opens their dialogs.
+//! and Access (each capability's email-To fields, Host Groups), drawn from client-core's
+//! models; the page switcher over them. The window keeps their state (HostPages) and opens their dialogs.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::{sync::Arc, time::Instant};
@@ -23,6 +23,7 @@ use gpui::{
     AnyElement, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, input::{Input, InputState}};
 
 use crate::{
@@ -100,6 +101,25 @@ pub struct AccessHost {
     pub error: Option<String>,
     /// Each rule's pills as shown (a change of its own drawn at once).
     pub keys: BTreeMap<String, Vec<String>>,
+    /// Its requests so far, and its changes not answered yet: a read asked before a later request is let go of, and
+    /// the pills are as drawn till the last change is answered.
+    pub asked: u64,
+    pub setting: usize,
+}
+
+impl AccessHost {
+    fn now(&mut self, state: ar::State) {
+        self.state = Some(state);
+        self.error = None;
+        self.settle();
+    }
+
+    /// Its pills as its rules are, unless a change is on its way.
+    fn settle(&mut self) {
+        if let Some(state) = self.state.as_ref().filter(|_| self.setting == 0) {
+            self.keys = field_keys(state);
+        }
+    }
 }
 
 pub struct DepsHost {
@@ -127,11 +147,14 @@ pub struct HostPages {
     pub telemetry_host: Option<HostChoice>,
     /// Telemetry's expanders opened or closed from how they start.
     pub expanded: BTreeSet<String>,
+    /// Every host whose rules are drawn, on Settings' page or a row Meta showed.
     pub access: Vec<AccessHost>,
+    /// The hosts Settings' page lists.
+    pub access_listed: Vec<HostChoice>,
     /// The access field being typed in: (host key, rule), and its text.
     pub access_typing: Option<(String, String)>,
     /// Each Access field's fold as last measured (by its host and rule): the width it was measured at, and how many
-    /// of its pills go on its one line before "<n> more" (accessview's place), of how many it had.
+    /// of its pills go on its one line before "<n> more", of how many it had.
     pub access_fold: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<String, (f32, usize, usize)>>>,
     pub access_text: Option<Entity<InputState>>,
     /// The offer picked by ↑ ↓ in an Access field's list (None: the first, once something's typed; GTK's).
@@ -216,6 +239,7 @@ impl Default for HostPages {
             telemetry_host: None,
             expanded: BTreeSet::new(),
             access: vec![],
+            access_listed: vec![],
             access_typing: None,
             access_fold: Default::default(),
             access_text: None,
@@ -225,6 +249,11 @@ impl Default for HostPages {
             sub_dialog: None,
         }
     }
+}
+
+/// Each rule's field's pills.
+fn field_keys(state: &ar::State) -> std::collections::BTreeMap<String, Vec<String>> {
+    ar::RULES.iter().map(|r| (r.to_string(), state.keys(r, false))).collect()
 }
 
 /// An input made for a page or dialog, with its placeholder and first text.
@@ -355,7 +384,7 @@ pub trait HostPagesOps: HostPagesHost {
     fn page_body(&mut self, look: Look, window: &mut Window, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         Some(match self.hp().page {
             Page::General => return None,
-            Page::Subscriptions => self.subs_page(look, window, cx),
+            Page::Subscriptions => self.subs_page(look, cx),
             Page::Dependencies => self.deps_page(look, window, cx),
             Page::Telemetry => self.telemetry_page(look, cx),
             Page::Access => self.access_page(look, window, cx),
@@ -562,7 +591,7 @@ pub trait HostPagesOps: HostPagesHost {
         });
         let host_name = picked.as_ref().map(|h| h.name.clone()).unwrap_or_default();
         let open = self.settings_drop().as_deref() == Some("add-host");
-        let face = kit::drop_face("add-host-face", host_name, None, look).cursor_pointer().on_click(cx.listener(
+        let face = kit::drop_face("add-host-face", host_name, None, look).opens_on_press(open, cx.listener(
             |this, _, _, cx| {
                 *this.settings_drop() = if this.settings_drop().as_deref() == Some("add-host") {
                     None
@@ -1443,7 +1472,7 @@ pub trait HostPagesOps: HostPagesHost {
         let face = kit::drop_face(SharedString::from(format!("face-{id}")), label, None, look)
             .min_h(px(34.))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.hosts", &[])).build(window, cx))
-            .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| {
+            .opens_on_press(open, cx.listener(move |this, _, window, cx| {
                 *this.settings_drop() = if this.settings_drop().as_ref() == Some(&open_id) {
                     // (closed: what's typed goes back where it was, not to the search no longer shown)
                     this.res_list_closed(window, cx);
@@ -1581,7 +1610,6 @@ pub trait HostPagesOps: HostPagesHost {
     fn subs_page(
         &mut self,
         look: Look,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let settings = self.settings_now();
@@ -1711,7 +1739,7 @@ pub trait HostPagesOps: HostPagesHost {
         }
         for section in &self.hp().subs {
             let rows: Vec<_> = section.missing_tools()
-                .map(|dep| dep_row(dep, None, look, window, cx))
+                .map(|dep| dep_row(dep, None, look, cx))
                 .collect();
             if !rows.is_empty() {
                 let title = if shown > 1 { section.name() } else { say("deps.title", &[]) };
@@ -1766,7 +1794,7 @@ pub trait HostPagesOps: HostPagesHost {
             .hover(|s| s.bg(look.fg.opacity(0.08)))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.more_tip", &[])).build(window, cx))
             .child(kit::icon("adwaita/view-more-symbolic.svg", 16.).text_color(look.fg))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .opens_on_press(open, cx.listener(move |this, _, _, cx| {
                 *this.settings_drop() = if this.settings_drop().as_ref() == Some(&open_id) {
                     None
                 } else {
@@ -2049,7 +2077,7 @@ pub trait HostPagesOps: HostPagesHost {
                     for (title, deps) in deps_page::grouped(reply, d.host.local()) {
                         let rows = deps
                             .iter()
-                            .map(|dep| dep_row(dep, None, look, window, cx))
+                            .map(|dep| dep_row(dep, None, look, cx))
                             .collect();
                         out.push(kit::group(Some(title.into()), None, rows, look).into_any_element());
                     }
@@ -2521,56 +2549,68 @@ pub trait HostPagesOps: HostPagesHost {
 
     fn access_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.filter_shown(HostsKey::Access);
-        let same: Vec<_> = self.hp_mut().access.iter().map(|a| a.host.clone()).collect();
-        if same != shown {
-            self.hp_mut().access = shown
-                .iter()
-                .cloned()
-                .map(|host| AccessHost {
-                    host,
-                    state: None,
-                    error: None,
-                    keys: Default::default(),
-                })
-                .collect();
-        }
-        if self.hp_mut().access_text.is_none() {
+        self.hp_mut().access_listed = shown.clone();
+        self.access_want(&shown, window, cx);
+    }
+
+    /// These hosts' rules asked for, to be drawn (access_row).
+    fn access_want(&mut self, hosts: &[HostChoice], window: &mut Window, cx: &mut Context<Self>) {
+        if self.hp().access_text.is_none() {
             self.hp_mut().access_text = Some(input("", "", window, cx));
         }
-        for host in shown {
-            self.access_load(&host, cx);
+        for host in hosts {
+            let known = &mut self.hp_mut().access;
+            match known.iter_mut().find(|a| a.host.key == host.key) {
+                Some(a) => a.host = host.clone(),
+                None => known.push(AccessHost { host: host.clone(), state: None, error: None, keys: Default::default(), asked: 0, setting: 0 }),
+            }
+            self.access_load(host, cx);
         }
     }
 
     fn access_load(&mut self, host: &HostChoice, cx: &mut Context<Self>) {
         let key = host.key.clone();
-        self.settings_call::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
-            this.access_took(&key, reply.map(|r| ar::state_from_access(&r)), cx);
+        let Some(a) = self.access_of(&key) else { return };
+        a.asked += 1;
+        let n = a.asked;
+        self.res_call_host::<_, AccessReply>(&host.remote, ar::access_msg(), cx, move |this, reply, cx| {
+            let Some(a) = this.access_of(&key).filter(|a| a.asked == n) else { return };
+            match reply {
+                Ok(r) => a.now(ar::state_from_access(&r)),
+                // (what's shown stays, as it was last read)
+                Err(why) if a.state.is_some() => this.res_toast(why, cx),
+                Err(why) => a.error = Some(why),
+            }
         });
     }
 
     fn access_set(&mut self, host: &HostChoice, msg: AccessSet, cx: &mut Context<Self>) {
         let key = host.key.clone();
-        self.settings_call::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
-            this.access_took(&key, reply.map(|r| ar::state_from_set(&r)), cx);
+        let Some(a) = self.access_of(&key) else { return };
+        a.asked += 1;
+        a.setting += 1;
+        self.res_call_host::<_, AccessSetReply>(&host.remote, msg, cx, move |this, reply, cx| {
+            let Some(a) = this.access_of(&key) else { return };
+            a.setting = a.setting.saturating_sub(1);
+            match reply {
+                Ok(r) => a.now(ar::state_from_set(&r)),
+                // (refused: its pills as its rules still are)
+                Err(why) => {
+                    a.settle();
+                    this.res_toast(ar::failed(&why), cx);
+                }
+            }
         });
     }
 
-    fn access_took(&mut self, key: &str, reply: Result<ar::State, String>, cx: &mut Context<Self>) {
-        let Some(a) = self.hp_mut().access.iter_mut().find(|a| a.host.key == key) else {
-            return;
-        };
-        match reply {
-            Ok(state) => {
-                a.keys = ar::RULES
-                    .iter()
-                    .map(|r| (r.to_string(), state.keys(r, false)))
-                    .collect();
-                a.state = Some(state);
-                a.error = None;
-            }
-            Err(why) if a.state.is_some() => self.res_toast(ar::failed(&why), cx),
-            Err(why) => a.error = Some(why),
+    fn access_of(&mut self, key: &str) -> Option<&mut AccessHost> {
+        self.hp_mut().access.iter_mut().find(|a| a.host.key == key)
+    }
+
+    /// A host's rules as Meta's change left them.
+    fn access_now(&mut self, host: &HostChoice, state: ar::State) {
+        if let Some(a) = self.access_of(&host.key) {
+            a.now(state);
         }
     }
 
@@ -2588,24 +2628,12 @@ pub trait HostPagesOps: HostPagesHost {
                 .child(filter)
                 .into_any_element(),
         ];
-        let many = self.hp_mut().access.len() > 1;
-        let hosts: Vec<(
-            HostChoice,
-            Option<ar::State>,
-            Option<String>,
-            std::collections::BTreeMap<String, Vec<String>>,
-        )> = self.hp_mut().access
-            .iter()
-            .map(|a| {
-                (
-                    a.host.clone(),
-                    a.state.clone(),
-                    a.error.clone(),
-                    a.keys.clone(),
-                )
-            })
-            .collect();
-        for (host, state, error, keys) in hosts {
+        let listed = self.hp().access_listed.clone();
+        let many = listed.len() > 1;
+        for host in listed {
+            let Some((state, error)) = self.hp().access.iter().find(|a| a.host.key == host.key).map(|a| (a.state.clone(), a.error.clone())) else {
+                continue;
+            };
             if many {
                 out.push(kit::heading(host.name.clone()).into_any_element());
             }
@@ -2616,40 +2644,7 @@ pub trait HostPagesOps: HostPagesHost {
                         .into_any_element(),
                 );
             }
-            if let Some(state) = &state {
-                for cap in ar::capabilities() {
-                    if !state.has(cap) {
-                        continue;
-                    }
-                    let mut lines = kit::column().flex_1().gap(px(4.));
-                    for rule in ar::rules_of(cap) {
-                        let pills = keys.get(&rule).cloned().unwrap_or_default();
-                        let field = self.access_field(&host, &rule, &pills, state, false, look, cx);
-                        lines = lines.child(
-                            kit::row()
-                                .gap(px(8.))
-                                .child(div().w(px(48.)).text_color(look.dim).child(ar::side(&rule)))
-                                .child(field),
-                        );
-                    }
-                    rows.push(
-                        kit::row()
-                            .items_start()
-                            .px(px(12.))
-                            .py(px(6.))
-                            .gap(px(12.))
-                            .child(
-                                div()
-                                    .w(px(150.))
-                                    .pt(px(8.))
-                                    .truncate()
-                                    .child(ar::named(cap)),
-                            )
-                            .child(lines)
-                            .into_any_element(),
-                    );
-                }
-            }
+            rows.extend(ar::capabilities().into_iter().filter_map(|cap| self.access_row(&host, cap, None, look, cx)));
             out.push(kit::group(None, None, rows, look).into_any_element());
             if let Some(state) = state {
                 let mut grows: Vec<AnyElement> = vec![];
@@ -2702,6 +2697,41 @@ pub trait HostPagesOps: HostPagesHost {
         out
     }
 
+    /// A capability's rules on a host, a field each, once it's answered: its name beside them, or `over` them.
+    fn access_row(&mut self, host: &HostChoice, cap: &str, over: Option<String>, look: Look, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let known = self.hp().access.iter().find(|a| a.host.key == host.key)?;
+        let (state, keys) = (known.state.clone().filter(|s| s.has(cap))?, known.keys.clone());
+        let mut lines = kit::column().flex_1().min_w_0().gap(px(4.));
+        for rule in ar::rules_of(cap) {
+            let pills = keys.get(&rule).cloned().unwrap_or_default();
+            let field = self.access_field(host, &rule, &pills, &state, false, look, cx);
+            let side = ar::side(&rule);
+            // (over its fields, its name lines nothing up beside them: no room kept for a side it hasn't)
+            let side = (over.is_none() || !side.is_empty()).then(|| div().w(px(48.)).flex_none().text_color(look.dim).child(side));
+            lines = lines.child(kit::row().gap(px(8.)).children(side).child(field));
+        }
+        let row = match over {
+            Some(title) => kit::column().gap(px(6.)).child(title),
+            None => kit::row().items_start().gap(px(12.)).child(div().w(px(150.)).pt(px(8.)).truncate().child(ar::named(cap))),
+        };
+        Some(row.px(px(12.)).py(px(6.)).child(lines).into_any_element())
+    }
+
+    /// Rows Meta showed: a capability's rules on each of these hosts, or why a host's can't be read.
+    fn access_rows(&mut self, hosts: &[HostChoice], cap: &str, look: Look, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        hosts
+            .iter()
+            .filter_map(|host| {
+                let title = say("access.setting", &[("host", host.name.as_str().into()), ("capability", ar::named(cap).as_str().into())]);
+                let why = self.hp().access.iter().find(|a| a.host.key == host.key).and_then(|a| a.error.clone());
+                match why {
+                    Some(why) => Some(kit::greyed(kit::action_row(title, Some(why.into()), vec![], vec![], look), true).into_any_element()),
+                    None => self.access_row(host, cap, Some(title), look, cx),
+                }
+            })
+            .collect()
+    }
+
     /// A rule's email-To field: its pills with ×, Everybody accent, none Nobody; clicked, typing lists who may be added.
     #[allow(clippy::too_many_arguments)]
     fn access_field(
@@ -2715,7 +2745,7 @@ pub trait HostPagesOps: HostPagesHost {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let typing = self.hp_mut().access_typing.as_ref() == Some(&(host.key.clone(), rule.to_owned()));
-        // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest (accessview's place);
+        // (not typed in: its pills on one line, as many as fit, then "<n> more" for the rest;
         // typed in, all of them, wrapped. How many fit is measured as it's laid out: one not measured at this width
         // drawn whole once, then folded)
         // (each place it's drawn its own: Settings', a chat's Access dialog over it, another window's, each its width)
@@ -2747,7 +2777,7 @@ pub trait HostPagesOps: HostPagesHost {
             .items_center()
             .gap(px(4.))
             .flex_1()
-            // (theming.py's .access-field: an entry's fill, accent_color's ring while typed in, faded when locked)
+            // (an entry's fill, accent_color's ring while typed in, faded when locked)
             .min_h(px(28.))
             .px(px(4.))
             .py(px(3.))
@@ -3068,7 +3098,6 @@ pub fn dep_row<T: HostPagesHost>(
     dep: &Dep,
     title: Option<String>,
     look: Look,
-    window: &mut Window,
     cx: &mut Context<T>,
 ) -> AnyElement {
     use gpui_kit::ActiveTheme as _;
@@ -3106,12 +3135,11 @@ pub fn dep_row<T: HostPagesHost>(
     };
     // (where it was found, under its name (BaudeInternal#633), selectable to copy: owner, 2026-12-13)
     let path = deps_page::dep_path(dep).map(|p| {
-        let escaped: String = p.chars().flat_map(|c| if "\\`*_{}[]()#+-.!<>|~&".contains(c) { vec!['\\', c] } else { vec![c] }).collect();
         div()
             .text_size(px(13.))
             .text_color(look.dim)
             // (kept by its path: the same name on two hosts, or in two groups, isn't one view)
-            .child(gpui_kit::text::TextView::markdown(SharedString::from(format!("dep-path-{p}")), escaped, window, cx).selectable(true))
+            .child(crate::words::words(SharedString::from(format!("dep-path-{p}")), p))
             .into_any_element()
     });
     kit::action_row_el(name, path, vec![], suffix, look).into_any_element()

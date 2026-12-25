@@ -26,6 +26,10 @@
       "type": "string",
       "description": "What they wrote."
     },
+    "id": {
+      "type": "string",
+      "description": "The message's id, the client's pick: sent again by it (its answer lost), it's taken once. Sent only to a host whose hello says it takes it (Info's takes_once)."
+    },
     "attachments": {
       "type": "array",
       "items": {

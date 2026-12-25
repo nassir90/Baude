@@ -1,6 +1,6 @@
-//! Signal's links in a reply (markdownview.ref_link, ref_markup): which names in its text are drawn as links, and
+//! Signal's links in a reply (ref_markup): which names in its text are drawn as links, and
 //! how (found: plain; several matches: a count after it; looking up: faint; not found: grey; stale: amber and wavy),
-//! with the logo a found one has before it. A link's address is baude-ref:<name>#<the reply's hash>, as the Python's.
+//! with the logo a found one has before it. A link's address is baude-ref:<name>#<the reply's hash>.
 
 use super::{State, names, refs::Ref};
 
@@ -29,9 +29,11 @@ pub struct Link {
     pub look: Look,
     /// Its logo (REF_ICON_SVG's name), once it's found.
     pub icon: Option<&'static str>,
+    /// A pull request's: drawn as its pill.
+    pub pull: Option<crate::pull_links::Named>,
 }
 
-/// A reply's hash, as the Python's REF_MESSAGE has it (markdownview.message_key).
+/// A reply's hash.
 pub fn message_key(md: &str) -> String {
     use sha1::{Digest, Sha1};
     let digest = Sha1::digest(md.as_bytes());
@@ -198,6 +200,22 @@ fn look(r: &Ref) -> (Look, String, Option<&'static str>, String) {
     )
 }
 
+/// The pull request a found name is.
+fn pull(state: &State, surface: &str, look: Look) -> Option<crate::pull_links::Named> {
+    let r = state.refs.get(surface).filter(|r| look == Look::Found && r.kind == "pr" && r.status == "resolved")?;
+    let d = &r.data;
+    if d.issue == Some(true) {
+        return None;
+    }
+    let (repo, number) = (d.repo.clone()?, u64::try_from(d.number?).ok()?);
+    let url = d.url.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| format!("https://github.com/{repo}/pull/{number}"));
+    let state = d.state.as_ref().map(|s| s.to_lowercase()).filter(|s| !s.is_empty());
+    Some(crate::pull_links::Named {
+        repo,
+        pull: super::super::git::Pull { number, title: d.title.clone().unwrap_or_default(), state, url, head: None },
+    })
+}
+
 /// What a reply's text has by itself, whatever Signal knows: its hash, its code spans and its prose, and in the prose
 /// where names may be. Finding these is most of the work of its links, and is done once for a text.
 pub struct Scan {
@@ -245,7 +263,7 @@ pub fn scan(md: &str) -> Scan {
     Scan { message: message_key(md), parts }
 }
 
-/// The names linked in a reply (markdownview._inline's Signal part): code spans as a whole, and in its prose the
+/// The names linked in a reply: code spans as a whole, and in its prose the
 /// shapes rarely ordinary words and the "X tool"s; fenced code, links and addresses left alone.
 pub fn links(state: &State, md: &str) -> Vec<Link> {
     links_in(state, md, &scan(md))
@@ -281,6 +299,7 @@ pub fn links_in(state: &State, md: &str, scan: &Scan) -> Vec<Link> {
                     end: part.end,
                     code: true,
                     href: href(&surface, message),
+                    pull: pull(state, &surface, look),
                     surface,
                     title,
                     look,
@@ -308,6 +327,7 @@ pub fn links_in(state: &State, md: &str, scan: &Scan) -> Vec<Link> {
                     end: part.start + e,
                     code: false,
                     href: href(&surface, message),
+                    pull: pull(state, &surface, look),
                     surface,
                     title,
                     look,

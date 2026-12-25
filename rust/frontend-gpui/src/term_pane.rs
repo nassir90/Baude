@@ -53,6 +53,11 @@ impl Pane {
         self.focus_current(cx);
     }
 
+    /// The window it's drawn in now, whatever has the focus there left with it.
+    pub fn drawn_in(&mut self, window: AnyWindowHandle) {
+        self.window = Some(window);
+    }
+
     pub fn current(&self) -> Option<Entity<Terminal>> {
         self.terms.get(self.selected).cloned()
     }
@@ -136,6 +141,15 @@ impl Pane {
         for term in &self.terms {
             term.update(cx, |t, _| t.stop());
         }
+    }
+
+    /// Every tab closed (its program stopped, Bots reaching it no more), as its owner lets go of it.
+    pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        self.stop_all(cx);
+        self.subscriptions.clear();
+        self.selected = 0;
+        let gone = std::mem::take(&mut self.terms);
+        cx.defer(move |cx| crate::term_bots::bots(cx).update(cx, |b, _| gone.iter().for_each(|t| b.remove(t))));
     }
 
     /// The tab at picked and focused.

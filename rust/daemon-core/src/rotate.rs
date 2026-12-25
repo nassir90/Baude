@@ -1,4 +1,4 @@
-//! rotate (Python's ServerRunning.rotate, rotate_to, demote, can_rotate and settle_rotations): a Bot's conversation
+//! rotate: a Bot's conversation
 //! archived as a past thread of its own (a session, read-only, "<Bot> / <its title>"), or made a chat nested under
 //! the Bot (demote), and the Bot carried on afresh, on another model if it's given. Kept in an order a crash can't
 //! spoil: the thread's settings first (rotating), then its files moved, then the Bot's; one left half done is

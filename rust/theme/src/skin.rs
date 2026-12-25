@@ -1,11 +1,11 @@
-//! A theme package's skin as GTK CSS, for the gtk-rs desktop (themeskin.py's css, bot_css, scene_css, plain_css and
-//! chrome_css, ported as they are, so the same selectors dress the same widgets): the sidebar's chats on cards, folder
+//! A theme package's skin as GTK CSS, for the gtk-rs desktop (bot_css, scene_css, plain_css and
+//! chrome_css, so the same selectors dress the same widgets): the sidebar's chats on cards, folder
 //! names as titles, the top box on glass, the Inbox row in foil, the Inbox's asks on cards, the side panel's pages as
 //! presents on a shelf or as orbs, the window see-through over a scene, a plain skin's fonts, buttons, avatars and
 //! corners, and the 3-slice art of Emission's address bar and the tabs.
 //!
 //! The CSS names files: the package's own pictures (written once into a cache folder the caller gives) and the small
-//! pictures themeskin draws (stamps, the tag's hole, perforations, a Bot card's bow and ornaments: [`crate::pictures`],
+//! pictures it draws itself (stamps, the tag's hole, perforations, a Bot card's bow and ornaments: [`crate::pictures`],
 //! with the `pictures` feature). Which card a chat or an ask is drawn on, and a Bot's look, are picked here too, by
 //! the same crc32 as every app's.
 
@@ -19,9 +19,9 @@ use serde_json::{Map, Value};
 use crate::{Color, LEAF, Look, Theme, pick};
 
 /// What a skin dresses; one with none of these is of the window's chrome only (scrollbars), its theme.css drawing the
-/// rest (themeskin.DRESSES).
+/// rest.
 pub const DRESSES: [&str; 4] = ["surfaces", "cards", "address", "tabs"];
-/// The card looks drawn (themeskin.KINDS); another's left as Baude's own.
+/// The card looks drawn; another's left as Baude's own.
 pub const KINDS: [&str; 10] = [
     "note", "tag", "kraft", "ticket", "airmail", "evergreen", "greeting", "postcard", "letter", "blob",
 ];
@@ -34,7 +34,7 @@ const BOT_ORNAMENTS: [&str; 4] = ["bauble", "holly", "star", "none"];
 /// A Bot card's (paper, trim, ornament).
 pub type BotLook = (&'static str, &'static str, &'static str);
 
-/// Every Bot look, in themeskin.BOT_LOOKS's order (so a Bot's pick is the same in every app).
+/// Every Bot look (in an order kept as it is, so a Bot's pick is the same in every app).
 pub fn bot_looks() -> Vec<BotLook> {
     let mut out = Vec::new();
     for orn in BOT_ORNAMENTS {
@@ -51,7 +51,7 @@ pub fn bot_class(look: BotLook) -> String {
     format!("botcard-{}-{}-{}", look.0, look.1, look.2)
 }
 
-/// Every class a sidebar row may be given (themeskin.CARD_CLASSES): taken off before it's dressed again.
+/// Every class a sidebar row may be given: taken off before it's dressed again.
 pub fn card_classes() -> Vec<String> {
     let mut out: Vec<String> = [
         "skin-card",
@@ -69,7 +69,7 @@ pub fn card_classes() -> Vec<String> {
     out
 }
 
-/// Every class an ask's card may be given (themeskin.ASK_CLASSES).
+/// Every class an ask's card may be given.
 pub fn ask_classes() -> Vec<String> {
     KINDS
         .iter()
@@ -80,7 +80,7 @@ pub fn ask_classes() -> Vec<String> {
 
 impl Look {
     /// The skin's own looks are drawn on the app's surfaces (cards, glass, foil): it dresses something, and isn't
-    /// plain (themeskin.paper_skin).
+    /// plain.
     pub fn paper(&self) -> bool {
         self.drawn && self.dressed()
     }
@@ -146,7 +146,7 @@ impl Look {
     }
 }
 
-/// A colour as themeskin.rgba writes it: rgb(r,g,b), or rgba(r,g,b,a) with a in three places.
+/// A colour as CSS: rgb(r,g,b), or rgba(r,g,b,a) with a in three places.
 pub fn rgba(color: Color) -> String {
     let [r, g, b, a] = color.0;
     if a == 255 {
@@ -172,7 +172,7 @@ pub(crate) fn luminance(rgb: [f64; 3]) -> f64 {
 }
 
 /// fg as it reads on bg: itself if it's 4.5:1 against it, else moved toward ink only as far as that takes
-/// (themeskin.readable: a gold link on a cream postcard was all but invisible).
+/// (a gold link on a cream postcard was all but invisible).
 pub fn readable(fg: Color, bg: Color, ink: Color) -> String {
     rgba(readable_color(fg, bg, ink))
 }
@@ -198,7 +198,7 @@ pub fn readable_at(least: f64, fg: Color, bg: Color, ink: Color) -> Color {
     ink
 }
 
-/// What a form puts on a paper card (themeskin.on_paper).
+/// What a form puts on a paper card.
 fn on_paper(card: &str, ink: &str) -> String {
     let tint = format!("alpha({ink}, 0.06)");
     let field = "rgba(255,255,255,0.55)";
@@ -230,7 +230,7 @@ fn url(path: &Path) -> String {
     )
 }
 
-/// A float as Python's str() writes it (14.0, 1.45): CSS takes either, and the Python app's CSS reads the same.
+/// A float with at least one decimal (14.0, 1.45).
 fn num(v: f64) -> String {
     if v.fract() == 0.0 {
         format!("{v:.1}")
@@ -266,7 +266,7 @@ impl<'a> SkinCss<'a> {
         &self.look
     }
 
-    /// Whether a provider's drawn at all (themeskin.apply): a skin that dresses something, or a scene.
+    /// Whether a provider's drawn at all: a skin that dresses something, or a scene.
     pub fn wanted(&self) -> bool {
         self.look.drawn
             || self
@@ -275,7 +275,7 @@ impl<'a> SkinCss<'a> {
                 .is_some_and(|a| a.scene_for_window().is_some())
     }
 
-    /// The CSS, all of it (themeskin.css): a plain skin's keys and the chrome's art only, for a plain skin.
+    /// The CSS, all of it: a plain skin's keys and the chrome's art only, for a plain skin.
     pub fn css(&self) -> String {
         if !self.look.dressed() {
             return [self.plain_css(), self.chrome_css()].join("\n");
@@ -665,7 +665,7 @@ viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
         parts.join("\n")
     }
 
-    /// A Bot look's card: its trim and, on its top piece, its ornament over its paper's texture (themeskin.bot_css).
+    /// A Bot look's card: its trim and, on its top piece, its ornament over its paper's texture.
     fn bot_css(&self, look: BotLook, textures: &[(&str, String)]) -> String {
         let r = ".session-sidebar list.navigation-sidebar > row";
         let (paper, trim, orn) = look;
@@ -797,7 +797,7 @@ viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
         rules.join("\n")
     }
 
-    /// A picture at 1x with its 2x, as CSS's image (themeskin._scaled).
+    /// A picture at 1x with its 2x, as CSS's image.
     fn scaled(&self, spec: &Value, key: &str) -> Option<String> {
         let one = self.file(&spec[key])?;
         Some(match self.file(&spec[format!("{key}2x")]) {
@@ -806,7 +806,7 @@ viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
         })
     }
 
-    /// sel on a skin's 3-slice art (themeskin.three_slice).
+    /// sel on a skin's 3-slice art.
     fn three_slice(&self, sel: &str, spec: &Value, art: &str, middle: &str, ink: &str) -> String {
         let Some(source) = self.scaled(spec, art) else {
             return String::new();
@@ -843,7 +843,7 @@ viewswitcher.skin-shelf > button:checked label {{ color: {tag_ink}; }}
         )
     }
 
-    /// Emission's address bar and the tabs on the skin's art (themeskin.chrome_css).
+    /// Emission's address bar and the tabs on the skin's art.
     pub fn chrome_css(&self) -> String {
         let (address, tabs) = (self.get("address"), self.get("tabs"));
         let mut parts = Vec::new();
@@ -889,7 +889,7 @@ entry.skin-address > image {{ color: {ink}; }}"
         parts.join("\n")
     }
 
-    /// With a scene behind the window: the frame see-through, the inside on glass (themeskin.scene_css).
+    /// With a scene behind the window: the frame see-through, the inside on glass.
     pub fn scene_css(&self) -> String {
         if self
             .theme
@@ -960,7 +960,7 @@ window.scene-on .over-scene .baude-inside, window.scene-on .baude-inside.over-sc
 ")
     }
 
-    /// A plain skin's keys, any skin's, on Baude's own surfaces (themeskin.plain_css).
+    /// A plain skin's keys, any skin's, on Baude's own surfaces.
     pub fn plain_css(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         let fonts = self.get("fonts");

@@ -2,7 +2,7 @@
 //! - a panic: an error ("exception" on the main thread, "thread" on another), with the stack of this code's frames,
 //!   written at once (the process may be about to end);
 //! - an exit it didn't shut down for (killed, out of memory, a crash outside Rust): a "crash" error as it next starts;
-//! - each wire op's handling: counted and timed (kind "op", as Python's serverrun counts them);
+//! - each wire op's handling: counted and timed (kind "op");
 //! - the server's lock: how long each place that takes it waited for it and held it (kind "function");
 //! - while line profiling's on (Unix): where this code spends its CPU, sampled, as profile rows every PROFILE_S.
 
@@ -21,14 +21,14 @@ use tokio::runtime::{EnterGuard, Handle};
 
 use crate::{server::Server, telemetry::Telemetry};
 
-/// How often what's sampled is kept as a profile row (telemetry.py's PROFILE_S).
+/// How often what's sampled is kept as a profile row.
 #[cfg(unix)]
 const PROFILE_S: u64 = 30;
 /// Samples a second while profiling.
 #[cfg(unix)]
 const PROFILE_HZ: i32 = 99;
-const STACK_MAX: usize = 20; // (errorbook.STACK_MAX)
-const LINES_MAX: usize = 200; // (lineprofile.LINES_MAX)
+const STACK_MAX: usize = 20;
+const LINES_MAX: usize = 200;
 /// How long a panic waits for its error to be written before it carries on unwinding.
 const PANIC_WRITE_S: u64 = 2;
 
@@ -52,7 +52,7 @@ fn root() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."))
 }
 
-/// A frame's file as the Telemetry page shows it (relative to the checkout, as lineprofile.shown_path), if it's
+/// A frame's file as the Telemetry page shows it (relative to the checkout), if it's
 /// this code's.
 fn ours(file: &Path) -> Option<String> {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
@@ -259,7 +259,7 @@ pub(crate) fn stopped(state_dir: &Path) {
 
 // ---- ops
 
-/// A wire op handled, in seconds (ping isn't counted, as Python's isn't).
+/// A wire op handled, in seconds (ping isn't counted).
 pub(crate) fn op(name: &str, seconds: f64) {
     if name != "ping"
         && let Some(t) = telemetry()

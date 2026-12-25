@@ -99,11 +99,11 @@ private fun StatusPill(status: String) {
             .padding(horizontal = Tokens.Fixes.statusPad))
 }
 
-/** What someone wrote, as markdown with its images as links: nothing is fetched from what an issue says (fixview.said). */
+/** What someone wrote, as markdown with its images as links: nothing is fetched from what an issue says. */
 @Composable
 private fun Said(text: String) = MarkdownView(Regex("!(\\[[^\\]]*\\]\\()").replace(text, "\$1"))
 
-/** ☰ → Ongoing Feedback (fixview.FixesPage): the feedback and where each stands, a row opening its page over the list
+/** ☰ → Ongoing Feedback: the feedback and where each stands, a row opening its page over the list
  * (what the desktop's two panes show side by side); back from a page goes to the list. feedback: the + (Send
  * Feedback…). show: one to open as soon as it's read, by its key. */
 @Composable
@@ -251,7 +251,7 @@ private fun Link(label: String, onClick: () -> Unit) {
         modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick).padding(horizontal = 8.dp, vertical = 6.dp))
 }
 
-/** A round of the fix, or something someone said (fixview.entry). */
+/** A round of the fix, or something someone said. */
 @Composable
 private fun Entry(e: JSONObject, mark: JSONObject?) {
     val c = LocalBaude.current
@@ -271,7 +271,7 @@ private fun Entry(e: JSONObject, mark: JSONObject?) {
     }
 }
 
-/** One thing shown, before and after, side by side (fixview.shot). */
+/** One thing shown, before and after, side by side. */
 @Composable
 private fun Shot(shot: JSONObject) {
     val c = LocalBaude.current
@@ -309,7 +309,7 @@ private fun FixPicture(key: String, said: String?, look: Modifier = Modifier, by
     }
 }
 
-/** What can be done with it, by where it stands (fixview.sync_bar, hint_for). */
+/** What can be done with it, by where it stands (hint_for). */
 @Composable
 private fun ActionBar(item: JSONObject, reply: String, setReply: (String) -> Unit, ask: (String) -> Unit) {
     val c = LocalBaude.current

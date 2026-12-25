@@ -6,7 +6,6 @@
     "Status bar \"⚙ ... running\" button when a subagent is running",
     "View button on a subagent's tool card in the chat (opens this page with that subagent's detail; opens from its row with the animation only if the list was already on screen)"
   ],
-  "code": ["sidepanel.py:SidePanel.update_agent", "sidepanel.py:SidePanel.open_agent", "sidepanel.py:SidePanel.close_agent", "sidepanel.py:SidePanel.describe", "sidepanel.py:SidePanel.link_card", "panels.py:ExpandStack"],
   "copy": ["side_panel"],
   "parts": [
     {
@@ -70,6 +69,5 @@
     {"name": "failed or killed", "shows": "Red cross, and the word \"failed\" or \"killed\" first in the subtitle (after the type)"},
     {"name": "nested", "shows": "Indented under its parent with a tree line"},
     {"name": "viewing a session running elsewhere", "shows": "Another machine's subagents are fetched from it and listed the same way, transcripts included"}
-  ],
-  "scenes": ["73-panel-subagents", "74-panel-subagent-detail", "74b-panel-nested-subagents", "74c-panel-nested-detail", "55i-network-subagent", "76-tail-background-tasks"]
+  ]
 }

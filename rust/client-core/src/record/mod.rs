@@ -1,4 +1,4 @@
-//! Record, Baude's notebooks (record.py, recordstore.py): notebooks of pages of notes in Markdown, kept in
+//! Record, Baude's notebooks: notebooks of pages of notes in Markdown, kept in
 //! records.json; the Claude Code chats read beside them; a zip of them (export, the rolling backup). What both of
 //! Record's frontends draw.
 
@@ -84,7 +84,7 @@ pub fn base_name(text: &str) -> String {
 }
 
 /// Where Record keeps its notebooks: RECORD_DATA, else ~/Library/Application Support/Record on macOS, else
-/// $XDG_DATA_HOME/record (notes.data_dir).
+/// $XDG_DATA_HOME/record.
 pub fn data_dir() -> PathBuf {
     if let Some(dir) = folders::set("RECORD_DATA") {
         return dir;
@@ -95,7 +95,7 @@ pub fn data_dir() -> PathBuf {
     folders::data().join("record")
 }
 
-/// The rolling backup zip (recordui.backup_zip): in a .local folder, on a Mac too.
+/// The rolling backup zip: in a .local folder, on a Mac too.
 pub fn backup_zip() -> PathBuf {
     folders::data()
         .join("record")

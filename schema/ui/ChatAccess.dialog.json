@@ -9,8 +9,6 @@
     "phone: session row long-press → Access…"
   ],
   "code": [
-    "accessview.py:chat_dialog",
-    "sidebarmenu.py:SidebarMenu.ask_access",
     "Access.kt:ChatAccess",
     "SessionMenu.kt:SessionMenu"
   ],

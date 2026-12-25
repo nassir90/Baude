@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Told Baude on the host's machine as a chat's picked in the host's menu bar item: one of its windows is brought to the front with it.",
+  "properties": {
+    "op": {
+      "const": "show_chat",
+      "description": "What it is."
+    },
+    "session": {
+      "type": "string",
+      "description": "The session's id."
+    }
+  },
+  "required": ["op", "session"],
+  "additionalProperties": false
+}

@@ -1,5 +1,5 @@
-//! How long something reached over the network waits after it fails, before it's tried again (Python's
-//! backoff.Backoff): the mesh's links. The next of steps after each failure (the last, from then on), each spread a
+//! How long something reached over the network waits after it fails, before it's tried again:
+//! the mesh's links. The next of steps after each failure (the last, from then on), each spread a
 //! fraction either way at random; from the start of them once it's held a while (held), or when this machine's
 //! network changes, if its last failure was the network's (network_changed). Of one reached by several names (a link
 //! straight to a member): each name's last error, names that didn't resolve skipped till the network or the names

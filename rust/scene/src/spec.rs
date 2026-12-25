@@ -1,4 +1,4 @@
-//! Reading scene.json: numbers, vectors and colours with their fallbacks, as scenerender.py reads them, and the
+//! Reading scene.json: numbers, vectors and colours with their fallbacks, and the
 //! lighting it gives ([`Look`]).
 
 use glam::Vec3;

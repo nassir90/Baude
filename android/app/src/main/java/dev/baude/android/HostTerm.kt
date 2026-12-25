@@ -7,7 +7,7 @@ import androidx.compose.runtime.setValue
 import org.json.JSONObject
 import java.util.Base64
 
-/** A terminal a host runs for the phone (the terminal op, baudelib/hostterminal.py), on a connection of its own to
+/** A terminal a host runs for the phone (the terminal op), on a connection of its own to
  * the host: argv run there (its login shell with none), its bytes drawn here by a TermEmulator, what's typed here sent
  * back. Letting go of the connection (the app put away, the page left) leaves the program running there a while
  * (TERMINAL_KEEP_S); open() again attaches to it, its recent output drawn again first. close() ends it. All on the

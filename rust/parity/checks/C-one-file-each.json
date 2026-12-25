@@ -1,0 +1,7 @@
+{
+ "id": "C-one-file-each",
+ "rows": [],
+ "feature": "Two PRs that each add an acceptance check don't conflict",
+ "check": "Given two branches from the same main, when each adds its own check and one is merged, then GitHub still calls the other mergeable, and the tests pass on main with both. When two checks share an id, or a file isn't named for its check's id, then the tests fail and name both.",
+ "gpui": "cargo test -p client-core --lib parity_checks"
+}

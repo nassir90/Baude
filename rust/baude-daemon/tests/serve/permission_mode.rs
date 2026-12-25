@@ -4,10 +4,10 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::unix::{fs::PermissionsExt, net::UnixStream};
 use std::{fs, path::Path, time::Duration};
 
-struct Head(UnixStream, BufReader<UnixStream>);
+pub(super) struct Head(UnixStream, BufReader<UnixStream>);
 
 impl Head {
-    fn new(socket: &Path, acting: Option<&str>) -> Self {
+    pub(super) fn new(socket: &Path, acting: Option<&str>) -> Self {
         let stream = UnixStream::connect(socket).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(15)))
@@ -21,7 +21,7 @@ impl Head {
         head
     }
 
-    fn ask(&mut self, mut input: Value) -> Value {
+    pub(super) fn ask(&mut self, mut input: Value) -> Value {
         input["req"] = json!(42);
         writeln!(self.0, "{input}").unwrap();
         // An idle mode change can reply before its transport acknowledgement.
@@ -29,7 +29,7 @@ impl Head {
         self.until(|event| event["req"] == 42)
     }
 
-    fn until(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
+    pub(super) fn until(&mut self, matches: impl Fn(&Value) -> bool) -> Value {
         let start = std::time::Instant::now();
         while start.elapsed() < Duration::from_secs(20) {
             let mut line = String::new();
@@ -43,8 +43,14 @@ impl Head {
         panic!("no matching event");
     }
 
-    fn start(&mut self) -> String {
+    pub(super) fn start(&mut self) -> String {
         self.start_in("default")
+    }
+
+    /// The request sent, and the connection gone before its answer is read: whether it was taken isn't known here.
+    pub(super) fn hang_up_after(mut self, mut input: Value) {
+        input["req"] = json!(42);
+        writeln!(self.0, "{input}").unwrap();
     }
 
     fn start_in(&mut self, mode: &str) -> String {

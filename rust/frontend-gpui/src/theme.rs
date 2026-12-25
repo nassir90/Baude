@@ -52,7 +52,7 @@ fn apply_inner(
     cx: &mut App,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut themes: ThemeSet = serde_json::from_value(package.gpui_theme_set())?;
-    // (text in the desktop's fonts where the package names none, as the Python app's is in GTK's)
+    // (text in the desktop's fonts where the package names none)
     let (ui, mono) = desktop_fonts(cx);
     for config in &mut themes.themes {
         // (the inputs' and lists' text at the size the window's own is: GTK's on this desktop)
@@ -238,7 +238,7 @@ pub fn desktop_font() -> Option<(String, f32)> {
 
 /// The size GTK draws the app's text at on this desktop, read once (px): GNOME's font-name's on Linux
 /// (desktop_font); on macOS GTK's own default there, ".AppleSystemUIFont 12" at 72 dpi (gdk's macOS settings), the
-/// size the Python app's and the GTK app's text is in on a Mac. None: the tokens' sizes as they are.
+/// size GTK's text is in on a Mac. None: the tokens' sizes as they are.
 /// The text's size as Baude's window draws it: the desktop's (12 on a Mac), else the theme's font.body (15); every
 /// other size in proportion (shell's Metrics). Record and the side panel's pages draw their text at it too.
 pub fn body_size(theme: &baude_theme::Theme) -> f32 {
@@ -357,7 +357,7 @@ pub fn number_or(path: &str, fallback: f32, cx: &App) -> f32 {
     number(path, cx).unwrap_or(fallback)
 }
 
-/// The accent as words are drawn in it (libadwaita's accent_color, Python's accent_text_rgba): the picked accent
+/// The accent as words are drawn in it (libadwaita's accent_color): the picked accent
 /// (theme.primary), darker on light, lighter on dark, so it reads on either.
 pub fn accent_text(cx: &App) -> Hsla {
     crate::accent::text(cx)
@@ -378,6 +378,12 @@ pub(crate) fn accent_ink(mut c: Hsla, dark: bool) -> Hsla {
 pub(crate) fn seen_on(c: Hsla, ground: Hsla, ink: Hsla) -> Hsla {
     use crate::accent::color;
     crate::skin::hsla(baude_theme::skin::readable_at(3., color(c), color(ground), color(ink)))
+}
+
+/// A colour with a meaning (a pull request's state) as ink on the window's ground, light or dark.
+pub(crate) fn meant(c: Hsla, cx: &App) -> Hsla {
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    seen_on(accent_ink(c, theme.mode.is_dark()), theme.background, theme.foreground)
 }
 
 /// Each font added on its own (add), so one that can't be read doesn't keep the others out: those that couldn't be

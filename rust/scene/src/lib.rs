@@ -1,5 +1,5 @@
 //! A theme package's 3D scene (scene.json, its glTF models and GLSL hooks) drawn offscreen with OpenGL, for the
-//! GPUI frontend: the Python app's scenerender.py, ported. The same shaders and passes: soft sun shadows, PBR lit by
+//! GPUI frontend. Its passes: soft sun shadows, PBR lit by
 //! the sun, a hemisphere, the sky's light and point lights (with colour cycles), HDR with MSAA, bloom over what's
 //! brighter than white, ACES tone mapping, and a copy of the opaque scene for hooks that refract it (`sceneColor`).
 //!
@@ -20,7 +20,7 @@ pub use render::SceneRenderer;
 
 /// Which framing of the scene to draw (scene.json's `camera.shots`). The desktop window uses [`Shot::Home`] while
 /// its chat is empty (where a package gives a `desktop` shot, that one), [`Shot::Chat`] once the chat has something
-/// in it and [`Shot::Inbox`] while the Inbox is open, as the Python app's themescene does.
+/// in it and [`Shot::Inbox`] while the Inbox is open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Shot {
     #[default]

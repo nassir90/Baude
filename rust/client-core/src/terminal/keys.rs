@@ -1,4 +1,4 @@
-//! A key as a keyboard sends it to the program in a terminal (multiplexterm.key_bytes): what a Bot's `key` tool and
+//! A key as a keyboard sends it to the program in a terminal: what a Bot's `key` tool and
 //! the phone's key row type.
 
 const KEYS: &[(&str, &str)] = &[

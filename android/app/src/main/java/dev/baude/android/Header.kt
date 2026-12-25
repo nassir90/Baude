@@ -51,12 +51,12 @@ import java.util.concurrent.atomic.AtomicInteger
 data class ModelChoice(val value: String, val name: String, val efforts: List<String>, val resolved: String? = null,
                        val defaultEffort: String? = null)
 
-/** Thinking effort's levels as Baude says them (claude.EFFORT_LABELS). */
+/** Thinking effort's levels as Baude says them. */
 val EFFORT_LABELS = mapOf("off" to Wording.ModeEffort.effortOff, "low" to Wording.ModeEffort.effortLow,
     "medium" to Wording.ModeEffort.effortMedium, "high" to Wording.ModeEffort.effortHigh,
     "xhigh" to Wording.ModeEffort.effortXhigh, "max" to Wording.ModeEffort.effortMax)
 
-/** Permission modes, Claude's (claude.MODES), Codex's (models.CODEX_MODES) and Antigravity's (models.ANTIGRAVITY_MODES). */
+/** Permission modes, Claude's, Codex's and Antigravity's. */
 val MODES = listOf("default" to Wording.ModeEffort.manual, "acceptEdits" to Wording.ModeEffort.acceptEdits,
     "plan" to Wording.ModeEffort.plan, "auto" to Wording.ModeEffort.auto, "dontAsk" to Wording.ModeEffort.dontAsk,
     "bypassPermissions" to Wording.ModeEffort.bypass)
@@ -65,10 +65,10 @@ val CODEX_MODES = listOf("default" to Wording.ModeEffort.manual, "auto" to Wordi
 val ANTIGRAVITY_MODES = listOf("default" to Wording.ModeEffort.manual, "acceptEdits" to Wording.ModeEffort.acceptEdits,
     "plan" to Wording.ModeEffort.plan, "auto" to Wording.ModeEffort.auto, "bypassPermissions" to Wording.ModeEffort.bypass)
 
-/** The permission modes a chat on prog can be set to (models.program_modes). */
+/** The permission modes a chat on prog can be set to. */
 fun programModes(prog: String) = when (prog) { "codex" -> CODEX_MODES; "antigravity" -> ANTIGRAVITY_MODES; else -> MODES }
 
-/** mode, as prog offers it: one it doesn't offer as Manual (models.program_mode). */
+/** mode, as prog offers it: one it doesn't offer as Manual. */
 fun programMode(prog: String, mode: String) =
     if (prog in setOf("codex", "antigravity") && programModes(prog).none { it.first == mode }) "default" else mode
 
@@ -97,7 +97,7 @@ internal fun modeStatus(session: Msg.Session?, said: String?, waiting: String?):
     return ModeStatus(listOfNotNull(said, session?.deliveryHold, nextModeLine(session), slow), unresolved)
 }
 
-/** The program a model runs on, as models.model_program says: claude, codex, antigravity, apple or pi. */
+/** The program a model runs on: claude, codex, antigravity, apple or pi. */
 fun program(model: String?): String = when {
     model == null -> "claude"
     model.startsWith("agent/") -> if (model.endsWith("/apple")) "apple" else "pi"
@@ -129,7 +129,7 @@ fun models(hostId: String): List<ModelChoice> {
     return out.values.toList()
 }
 
-/** A model's id as it reads as a name where no host lists it (models.id_name: schema/icons/models/families.json's
+/** A model's id as it reads as a name where no host lists it (schema/icons/models/families.json's
  * names): claude-opus-4-7 is "Opus 4.7", gpt-5.4-codex "GPT 5.4 codex"; null where none says. */
 fun idName(value: String): String? {
     for (f in ModelFamilies.all) for ((match, said) in f.names) {
@@ -142,7 +142,7 @@ fun idName(value: String): String? {
     return null
 }
 
-/** A model's name, the same in every app whatever runs it and wherever (providers.model_name): as listed names it, by
+/** A model's name, the same in every app whatever runs it and wherever: as listed names it, by
  * its value or what it resolves to (claude-opus-5-5 is opus, "Opus 5.5"); else as its id reads (idName); else its name
  * to what serves it ("qwen3:4b" for "ollama/qwen3:4b"). Its slug (modelSlug) is shown only on a long-press. */
 fun modelName(value: String?, listed: List<ModelChoice>): String? {
@@ -157,7 +157,7 @@ fun modelName(value: String?, listed: List<ModelChoice>): String? {
     }
 }
 
-/** A model's slug, what its server or claude calls it (providers.model_slug): what listed says it resolves to, else
+/** A model's slug, what its server or claude calls it: what listed says it resolves to, else
  * its value. */
 fun modelSlug(value: String, listed: List<ModelChoice>): String = listed.firstOrNull { it.value == value }?.resolved ?: value
 
@@ -175,11 +175,11 @@ fun defaultModel(hostId: String): String? = Mesh.conn(hostId)?.info?.init?.optJS
 fun chosen(choices: List<ModelChoice>, model: String?): ModelChoice? =
     choices.firstOrNull { it.value == model } ?: choices.firstOrNull { it.resolved != null && it.resolved == model }
 
-/** The family a model (its value, its name) is of (pickers.model_family: schema/icons/models/families.json): its
+/** The family a model (its value, its name) is of (schema/icons/models/families.json): its
  * program's (Antigravity's: whatever its models are called), else the first that matches a word of its name, else its
  * value's last part (not what serves it otherwise: ollama/…'s "llama"); null: none. */
 fun modelFamily(value: String, name: String): ModelFamilies.Family? {
-    // (models.model_program's antigravity: its models' values are antigravity/<id>)
+    // (antigravity: its models' values are antigravity/<id>)
     ModelFamilies.programs.entries.firstOrNull { value.startsWith("${it.key}/") }?.let { return it.value }
     for (said in listOf(name.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }, listOf(value.lowercase().substringAfterLast('/'))))
         ModelFamilies.all.firstOrNull { f -> said.any { f.match.containsMatchIn(it) } }?.let { return it }
@@ -191,10 +191,10 @@ fun family(m: ModelChoice): String = modelFamily(m.value, m.name)?.name ?: Wordi
 
 /** A copy of a model somewhere in the mesh, as Baude's provider picker lists it (provider_choices): its value as a
  * chat on this host runs it, the host it's on, its provider there, what it says of itself, and the provider it's run
- * by here (pid: providers.provider_of's). */
+ * by here (pid). */
 data class Copy(val value: String, val host: String, val provider: String, val m: Msg.ProviderModel, val pid: String?)
 
-/** The provider a value names (providers.provider_of): apple, mlx, ollama, openai/<endpoint>, agent/<member>/…;
+/** The provider a value names: apple, mlx, ollama, openai/<endpoint>, agent/<member>/…;
  * null for Claude's. */
 fun providerOf(v: String): String? = when {
     v == "apple" -> "apple"
@@ -207,13 +207,13 @@ fun providerOf(v: String): String? = when {
 
 private fun hasRuntime(pid: String?) = pid != null && pid != "apple" && !(pid.startsWith("agent/") && pid.endsWith("/apple"))
 
-/** What it's served as, any case (providers.kind), or null. */
+/** What it's served as, any case, or null. */
 private fun kindOf(c: Copy): String? {
     if (!hasRuntime(c.pid?.ifBlank { null } ?: providerOf(c.value))) return null
     return c.m.id?.ifBlank { null }?.lowercase()
 }
 
-/** Whether two copies are the same model (providers.same): what they're served as (else their names), their version
+/** Whether two copies are the same model: what they're served as (else their names), their version
  * and digest where both say one, their window where both do and neither has a digest. */
 fun sameModel(a: Copy, b: Copy): Boolean {
     val ka = kindOf(a)
@@ -233,8 +233,8 @@ private fun slug(p: String): String {
     return s
 }
 
-/** Every copy of a model a chat on hostId can run (baude.provider_choices): its host's own providers', then each
- * other member's of its mesh, as that host runs them (providers.elsewhere: an endpoint's through the mesh's proxy,
+/** Every copy of a model a chat on hostId can run: its host's own providers', then each
+ * other member's of its mesh, as that host runs them (an endpoint's through the mesh's proxy,
  * openai/mesh-<id>-<provider>/…, else run there as an agent, agent/<member>/…). */
 fun copies(hostId: String): List<Copy> {
     val info = Mesh.conn(hostId)?.info ?: return emptyList()
@@ -264,7 +264,7 @@ fun copies(hostId: String): List<Copy> {
 /** Every model a chat on h can run, as Baude's model picker lists them (sync_providers; Meta's Intelligence too:
  * meta.listed_models): h's own (Claude's first), then each other model in the mesh, one of each kind (the same model
  * on two hosts, or served two ways, is one entry: shown's copy where it's of that kind, else the first that has it),
- * a provider's told apart where two of a name aren't the same (providers.told_apart). */
+ * a provider's told apart where two of a name aren't the same. */
 fun meshModels(h: String?, shown: String? = null): List<ModelChoice> {
     h ?: return emptyList()
     val out = ArrayList(models(h))
@@ -291,7 +291,7 @@ fun meshModels(h: String?, shown: String? = null): List<ModelChoice> {
 
 private fun nameOf(c: Copy) = c.m.displayName?.ifBlank { null } ?: c.value
 
-/** A copy's name, with what tells it from another of listed with its name after it (providers.told_apart): its
+/** A copy's name, with what tells it from another of listed with its name after it: its
  * window or version where they differ, else its digest; just its name where none other has its name. */
 fun toldApart(m: Copy, listed: List<Copy>): String {
     val name = nameOf(m)
@@ -316,7 +316,7 @@ fun copiesOf(hostId: String, model: String?): List<Copy> {
 
 private const val GONE_ACCOUNT = "\u0000gone" // (the provider picker's value for an account since removed the chat's on)
 
-/** Each host's subscription accounts as it last listed them (accounts list; windowdrafts.host_accounts), listed
+/** Each host's subscription accounts as it last listed them (accounts list), listed
  * again once they're ACCOUNTS_MS old: what a chat's provider picker lists for a Claude, Codex or Antigravity model. */
 object HostSubscriptions {
     const val ACCOUNTS_MS = 30_000L
@@ -345,7 +345,7 @@ object HostSubscriptions {
     }
 }
 
-/** The programs a host keeps subscription accounts for (accounts.PROVIDERS): a chat on one picks its account. */
+/** The programs a host keeps subscription accounts for: a chat on one picks its account. */
 val SUBSCRIBED = listOf("claude", "codex", "antigravity")
 
 /** Model changes waiting for a turn's end (Baude's move_after_turn): (host, session) -> the value to move to, and
@@ -708,7 +708,7 @@ private val MODEL_LIST_WIDTH = 280.dp
 /** Its list at most this tall (GPUI's model palette's 420), then scrolled: a long list never fills the screen. */
 private val MODEL_LIST_MOST = 420.dp
 
-/** The model picker (pickers.ModelPicker): its face the model's logo and name; a search over the models, each with its
+/** The model picker: its face the model's logo and name; a search over the models, each with its
  * family's logo, under their families' heads. On a page with a pane (a chat's, Meta's) its list opens there, under the
  * button and down to the bottom bar at most, scrolling; elsewhere (a dialog, Settings) in a menu under it. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
@@ -787,7 +787,7 @@ private fun ModelList(query: String, setQuery: (String) -> Unit, choices: List<M
     }
 }
 
-/** A model's row (pickers.ModelPicker's): its family's logo (the room of one where it has none), its name on one
+/** A model's row: its family's logo (the room of one where it has none), its name on one
  * line, the tick on the one picked. */
 @Composable
 private fun ModelRow(m: ModelChoice, on: Boolean, onClick: () -> Unit) {

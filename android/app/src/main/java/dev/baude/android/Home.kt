@@ -320,7 +320,7 @@ fun sections(query: String): List<Section> {
     // (one pulled in whose agent isn't listed after all (not found by the search, say): nor is it)
     spread({ it.kept && it.pulled && !it.agent!!.kept }) { it.kept = false }
     // (archived chats — including a Bot's archived subchats and forks — go in the archived section, along with any
-    // subchats spawned by an archived session, matching Baude's sessionsidebar.py)
+    // subchats spawned by an archived session, as Baude's sidebar has them)
     // (the chat last open, archived, and those up its spawned_by chain that are too: where they'd be, greyed, till
     // another's opened, as Baude's open_archived)
     Mesh.lastOpen?.let { (h, sid) ->
@@ -501,7 +501,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
                 // (over a scene: each chat a card, its sub-chats down it; the card's first row starts it)
                 val starts = if (skin == null) null else IntArray(rows.size).also { a ->
                     var at = 0; rows.forEachIndexed { k, r -> if (r.depth == 0) at = k; a[k] = at } }
-                // (searching: a chat found is on the card its family's on unfiltered, as themeskin.dress_sidebar's)
+                // (searching: a chat found is on the card its family's on unfiltered)
                 val whole = if (skin != null && query.isNotBlank()) wholeCardKinds(skin) else null
                 itemsIndexed(rows, key = { _, it -> sec.key + "/" + it.hostId + "/" + it.id }) { i, item ->
                     val kids = rows.getOrNull(i + 1)?.let { it.depth > item.depth } == true
@@ -545,7 +545,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     if (adding) AddHost(done = { adding = false })
 }
 
-/** What's said over the chats of a host that isn't reached (Baude's chatparts.HostState): a placeholder in the rule's
+/** What's said over the chats of a host that isn't reached: a placeholder in the rule's
  * outline. */
 @Composable
 private fun HostBanner(text: String) {
@@ -575,7 +575,7 @@ private fun UpdateBar() {
     }
 }
 
-/** Which hosts' pending restarts have had their snackbar (Baude's meshui.RestartToasts): each once, till it's gone;
+/** Which hosts' pending restarts have had their snackbar: each once, till it's gone;
  * held, those a See Thread holds (said till it's dismissed, which lets go of that pause); showing, the one shown. */
 internal object RestartSnack {
     val toasted = mutableStateListOf<String>()
@@ -640,10 +640,10 @@ private fun RestartSnackbar(restarts: List<Pair<String, Msg.RestartState>>, modi
     }
 }
 
-/** How long a pending restart's snackbar stays (Baude's meshui.RESTART_TOAST_S). */
+/** How long a pending restart's snackbar stays. */
 private const val RESTART_SNACK_MS = 10_000L
 
-/** What a host's pending restart waits for (Baude's meshui.restart_dialog): each chat running a command, each task's
+/** What a host's pending restart waits for: each chat running a command, each task's
  * run, each agent run there for a chat elsewhere, each terminal there someone's attached to; the restart held while
  * it's shown (restart pause: every app says it's paused), and again once its connection's back. Restart: it restarts
  * once nothing's running; Force Restart: now, what's running stopped. Closed, or gone from the screen otherwise, the
@@ -707,8 +707,8 @@ fun RestartBlockers(hostId: String, done: () -> Unit, initial: Msg.RestartState?
         dismissButton = { Button(Wording.Hosts.forceRestart, destructive = true) { answer(true) } }, containerColor = c.dialog)
 }
 
-/** How many days before today the time at (seconds) is, in local time, 7 for a week or more: the sidebar's day groups
- * (sessionlist.date_group), as home and the Inbox's Dismissed have them. */
+/** How many days before today the time at (seconds) is, in local time, 7 for a week or more: the sidebar's day groups,
+ * as home and the Inbox's Dismissed have them. */
 internal fun daysAgo(at: Double, today: LocalDate = LocalDate.now()): Long {
     val d = Instant.ofEpochMilli((at * 1000).toLong()).atZone(ZoneId.systemDefault()).toLocalDate()
     return ChronoUnit.DAYS.between(d, today).coerceAtLeast(0).let { if (it >= 7) 7L else it }
@@ -810,7 +810,7 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
     }
 }
 
-/** A model as a row says what runs it (inboxview.model_tag): its family's logo, then its name, quiet, not in a pill
+/** A model as a row says what runs it: its family's logo, then its name, quiet, not in a pill
  * (BaudeInternal#557). */
 @Composable
 fun ModelTag(value: String, name: String) {
@@ -822,7 +822,7 @@ fun ModelTag(value: String, name: String) {
     }
 }
 
-/** Where a row's line starts in (pickers.row_line's, in its row's padding); a Bot's picture (its bot_row's). */
+/** Where a row's line starts in (in its row's padding); a Bot's picture (its bot_row's). */
 // (a chat's name where its group's name and a Bot's picture start: one line down Home, as the icons above are)
 private val ROW_START = Tokens.Rows.padH + Tokens.Rows.botStart
 private val BOT_START = Tokens.Rows.padH + Tokens.Rows.botStart
@@ -883,7 +883,7 @@ private fun HeldTag(s: Msg.Session) {
     RowTag(Wording.Sidebar.held)
 }
 
-/** A flat button with an icon and a label, as the sidebar's New session (pickers.sidebar_action). */
+/** A flat button with an icon and a label, as the sidebar's New session. */
 @Composable
 fun SidebarAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, modifier: Modifier = Modifier,
                   onClick: () -> Unit) {

@@ -1,4 +1,4 @@
-//! What's done on a streamed page, as the Browser page sends it (browserpane.BrowserPane.input and friends): one
+//! What's done on a streamed page, as the Browser page sends it: one
 //! gesture for press, move and let go (a click or a drag, as it turns out), presses counted into double and triple
 //! clicks, keys made text or key presses, a wheel's turns merged, points of the picture made the page's.
 

@@ -158,7 +158,7 @@ fun openSender(host: String, session: String, task: String?, run: String?) {
     Meta.opener(host, session)
 }
 
-/** taskspage.all_reported: has every chat the run started said how its first turn finished, or is the run over long
+/** Has every chat the run started said how its first turn finished, or is the run over long
  * enough ago (an hour) that its page stops looking? */
 fun allReported(r: Msg.TaskRun, log: List<Msg.TaskLogLine>): Boolean {
     val finished = log.filter { it.kind == "agent" && (it.over ?: "finished") == "finished" }.mapNotNull { it.session }.toSet()
@@ -743,7 +743,7 @@ internal fun fieldValuesJson(fields: List<Msg.TaskField>, values: Map<String, An
     }
 }
 
-/** A list of TaskFields as setting rows (matching widgets.field_row): bool as CheckRow, choice as Choice, text as
+/** A list of TaskFields as setting rows: bool as CheckRow, choice as Choice, text as
  * EntryRow; number as an entry at the row's end (suffixNumber) or an EntryRow, highlighted while invalid. */
 @Composable
 internal fun TaskFormRows(fields: List<Msg.TaskField>, values: SnapshotStateMap<String, Any>,

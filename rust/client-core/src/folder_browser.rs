@@ -1,4 +1,4 @@
-//! Open a folder on another host (windowremote.ask_host_folder): a path typed, the host's folders listed under it as
+//! Open a folder on another host: a path typed, the host's folders listed under it as
 //! it's typed (its list_dir): those in the folder typed (ending in /), else those of its parent its last part begins,
 //! ".." first, for the one above; hidden ones only once a "." is typed.
 
@@ -68,7 +68,7 @@ pub fn shown(dir: &str, part: &str, entries: &[(String, bool)], hidden: bool) ->
     out
 }
 
-/// Tab in the path, as GTK's file chooser and a shell complete it (windowremote.folder_completion): the path typed,
+/// Tab in the path, as GTK's file chooser and a shell complete it: the path typed,
 /// the part its folders are listed for (listing_for's) and the folders listed (".." left out). The path a folder
 /// with no "/" yet: it, with one; one folder its last part begins: that one, with a "/" to go on into it; several:
 /// as much as all of them share; nothing more to put: None (a bell).

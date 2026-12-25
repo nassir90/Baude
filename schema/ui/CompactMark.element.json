@@ -10,20 +10,8 @@
     "A compact_boundary in a transcript"
   ],
   "code": [
-    "chatparts.py:CompactMark",
-    "chatparts.py:compact_text",
-    "chatparts.py:compact_said",
-    "sidequestion.py:CompactMarks.on_compaction",
-    "sidequestion.py:CompactMarks.compact_ended",
-    "windowview.py:WindowView.adopt_summary",
-    "recordreader.py:Reader._add",
-    "chatparts.py:SummaryPin",
-    "chatfind.py:ChatFind.wrap",
-    "baudelib/transcripts.py:summary_tools",
     "CompactMark.kt:SummaryPin",
     "CompactMark.kt:summaryTools",
-    "chatparts.py:LoneSummary",
-    "chatparts.py:summary_fold",
     "CompactMark.kt:LoneSummary"
   ],
   "copy": [

@@ -1,6 +1,6 @@
 //! A chat's queue (ChatQueue): the messages written while its turn runs, kept by its host so every window that opens
-//! the chat shows the same, sent by the host as one message once the turn's over (composer's queue in the Python app,
-//! P288-1, P400-1). A window adds to it, drops from it (a message deleted, or taken back into the box to edit), or
+//! the chat shows the same, sent by the host as one message once the turn's over
+//! (P288-1, P400-1). A window adds to it, drops from it (a message deleted, or taken back into the box to edit), or
 //! sends one now: the turn's interrupted, and that message and those before it go as it ends.
 
 use baude_wire::types::{ChatQueue, QueueOp, QueueOpOp, QueueReply, QueuedMessage, QueuedMessageContent};

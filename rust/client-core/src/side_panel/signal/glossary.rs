@@ -1,6 +1,6 @@
-//! Signal's glossary (lookup.REF_SCHEMA): one SQLite file a repository (its main checkout's .baude/signal.db, its
-//! worktrees' names in it too), each name a checkout's and a scope's. The same file the Python app, the host's
-//! signal_names (the phone's Signal page) and this read and write.
+//! Signal's glossary: one SQLite file a repository (its main checkout's .baude/signal.db, its
+//! worktrees' names in it too), each name a checkout's and a scope's. This reads and writes
+//! it; the host's signal_names (the phone's Signal page) reads it.
 
 use std::path::{Path, PathBuf};
 
@@ -36,7 +36,7 @@ const SCOPE_MARKERS: &[&str] = &[
     "tsconfig.json",
 ];
 
-/// Where a folder's names are kept, and which are its own (lookup.signal_place): store, the repository's .baude (its
+/// Where a folder's names are kept, and which are its own: store, the repository's .baude (its
 /// main checkout's), else the folder's; checkout, "" for the main checkout, else the worktree's top; scope, the
 /// package the folder's in, relative to the checkout's top; top, the checkout's top.
 #[derive(Clone, Debug, PartialEq)]
@@ -157,7 +157,7 @@ impl Glossary {
         surfaces.into_iter().filter_map(|s| self.load(&s)).collect()
     }
 
-    /// A name as the glossary has it (lookup._load); None if it hasn't.
+    /// A name as the glossary has it; None if it hasn't.
     pub fn load(&mut self, surface: &str) -> Option<Ref> {
         let (checkout, scope) = (self.place.checkout.clone(), self.place.scope.clone());
         let db = self.open(false)?;
@@ -229,7 +229,7 @@ impl Glossary {
         })
     }
 
-    /// A name kept (lookup._save), with a mention of it in a reply (message: its hash) if there's one.
+    /// A name kept, with a mention of it in a reply (message: its hash) if there's one.
     pub fn save(&mut self, r: &Ref, attempted: bool, mention: Option<(&str, &str, Option<f64>)>) {
         let (checkout, scope) = (self.place.checkout.clone(), self.place.scope.clone());
         let Some(db) = self.open(true) else { return };

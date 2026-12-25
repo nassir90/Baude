@@ -1,4 +1,4 @@
-//! ☰ → Open in Record (widgets.open_record, notes.hand_over): the Record running here handed the chat (it shows it on
+//! ☰ → Open in Record: the Record running here handed the chat (it shows it on
 //! its Read tab and comes to the front), else Record started (its binary beside this app's, else its command in
 //! ~/.local/bin), what it says kept in record.log beside the host's log; one that's
 //! gone within RECORD_DIED_S is said, with where to read why.
@@ -30,7 +30,7 @@ impl Open<'_> {
         chat.map_or(Open::Nothing, Open::Chat)
     }
 
-    /// Its request to the Record running here (notes.hand_over's).
+    /// Its request to the Record running here.
     fn request_line(&self) -> String {
         #[derive(Serialize)]
         struct HandOver<'a> {

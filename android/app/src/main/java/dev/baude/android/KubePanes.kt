@@ -36,7 +36,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-private const val LOG_LINES = 20000 // (kubedata.KUBE_LOG_LINES: a log keeps this many lines, the oldest going)
+private const val LOG_LINES = 20000 // (a log keeps this many lines, the oldest going)
 
 /** A pod's logs shown: whose, its containers (init ones marked), the one picked, the text so far and what it's doing. */
 class LogsShown(val context: String, val namespace: String, val pod: String, val containers: List<Pair<String, Boolean>>,
@@ -94,7 +94,7 @@ fun YamlLevel(st: KubeState, y: YamlShown) {
     }
 }
 
-/** The dock under the table (kubedock.KubeDock): a strip of tabs on the frame, its grey, as Freelens' dock has them (each
+/** The dock under the table: a strip of tabs on the frame, its grey, as Freelens' dock has them (each
  * a pod's logs or a shell in one: its icon, "<pod> · <namespace>", ×; the picked one in the inside's colour, joined to
  * what's under it), and under it, inside, the picked one: its controls (the desktop has them at the strip's end, where
  * a phone has no room), then its log or terminal. Dragging the strip up or down makes it taller or shorter. */

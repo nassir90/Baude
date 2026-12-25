@@ -9,7 +9,7 @@ fun hexSha1(bytes: ByteArray): String =
 
 enum class ByteStyle { FILE, IEC, MEMORY, IMAGE }
 
-/** A byte count formatted for display (baudelib.wording.format_bytes). */
+/** A byte count formatted for display. */
 fun formatBytes(n: Number?, style: ByteStyle = ByteStyle.FILE, signed: Boolean = false): String {
     if (n == null) return when (style) { ByteStyle.FILE -> "?"; ByteStyle.IEC -> "N/A"; else -> "–" }
     val raw = n.toDouble()

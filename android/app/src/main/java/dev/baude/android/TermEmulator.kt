@@ -540,7 +540,7 @@ class TermEmulator(columns: Int, rows: Int, private val reply: (ByteArray) -> Un
     private fun reply(s: String) = reply(s.toByteArray(Charsets.UTF_8))
 
     companion object {
-        const val SCROLLBACK = 10000 // (multiplexterm.SCROLLBACK: the lines kept above the screen)
+        const val SCROLLBACK = 10000 // (the lines kept above the screen)
         const val DEFAULT = -1
         const val TRUE = 0x1000000
         const val WIDE_TAIL = -2

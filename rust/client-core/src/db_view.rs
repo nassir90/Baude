@@ -1,4 +1,4 @@
-//! ☰ → Databases with no toolkit (schemaview's): the host's asks (the databases op: servers, schema, rows), how a server
+//! ☰ → Databases with no toolkit: the host's asks (the databases op: servers, schema, rows), how a server
 //! is named, which database opens first, the schemas in order, the tables laid out (schema_layout), the diagram's
 //! view (zoom and pan as d3-zoom's, kept over the diagram, fitted, a card centred, the minimap), Find's matches, and
 //! the status line's summary.
@@ -137,7 +137,7 @@ pub fn layout(sizes: &[(f64, f64)], links: &[(usize, usize)], gap: f64) -> Vec<(
         if rank[start].is_some() {
             continue;
         }
-        // (each node's parents taken in order, as Python's walk takes them: the same edge cut in a cycle)
+        // (each node's parents taken in order: the same edge cut in a cycle every time)
         let mut stack: Vec<(usize, Vec<usize>)> = vec![(start, parents[start].iter().rev().copied().collect())];
         let mut onpath = std::collections::BTreeSet::from([start]);
         while let Some((node, pending)) = stack.last_mut() {

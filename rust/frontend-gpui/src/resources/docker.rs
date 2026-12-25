@@ -1,11 +1,11 @@
-//! ☰ → Docker (dockerview.DockerView, GTK's resources::docker), on the frame Kubernetes uses: its categories in the
+//! ☰ → Docker (GTK's resources::docker), on the frame Kubernetes uses: its categories in the
 //! sidebar (Containers, running and all; Images; Volumes; Networks; Compose Projects), a category's objects in the
 //! table, an object inspected beside it (JSON or YAML), its log followed and a shell in a container in the dock under
 //! them, and a container or Compose project started, stopped, restarted or removed (a remove asked first). Everything
 //! is asked of the host picked in the window's host dropdown (this machine's too), through the docker and
 //! docker_follow ops; a shell is a terminal run there, its command the host's.
 
-use std::{collections::HashMap, rc::Rc};
+use std::collections::HashMap;
 
 use client_core::{
     copy::say,
@@ -19,7 +19,7 @@ use super::{
     Details, Frame, RowAct, RowParts, Side, Which,
     dock::{Kind, Logs, Tab},
 };
-use super::{Item, OnPick, ResAsk, ResourcesHost};
+use super::{ResAsk, ResourcesHost};
 use super::ResCore;
 
 /// A scene's asks once the view's read (`--open docker:<page>[,select|logs|logs:<name>|remove|filter:<n>]`).
@@ -467,17 +467,9 @@ pub trait DockerOps: ResCore {
         let yaml = self.res_settings().docker_inspect.as_deref() == Some("yaml");
         let d = self.views().docker.as_ref()?;
         let host = d.host_name.clone();
-        let context = d.context.clone().unwrap_or_default();
+        let (face, tip) = super::context_face(d.context.as_deref(), "docker.context_tip", &theme);
         let list = d.context_open.then(|| {
-            let items = d.contexts.iter().map(|c| Item { faint: None, key: c.clone(), name: c.clone(), icon: None }).collect();
-            let picked: Vec<String> = d.context.iter().cloned().collect();
-            let on_pick: OnPick<Self> = Rc::new(|this: &mut Self, key: String, _, _: &mut Window, cx: &mut Context<Self>| {
-                if let Some(d) = this.views_mut().docker.as_mut() {
-                    d.context_open = false;
-                }
-                this.docker_switch_context(&key, cx);
-            });
-            super::popup(self.res_host_list("docker-context", items, &picked, false, on_pick, cx), &theme, 220.).into_any_element()
+            self.res_context_list(Which::Docker, "docker-context", &d.contexts, d.context.as_deref(), |this, name, cx| this.docker_switch_context(name, cx), cx)
         });
         let d = self.views().docker.as_ref()?;
         let entity = cx.entity().downgrade();
@@ -485,14 +477,14 @@ pub trait DockerOps: ResCore {
             Vec::new()
         } else {
             let out = self.res_list_out(Which::Docker, "docker-context", cx);
-            vec![super::bar_picker("docker-context", context, say("docker.context_tip", &[]), list, &theme, move |_, window, cx| {
+            vec![super::bar_picker("docker-context", face, tip, list, &theme, move |_, window, cx| {
                 let _ = entity.update(cx, |this, cx| {
                     if this.res_list_just_closed(Which::Docker, "docker-context") {
                         return;
                     }
                     let open = this.views().docker.as_ref().is_some_and(|d| !d.context_open);
                     if open {
-                        this.res_list_opened(&say("kube.filter", &[]), window, cx);
+                        this.res_list_opened(&say("kube.find_context", &[]), window, cx);
                     }
                     if let Some(d) = this.views_mut().docker.as_mut() {
                         d.context_open = open;
@@ -571,7 +563,7 @@ impl DockerView {
         self.pages = sections.iter().flat_map(|s| s.pages.iter().flatten().cloned()).collect();
         let known = self.page.as_ref().is_some_and(|p| self.pages.iter().any(|q| q.key == p.key));
         if !known {
-            // (Running, the first, as Python opens on)
+            // (Running, the first)
             self.page = self.pages.iter().find(|p| p.key == "running").cloned().or(first);
         }
         self.frame.page = self.page.as_ref().map(|p| p.key.clone()).unwrap_or_default();

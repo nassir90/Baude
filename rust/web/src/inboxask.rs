@@ -1,4 +1,4 @@
-//! An ask (inboxview.py's AskView and AskPage, schema/ui/InboxAsk.page.json): drawn in the Inbox's list as a
+//! An ask (schema/ui/InboxAsk.page.json): drawn in the Inbox's list as a
 //! card, cut a few lines down, or opened in a tab of its own with who it's from and ⋯ (History, and Remove on a
 //! stopped one), the thread written under it, and a box that writes to whoever asked.
 
@@ -21,7 +21,7 @@ use crate::{
     widgets::{Icon, IconButton},
 };
 
-/// How much of an ask's body the list shows before More (inboxview.CUT), in px.
+/// How much of an ask's body the list shows before More, in px.
 const CUT: i32 = 160;
 
 #[derive(Clone, Copy)]
@@ -343,7 +343,7 @@ pub fn AskView(
     }
 }
 
-/// A form's field as a setting row (widgets.field_row): text, a number, a switch, or one of its choices.
+/// A form's field as a setting row: text, a number, a switch, or one of its choices.
 #[component]
 fn FieldRow(
     field: TaskField,
@@ -520,10 +520,15 @@ pub fn AskPage(item: client_core::state::HostItem) -> impl IntoView {
             <Thread ask=a.clone()/>
         })
     };
+    // (what you wrote to it, not confirmed yet)
+    let unsent = {
+        let (outgoing, item) = (crate::outgoing::outgoing(), item.clone());
+        Signal::derive(move || outgoing.to_ask(&item))
+    };
     view! {
         <section class="ask-page" aria-label=title>
             <div class="ask-scroll">
-                <div class="chat-column">{body}</div>
+                <div class="chat-column">{body}<crate::outgoing::Unsent messages=unsent/></div>
             </div>
             {writes.then(|| view! { <AskBox ask=first.clone() to=to.clone() sent=close.clone()/> })}
         </section>
@@ -531,7 +536,7 @@ pub fn AskPage(item: client_core::state::HostItem) -> impl IntoView {
     .into_any()
 }
 
-/// The box at an ask's foot (composerview's Composer): what's written goes to whoever asked (inbox_say), with
+/// The box at an ask's foot: what's written goes to whoever asked (inbox_say), with
 /// what's attached; its send button's tooltip says to whom.
 #[component]
 fn AskBox(
@@ -541,36 +546,22 @@ fn AskBox(
 ) -> impl IntoView {
     let tip = say("inbox.send_to", &[("bot", to.into())]);
     let (host_of, key_of) = (ask.host.clone(), ask.ask.id.clone());
-    let network = shell().network;
-    let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
-        let (host, id, network, sent) = (
-            ask.host.clone(),
-            ask.ask.id.clone(),
-            network.clone(),
-            sent.clone(),
-        );
-        Box::pin(async move {
-            let client = network
-                .client(&host)
-                .ok_or_else(|| say("server.host_offline", &[]))?;
-            client
-                .inbox_say(&id, &words, &files)
-                .await
-                .map_err(|e| e.to_string())?;
-            // (written back to it: its tab closes, as the desktop's does)
-            sent();
-            Ok(())
-        })
-    });
+    let shell = shell();
     let whose = crate::boxdraft::Whose {
         host: host_of.clone(),
         field: "ask",
         key: key_of.clone(),
     };
+    let (outgoing, from) = (crate::outgoing::outgoing(), whose.clone());
+    let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
+        // (written back to it: its tab closes, as the desktop's does)
+        let to = client_core::resend::SentTo::Ask(ask.item());
+        outgoing.send(&shell, to, None, from.clone(), words, files, Some(std::sync::Arc::new(sent.clone())));
+    });
     view! { <crate::composerview::Composer label=tip.clone() send_tip=tip send=send draft=Some(whose)/> }
 }
 
-/// Forward… (inboxview.forward_popover): every Bot in the mesh, narrowed by a search over their names and hosts
+/// Forward…: every Bot in the mesh, narrowed by a search over their names and hosts
 /// (every word matched), the first lit as it opens and moved with ↑ ↓, a message to go with it, and Forward (or
 /// Enter on the lit Bot).
 #[component]

@@ -1,7 +1,7 @@
 //! `pi-claude --serve`: keeps mlx_vlm.server, which holds one model at a time, on a port of its own behind a gate on
 //! MLX_PORT. A request for the model it has goes ahead; one for another waits for those running to finish (a swap
 //! stops what's generating), and once one waits, more for the one it has wait behind it. The keeper unloads the
-//! model after UNLOAD_AFTER without a request, and stops IDLE after the last user has gone (mlxserver's run/users).
+//! model after UNLOAD_AFTER without a request, and stops IDLE after the last user has gone.
 //! It reads the server's log for each request's prompt tokens (Flight), which a chat asks for by /baude/flight.
 
 use std::{

@@ -1,4 +1,4 @@
-//! What's attached to the message being written (GTK's attachments.rs, chatinput.Attachment and attachment_widget):
+//! What's attached to the message being written:
 //! its chips over the box (an image's thumbnail, a PDF's icon and name, each with ✕), filled by the box's + (a file
 //! dialog), by pasting an image or files, and by dropping files on the box. Sent with the message (Shell::send). A file
 //! that isn't an image or a PDF goes as its path, put in what's written. What a file is made into (an image scaled to
@@ -33,7 +33,7 @@ pub(super) struct Held {
 }
 
 impl Held {
-    fn of(attachment: Attachment) -> Self {
+    pub(super) fn of(attachment: Attachment) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Held { id, name: attachment.name, media_type: attachment.media_type, data: attachment.data.into() }
@@ -44,7 +44,7 @@ impl Held {
     }
 
     fn shown(&self) -> Shown {
-        Shown { data: self.data.clone(), name: self.name.clone(), path: None, url: None, media: None }
+        Shown { data: self.data.clone(), name: self.name.clone(), ..Default::default() }
     }
 
     fn picture(&self) -> bool {
@@ -53,7 +53,7 @@ impl Held {
 }
 
 /// Whose box a tray is: a chat's (the open one, or None: a new chat's), or an Inbox ask's box (its host's, its id),
-/// whose replies take images and PDFs as the chat's box does (inboxview.AskPage's AttachTray, P837-1).
+/// whose replies take images and PDFs as the chat's box does (P837-1).
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Tray {
     Chat(Option<HostItem>),
@@ -284,7 +284,7 @@ impl Shell {
                     .pr(px(2.))
                     .py(px(2.))
                     .rounded(px(card_radius))
-                    // (baude.raised: the code block's fill)
+                    // (the code block's fill)
                     .bg(theme.foreground.opacity(0.06))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(name.clone()).build(window, cx))
                     .child(tinted("adwaita/x-office-document-symbolic.svg", theme.foreground))

@@ -1,4 +1,4 @@
-//! A host's restart and what it waits for (meshui.ask_restart, restart_dialog, restart_said): ☰ → Restart Daemon,
+//! A host's restart and what it waits for (restart_dialog, restart_said): ☰ → Restart Daemon,
 //! ☰ → Mesh's Update, and Baude's Update with things running open "Waiting For": a row for each thing the restart
 //! waits for (a chat running a command, a task's run, an agent, an attached terminal), See Thread on each, the
 //! restart paused while it's open; Restart (once nothing's running), Force Restart (now). Restarting the app itself
@@ -7,15 +7,18 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use baude_wire::types::{
-    Busy, Error as WireError, ErrorCode, Quit, QuitOp, Quitting, Restart, RestartBlockerKind,
-    RestartDo, RestartOp, RestartPending, RestartState as WireRestartState,
+    Busy, Error as WireError, Quit, QuitOp, Quitting, Restart, RestartDo,
+    RestartOp, RestartPending, RestartState as WireRestartState,
 };
 use serde::{Deserialize, Serialize};
 
+pub use crate::resend::{KeptFile, SentTo, Unanswered};
 use crate::{
     connection::Client,
     copy::say,
     host_ask,
+    panes::{LayoutSpec, Node, PaneId, PaneSpec, Side},
+    restart_status,
     state::HostItem,
 };
 
@@ -63,9 +66,6 @@ pub fn older_msg(now: bool) -> Quit {
     }
 }
 
-/// The wire's "unsupported operation" code: an older host's answer to restart.
-pub const UNSUPPORTED: ErrorCode = ErrorCode::UnsupportedOperation;
-
 /// Typed reply to a `quit` request (either `quitting`, `busy`, or `error`).
 #[derive(Clone, Debug, Deserialize)]
 #[serde(untagged)]
@@ -75,49 +75,61 @@ pub enum QuitReply {
     Error(Box<WireError>),
 }
 
-/// Older hosts do not keep a pending restart. Repeat the idle-only request
-/// while busy, notifying the window only on the first busy reply.
-#[derive(Default)]
-pub struct OlderRestart {
-    waiting: bool,
+/// How long till a busy host on older code, which keeps no pending restart, is asked again.
+pub const OLDER_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What a host did with a restart it was asked for.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Took {
+    /// It's restarting now.
+    Restarting,
+    /// It keeps it till nothing blocks it.
+    Kept(WireRestartState),
+    /// It's busy with this many things and keeps nothing (older code): to be asked again, after OLDER_AGAIN.
+    AskAgain(usize),
 }
 
-impl OlderRestart {
-    pub fn reply(
-        &mut self,
-        reply: Result<QuitReply, String>,
-        waiting: impl FnOnce(usize),
-    ) -> Result<Option<std::time::Duration>, String> {
-        match reply? {
-            QuitReply::Busy(busy) => {
-                if !self.waiting {
-                    self.waiting = true;
-                    waiting(busy.sessions.as_ref().map_or(1, |s| s.len().max(1)));
-                }
-                Ok(Some(std::time::Duration::from_secs(5)))
-            }
-            QuitReply::Quitting(_) => Ok(None),
+impl Took {
+    fn older(reply: QuitReply) -> Result<Took, String> {
+        match reply {
+            QuitReply::Quitting(_) => Ok(Took::Restarting),
+            QuitReply::Busy(busy) => Ok(Took::AskAgain(busy.sessions.map_or(1, |s| s.len().max(1)))),
             QuitReply::Error(error) => Err(error.error),
+        }
+    }
+
+    /// What's said of it; host: its name, said first.
+    pub fn said(&self, host: Option<&str>) -> String {
+        let named = |said: String| match host {
+            Some(host) => say("hosts.restart_on", &[("host", host.into()), ("said", said.into())]),
+            None => said,
+        };
+        match self {
+            Took::Kept(state) if state.paused || !state.blockers.is_empty() => named(restart_status::waits(state.paused, state.blockers.len())),
+            Took::AskAgain(n) => named(restart_status::waits(false, *n)),
+            _ => say("host_status.restarting", &[("host", host.map_or_else(|| say("host_menu.daemon", &[]), str::to_owned).into())]),
         }
     }
 }
 
 #[test]
-fn older_restart_waits_without_forcing_or_repeating_the_notice() {
-    let mut restart = OlderRestart::default();
-    let mut notices = Vec::new();
-    for _ in 0..3 {
-        let request = older_msg(false);
-        assert_eq!(request.restart, Some(true));
-        assert_eq!(request.if_idle, Some(true));
-        let busy = serde_json::from_str(r#"{"op":"busy","sessions":["a","b"]}"#).unwrap();
-        let delay = restart.reply(Ok(QuitReply::Busy(busy)), |n| notices.push(n)).unwrap();
-        assert_eq!(delay, Some(std::time::Duration::from_secs(5)));
-    }
-    assert_eq!(notices, [2]);
-    let quitting = serde_json::from_str(r#"{"op":"quitting"}"#).unwrap();
-    assert_eq!(restart.reply(Ok(QuitReply::Quitting(quitting)), |_| panic!()), Ok(None));
-    assert_eq!(restart.reply(Err("offline".into()), |_| panic!()), Err("offline".into()));
+fn an_older_host_is_asked_only_to_quit_when_idle_and_again_while_busy() {
+    let request = older_msg(false);
+    assert_eq!((request.restart, request.if_idle), (Some(true), Some(true)));
+    assert_eq!(older_msg(true).if_idle, None);
+    let reply = |text: &str| Took::older(serde_json::from_str(text).unwrap());
+    let busy = reply(r#"{"op":"busy","sessions":["a","b"]}"#).unwrap();
+    assert_eq!(busy, Took::AskAgain(2));
+    assert_eq!(busy.said(None), restart_status::waits(false, 2));
+    assert_eq!(reply(r#"{"op":"quitting"}"#), Ok(Took::Restarting));
+}
+
+#[test]
+fn a_restart_kept_says_what_it_waits_for_and_one_with_nothing_to_wait_for_that_its_restarting() {
+    let kept = |text: &str| Took::Kept(serde_json::from_str(text).unwrap()).said(Some("Studio"));
+    let one = r#"{"by":"head","paused":false,"blockers":[{"kind":"chat","name":"a"}]}"#;
+    assert!(kept(one).starts_with("Studio: "), "{}", kept(one));
+    assert_eq!(kept(r#"{"by":"head","paused":false,"blockers":[]}"#), Took::Restarting.said(Some("Studio")));
 }
 
 /// Send a `quit` request and decode its typed reply (`Quitting`, `Busy`, or `Error`).
@@ -151,99 +163,31 @@ pub async fn send_restart(
     host_ask::call_or_error::<Restart, RestartPending>(client, request).await
 }
 
-/// What a host's pending restart's toast says (its info's restart), or None; host: its name, said first.
-pub fn said(state: &WireRestartState, host: Option<&str>) -> Option<String> {
-    let said = if state.paused {
-        say("hosts.restart_paused", &[])
-    } else {
-        let n = state.blockers.len();
-        say("hosts.restart_waiting", &[("n", n.into())])
-    };
-    Some(match host {
-        Some(host) => say(
-            "hosts.restart_on",
-            &[("host", host.into()), ("said", said.into())],
-        ),
-        None => said,
-    })
-}
-
-/// A row of Waiting For.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Blocker {
-    pub title: String,
-    pub tip: Option<String>,
-    pub icon: &'static str,
-    /// A task's run waiting for input: drawn in the warning colour.
-    pub waiting: bool,
-    /// See Thread's target: the chat (its host's key and id) or terminal.
-    pub session: Option<String>,
-    pub terminal: Option<String>,
-    /// A Bot's (the chat's own, or the Bot its subchat works for): (host key, chat id, name), drawn as its picture.
-    pub bot: Option<(String, String, String)>,
-}
-
-/// Waiting For's rows: the host's restart's blockers (its info's restart, else what an Update said), then the
-/// app's own (own: what the app restarting stops besides, "running: <command>"…).
-pub fn blockers(
-    state: Option<&WireRestartState>,
-    own: &[String],
-    host_key: &str,
-    chat: impl Fn(&str) -> Option<(String, Option<(String, String, String)>)>,
-) -> Vec<Blocker> {
-    let mut out = vec![];
-    for b in state.into_iter().flat_map(|s| s.blockers.iter()) {
-        let session = b.session.clone();
-        let known = (b.kind == RestartBlockerKind::Chat)
-            .then(|| session.as_deref().and_then(&chat))
-            .flatten();
-        let title = known
-            .as_ref()
-            .map(|(name, _)| name.clone())
-            .filter(|n| !n.is_empty())
-            .or_else(|| (!b.name.is_empty()).then(|| b.name.clone()))
-            .or_else(|| b.what.clone())
-            .unwrap_or_default();
-        let mut tips: Vec<String> = vec![title.clone()];
-        if let Some(what) = b.what.as_deref()
-            && what != title
-        {
-            tips.push(what.to_owned());
-        }
-        let bot = session.as_deref().and_then(&chat).and_then(|(_, bot)| bot);
-        let _ = host_key;
-        let waiting = b.waiting == Some(true);
-        out.push(Blocker {
-            title,
-            tip: Some(tips.join("\n")).filter(|t| !t.is_empty()),
-            icon: if waiting {
-                "baude-waiting-symbolic"
-            } else {
-                match b.kind {
-                    RestartBlockerKind::Task => "media-playback-start-symbolic",
-                    RestartBlockerKind::Agent => "emblem-system-symbolic",
-                    RestartBlockerKind::Terminal => "input-keyboard-symbolic",
-                    RestartBlockerKind::Chat => "utilities-terminal-symbolic",
-                }
+/// A host asked to restart, now or once nothing's running (an older one as it takes it). Err: why it didn't take it.
+pub async fn ask(client: Option<Client>, now: bool) -> Result<Took, String> {
+    // (now: it stops at once, so its connection may go before its answer's through)
+    let gone = |why: &String| now && *why == host_ask::conn_error(crate::connection::Error::Closed);
+    let refused = if now {
+        match host_ask::call_or_error::<Restart, Quitting>(client.clone(), &restart_msg(true)).await {
+            Err(why) if gone(&why) => return Ok(Took::Restarting),
+            answer => match answer? {
+                Ok(_) => return Ok(Took::Restarting),
+                Err(error) => error,
             },
-            waiting,
-            session,
-            terminal: b.terminal.clone(),
-            bot,
-        });
+        }
+    } else {
+        match send_restart(client.clone(), &restart_msg(false)).await? {
+            Ok(pending) => return Ok(pending.restart.flatten().map_or(Took::Restarting, Took::Kept)),
+            Err(error) => error,
+        }
+    };
+    if refused.code != Some(restart_status::UNSUPPORTED) {
+        return Err(refused.error);
     }
-    for what in own {
-        out.push(Blocker {
-            title: what.clone(),
-            tip: Some(what.clone()),
-            icon: "utilities-terminal-symbolic",
-            waiting: false,
-            session: None,
-            terminal: None,
-            bot: None,
-        });
+    match send_quit(client, &older_msg(now)).await {
+        Err(why) if gone(&why) => Ok(Took::Restarting),
+        reply => Took::older(reply?),
     }
-    out
 }
 
 /// What the app keeps across ☰ → Restart Baude: each window as it was (its folder, chat, size, side panel), and
@@ -254,6 +198,9 @@ pub struct RestartState {
     pub drafts: Vec<(Option<HostItem>, String)>,
     #[serde(default)]
     pub pending: Vec<(HostItem, i64, String)>,
+    /// Messages given to their hosts, not answered for yet: sent again by the next process, by the ids they have.
+    #[serde(default)]
+    pub unanswered: Vec<Unanswered>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -262,8 +209,12 @@ pub struct WindowState {
     pub session: Option<String>,
     pub size: Option<(i32, i32)>,
     pub panel: bool,
-    /// Its other chat wells, each split beside another (crate::wells), and which well was active (0: its first).
-    #[serde(default)]
+    /// Its panes (None: its chat alone).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<LayoutSpec>,
+    /// Its other chat wells as a version before layout kept them, each split beside another, and which was active (0:
+    /// its first): read (layout()), never written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wells: Vec<crate::wells::WellState>,
     #[serde(default)]
     pub active: crate::wells::WellId,
@@ -279,7 +230,27 @@ pub struct WindowState {
     pub inbox: Option<InboxState>,
 }
 
-/// The Inbox as a restart found it (baudewindow.inbox_state, BaudeInternal#372, P626-1): whether its page was shown,
+impl WindowState {
+    /// Its panes: as kept, or as the wells an older version kept say.
+    pub fn layout(&self) -> Option<LayoutSpec> {
+        if self.layout.is_some() || self.wells.is_empty() {
+            return self.layout.clone();
+        }
+        let node = self.wells.iter().fold(Node::Pane(PaneId::MAIN), |node, w| {
+            let of = if node.has(PaneId::Chat(w.of)) { PaneId::Chat(w.of) } else { PaneId::MAIN };
+            node.beside(of, PaneId::Chat(w.id), Side::parse(&w.side).unwrap_or(Side::Right))
+        });
+        Some(node.spec(&|id| PaneSpec {
+            pane: (id == PaneId::MAIN).then_some(id),
+            kind: Some(id.kind()),
+            chat: self.wells.iter().find(|w| PaneId::Chat(w.id) == id).and_then(|w| w.session.clone()),
+            focused: id == PaneId::Chat(self.active),
+            ..PaneSpec::default()
+        }))
+    }
+}
+
+/// The Inbox as a restart found it (BaudeInternal#372, P626-1): whether its page was shown,
 /// the asks open in its tabs in their order, and the one in front (None: its list).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct InboxState {
@@ -314,10 +285,17 @@ pub fn keep(state: &RestartState) -> std::io::Result<()> {
     let path = own_state_path().ok_or_else(|| std::io::Error::other("no state folder"))?;
     // SAFETY: set on the window's thread just before this process execs itself; nothing else reads it meanwhile.
     unsafe { std::env::set_var(STATE_VAR, &path) };
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
+    // (what's written and attached in it: its person's to read alone)
+    crate::record::store::write_whole(&path, &serde_json::to_vec(state)?, Some(0o600))
+}
+
+/// What keep wrote let go of: this process goes on after all.
+pub fn forget() {
+    if let Some(path) = own_state_path() {
+        let _ = std::fs::remove_file(path);
     }
-    std::fs::write(path, serde_json::to_vec(state)?)
+    // SAFETY: as keep's.
+    unsafe { std::env::remove_var(STATE_VAR) };
 }
 
 /// What the last process kept, taken (read once, then gone).
@@ -382,6 +360,7 @@ pub struct RestartDrafts {
     /// Messages sent whose hosts hadn't said they have them, in order; with each, its chat's draft as its host last
     /// told it.
     unsent: Vec<(Option<HostItem>, String, (i64, String))>,
+    pub unanswered: Vec<Unanswered>,
 }
 
 impl RestartDrafts {
@@ -424,7 +403,7 @@ impl RestartDrafts {
             }
         }
         let drafts = self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect();
-        RestartState { windows, drafts, pending: self.pending }
+        RestartState { windows, drafts, pending: self.pending, unanswered: self.unanswered }
     }
 }
 
@@ -508,6 +487,7 @@ fn restored_window_keeps_its_live_and_pending_drafts_before_cached_copies() {
         windows: vec![],
         drafts: (0..205).map(|n| (Some(chat(n)), n.to_string())).collect(),
         pending: vec![(chat(1), 2, "base".into())],
+        ..Default::default()
     };
     let mut cache = crate::chat::DraftCache::default();
     for (chat, text) in window_drafts(&state, Some("0")) {
@@ -704,7 +684,7 @@ fn restart_round_trip_preserves_windows_and_their_host_specific_drafts() {
 #[test]
 fn every_window_after_the_first_is_opened_again() {
     let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false, ..Default::default() };
-    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], drafts: vec![], pending: vec![] };
+    let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], ..Default::default() };
     let rest: Vec<_> = others(&state).iter().map(|w| w.cwd.as_str()).collect();
     assert_eq!(rest, ["/b", "/c"]);
     assert!(others(&RestartState::default()).is_empty());
@@ -729,4 +709,47 @@ fn placed_on_a_display_only() {
     // (not kept, as GTK on Wayland; a size that's no size)
     assert_eq!(placed(&at(None), &[main]), None);
     assert_eq!(placed(&WindowState { size: Some((0, 600)), position: Some((10, 10)), ..Default::default() }, &[main]), None);
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+    use crate::wells::WellState;
+
+    #[test]
+    fn the_wells_an_older_version_kept_come_back_as_panes() {
+        let well = |id, of, side: &str| WellState { id, session: Some(format!("chat {id}")), of, side: side.into() };
+        // (beside one that's gone: beside the window's own)
+        let old = WindowState { wells: vec![well(2, 0, "right"), well(5, 2, "below"), well(7, 4, "left")], active: 5, ..Default::default() };
+        let layout = old.layout().unwrap();
+        let said: Vec<_> = layout.panes().iter().map(|p| (p.pane, p.chat.clone(), p.focused)).collect();
+        assert_eq!(said, [
+            (None, Some("chat 7".into()), false),
+            (Some(PaneId::MAIN), None, false),
+            (None, Some("chat 2".into()), false),
+            (None, Some("chat 5".into()), true),
+        ]);
+        assert_eq!(WindowState::default().layout(), None);
+        // (written as a layout only, and read back the same)
+        let new = WindowState { layout: Some(layout.clone()), ..Default::default() };
+        let json = serde_json::to_string(&new).unwrap();
+        assert!(!json.contains("wells"), "{json}");
+        assert_eq!(serde_json::from_str::<WindowState>(&json).unwrap().layout(), Some(layout));
+    }
+}
+
+#[test]
+fn a_message_not_answered_for_is_kept_whole_and_is_no_draft() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    let file = crate::inboxask::Attachment { name: "a.png".into(), media_type: "image/png".into(), data: vec![0, 255, 7] };
+    let sent = Unanswered { id: "m1".into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: true, chat: None, files: vec![file.clone().into()], named: "studio".into(), cancelled: false };
+    let mut kept = RestartDrafts::default();
+    kept.unanswered.push(sent.clone());
+    let state = kept.finish(vec![]);
+    assert!(state.drafts.is_empty());
+    let back: RestartState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(back.unanswered, vec![sent]);
+    assert_eq!(back.unanswered[0].files[0].clone().attachment(), Some(file));
+    // (an older build's file has none)
+    assert!(serde_json::from_str::<RestartState>(r#"{"windows":[],"drafts":[]}"#).unwrap().unanswered.is_empty());
 }

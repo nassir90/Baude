@@ -2,7 +2,6 @@
   "description": "The ⋮ menu at the end of a pod's row in the Kubernetes view's Pods table, and the namespaces popover in its top bar.",
   "apps": ["baude", "record"],
   "opens": ["Click ⋮ on a pod row (tooltip \"Delete…\")", "Click the namespaces button in the Kubernetes top bar"],
-  "code": ["kubeview.py:KubeView.make_pod_buttons", "kubeview.py:KubeView.ask_delete", "kubeview.py:KubeView.fill_namespaces"],
   "copy": ["kube", "common"],
   "parts": [
     {

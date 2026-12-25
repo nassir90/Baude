@@ -241,7 +241,7 @@ fn look_reads_plain_skin_keys_and_picks_cards_by_id() {
     assert_eq!(look.shapes["card"], 8.0);
     assert_eq!(look.avatars.as_ref().unwrap().0.len(), 2);
     assert_eq!(look.foil.unwrap().from.css(), "#a3141c");
-    // the same card for a chat every time, as themeskin.pick (crc32) and the phone's Skin.pick
+    // the same card for a chat every time, by crc32, as the phone's Skin.pick
     let card = look.card_for("11111111-0000-4000-8000-000000000001", 0, false);
     assert_eq!(
         card,

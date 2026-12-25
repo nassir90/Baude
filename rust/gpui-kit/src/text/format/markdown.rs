@@ -55,7 +55,7 @@ fn parse_table_cell(row: &mut node::TableRow, node: &mdast::TableCell, cx: &mut 
 
 /// What starts with an element of HTML's (or a comment): anything else in <>s is something written, a <path> or a type's
 /// <String>, which has to be seen.
-fn is_html(raw: &str) -> bool {
+pub fn is_html(raw: &str) -> bool {
     const ELEMENTS: &[&str] = &[
         "a", "abbr", "address", "area", "article", "aside", "audio", "b", "base", "bdi", "bdo", "blockquote", "body", "br",
         "button", "canvas", "caption", "center", "cite", "code", "col", "colgroup", "data", "datalist", "dd", "del",

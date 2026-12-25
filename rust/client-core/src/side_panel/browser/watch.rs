@@ -1,4 +1,4 @@
-//! A Bot's Emission watched and driven through its host process (browserpane.Stream, Asks): the watch on a
+//! A Bot's Emission watched and driven through its host process (Asks): the watch on a
 //! connection of its own (a host takes one emission_watch a connection, and lets go of it as the connection
 //! closes), its frames (JPEG) and state as they come; what's done on the page sent to it one call after another, in
 //! the order it's done, each answered before the next goes.
@@ -249,7 +249,7 @@ async fn run<T: Clone + Send + Sync>(
     }
 }
 
-/// The errors a request gives when its host wasn't reached, or went before it answered (client.UNREACHED).
+/// The errors a request gives when its host wasn't reached, or went before it answered.
 pub fn unreached(why: &str) -> bool {
     matches!(
         why,

@@ -1,5 +1,5 @@
 //! The Artifacts page (schema/ui/Artifacts.panel.json): every artifact published or linked in the open chat, newest
-//! first, rows as wide and tall as Subagents' (toolcards.ArtifactChip): its icon (the one its publisher named, else a
+//! first, rows as wide and tall as Subagents': its icon (the one its publisher named, else a
 //! globe), its title over its version once there's more than one, Open (its link the tooltip) and Copy link ("Link
 //! copied"); a click anywhere on it opens it; its description on hover.
 

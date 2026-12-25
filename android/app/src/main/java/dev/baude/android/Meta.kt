@@ -64,10 +64,10 @@ object Meta {
     val late = ArrayList<String>() // (calls that ran here after its host had told it they failed: said with the next
                                    // message, so it doesn't do them again)
 
-    /** Claude Code's own tools that act, given on Claude's models while Run commands is on (meta.COMMAND_TOOLS). */
+    /** Claude Code's own tools that act, given on Claude's models while Run commands is on. */
     val COMMAND_TOOLS = listOf("Bash", "Edit", "Write", "WebFetch", "WebSearch")
 
-    /** What Meta is told besides SYSTEM while it runs commands (metaagent.COMMANDS_SYSTEM). */
+    /** What Meta is told besides SYSTEM while it runs commands. */
     val COMMANDS_SYSTEM = "\n\nCommands: you run shell commands (Bash), edit files (Edit, Write) and look things up on the " +
         "web (WebFetch, WebSearch), in Claude Code's Auto mode: what looks risky is put to the user first. Check things " +
         "yourself rather than asking the user to: where a file is, what's installed, what a host has. Read and look as " +

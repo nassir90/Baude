@@ -16,12 +16,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
-/** What a decider's row says of it (decidersview.status): Running at its URL, or why it isn't answering. */
+/** What a decider's row says of it: Running at its URL, or why it isn't answering. */
 fun deciderStatus(d: Msg.Decider): String =
     if (d.reachable == true) Wording.Deciders.running(url = d.url.orEmpty())
     else d.error.orEmpty().replaceFirstChar { it.uppercase() }
 
-/** Settings → Dependencies' Deciders group (decidersview.Group), under its other groups: the decision models' servers
+/** Settings → Dependencies' Deciders group, under its other groups: the decision models' servers
  * the host knows, each with whether it answers, Test and Remove, then a name and a URL to add one (the deciders op). */
 @Composable
 fun DecidersGroup(hostId: String) {

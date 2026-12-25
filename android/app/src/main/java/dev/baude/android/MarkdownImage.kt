@@ -61,7 +61,7 @@ internal suspend fun bytesOf(place: ChatPlace?, src: String): ByteArray? {
     return hostFile(place.hostId, path, MAX_PICTURE_BYTES, sid = place.sid)
 }
 
-/** A `![alt](src)` line of a reply (widgets.MarkdownImage): its source as a link, the picture 4 under it (a host's
+/** A `![alt](src)` line of a reply: its source as a link, the picture 4 under it (a host's
  * file read, a web one fetched); while a web one comes, or if it can't be had, only "Image: <link>". */
 @Composable
 fun MarkdownImage(alt: String, src: String) {

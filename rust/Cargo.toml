@@ -4,9 +4,11 @@ members = [
     "accounts",
     "clears",
     "notesync",
+    "nouns",
     "testkit",
     "pipe",
     "plaintext",
+    "units",
     "baude-daemon",
     "baude-server",
     "baude-wire",
@@ -44,8 +46,10 @@ publish = false
 baude-accounts = { path = "accounts" }
 baude-wire = { path = "baude-wire" }
 baude-toolnames = { path = "toolnames" }
+baude-nouns = { path = "nouns" }
 baude-clears = { path = "clears" }
 baude-plaintext = { path = "plaintext" }
+baude-units = { path = "units" }
 baude-sitefeed = { path = "sitefeed" }
 baude-notesync = { path = "notesync" }
 baude-pipe = { path = "pipe" }

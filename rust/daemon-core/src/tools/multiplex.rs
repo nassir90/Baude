@@ -1,4 +1,4 @@
-//! A Bot's terminal tools (baudelib/multiplextools.py): each call reaches the terminals of a host of the mesh (this one
+//! A Bot's terminal tools: each call reaches the terminals of a host of the mesh (this one
 //! if none's named) through that host's process (the multiplex op): Multiplex's own and the Kubernetes view's pod
 //! shells. Each is called by the agent as mcp__multiplex__<tool>.
 

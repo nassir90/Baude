@@ -6,15 +6,6 @@
   "opens": [
     "claude's can_use_tool request for a tool not always-allowed in this chat"
   ],
-  "code": [
-    "windowremote.py:WindowRemote.h_control_request",
-    "windowremote.py:WindowRemote.permission_card",
-    "toolcards.py:ToolCard.ask",
-    "toolcards.py:ToolCard.answered",
-    "toolcards.py:ToolCard.set_decision",
-    "windowsignal.py:WindowSignal.allowed_in",
-    "windowremote.py:WindowRemote.withdraw_asks"
-  ],
   "copy": [
     "asks",
     "common"
@@ -106,16 +97,6 @@
       "name": "always-allowed tool",
       "shows": "Not asked at all; the call just runs (for claude models)."
     }
-  ],
-  "scenes": [
-    "10-permission-bash",
-    "11-permission-edit",
-    "12-permission-write",
-    "13-permission-web",
-    "14-permission-mcp",
-    "02-turn-complete",
-    "50d-dot-waiting",
-    "55c-network-session-asking"
   ],
   "decisions": [
     {

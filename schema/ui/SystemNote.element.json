@@ -4,16 +4,6 @@
     "baude",
     "phone"
   ],
-  "code": [
-    "windowview.py:WindowView.note",
-    "windowremote.py:WindowRemote.h_result",
-    "windowremote.py:WindowRemote.begin_resume",
-    "windowdrafts.py:WindowDrafts.stop_stuck",
-    "windowview.py:WindowView.render_history",
-    "windowdrafts.py:WindowDrafts.h_system",
-    "windowdrafts.py:WindowDrafts.repository_changed",
-    "markdownview.py:on_label_link"
-  ],
   "copy": [
     "chat_notes",
     "chat_header",
@@ -217,11 +207,6 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "51b-resumed-after-writing",
-    "51c-claude-events",
-    "65-untrusted-folder"
   ],
   "decisions": [
     {

@@ -1,4 +1,4 @@
-//! ⌘K (pickers.RefPalette), Baude's and Record's: every name the window searches (what its @ list has, and Record's
+//! ⌘K, Baude's and Record's: every name the window searches (what its @ list has, and Record's
 //! notes), searched as you type (each word, any order, best first), each in the row @'s list has (ref_list::ref_row);
 //! Up/Down/Page keys pick, Enter or a click opens it where it is (the window's own: a chat, a page, a file…), Esc
 //! closes; "matched out of total" at its foot.
@@ -71,7 +71,7 @@ pub trait PaletteHost: AtHost {
 /// ⌘K's opening, keys and dialog, for every PaletteHost.
 pub trait PaletteOps: PaletteHost {
     /// ⌘K / Ctrl+K: every name, searched as you type (each word, any order, best first), Up/Down/Page keys pick,
-    /// Enter or a click opens it, Esc closes; "matched out of total" at its foot (pickers.RefPalette).
+    /// Enter or a click opens it, Esc closes; "matched out of total" at its foot.
     fn open_palette(&mut self, query: &str, window: &mut Window, cx: &mut Context<Self>) {
         // (one at a time: ⌘K in it again just leaves it be)
         if self.palette_ref().is_some() {

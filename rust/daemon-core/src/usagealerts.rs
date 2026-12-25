@@ -1,9 +1,9 @@
-//! Usage alerts (Python's usagealerts.py, BaudeInternal#543): each subscription in use here at ALERT_AT% or more of
+//! Usage alerts (BaudeInternal#543): each subscription in use here at ALERT_AT% or more of
 //! one of its whole windows (five_hour, seven_day), as last read or as its chats' turns last said it, while that
 //! window's reset is ahead; with how many of its chats are running on it. Every head lists them in its Inbox's
 //! Warnings (info's usage_alerts), each dismissed for everyone till that window resets (usage_alert_dismiss).
 //!
-//! Worked out again as the host's health is looked at (as Python's health watch does) and as one's dismissed, from the
+//! Worked out again as the host's health is looked at and as one's dismissed, from the
 //! subscriptions accounts.rs knows the chats here are on.
 
 use std::collections::BTreeMap;

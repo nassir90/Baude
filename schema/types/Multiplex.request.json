@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A Bot's terminal tool's request (baudelib.multiplextools) to the terminals here (baudelib.multiplexlink): Multiplex's window's and the Kubernetes view's pod shells.",
+  "description": "A Bot's terminal tool's request to the terminals here: Multiplex's window's and the Kubernetes view's pod shells.",
   "properties": {
     "op": {
       "const": "multiplex",

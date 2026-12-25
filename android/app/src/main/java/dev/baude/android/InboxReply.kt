@@ -19,7 +19,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
-/** An Inbox answer as its asker's told it (inbox.answer_said: a <baude-inbox> block), parsed (inboxreply.parse). */
+/** An Inbox answer as its asker's told it (a <baude-inbox> block), parsed. */
 data class InboxReply(val title: String, val task: String?, val by: String?, val pressed: String?,
                       val fields: List<Pair<String, String>>, val wrote: String?, val ask: String?,
                       val dismissed: Boolean = false)
@@ -54,7 +54,7 @@ fun inboxReply(text: String): InboxReply? {
     return InboxReply(attrs["title"].orEmpty(), attrs["task"], attrs["by"], pressed, fields, wrote, ask, dismissed)
 }
 
-/** The card it's drawn as in its chat (inboxreply.card): its title (from a task, its name over it), the button
+/** The card it's drawn as in its chat: its title (from a task, its name over it), the button
  * pressed and the form's values, or the person's words; the ask itself, if it came, folded under The ask. */
 @Composable
 fun InboxReplyCard(r: InboxReply, under: Color) {

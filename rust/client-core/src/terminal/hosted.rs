@@ -1,4 +1,4 @@
-//! A terminal run on a host by its host process (wire's terminal op, multiplexterm.HostedTerminal): a connection of
+//! A terminal run on a host by its host process (wire's terminal op): a connection of
 //! its own to the host, a `terminal` request on it (a new program, or one running there attached to again), its
 //! bytes back as [`PtyEvent`]s, what's typed, its size and its closing sent on the same connection.
 

@@ -1,4 +1,4 @@
-//! Signing in to Claude in the chat, on the machine the chat runs on (chatinput.LoginCard): claude auth login run
+//! Signing in to Claude in the chat, on the machine the chat runs on: claude auth login run
 //! there by its host (wire's login, on a connection of its own: dropping it stops the sign-in), the page it gives
 //! opened here, a code the page shows pasted back (login_code). What the card says is the chat's sign-in as its host
 //! has it (ChatLogin, from its attach's answer and login_state), the same for every head, and what this head's own

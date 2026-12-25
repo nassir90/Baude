@@ -19,7 +19,7 @@ class StreamPart(val kind: String) {
 /** What the open chat's agent is writing, as it comes (stream_event deltas), each block kept on screen till its line
  * is read from the transcript, not just till its message is whole: the transcript is written after the message is
  * said, so a block dropped when its assistant message came left a gap (the list shorter, scrolled up) till a later
- * read found it, as the desktop's streamed block never does (windowdrafts.h_stream_event). A subagent's words
+ * read found it, as the desktop's streamed block never does. A subagent's words
  * (parent_tool_use_id) are its own: never these. */
 class Streamed {
     val parts = mutableStateListOf<StreamPart>()

@@ -892,7 +892,7 @@ impl Model {
                 }
                 if let (Some(m), Some(path)) = (me2.upgrade(), path) {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    // (said in the banner, its Show opening its folder, as pre-Sayonara's Emission said it; kept for
+                    // (said in the banner, its Show opening its folder; kept for
                     // the tools)
                     let why = (!ok).then(|| "the download failed".to_string());
                     *m.said.borrow_mut() = Some(match &why {
@@ -1736,7 +1736,7 @@ impl Render for EmissionView {
             .end(menu);
         let tabs = self.model.tabs.borrow().clone();
         let selected = self.model.selected.borrow().clone();
-        // (the tab a Bot's tools last acted in: glowing in the accent, as pre-Sayonara's tab-agent-glow)
+        // (the tab a Bot's tools last acted in: glowing in the accent)
         let acted = self.control.acted();
         let accent = cx.theme().primary;
         let strip = (tabs.len() > 1).then(|| {
@@ -2047,7 +2047,7 @@ pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
 pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}
 impl EmissionView {
-    /// The banner taken away 8 s after it's told something new (pre-Sayonara's banner, revealed for a while).
+    /// The banner taken away 8 s after it's told something new.
     fn banner_timer(&mut self, cx: &mut Context<Self>) {
         let now = self.told.as_ref().map(|(t, p)| format!("{t}\u{0}{}", p.as_ref().map(|p| p.display().to_string()).unwrap_or_default()));
         if now == self.told_seen {
@@ -2108,6 +2108,10 @@ impl EmissionView {
                 .size_full(),
             )
         })
+    }
+    /// The open page's title, if it has one yet.
+    pub fn page_title(&self) -> Option<String> {
+        self.model.current().map(|t| t.last.borrow().title.clone()).filter(|t| !t.is_empty())
     }
     /// Out of sight till it's drawn again (page()): its place isn't drawn this frame (host.rs's).
     pub fn out_of_sight(&self) {

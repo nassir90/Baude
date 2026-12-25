@@ -1,7 +1,6 @@
 {
   "description": "The thin bar under the composer in the Baude main window's chat column: from the left a working indicator, the chat's host, the folder and last-turn summary, a background-tasks button, what the chat has spent, and the context meter at the far right.",
   "apps": ["baude"],
-  "code": ["windowproc.py:WindowProc.update_status", "windowproc.py:WindowProc.cost_said", "windowdrafts.py:WindowDrafts.update_tasks_indicator", "windowproc.py:WindowProc.show_context", "windowremote.py:WindowRemote.h_result", "widgets.py:WorkingDots", "chatparts.py:ContextUsage", "chatparts.py:ContextMeter"],
   "copy": ["context_usage", "common"],
   "parts": [
     {
@@ -58,6 +57,5 @@
     {"name": "context high", "shows": "Bar amber past 60 %, red past 85 %; at full, \"Context Exhausted\" appears over the composer (see Composer)"},
     {"name": "another host's chat", "shows": "Host name and that host's folder path in place of local ones"}
   ],
-  "removed": [{"name": "model id (\"claude-opus-5-5\") beside the folder and cost", "apps": ["baude"], "why": "The owner: the model slug in the bottom bar is redundant, as the header already names the model (paraphrased)", "decided": "2026-11-17", "source": [{"issue": "BaudeInternal#160"}]}],
-  "scenes": ["01-empty", "02-turn-complete", "03-working", "61-context-high", "70-background-running"]
+  "removed": [{"name": "model id (\"claude-opus-5-5\") beside the folder and cost", "apps": ["baude"], "why": "The owner: the model slug in the bottom bar is redundant, as the header already names the model (paraphrased)", "decided": "2026-11-17", "source": [{"issue": "BaudeInternal#160"}]}]
 }

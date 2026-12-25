@@ -1,7 +1,7 @@
-//! Desktop notifications (widgets.desktop_notify, windowproc's left_remote and tell_desktop): a chat this window has
+//! Desktop notifications: a chat this window has
 //! had open, whose turn ends, or that starts waiting on you, while you aren't looking at it, said by the desktop. Only
-//! chats opened here (not every chat on the mesh: other heads' are theirs to tell), as Python watched the ones it left
-//! mid-turn. The head posts them and takes one back once its chat's seen.
+//! chats opened here (not every chat on the mesh: other heads' are theirs to tell).
+//! The head posts them and takes one back once its chat's seen.
 
 #[path = "notify_picture.rs"]
 mod attachment;
@@ -144,7 +144,7 @@ fn reply_preview(transcript: &crate::state::Transcript, end: Option<u64>) -> Opt
     }
 }
 
-/// The osascript that posts a notification on macOS (widgets.macos_notification): the chat's name its title, what
+/// The osascript that posts a notification on macOS: the chat's name its title, what
 /// happened its body.
 pub fn macos_script(title: &str, body: &str) -> String {
     let quote = |t: &str| format!("\"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""));

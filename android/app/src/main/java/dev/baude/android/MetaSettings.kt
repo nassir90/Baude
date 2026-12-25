@@ -5,11 +5,11 @@ import androidx.compose.runtime.Composable
 /** The host Meta runs on (MetaPage's choice): the one it's on, else the first that can run it. */
 fun metaHost(): String? = Meta.host.value ?: Mesh.reached("app_tools").firstOrNull()?.first
 
-/** What Intelligence lists (meta.listed_models): what a chat on h lists (meshModels), Meta's own copy where it's of a
+/** What Intelligence lists: what a chat on h lists (meshModels), Meta's own copy where it's of a
  * kind listed. */
 fun metaModels(h: String?): List<ModelChoice> = meshModels(h, Settings.metaModel.value)
 
-/** The entry of list for a model value (meta.model_entry): its own; the same model served another way (a copy in the
+/** The entry of list for a model value: its own; the same model served another way (a copy in the
  * mesh); else, for an alias (haiku), the first listed model with it as a word of its value. */
 fun metaEntry(model: String, list: List<ModelChoice>, h: String? = null): ModelChoice? {
     chosen(list, model)?.let { return it }
@@ -24,12 +24,12 @@ fun metaEntry(model: String, list: List<ModelChoice>, h: String? = null): ModelC
     return list.firstOrNull { word.containsMatchIn(it.value) }
 }
 
-/** Whether Meta runs commands on a model (meta.takes_commands): Claude's, run by claude on its host. */
+/** Whether Meta runs commands on a model: Claude's, run by claude on its host. */
 fun metaTakesCommands(h: String?, model: String?): Boolean = program(model) == "claude" && copiesOf(h.orEmpty(), model).isEmpty()
 
 private fun effortLabel(level: String) = EFFORT_LABELS[level] ?: level.replaceFirstChar(Char::uppercase)
 
-/** Settings → Meta (meta.settings_group), the same rows Meta's page has on the desktop: Intelligence, Provider, Effort
+/** Settings → Meta, the same rows Meta's page has on the desktop: Intelligence, Provider, Effort
  * and Run commands, each applied from Meta's next message. */
 @Composable
 fun MetaSettingsGroup() {

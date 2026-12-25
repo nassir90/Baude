@@ -3,8 +3,8 @@ package dev.baude.android
 import org.json.JSONObject
 
 /** A box's draft, as its host keeps it (draft_save): a chat's box (field "session": its Chat's), or an Inbox ask's box
- * (field "ask": Inbox.box), the same on every head that shows it, on any machine; the desktop's boxdraft.BoxDraft, in
- * Kotlin. What's written here that its host hasn't taken yet is dirty: typed, pasted or put in by hand, till its host
+ * (field "ask": Inbox.box), the same on every head that shows it, on any machine.
+ * What's written here that its host hasn't taken yet is dirty: typed, pasted or put in by hand, till its host
  * answers a save of that very text. Saved SAVE_MS after typing stops (typed), at once as the box is emptied (sent,
  * queued) and as the box is left (flush); another head's save comes as draft_changed (came). The last write wins: one
  * that comes while this box is dirty or has a save on its way is held, and put in once it's neither, if its host had
@@ -267,7 +267,7 @@ class HostDraft(val field: String, val id: () -> String) {
 
         /** (the box written in from base, its host's draft then, as typed; its draft emptied by a send since, now what
          * it has) What the box keeps: now, and what was typed here into base (the part base's start and end don't
-         * share), not base's own text, sent (boxdraft.after_send). */
+         * share), not base's own text, sent. */
         fun afterSend(base: String, typed: String, now: String): String {
             val most = minOf(base.length, typed.length)
             var start = 0

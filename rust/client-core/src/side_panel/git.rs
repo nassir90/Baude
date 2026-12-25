@@ -1,6 +1,6 @@
-//! The Git page (gitview.py, schema/ui/Git.panel.json): a branch's history as a log with lanes, what the branch
+//! The Git page (schema/ui/Git.panel.json): a branch's history as a log with lanes, what the branch
 //! tracks and came from, the pull requests the chat touches, and a commit's card. Everything is read through the
-//! chat's host (its git op: hostfiles.git, the whole page as gitread.gather reads it), so a chat on any host reads its
+//! chat's host (its git op, the whole page), so a chat on any host reads its
 //! own folder. GitView is the page's state for one window; both frontends draw it and send the Asks it makes.
 
 pub mod avatars;
@@ -37,7 +37,7 @@ fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> R
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
-/// A commit in the log (gitread.git_log).
+/// A commit in the log.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Commit {
@@ -115,7 +115,7 @@ pub struct Parent {
     pub behind: u64,
 }
 
-/// A pull request (lookupgit.pull_info): its state open, draft, changes, merged or closed.
+/// A pull request: its state open, draft, changes, merged or closed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Pull {
@@ -177,7 +177,7 @@ pub struct PullLink {
     pub number: u64,
 }
 
-/// The page's whole read (git page: gitread.gather as the host answers it).
+/// The page's whole read (git page), as the host answers it.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PageRead {
@@ -585,6 +585,17 @@ fn git_req(what: GitWhat) -> WireGit {
     }
 }
 
+/// A repository's pull requests (repo: owner/name; None, folder's own) as folder's host last read them, and whose they
+/// are; None where it can't read them (no gh, or signed out).
+pub(crate) async fn pulls_of(client: &Client, folder: &str, repo: Option<&str>) -> Result<(Option<String>, Option<Vec<Pull>>), String> {
+    let request = WireGit { cwd: Some(folder.to_owned()), repo: repo.map(str::to_owned), ..git_req(GitWhat::Pulls) };
+    let reply: WireGitReply = client.call(&request).await.map_err(|e| e.to_string())?;
+    if let Some(why) = reply.error {
+        return Err(why);
+    }
+    Ok((reply.repo.flatten(), reply.prs.flatten().map(|prs| prs.iter().map(Pull::from_wire).collect())))
+}
+
 /// A request to the chat's host, and what it's for.
 #[derive(Clone, Debug)]
 pub struct Ask {
@@ -643,7 +654,7 @@ impl PullView {
     /// into.
     pub fn about(&self) -> String {
         let page = self.page.as_ref().and_then(|p| p.as_ref().ok());
-        let opened = page.filter(|p| p.at > 0).map(|p| text::time_ago(p.at, text::now()));
+        let opened = page.filter(|p| p.at > 0).map(|p| crate::when::time_ago(p.at as f64));
         // (a fork's has no branch of this repository's to name)
         let into = page.filter(|p| !p.base.is_empty()).map(|p| match self.pull.head.as_deref() {
             Some(head) => say("git.pull_into", &[("head", head.into()), ("base", p.base.as_str().into())]),
@@ -1756,12 +1767,12 @@ impl GitView {
         {
             return Arc::clone(log);
         }
-        let log = Arc::new(self.lay_out(now));
+        let log = Arc::new(self.lay_out());
         self.log = Some((now / 60, Arc::clone(&log)));
         log
     }
 
-    fn lay_out(&self, now: i64) -> Log {
+    fn lay_out(&self) -> Log {
         let lanes = lanes::lanes(self.shown_rows().map(|(c, parents, _)| (c.sha.as_str(), parents)));
         let cols = lanes::columns(&lanes);
         let page = self.page.as_ref();
@@ -1781,7 +1792,7 @@ impl GitView {
                     number,
                     title,
                     refs: text::marks(c, &heads, repo),
-                    when: text::time_short(c.at, now),
+                    when: crate::when::time_short(c.at as f64),
                     tip: text::commit_tip(c, made.as_ref()),
                     opened: merge && self.opened.contains_key(&c.sha),
                     dim: theirs.contains(c.sha.as_str()),
@@ -2045,7 +2056,7 @@ impl GitView {
     }
 }
 
-/// What a commit's called (gitread.git_title): a pull request GitHub merged by #78 and its name (the merge's body's
+/// What a commit's called: a pull request GitHub merged by #78 and its name (the merge's body's
 /// first line), else its subject.
 pub fn title_of(subject: &str, body: &str) -> String {
     use std::sync::OnceLock;

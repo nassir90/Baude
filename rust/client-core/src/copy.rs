@@ -1,4 +1,4 @@
-//! The words every app shows, from schema/copy, as `baudelib.wording` says them: `say("group.key", &[])`, or with
+//! The words every app shows, from schema/copy: `say("group.key", &[])`, or with
 //! what's put in, `say("hosts.looking", &[("host", name.into())])`. A message is the subset of Unicode MessageFormat 2
 //! the copy uses: text with `{$name}` (`{$n :number}` for a number, its thousands grouped), `\{`, `\}` and `\\` for
 //! the characters themselves, or `.input` declarations, then `.match` on them and its variants, each keyed by an exact

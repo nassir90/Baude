@@ -21,7 +21,7 @@ import androidx.compose.ui.unit.dp
 class MenuItem(val label: String, val checked: Boolean? = null, val enabled: Boolean = true,
                val content: (@Composable (go: () -> Unit) -> Unit)? = null, val hosts: Hosts? = null, val go: () -> Unit)
 
-/** A family row's caret (menufamily.FamilyRow): New session's hosts that take op, the active one ticked; on(id) as one's
+/** A family row's caret: New session's hosts that take op, the active one ticked; on(id) as one's
  * picked. */
 class Hosts(val op: String, val active: String?, val on: (String) -> Unit)
 
@@ -54,7 +54,7 @@ fun MainMenu(sections: List<List<MenuItem>>) {
     }
 }
 
-/** One of ⋮'s Kubernetes, Docker, Databases and Terminal (menufamily.FamilyRow): its name, tapped, opens it on the
+/** One of ⋮'s Kubernetes, Docker, Databases and Terminal: its name, tapped, opens it on the
  * active host (go; greyed, not enabled, where that host doesn't take it); the caret at its end, New session's host list
  * (HostChoices) of the hosts that take it, the one tapped opening it there (pick). */
 @Composable
@@ -87,7 +87,7 @@ private fun fullWidth(): MenuItem {
     }
 }
 
-/** A chat's ☰ (baudewindow.BaudeWindow's menu, in its sections): Find, Copy Transcript for an Issue, Read-only
+/** A chat's ☰, in its sections: Find, Copy Transcript for an Issue, Read-only
  * session (checked and greyed while the chat's archived: read-only till it's unarchived); Full-width text; Kubernetes…, Docker, Databases…, Terminal (each where a host takes it, greyed where the chat's host doesn't); Settings…, Changelog, Mesh, Send
  * Feedback…, Ongoing Feedback. screen opens one of "settings", "changelog", "mesh", "fixes", "databases", "kubernetes",
  * "docker" and "terminal" over the chat. */
@@ -165,7 +165,7 @@ private fun family(label: String, op: String, host: String?, on: (String) -> Uni
 private fun usage(chat: Pair<String, String>?, go: () -> Unit) =
     MenuItem(Wording.Subscriptions.title, content = { MenuUsage(chat, it) }, go = go)
 
-/** Whether a chat is archived on its host: read-only till it's unarchived (baudewindow's chat_archived). */
+/** Whether a chat is archived on its host: read-only till it's unarchived. */
 fun isArchived(hostId: String, sid: String) = sid.isNotEmpty() && Mesh.session(hostId, sid)?.archived == true
 
 /** ☰'s panes: Open in Other Pane… (any screen: PanePicker), and while there are two, Swap Panes and Close Other Pane. */

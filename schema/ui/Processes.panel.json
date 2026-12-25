@@ -5,7 +5,6 @@
     "Side panel page button \"Processes\"",
     "Status bar \"⚙ ... running\" button (when no subagent is running)"
   ],
-  "code": ["toolcards.py:ProcessRow", "sidepanel.py:SidePanel.update_process", "sidepanel.py:SidePanel.open_process", "sidepanel.py:SidePanel.close_process", "sidepanel.py:SidePanel.poll_output", "windowdrafts.py:WindowDrafts.stop_task"],
   "copy": ["side_panel"],
   "parts": [
     {
@@ -75,6 +74,5 @@
     {"name": "interrupted / failed / killed", "shows": "Grey stop mark or red cross; the word \"failed\" or \"killed\" in the subtitle", "decisions": [{"said": "In Processes the word 'interrupted' is useless; the grey mark already shows a task was interrupted (paraphrased)", "rule": "Every app marks an interrupted process or subagent with the grey stop mark alone, no word; failed and killed still say so in words, since they share the red mark", "decided": "2026-11-18", "source": [{"issue": "BaudeInternal#166"}]}]},
     {"name": "no description, long command", "shows": "Title is one line of highlighted code (first line only), ellipsised"},
     {"name": "viewing a session running elsewhere", "shows": "That machine's background tasks listed the same way"}
-  ],
-  "scenes": ["72-panel-processes", "72b-panel-processes-long", "76-tail-background-tasks"]
+  ]
 }

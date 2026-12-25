@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use gpui::{App, FontWeight, Pixels, Rems, StyleRefinement, rems};
+use gpui::{
+    App, FontWeight, Hsla, Pixels, Rems, StyleRefinement, px, rems,
+};
 
 use crate::{ActiveTheme as _, highlighter::HighlightTheme};
 
@@ -39,6 +41,8 @@ pub struct TextViewStyle {
     pub(crate) highlight_theme: Arc<HighlightTheme>,
     /// The style refinement for code blocks.
     pub code_block: StyleRefinement,
+    /// The fill of what the view's in, over the theme's list colour (a message's bubble): None on that itself.
+    pub over: Option<Hsla>,
     pub(crate) is_dark: bool,
 }
 
@@ -46,6 +50,7 @@ impl PartialEq for TextViewStyle {
     fn eq(&self, other: &Self) -> bool {
         self.paragraph_gap == other.paragraph_gap
             && self.is_dark == other.is_dark
+            && self.over == other.over
             && self.highlight_theme == other.highlight_theme
     }
 }
@@ -57,12 +62,19 @@ impl Default for TextViewStyle {
             heading_font_size: None,
             highlight_theme: HighlightTheme::default_light().clone(),
             code_block: StyleRefinement::default(),
+            over: None,
             is_dark: false,
         }
     }
 }
 
 impl TextViewStyle {
+    /// What the view's in is filled with this, over the theme's list colour.
+    pub fn over(mut self, fill: Option<Hsla>) -> Self {
+        self.over = fill;
+        self
+    }
+
     /// Set paragraph gap, default is 0.35 rem.
     pub fn paragraph_gap(mut self, gap: Rems) -> Self {
         self.paragraph_gap = gap;

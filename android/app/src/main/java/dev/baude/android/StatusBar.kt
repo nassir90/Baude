@@ -80,7 +80,7 @@ fun dotsLit(mark: String, n: Int): AnnotatedString = buildAnnotatedString {
     withStyle(SpanStyle(color = Color.Transparent)) { append(mark.repeat(3 - n)) }
 }
 
-/** What an open turn's dots say (widgets.WorkingDots.set_state). */
+/** What an open turn's dots say. */
 enum class DotsState { NONE, WORKING, ASKING, QUIET }
 
 const val ACTIVE_MS = 15_000L
@@ -125,11 +125,11 @@ fun WorkingDots(state: DotsState, quietSeconds: Long = 0L) {
 @Composable
 fun WorkingDots(working: Boolean) = WorkingDots(if (working) DotsState.WORKING else DotsState.NONE)
 
-/** The chat's context as its meter says it (chatparts.ContextUsage): the label, the bar's count and fill (none: no
+/** The chat's context as its meter says it: the label, the bar's count and fill (none: no
  * bar), what its tooltip says. */
 class ContextShown(val label: String, val text: String?, val value: Float, val tip: String, val over: Boolean)
 
-/** The window of a model on a host, as far as it's known before its session says (meta.window): what a provider
+/** The window of a model on a host, as far as it's known before its session says: what a provider
  * says of its own, else what a session last said, else the program's (none for Antigravity's). */
 fun contextWindow(hostId: String, model: String?): Int? {
     val m = model?.takeIf { it != "default" } ?: defaultModel(hostId) ?: return saidWindow("default@$hostId")
@@ -196,14 +196,14 @@ fun exhausted(chat: Chat): Boolean {
     return (over || chat.chrome.outgrown.value) && !isWorking(chat)
 }
 
-/** Whether a model runs on your own machines, at no cost a token (providers.runs_free). */
+/** Whether a model runs on your own machines, at no cost a token. */
 private fun runsFree(model: String?): Boolean {
     val pid = model?.let(::providerOf) ?: return false
     if (pid in setOf("apple", "mlx", "ollama") || pid.startsWith("agent/")) return true
     return pid.startsWith("openai/mesh-") && Regex("mesh-[a-z0-9]{1,8}-(ollama|mlx|apple)").matches(pid.removePrefix("openai/"))
 }
 
-/** The context's word and its bar (chatparts.ContextUsage): the count drawn in the bar, in the window's colour over the
+/** The context's word and its bar: the count drawn in the bar, in the window's colour over the
  * fill and in the text's after it; the fill the accent. */
 @Composable
 fun ContextMeter(shown: ContextShown, full: Boolean, text: Color) {
@@ -236,7 +236,7 @@ fun ContextMeter(shown: ContextShown, full: Boolean, text: Color) {
     }
 }
 
-/** A host's name, verbatim, in a faint rounded box, as a chat's status bar shows the host it lives on (widgets.host_tag). */
+/** A host's name, verbatim, in a faint rounded box, as a chat's status bar shows the host it lives on. */
 @Composable
 fun HostTag(name: String, color: Color, modifier: Modifier = Modifier) {
     val c = LocalBaude.current

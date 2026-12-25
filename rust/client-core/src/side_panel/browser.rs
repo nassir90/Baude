@@ -1,4 +1,4 @@
-//! The Browser page (browserpane.BrowserPane, schema/ui/Browser.panel.json): the browser the open chat's tools drive
+//! The Browser page (schema/ui/Browser.panel.json): the browser the open chat's tools drive
 //! (a Bot's own, its Bot's, or the chats' shared one: whose_for), on its chat's host or another it uses, watched while
 //! the page is shown and driven with the same input the Bot's tools use. Every frontend draws the frames streamed from
 //! its host (emission_watch), the tab strip, the bar, the prompts a page waits on and the Bot's pointer and glow; what
@@ -43,7 +43,7 @@ pub const ADDRESS_PX: i32 = 74;
 pub const IDLE_S: u64 = 5;
 /// A window's browser that stopped, the window in front: watched again after this long.
 pub const RETRY_S: u64 = 3;
-/// What the Python's bar says where schema/copy has no words for it (browserpane's own).
+/// What the bar says where schema/copy has no words for it.
 pub const MOVE_OUT: &str = "Move to Its Own Window";
 pub const PUT_BACK: &str = "Put Back in the Side Panel";
 pub const DISEMBODIED: &str = "Currently disembodied";
@@ -1186,7 +1186,7 @@ impl Pane {
         });
     }
 
-    /// Save as PDF… (a Bot browser window's menu: browserpane.ask_pdf): the page in front made a PDF where the Bot's
+    /// Save as PDF… (a Bot browser window's menu): the page in front made a PDF where the Bot's
     /// browser is, written to path here.
     pub fn save_pdf(&mut self, path: std::path::PathBuf) {
         let tab = self.tab();
@@ -1580,7 +1580,7 @@ impl Pane {
         }
     }
 
-    /// A --scene ask for this page: `browser-state:<json>` (its state, as the Python scenes set it),
+    /// A --scene ask for this page: `browser-state:<json>` (its state),
     /// `browser-frame:<path>` (a picture shown as its page), `browser-acting` (the Bot at its tools: glow and
     /// pointer), `browser-read-only` (watched only), `browser-out` (out in a window of its own). True when it was one.
     pub fn scene(&mut self, ask: &str) -> bool {

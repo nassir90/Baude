@@ -1,5 +1,5 @@
-//! A tool call's card and a run of calls folded into a line, as the Python chat draws them (toolcards.ToolCard,
-//! ToolGroup, tool_input_view): what each kind of input and output reads as is client_core::tool_view's; this draws it.
+//! A tool call's card and a run of calls folded into a line:
+//! what each kind of input and output reads as is client_core::tool_view's; this draws it.
 
 use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 
@@ -36,6 +36,10 @@ pub(super) struct Asks {
     pub answered: BTreeSet<String>,
     /// The subagents the side panel's Subagents page lists, by their call's id: their card's View opens their page.
     pub agents: BTreeSet<String>,
+    /// The calls whose background task ended with its agent, never told of (Shell::cut_tasks).
+    pub cut: BTreeSet<String>,
+    /// What ended background commands wrote, by chat and call (Shell::read_task_outputs).
+    pub written: std::rc::Rc<std::collections::BTreeMap<(client_core::state::HostItem, String), String>>,
     /// The mesh calls' lines (start_session, message_chat) by their call's id, as the hosts' listings read now: their
     /// cards' (mesh_card).
     pub mesh: std::rc::Rc<std::collections::HashMap<String, client_core::mesh_card::Line>>,
@@ -48,7 +52,7 @@ pub(super) struct Asks {
     pub background: bool,
     pub moving: BTreeSet<String>,
     /// The Inbox's asks waiting on the person, the hosts whose Inbox has come, and the asks' views kept: an
-    /// ask_user call's ask shown under it (inboxview.AskInChat).
+    /// ask_user call's ask shown under it.
     pub inbox: std::rc::Rc<InChat>,
     /// A permission can be handed to a Codex chat (Circumvent, BaudeInternal#632): the chat's host takes circumvent
     /// and lists Codex models, and the chat isn't on Codex itself.
@@ -70,7 +74,7 @@ pub(super) fn trust_key(host: &str, folder: &str) -> String {
     format!("{host}\n{folder}")
 }
 
-/// How a card's ask is answered (windowremote's decide).
+/// How a card's ask is answered.
 #[derive(Clone)]
 pub(super) enum AskHow {
     Allow,
@@ -85,7 +89,7 @@ pub(super) enum AskHow {
     Circumvent,
 }
 
-/// An AskUserQuestion's form as it's being filled (toolcards.QuestionForm): each question's picks (its options' places)
+/// An AskUserQuestion's form as it's being filled: each question's picks (its options' places)
 /// and whether Other's picked, and Other's box for one's own answer.
 pub(super) struct QuestionForm {
     pub picks: RefCell<Vec<(BTreeSet<usize>, bool)>>,
@@ -222,6 +226,9 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
         }
         if opening {
             this.disclosed.insert(key);
+            // (what couldn't be read before asked for again)
+            std::rc::Rc::make_mut(&mut this.task_outputs).retain(|_, text| !text.is_empty());
+            this.read_task_outputs(cx);
         }
         // (the list it's in: Meta's while its page is shown, else the chat's; a side panel transcript's cards are drawn
         // again with the window)
@@ -278,14 +285,14 @@ pub(super) fn disclosure_head(
         .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
 }
 
-/// A run of calls folded into one line (toolcards.ToolGroup): "› 5 tool calls, 1 failed", a spinner after it while one
+/// A run of calls folded into one line: "› 5 tool calls, 1 failed", a spinner after it while one
 /// runs; opened (⌄), the calls' cards under it. No shading, open or pointed at: an arrow and its words.
 pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     let key = tool_view::run_key(run);
     // (opened by itself when a call in it asks the person, and left open after: Shell::open_asked_runs)
     let open = c.disclosed.contains(&(key.clone(), false));
-    let running = run.calls().any(ToolCall::running);
+    let running = run.calls().any(|call| call.running() && !c.asks.cut.contains(&call.id));
     // (what it read, small at the line's end: opened, its calls' cards show them, the line as tall as with them and its
     // words on one line either way, so the arrow stays under the pointer)
     let thumbs = super::linked_media::run_thumbs(run, &key, &c.shell, cx);
@@ -321,13 +328,19 @@ pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
     )
 }
 
-/// A call's card (toolcards.ToolCard): its name in bold, its Input and Output toggles, the line on what it's for; a
+/// What a call published, shown in place of its card.
+pub(super) fn publication<'a>(tool: &ToolCall, asks: &'a Asks) -> Option<&'a client_core::side_panel::artifacts::Artifact> {
+    if tool.failed || tool.name.rsplit("__").next() != Some("Artifact") {
+        return None;
+    }
+    asks.publications.values().rev().find(|(id, _)| id.as_ref() == Some(&tool.id)).map(|(_, info)| info)
+}
+
+/// A call's card: its name in bold, its Input and Output toggles, the line on what it's for; a
 /// spinner while it runs, "· interrupted" if its turn was stopped before it gave anything back; the pictures its result
 /// carried under it, no toggle to open.
 pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
-    if tool.name.rsplit("__").next() == Some("Artifact") && !tool.failed
-        && let Some((_, info)) = c.asks.publications.values().rev().find(|(id, _)| id.as_ref() == Some(&tool.id))
-    {
+    if let Some(info) = publication(tool, c.asks) {
         let text = say("artifacts.published", &[("title", info.title().into())]);
         return published(text, info.url.clone(), c).into_any_element();
     }
@@ -338,7 +351,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     let m = c.metrics;
     // (an ask of the person's (ask_user, revise_ask): the ask it made, as the Inbox shows it, live in place of its line;
     // once it's answered or gone from the Inbox, Answered under its line; till its host's Inbox has come, its line
-    // alone: toolcards.show_ask, inboxview.AskInChat)
+    // alone)
     let made = c.asks.inbox.by_call.get(&tool.id)
         .filter(|_| client_core::inboxask::ASKS_PERSON.contains(&tool.name.as_str()))
         .cloned()
@@ -362,8 +375,11 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         view
     });
     let answered_in_inbox = made.is_some() && ask_view.is_none();
-    let interrupted = tool_view::interrupted(tool);
+    let cut = c.asks.cut.contains(&tool.id);
+    let interrupted = tool_view::interrupted(tool) || cut;
     let (show_view, output) = tool_view::card_actions(tool, c.asks.agents.contains(&tool.id));
+    let written = c.asks.chat.as_ref().and_then(|chat| c.asks.written.get(&(chat.clone(), tool.id.clone())));
+    let output = output.map(|said| written.map(String::as_str).filter(|w| !w.trim().is_empty()).unwrap_or(said));
     let has_input = !tool_view::input_redundant(tool);
     let input_open = has_input && c.disclosed.contains(&(tool.id.clone(), false));
     let output_open = output.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
@@ -375,7 +391,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .child(div().flex_shrink_0().max_w(px(m.body * 22.)).truncate().font_weight(FontWeight::BOLD).child(label))
         .when(has_input, |el| el.child(pill(history::input_word(&tool.name), false, input_open)))
         // (a command or subagent running in the foreground, its agent Claude Code's: Background moves it there, as
-        // Claude Code's Ctrl+B; it goes on, and the turn takes in what's sent meanwhile: toolcards.offer_background)
+        // Claude Code's Ctrl+B; it goes on, and the turn takes in what's sent meanwhile)
         .when(c.asks.background && tool.backgroundable() && tool_view::ask_for(tool, &c.asks.list).is_none(), |el| {
             let moving = c.asks.moving.contains(&tool.id);
             let (shell, id, what) = (c.shell.clone(), tool.id.clone(), history::tool_label(&tool.name));
@@ -427,9 +443,23 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
             el.child(pill(say(if tool.failed { "meta.error" } else { "meta.output" }, &[]), true, output_open))
         })
         .when(!tool.description.is_empty(), |el| {
-            el.child(div().flex_1().min_w_0().truncate().child(tool.description.clone()))
+            // (a picture's Read: its path the link that opens it, with the picture's own menu)
+            let read = tool.images.first().filter(|_| tool.name == "Read").map(|image| super::lightbox::shown_of(tool, image));
+            match read.filter(|s| s.path.is_some()) {
+                Some(shown) => {
+                    let (opened, shell) = (shown.clone(), c.shell.clone());
+                    let id = SharedString::from(format!("read-path:{}", tool.id));
+                    let line = frontend_gpui::picture_links::line(id, &tool.description, say("images.open_with_default_app", &[]), cx)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            super::lightbox::open_outside(&opened, &shell, cx);
+                        });
+                    el.child(div().flex_1().min_w_0().child(super::lightbox::with_menu(line, shown, None, None, c.shell.clone())))
+                }
+                None => el.child(div().flex_1().min_w_0().truncate().child(tool.description.clone())),
+            }
         })
-        .when(output.is_none() && interrupted, |el| {
+        .when((output.is_none() || cut) && interrupted, |el| {
             el.child(
                 div()
                     .flex_shrink_0()
@@ -437,7 +467,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
                     .child(format!("· {}", say("meta.interrupted", &[]))),
             )
         })
-        .when(output.is_none() && !interrupted && tool.running(), |el| {
+        .when((output.is_none() || tool.in_background()) && !interrupted && tool.running(), |el| {
             el.child(div().flex_1()).child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
         })
         // (a Meta call that changed things: Keep and Undo for what it changed, on its line)
@@ -473,7 +503,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
             None => el.child(line),
         })
         // (Meta's open_form: the form it brought up, in its place here once it's done (pinned over Meta's box till
-        // then): metachat.form_slot)
+        // then))
         .children(super::meta_forms::slot(tool, c.shell, cx))
         .when(answered_in_inbox, |el| {
             el.child(div().pt(px(UNDER_LINE)).text_color(theme.muted_foreground).child(say("inbox.answered_in_chat", &[])))
@@ -487,8 +517,8 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
         .into_any_element()
 }
 
-/// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny and Allow; answered once, both
-/// A permission asked in the call's own card (toolcards' ask): "Allow: Bash?", Deny, Always allow Bash and Allow; a
+/// A permission asked in the call's own card: "Allow: Bash?", Deny and Allow; answered once, both
+/// A permission asked in the call's own card: "Allow: Bash?", Deny, Always allow Bash and Allow; a
 /// question claude asks (AskUserQuestion), its form. Answered once, each let go of as one's pressed, till the ask's
 /// gone from the chat.
 fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -509,8 +539,8 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
             }
         })
     };
-    // (as pre-Sayonara's in-card ask: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
-    // card's header names the tool, so no line asks it again: windowremote.permission_card)
+    // (the ask in its card: under what it would run, Allow, Always allow <tool>, Deny, left to right; the
+    // card's header names the tool, so no line asks it again)
     ask_actions()
         .pt(px(8.))
         .child(button("allow", say("common.allow", &[]), |_| AskHow::Allow, Some(true)))
@@ -522,7 +552,7 @@ fn ask_row(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, window
         .into_any_element()
 }
 
-/// claude's AskUserQuestion (toolcards.QuestionForm), drawn from the call's own input: each question, its header dim
+/// claude's AskUserQuestion, drawn from the call's own input: each question, its header dim
 /// before it, its options (one picked, or several if it says so) each with its description under it, and Other with a
 /// box for one's own answer. Answer sends {question: the labels picked, comma-joined} back in the call's input once
 /// every question has one; Skip declines them all.
@@ -701,13 +731,13 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
             column()
                 .gap(px(6.))
                 .children(said.map(note))
-                .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &lang, &format!("{}:in:{n}", tool.id), m, window, cx)))
+                .children(hunks.iter().enumerate().map(|(n, h)| diff_box(h, &lang, &format!("{}:in:{n}", tool.id), m, cx.theme().list, window, cx)))
                 .into_any_element()
         }
         InputView::Write { note: said, text, lang } => column()
             .gap(px(6.))
             .child(note(said))
-            .child(code_box(&format!("{}:in", tool.id), &text, &lang, m, window, cx))
+            .child(code_box(&format!("{}:in", tool.id), &text, &lang, m, cx.theme().list, window, cx))
             .into_any_element(),
         InputView::Todos(todos) => column()
             .gap(px(2.))
@@ -721,7 +751,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
             .into_any_element(),
         InputView::Pattern { pattern, rest } => column()
             .gap(px(6.))
-            .child(code_box(&format!("{}:in", tool.id), &pattern, "", m, window, cx))
+            .child(code_box(&format!("{}:in", tool.id), &pattern, "", m, cx.theme().list, window, cx))
             .children((!rest.is_empty()).then(|| kv_table(&tool.id, &rest, m, window, cx)))
             .into_any_element(),
         InputView::Fetch { url, web, prompt } => column()
@@ -766,13 +796,13 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                     .children(q.answer.map(|a| div().pl(px(8.)).child(format!("→  {a}"))))
             }))
             .into_any_element(),
-        InputView::Shell { command, tools } if tools.is_empty() => code_box(&format!("{}:in", tool.id), &command, "bash", m, window, cx),
+        InputView::Shell { command, tools } if tools.is_empty() => code_box(&format!("{}:in", tool.id), &command, "bash", m, cx.theme().list, window, cx),
         // (the MCP tools it runs as commands, BaudeInternal#688: under it, each once, as the chat names a tool)
         InputView::Shell { command, tools } => {
             let theme = cx.theme().clone();
             column()
                 .gap(px(6.))
-                .child(code_box(&format!("{}:in", tool.id), &command, "bash", m, window, cx))
+                .child(code_box(&format!("{}:in", tool.id), &command, "bash", m, cx.theme().list, window, cx))
                 .child(
                     row()
                         .flex_wrap()
@@ -792,11 +822,11 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                 .into_any_element()
         }
         InputView::Table(rows) => kv_table(&tool.id, &rows, m, window, cx),
-        InputView::Json(json) => code_box(&format!("{}:in", tool.id), &json, "json", m, window, cx),
+        InputView::Json(json) => code_box(&format!("{}:in", tool.id), &json, "json", m, cx.theme().list, window, cx),
     }
 }
 
-/// A call's arguments as a table (toolcards._kv_rows): each name in words, dim, at the right of its column; its value
+/// A call's arguments as a table: each name in words, dim, at the right of its column; its value
 /// at the left of the other, monospaced if it wasn't text, a block of its own if it's long.
 fn kv_table(id: &str, rows: &[KvRow], m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
@@ -812,7 +842,7 @@ fn kv_table(id: &str, rows: &[KvRow], m: Metrics, window: &mut Window, cx: &mut 
                 // (a name's never broken over two lines: "promp / t")
                 .child(div().flex_shrink_0().w(px(key_w)).truncate().text_right().text_color(theme.muted_foreground).child(r.key.clone()))
                 .child(div().flex_1().min_w_0().child(if r.block {
-                    code_box(&format!("{id}:arg:{n}"), &r.value, "", m, window, cx)
+                    code_box(&format!("{id}:arg:{n}"), &r.value, "", m, cx.theme().list, window, cx)
                 } else if r.mono {
                     div().font_family(theme.mono_font_family.clone()).text_size(px(m.mono)).child(r.value.clone()).into_any_element()
                 } else {
@@ -826,11 +856,11 @@ fn kv_table(id: &str, rows: &[KvRow], m: Metrics, window: &mut Window, cx: &mut 
 /// subagent's report or a search's prose as Markdown, anything else as it is.
 fn output_view(tool: &ToolCall, text: &str, c: &Ctx, window: &mut Window, cx: &mut App) -> AnyElement {
     match tool_view::output_view(tool) {
-        OutputView::Read { lang } => read_box(&format!("{}:out", tool.id), text, &lang, c.metrics, window, cx),
+        OutputView::Read { lang } => read_box(&format!("{}:out", tool.id), text, &lang, c.metrics, cx.theme().list, window, cx),
         OutputView::Markdown => {
             (c.markdown)(SharedString::from(format!("{}:{}:out", c.key, tool.id)).into(), text, window, cx)
         }
-        OutputView::Plain => code_box(&format!("{}:out", tool.id), text, "", c.metrics, window, cx),
+        OutputView::Plain => code_box(&format!("{}:out", tool.id), text, "", c.metrics, cx.theme().list, window, cx),
     }
 }
 
@@ -839,8 +869,8 @@ fn colour([r, g, b]: [u8; 3]) -> gpui::Hsla {
 }
 
 /// A box of code (an output, a command, what was written): monospaced, coloured as lang if it's given, as tall as its
-/// text up to a cap and scrolled past it; Copy in its corner.
-pub(super) fn code_box(key: &str, text: &str, lang: &str, m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
+/// text up to a cap and scrolled past it; Copy in its corner, filled to match what the box is on.
+pub(super) fn code_box(key: &str, text: &str, lang: &str, m: Metrics, on: gpui::Hsla, window: &mut Window, cx: &mut App) -> AnyElement {
     let dark = cx.theme().mode.is_dark();
     let text = text.trim_end();
     let highlights = if lang.is_empty() || text.len() > 100_000 {
@@ -851,12 +881,12 @@ pub(super) fn code_box(key: &str, text: &str, lang: &str, m: Metrics, window: &m
             .map(|(a, b, rgb)| (a..b, HighlightStyle { color: Some(colour(rgb)), ..Default::default() }))
             .collect()
     };
-    styled_box(key, text.to_owned(), highlights, text.to_owned(), m, window, cx)
+    styled_box(key, text.to_owned(), highlights, text.to_owned(), m, on, window, cx)
 }
 
 /// A Read's output: its "   12→" numbers a dim gutter, its code coloured as its file's language, coloured without the
 /// numbers so a heading, a #! or an indent still starts its line.
-fn read_box(key: &str, text: &str, lang: &str, m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
+fn read_box(key: &str, text: &str, lang: &str, m: Metrics, on: gpui::Hsla, window: &mut Window, cx: &mut App) -> AnyElement {
     let dark = cx.theme().mode.is_dark();
     // (opaque: a see-through colour in a highlight was drawn as the text's own)
     let theme = cx.theme();
@@ -870,7 +900,7 @@ fn read_box(key: &str, text: &str, lang: &str, m: Metrics, window: &mut Window, 
         .into_iter()
         .map(|(range, rgb)| (range, HighlightStyle { color: Some(rgb.map_or(dim, colour)), ..Default::default() }))
         .collect();
-    styled_box(key, shown, highlights, text.to_owned(), m, window, cx)
+    styled_box(key, shown, highlights, text.to_owned(), m, on, window, cx)
 }
 
 /// A Read's output as drawn, and its coloured runs (byte ranges, sorted, apart): a gutter's (None: dim) and the code's.
@@ -906,21 +936,26 @@ fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Rang
     (shown, runs)
 }
 
-/// An edit's hunk (markdownview.diff_block): the lines it replaced on red, then those it put in on green; Copy copies
+/// An edit's hunk as its rows: each one's mark, its line, and whether it's one put in (None: how many more there are).
+pub(super) fn diff_rows(hunk: &tool_view::Hunk) -> impl Iterator<Item = (&'static str, std::borrow::Cow<'_, str>, Option<bool>)> {
+    let removed = hunk.old.iter().map(|line| ("− ", line.as_str().into(), Some(false)));
+    let added = hunk.new.iter().map(|line| ("+ ", line.as_str().into(), Some(true)));
+    let more = (hunk.more > 0).then(|| ("", say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]).into(), None));
+    removed.chain(added).chain(more)
+}
+
+/// An edit's hunk: the lines it replaced on red, then those it put in on green; Copy copies
 /// what it put in.
-fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, window: &mut Window, cx: &mut App) -> AnyElement {
+fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, on: gpui::Hsla, window: &mut Window, cx: &mut App) -> AnyElement {
     // (the theme's red and green at the diff.*-line alphas, light or dark, each line's the box's width: as GTK's
-    // .diff-del / .diff-add rows, Python's diff_block)
+    // .diff-del / .diff-add rows)
     let red = frontend_gpui::theme::token_or("diff.removed-line", colour([0xe5, 0x53, 0x4b]).opacity(0.22), cx);
     let green = frontend_gpui::theme::token_or("diff.added-line", colour([0x57, 0xab, 0x5a]).opacity(0.22), cx);
     let theme = cx.theme().clone();
     let mut lines = column().w_full();
     let colours = hunk.line_colours(lang, theme.mode.is_dark());
-    let removed = hunk.old.iter().map(|line| ("− ", line.as_str(), Some(red)));
-    let added = hunk.new.iter().map(|line| ("+ ", line.as_str(), Some(green)));
-    let more = (hunk.more > 0).then(|| say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]));
-    let rows = removed.chain(added).chain(more.as_deref().map(|line| ("", line, None)));
-    for (n, (prefix, line, bg)) in rows.enumerate() {
+    for (n, (prefix, line, put_in)) in diff_rows(hunk).enumerate() {
+        let bg = put_in.map(|put_in| if put_in { green } else { red });
         let highlights = colours.get(n).into_iter().flatten().map(|&(a, b, rgb)| {
             (a + prefix.len()..b + prefix.len(), HighlightStyle { color: Some(colour(rgb)), ..Default::default() })
         }).collect();
@@ -931,7 +966,7 @@ fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, window: &
             div().w_full().px(px(8.)).when_some(bg, |d, bg| d.bg(bg)).when(bg.is_none(), |d| d.text_color(theme.muted_foreground)).child(words),
         );
     }
-    code_frame(key, lines.into_any_element(), hunk.put_in(), 0., m, cx)
+    code_frame(key, lines.into_any_element(), hunk.put_in(), 0., m, on, cx)
 }
 
 /// The box code's drawn in: its text with its highlights, Copy (copying `copied`) in its corner.
@@ -941,18 +976,19 @@ fn styled_box(
     highlights: Vec<(std::ops::Range<usize>, HighlightStyle)>,
     copied: String,
     m: Metrics,
+    on: gpui::Hsla,
     window: &mut Window,
     cx: &mut App,
 ) -> AnyElement {
     // (selectable by the chat's own selection, as the Markdown around it: a part of an output copied as it's dragged
     // over, not only all of it by Copy)
     let inner = gpui_kit::text::SharedText::new(SharedString::from(format!("code-text:{key}")), text, highlights, window, cx);
-    code_frame(key, inner.into_any_element(), copied, 8., m, cx)
+    code_frame(key, inner.into_any_element(), copied, 8., m, on, cx)
 }
 
 /// The box code's drawn in, around inner (pad: its sides' room; a diff's rows run to its edges), Copy (copying
 /// `copied`) in its corner.
-fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics, cx: &mut App) -> AnyElement {
+fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics, on: gpui::Hsla, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     // (by where it is, its call's and its part's, not its text: two boxes with the same text are two boxes)
     let key = frontend_gpui::ui::hash(key);
@@ -960,7 +996,6 @@ fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics
     div()
         .relative()
         .w_full()
-        .group(SharedString::from(format!("code-group:{key:x}")))
         .child(
             div()
                 .id(SharedString::from(format!("code:{key:x}")))
@@ -975,17 +1010,20 @@ fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics
                 .child(inner),
         )
         .child(
-            div()
-                .id(SharedString::from(format!("copy-code:{key:x}")))
-                .absolute()
-                .top(px(6.))
-                .right(px(8.))
-                .cursor_pointer()
-                .opacity(0.)
-                .group_hover(SharedString::from(format!("code-group:{key:x}")), |s| s.opacity(1.))
-                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.copy", &[])).build(window, cx))
-                .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
-                .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))),
+            gpui_kit::text::CodeCorner::new(
+                on,
+                px(m.code),
+                div()
+                    .id(SharedString::from(format!("copy-code:{key:x}")))
+                    .pt(px(6.))
+                    .pr(px(8.))
+                    .pl(px(4.))
+                    .pb(px(3.))
+                    .cursor_pointer()
+                    .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.copy", &[])).build(window, cx))
+                    .child(icon("adwaita/edit-copy-symbolic.svg").text_color(dim))
+                    .on_click(move |_, _, cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string(copied.clone()))),
+            ),
         )
         .into_any_element()
 }
@@ -1008,10 +1046,16 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .border_1()
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
-        .h(px(h * scale))
-        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
+        .max_w_full()
+        .child(shaped(image, w / h));
     // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
+}
+
+/// A picture as wide as what it's in, and as tall as its shape makes that (a narrow chat's smaller, never cut off).
+fn shaped(image: &ToolImage, shape: f32) -> impl IntoElement + use<> {
+    div().relative().w_full().child(div().w_full().aspect_ratio(shape))
+        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).absolute().inset_0().size_full())
 }
 
 /// The pictures sent with a message: each as a tool's picture is drawn (at most PICTURE_MAX_H tall, the chat's width),
@@ -1037,8 +1081,8 @@ pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyE
                     .border_1()
                     .border_color(theme.border.opacity(0.5))
                     .w(px(w * scale))
-                    .h(px(h * scale))
-                    .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
+                    .max_w_full()
+                    .child(shaped(image, w / h));
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
         }))
         .into_any_element()
@@ -1062,6 +1106,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
         failed: false,
         ended: true,
         interrupted: false,
+        background: None,
     };
     let edit = call(
         "scene-edit",
@@ -1265,7 +1310,19 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     (blocks, open)
 }
 
-/// A call of the mesh's tools that starts a session on a host or messages a chat there (windowremote.MeshCard, GTK's
+/// What a call of the mesh's tools has on its card, else None: as the window last read the hosts' listings
+/// (Shell::chat_asks); a card drawn elsewhere reads it without them.
+pub(super) fn mesh_line(tool: &ToolCall, asks: &Asks) -> Option<client_core::mesh_card::Line> {
+    client_core::mesh_card::kind(&tool.name)?;
+    asks.mesh.get(&tool.id).cloned().or_else(|| client_core::mesh_card::line(tool, None, &client_core::state::AppState::default()))
+}
+
+/// A reply it couldn't read as one, or a refusal: under Output / Error, as the tool said it.
+pub(super) fn mesh_unread(tool: &ToolCall) -> Option<&str> {
+    tool.output.as_deref().filter(|t| tool.failed || serde_json::from_str::<client_core::mesh_card::Reply>(t).is_err())
+}
+
+/// A call of the mesh's tools that starts a session on a host or messages a chat there (GTK's
 /// mesh_card), else None. A start: a line as a subagent's row is, [mark] its title in bold over its host and model and
 /// what became of it, its Prompt toggle, ›, the whole line opening that chat as the sidebar does; a message: a grey
 /// bubble at the left, "to <chat> on <host>" at its top (the chat a link to it), its words cut at MESSAGE_CUT with Show
@@ -1273,14 +1330,7 @@ pub(super) fn quiet_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
 /// client_core::mesh_card::line's.
 fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     use client_core::mesh_card::{Kind, Mark};
-    client_core::mesh_card::kind(&tool.name)?;
-    // (as the window last read the hosts' listings: Shell::chat_asks; a card drawn elsewhere reads it without them)
-    let line = c
-        .asks
-        .mesh
-        .get(&tool.id)
-        .cloned()
-        .or_else(|| client_core::mesh_card::line(tool, None, &client_core::state::AppState::default()))?;
+    let line = mesh_line(tool, c.asks)?;
     let theme = cx.theme().clone();
     let m = c.metrics;
     // (a click on its line or its link: the chat opened as the sidebar does; one not listed here says so)
@@ -1392,9 +1442,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         Mark::Done => icon("adwaita/object-select-symbolic.svg").text_color(theme.success).into_any_element(),
     };
     let prompt_open = c.disclosed.contains(&(tool.id.clone(), false));
-    // (a reply it couldn't read as one, or a refusal: under Output / Error, as the tool said it)
-    let read = tool.output.as_deref().is_some_and(|t| !tool.failed && serde_json::from_str::<client_core::mesh_card::Reply>(t).is_ok());
-    let unread = tool.output.clone().filter(|_| !read);
+    let unread = mesh_unread(tool);
     let output_open = unread.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
     let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, theme.foreground);
     let openable = line.tip.is_some();
@@ -1452,7 +1500,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
                     .child(head)
                     .when(prompt_open, |el| el.child(div().px(px(CARD_H)).pb(px(8.)).child(input_view(tool, c, window, cx))))
                     .when_some(unread.filter(|_| output_open), |el, text| {
-                        el.child(div().px(px(CARD_H)).pb(px(8.)).child(output_view(tool, &text, c, window, cx)))
+                        el.child(div().px(px(CARD_H)).pb(px(8.)).child(output_view(tool, text, c, window, cx)))
                     }),
             )
             .children(answer)
@@ -1541,6 +1589,7 @@ pub(super) fn mesh_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool)
         failed: false,
         ended: output.is_some(),
         interrupted: false,
+        background: None,
     };
     let done = call(
         "mesh-done",
@@ -1597,6 +1646,7 @@ pub(super) fn ask_user_block(id: &str) -> history::ChatBlock {
         failed: false,
         ended: true,
         interrupted: false,
+        background: None,
     })
 }
 
@@ -1619,6 +1669,7 @@ pub(super) fn question_block() -> history::ChatBlock {
         failed: false,
         ended: false,
         interrupted: false,
+        background: None,
     })
 }
 
@@ -1626,12 +1677,11 @@ impl Shell {
     /// The asks no call shown waits on (client_core::tool_view::unplaced_asks), each a card of its own at the chat's end
     /// (GTK's unplaced_ask_card): its tool, what it would do (its input's description or title, else its input,
     /// shortened), Allow, Always allow <tool> and Deny, answered as an ask in a call's card is.
-    pub(super) fn unplaced_ask_cards(&self, metrics: super::view::Metrics, cx: &mut gpui::Context<Self>) -> Vec<AnyElement> {
-        let asks = self.chat_asks();
+    pub(super) fn unplaced_ask_cards(&self, asks: &Asks, shown: &[Arc<history::ChatBlock>], metrics: super::view::Metrics, cx: &mut gpui::Context<Self>) -> Vec<AnyElement> {
         let Some(chat) = asks.chat.clone() else { return Vec::new() };
         let theme = cx.theme().clone();
         let destructive = frontend_gpui::theme::token_or("libadwaita.destructive_bg_color", theme.danger, cx);
-        client_core::tool_view::unplaced_asks(&self.shown, &asks.list)
+        client_core::tool_view::unplaced_asks(shown, &asks.list)
             .into_iter()
             .map(|ask| {
                 let tool = ask.tool.clone().flatten().unwrap_or_default();

@@ -7,21 +7,6 @@
   "opens": [
     "☰ menu"
   ],
-  "code": [
-    "windowproc.py:WindowProc.copy_report",
-    "windowproc.py:WindowProc.report",
-    "meta.py:transcript_report",
-    "baudewindow.py:BaudeWindow.restart_app",
-    "windowremote.py:WindowRemote.restart_host",
-    "recordhosts.py:RecordHosts.restart_host",
-    "baude.py:BaudeApp.restart",
-    "baude.py:BaudeApp.update_now",
-    "windowproc.py:WindowProc.set_read_only",
-    "windowproc.py:WindowProc.apply_read_only",
-    "windowproc.py:WindowProc.chat_archived",
-    "windowproc.py:WindowProc.show_composer",
-    "baudewindow.py:BaudeWindow.open_record"
-  ],
   "copy": [
     "window",
     "report",
@@ -149,7 +134,7 @@
       "actions": [
         {
           "by": "click",
-          "does": "launches record.py (detached) with --chat <this chat's transcript> when it exists"
+          "does": "launches Record (detached) with --chat <this chat's transcript> when it exists"
         }
       ]
     },
@@ -174,6 +159,5 @@
       "name": "no transcript yet",
       "shows": "Copy Transcript copies only \"(nothing said yet)\""
     }
-  ],
-  "scenes": ["53c-archived-read-only"]
+  ]
 }

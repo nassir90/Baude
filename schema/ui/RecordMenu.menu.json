@@ -6,16 +6,6 @@
   "opens": [
     "click ☰ in the header bar"
   ],
-  "code": [
-    "recordwindow.py:Window.__init__",
-    "recordhosts.py:RecordHosts.restart_host",
-    "subscriptionpage.py:MenuUsage",
-    "menufamily.py:open_browser",
-    "baudelib/emissionlink.py:open_window",
-    "menufamily.py:FamilyRow",
-    "menufamily.py:open_family",
-    "terminalpane.py:TerminalView.open"
-  ],
   "copy": [
     "window",
     "tabs",

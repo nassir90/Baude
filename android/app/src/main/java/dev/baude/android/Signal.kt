@@ -12,7 +12,7 @@ import org.json.JSONObject
 val Msg.SignalRef.found: JSONObject get() = data ?: JSONObject()
 val Msg.SignalRef.places: List<JSONObject> get() = locations.orEmpty()
 
-/** lookup.REF_KINDS' plurals: what a group of names is headed. */
+/** The kinds' plurals: what a group of names is headed. */
 val KINDS = mapOf("file" to Wording.Lookup.files, "commit" to Wording.Lookup.commits,
     "branch" to Wording.Lookup.branches, "pr" to Wording.Lookup.pullRequests, "env" to Wording.Lookup.envVars,
     "constant" to Wording.Lookup.constants, "symbol" to Wording.Lookup.codeSymbols, "config" to Wording.Lookup.configKeys,
@@ -21,7 +21,7 @@ val KINDS = mapOf("file" to Wording.Lookup.files, "commit" to Wording.Lookup.com
     "subagent" to Wording.Lookup.subagentTypes, "skill" to Wording.Lookup.skills, "route" to Wording.Lookup.httpRoutes,
     "db" to Wording.Signal.databaseTables)
 
-/** lookup.REF_KINDS' singulars. */
+/** The kinds' singulars. */
 val KIND_ONE = mapOf("file" to Wording.Lookup.file, "commit" to Wording.Lookup.commit, "branch" to Wording.Lookup.branch,
     "pr" to Wording.Lookup.pullRequest, "env" to Wording.Lookup.envVar, "constant" to Wording.Lookup.constant,
     "symbol" to Wording.Lookup.codeSymbol, "config" to Wording.Lookup.configKey, "service" to Wording.Lookup.service,
@@ -193,7 +193,7 @@ private val BACKTICKED = Regex("`([^`\\n]+)`")
 
 // ------------------------------------------------------------------------------------------------------- ports --
 
-/** lookup.ref_key: the one spelling of a name as written: trimmed, an ellipsised hash without its dots. */
+/** The one spelling of a name as written: trimmed, an ellipsised hash without its dots. */
 fun refKey(text: String): String =
     text.trim().replace(Regex("\\s+"), " ").replace(Regex("(?<=[0-9a-f]{7})(?:…|\\.\\.\\.)$"), "")
 
@@ -204,7 +204,7 @@ private val CLOUD_PROVIDERS = listOf("Cloudflare", "Vercel", "Netlify", "Supabas
     "Mailgun", "Sentry", "Datadog", "New Relic", "GitHub Pages", "Oracle Cloud", "IBM Cloud", "Alibaba Cloud",
     "Backblaze").map { it.lowercase() }.toSet()
 
-/** refkinds.ref_cloud_provider: a cloud provider's name, or one and a word after it, written with a capital. */
+/** A cloud provider's name, or one and a word after it, written with a capital. */
 fun refCloudProvider(surface: String): Boolean {
     val name = surface.trim()
     if (name == name.lowercase()) return false
@@ -218,14 +218,14 @@ fun refCloudProvider(surface: String): Boolean {
     return false
 }
 
-/** refkinds.ref_hashlike: a commit hash as people write one, with letters and digits both. */
+/** A commit hash as people write one, with letters and digits both. */
 fun refHashlike(t: String) = Regex("[0-9a-f]{7,12}|[0-9a-f]{40}|[0-9a-f]{64}").matches(t) &&
     Regex("[a-f]").containsMatchIn(t) && Regex("\\d").containsMatchIn(t)
 
 private const val ID = "[A-Za-z_]\\w*"
 private val SYMBOLISH = Regex("($ID(?:\\[\\d*\\*?\\])?(?:\\.$ID(?:\\[\\d*\\*?\\])?)*)(\\([^()]*\\))?")
 
-/** refkinds.ref_symbolish: whether a name looks like code. */
+/** Whether a name looks like code. */
 private fun refSymbolish(t: String): Boolean {
     val m = SYMBOLISH.matchEntire(t) ?: return false
     val name = m.groupValues[1].replace(Regex("\\[[^\\]]*]"), "")
@@ -235,12 +235,12 @@ private fun refSymbolish(t: String): Boolean {
 
 private const val METHODS = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS"
 
-/** refkinds.ref_span's excerpt: code as it's written (a name with a value, a call, a subscript). */
+/** An excerpt: code as it's written (a name with a value, a call, a subscript). */
 private fun refExcerpt(t: String): Boolean = !refSymbolish(t) && Regex("[A-Za-z_]\\w").containsMatchIn(t) &&
     Regex("[=\\[\"'(]|->").containsMatchIn(t) && "://" !in t && !Regex("(?:-|\\$|(?:$METHODS)\\s).*").matches(t) &&
     t.replace(Regex("\\.\\.\\.|…|\\W"), "").length >= 3
 
-/** refkinds.ref_kind's command-line case: a flag, or a command with its flags. */
+/** A command line: a flag, or a command with its flags. */
 private fun refCli(t: String): Boolean {
     if (Regex("--[A-Za-z][\\w-]*").matches(t)) return true
     if (' ' !in t) return false
@@ -249,11 +249,11 @@ private fun refCli(t: String): Boolean {
         words.drop(1).any { it.startsWith("-") })
 }
 
-/** refkinds.ref_quiet: a span linked only once it's found: code, a command or flag, or a bare kebab-case name. */
+/** A span linked only once it's found: code, a command or flag, or a bare kebab-case name. */
 fun refQuiet(surface: String): Boolean = refExcerpt(surface) || refCli(surface) ||
     Regex("[a-z0-9]+(?:-[a-z0-9]+)+").matches(surface)
 
-/** lookup.ref_icon: the logo a link to this kind of thing has before it, or null. */
+/** The logo a link to this kind of thing has before it, or null. */
 fun refIcon(kind: String?, data: JSONObject, roles: List<String> = emptyList()): String? {
     val live = data.optJSONObject("db")
     val state = data.str("state")
@@ -273,7 +273,7 @@ fun refIcon(kind: String?, data: JSONObject, roles: List<String> = emptyList()):
         "service" to "service", "tool" to "claude", "subagent" to "claude", "skill" to "claude", "external" to "external")[kind]
 }
 
-/** refpopovers.ref_kind_label: what a name is, as a popover's title says it (none while it's looked up). */
+/** What a name is, as a popover's title says it (none while it's looked up). */
 fun refKindLabel(r: Msg.SignalRef): String? {
     if (r.status == PENDING) return null
     val d = r.found
@@ -295,7 +295,7 @@ fun refGroup(r: Msg.SignalRef): String {
         else r.kind.orEmpty()
 }
 
-/** refpopovers.ref_status_text: the status line of a popover or a card (a resolved name's summary ends in a full
+/** The status line of a popover or a card (a resolved name's summary ends in a full
  * stop). */
 fun refStatusText(r: Msg.SignalRef): String = when (r.status) {
     PENDING -> Wording.Lookup.lookingItUp
@@ -305,7 +305,7 @@ fun refStatusText(r: Msg.SignalRef): String = when (r.status) {
     else -> (if (r.kind == "env") refLine(r) else r.summary.orEmpty()).let { it + if (it.endsWith(".") || it.endsWith(")")) "" else "." }
 }
 
-/** lookup.Ref.line: a name's dim line in a list, its summary less what the row's icon says already: a file by the
+/** A name's dim line in a list, its summary less what the row's icon says already: a file by the
  * folder it's in (nothing at the top), one not found by why, a stale one by what changed. */
 fun refLine(r: Msg.SignalRef): String = when {
     r.status == NOT_FOUND -> r.reason.orEmpty().replaceFirstChar { it.uppercase() }
@@ -317,7 +317,7 @@ fun refLine(r: Msg.SignalRef): String = when {
     else -> r.summary.orEmpty()
 }
 
-/** lookup.Ref.env_counts: an env var's places as counts ("2 set, 1 read"), or that it's only mentioned. */
+/** An env var's places as counts ("2 set, 1 read"), or that it's only mentioned. */
 fun envCounts(r: Msg.SignalRef): String {
     val roles = r.places.groupingBy { it.optString("role") }.eachCount()
     return listOf("secret source", "set", "read").filter { (roles[it] ?: 0) > 0 }.joinToString(", ") { "${roles[it]} $it" }
@@ -326,7 +326,7 @@ fun envCounts(r: Msg.SignalRef): String {
 
 private val WORKLOADS = setOf("Deployment", "StatefulSet", "DaemonSet", "Rollout", "CronJob", "Job", "ReplicaSet", "Pod")
 
-/** refpopovers.ref_run_names: the names a link's thing could be running under in a cluster. */
+/** The names a link's thing could be running under in a cluster. */
 fun refRunNames(r: Msg.SignalRef): List<String> {
     val d = r.found
     if ((r.status != RESOLVED && r.status != AMBIGUOUS) || d.str("context") != null || d.optJSONObject("db") != null) return emptyList()
@@ -336,7 +336,7 @@ fun refRunNames(r: Msg.SignalRef): List<String> {
     return names.filterNotNull().filter { Regex("[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?").matches(it) }.distinct()
 }
 
-/** lookup.ref_date: an ISO time as local '17 Oct 2026, 14:03'. */
+/** An ISO time as local '17 Oct 2026, 14:03'. */
 fun refDate(iso: String?): String {
     if (iso.isNullOrEmpty()) return ""
     return try {
@@ -350,7 +350,7 @@ fun refDate(iso: String?): String {
 private const val REF_EXT = "py|pyi|ts|tsx|js|jsx|mjs|cjs|rs|go|java|kt|rb|sh|bash|ya?ml|toml|json|md|css|scss|html|sql|tf|tsl|tsp|mmd|svg|ini|cfg|conf"
 private const val WORD = "\\p{L}\\p{N}_"
 
-/** refkinds._REF_PLAIN: names worth looking up in plain text, only shapes that are rarely ordinary words. */
+/** Names worth looking up in plain text, only shapes that are rarely ordinary words. */
 val REF_PLAIN = Regex("(?<![$WORD/.@`$-])(?:" +
     "(?:[A-Za-z_]\\w*(?:\\.[A-Za-z_]\\w*)*\\(\\))" +
     "|(?:(?:$METHODS)\\s+(?:…|\\.\\.\\.)?/[\\w./{}<>:~*-]*[\\w}>*-])" +
@@ -362,7 +362,7 @@ val REF_PLAIN = Regex("(?<![$WORD/.@`$-])(?:" +
 
 private val BARE_NUMBER = Regex("#\\d+")
 
-/** markdownview.ref_markup: inner as a Signal link, drawn by how far its lookup got: its logo, then the link. */
+/** inner as a Signal link, drawn by how far its lookup got: its logo, then the link. */
 private fun refMarkup(r: Msg.SignalRef, inner: String): String {
     val surface = r.surface.orEmpty()
     val icon = if (r.status == RESOLVED || r.status == AMBIGUOUS || r.status == STALE)
@@ -371,7 +371,7 @@ private fun refMarkup(r: Msg.SignalRef, inner: String): String {
         " status=\"${r.status}\" icon=\"$icon\" n=\"${r.places.size}\">$inner</a>"
 }
 
-/** markdownview.ref_link: inner linked to what the chat's Signal knows about text, or null. */
+/** inner linked to what the chat's Signal knows about text, or null. */
 fun refLink(text: String, inner: String, backticked: Boolean, place: ChatPlace?): String? {
     place ?: return null
     val refs = SignalNames.refsFor(place) ?: return null

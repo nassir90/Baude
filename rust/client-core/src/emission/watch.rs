@@ -1,4 +1,4 @@
-//! Streaming frames and state to Baude's Browser panels (emissioncontrol.Watcher + emissionwindow watch loop):
+//! Streaming frames and state to Baude's Browser panels:
 //! each watcher runs in its own Tokio task reading `ack` / `max_w` / `max_h` lines and writing `state` and JPEG
 //! `frame` lines asynchronously, with JPEG encoding off the UI thread and no single shared lock.
 

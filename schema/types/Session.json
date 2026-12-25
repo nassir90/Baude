@@ -218,6 +218,10 @@
       "type": "boolean",
       "description": "Claude Desktop is writing it now (written in the last minute, not by the host's own agent): every app keeps it read-only while it is."
     },
+    "copies": {
+      "type": "integer",
+      "description": "How many earlier copies of its conversation Claude Desktop keeps beside it: not listed on their own, and moved to the trash with it. Missing: none."
+    },
     "start_key": {
       "type": ["string", "null"],
       "description": "Its start's start_key, if it was given one."

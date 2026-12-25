@@ -1,4 +1,4 @@
-//! ☰ → Terminal (terminalpane.TerminalView, GTK's terminal::view), Baude's and Record's: over the app's window, tabs
+//! ☰ → Terminal (GTK's terminal::view), Baude's and Record's: over the app's window, tabs
 //! of terminals each run on a host by its host process and drawn here; or out in a window of their own (Multiplex's
 //! look), put back over the window when that's closed. Hidden (×), its terminals keep running on their hosts and are
 //! there again when it opens; the last one's closing hides it. What a terminal on a host runs is its app's to say
@@ -36,6 +36,8 @@ pub enum TermViewEvent {
 pub struct TermView {
     pub pane: Entity<Pane>,
     pub embedded: bool,
+    /// Opened without taking the keyboard (open's once).
+    pub quiet: bool,
     /// Over the window (else hidden, its terminals still running).
     pub shown: bool,
     /// Out in a window of its own (moving: that window asked for, not open yet).
@@ -62,7 +64,7 @@ impl TermView {
             PaneEvent::Empty => this.hide(cx),
             PaneEvent::Changed => cx.notify(),
         });
-        Self { pane, embedded: false, shown: false, out: None, moving: false, host: None, over: None, runs, app_id, _sub: sub }
+        Self { pane, embedded: false, quiet: false, shown: false, out: None, moving: false, host: None, over: None, runs, app_id, _sub: sub }
     }
 
     /// Whether it's drawn over the window now.
@@ -86,7 +88,8 @@ impl TermView {
             None if self.moving => {}
             None => {
                 self.shown = true;
-                self.pane.update(cx, |p, cx| p.set_window(Some(window), cx));
+                let quiet = std::mem::take(&mut self.quiet);
+                self.pane.update(cx, |p, cx| if quiet { p.drawn_in(window) } else { p.set_window(Some(window), cx) });
             }
         }
         cx.emit(TermViewEvent::Changed);

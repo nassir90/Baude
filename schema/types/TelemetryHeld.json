@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "What a process holds of one kind, in a memory snapshot: a Python type's objects (Baude's, Record's, the host's), or one of the phone's app's caches and lists.",
+  "description": "What a process holds of one kind, in a memory snapshot: one of an app's or the host's caches and lists.",
   "properties": {
     "name": {
       "type": "string",
@@ -16,7 +16,7 @@
         "integer",
         "null"
       ],
-      "description": "About how many bytes they take (a Python type's measured from one object in 64, scaled up; null: not known)."
+      "description": "About how many bytes they take (null: not known)."
     },
     "count_change": {
       "type": [

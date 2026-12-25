@@ -1,10 +1,10 @@
-//! The Inbox (inboxview.py, schema/ui/Inbox.page.json), drawn from client-core's `inbox`: its search and its
+//! The Inbox (schema/ui/Inbox.page.json), drawn from client-core's `inbox`: its search and its
 //! Bots and hosts filters at the top left, then each ask a card (its title, who asked, when, its body cut a few
 //! lines down with More, its form and buttons always shown), those Queued, Dismissed folded under its days,
 //! then Warnings, Pending requests and Running, each a heading that folds.
 
 use client_core::{
-    copy::{Arg, say},
+    copy::say,
     inbox::{self, AskRef, ChatRef, Filters, Warning},
     rt,
     wire::types::InboxAskStatus,
@@ -297,7 +297,7 @@ fn ask_key(a: &AskRef) -> (String, String, usize, usize, bool, bool, bool) {
     )
 }
 
-/// A group's heading, its arrow folding what's under it (markdownview.group_header).
+/// A group's heading, its arrow folding what's under it.
 #[component]
 fn Heading(
     title: String,
@@ -380,6 +380,7 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
     let network = shell().network;
     let view = shell().view;
     let note = RwSignal::new(None::<String>);
+    let (sends, host) = (network.clone(), item.host.clone());
     let client = move || network.client(&item.host);
     let session = row.chat.id.clone();
     let answers = row.permission.clone().map(|ask| ask.request_id).map(|request| {
@@ -395,17 +396,21 @@ fn ChatRow(row: ChatRef, pending: bool) -> impl IntoView {
         }
     });
     let cut = (pending && row.permission.is_none() && row.chat.cut.as_ref().is_some_and(Option::is_some)).then(|| {
-        let (client, session) = (client.clone(), session.clone());
+        let session = session.clone();
         view! {
             <button type="button" class="flat" on:click=move |_| {
-                if let Some(client) = client() {
-                    let session = session.clone();
-                    spawn_local(async move {
-                        if client.send_chat(&session, &say("cut_short.message", &[])).await.is_err() {
-                            note.set(Some(say("inbox.not_waiting", &[])));
-                        }
-                    });
-                }
+                let (network, host, session) = (sends.clone(), host.clone(), session.clone());
+                spawn_local(async move {
+                    let (id, words) = (client_core::queue::message("").id, say("cut_short.message", &[]));
+                    let sent = client_core::resend::Sent { host: &host, id: &id, again: false, needs_once: false };
+                    let answer = network.answered(sent, |client, _| {
+                        let (session, id, words) = (session.clone(), id.clone(), words.clone());
+                        async move { client.send_chat_as(&session, &id, &words, &[]).await }
+                    }).await;
+                    if answer.is_err() {
+                        note.try_set(Some(say("inbox.not_waiting", &[])));
+                    }
+                });
             }>{say("common.continue", &[])}</button>
         }
     });
@@ -530,7 +535,7 @@ fn AskCard(ask: AskRef) -> impl IntoView {
     }
 }
 
-/// The Inbox's Pictures (inboxview.Gallery): every picture of the asks the search and filters leave, newest
+/// The Inbox's Pictures: every picture of the asks the search and filters leave, newest
 /// first, under each day's heading; each cropped to 16:10, its ask's title under it, then who asked and when.
 /// The picture opens large; the words open the ask.
 #[component]

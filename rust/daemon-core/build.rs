@@ -1,4 +1,4 @@
-//! Embeds schema/copy (Baude's copy, as baudelib/wording.py reads it) and schema/deps (baudelib/deps.py's table).
+//! Embeds schema/copy (Baude's copy) and schema/deps.
 use std::{env, fs, path::Path};
 
 fn main() {

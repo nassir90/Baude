@@ -17,8 +17,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{
     Message,
     types::{
-        AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, InboxAsk, InboxChanged,
-        InboxReply, Info, LoginState, QueueChanged, Session, Sessions, Stopping, TaskRunReply, TasksReply,
+        AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, Exited, InboxAsk, InboxChanged,
+        InboxReply, Info, LoginState, QueueChanged, Session, SessionState, Sessions, ShowChat, Stopping, TaskRunReply, TasksReply,
         TranscriptReply, TurnEnded,
     },
 };
@@ -41,6 +41,8 @@ use crate::{
 pub struct AppState {
     pub hosts: HostBook,
     pub settings: Settings,
+    /// Messages sent whose hosts haven't said whether they have them, by id (crate::resend).
+    pub unanswered: std::collections::BTreeSet<String>,
 }
 
 #[derive(Default)]
@@ -49,6 +51,8 @@ pub struct HostState {
     pub link: LinkState,
     /// The order supplied by the host is newest first.
     pub chats: Vec<Session>,
+    /// Its chats have come on the connection there's now: one missing from them isn't there.
+    pub chats_listed: bool,
     pub inbox: Vec<InboxAsk>,
     /// Its Inbox has come (an InboxReply): till then, an ask missing from it isn't known to be answered.
     pub inbox_listed: bool,
@@ -65,7 +69,23 @@ pub struct HostState {
     pub task_runs: BTreeMap<(String, String), TaskRunReply>,
     pub stopping: Option<Stopping>,
     pub update: Option<AppsUpdate>,
+    /// Where its restart stands, as last asked (restart_status.rs).
+    pub restart: crate::restart_status::Asked,
     pub turn_ended: BTreeMap<String, TurnEnded>,
+    /// Chats whose agent went without being told to, since they were last written in: why, for the message that
+    /// starts it again to say.
+    pub gone: BTreeMap<String, Gone>,
+    /// The chats open here with their agent running as the host's connection was lost.
+    pub running_as_lost: BTreeSet<String>,
+}
+
+/// Why a chat's agent isn't running, where it wasn't told to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// It exited by itself.
+    Exited,
+    /// It went while its host couldn't be reached.
+    Lost,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -97,7 +117,10 @@ pub enum DesktopUpdate {
     TaskRun(Box<TaskRunReply>),
     Stopping(Box<Stopping>),
     AppsUpdate(Box<AppsUpdate>),
+    /// A chat picked in the host's menu bar item: for a window, not the state.
+    ShowChat(Box<ShowChat>),
     TurnEnded(Box<TurnEnded>),
+    Exited(Box<Exited>),
     /// A chat's sign-in changed on its host: kept with its attach's answer, whose login it updates.
     LoginState(Box<LoginState>),
     /// A line of a head's own tools (app_tools: Meta's), relayed by the host: for the app, not the state.
@@ -174,7 +197,9 @@ impl DesktopUpdate {
                 | TaskRunReply::OP
                 | Stopping::OP
                 | AppsUpdate::OP
+                | ShowChat::OP
                 | TurnEnded::OP
+                | Exited::OP
                 | LoginState::OP
         )
     }
@@ -193,7 +218,9 @@ impl DesktopUpdate {
             Self::TaskRun(_) => TaskRunReply::OP,
             Self::Stopping(_) => Stopping::OP,
             Self::AppsUpdate(_) => AppsUpdate::OP,
+            Self::ShowChat(_) => ShowChat::OP,
             Self::TurnEnded(_) => TurnEnded::OP,
+            Self::Exited(_) => Exited::OP,
             Self::LoginState(_) => LoginState::OP,
             Self::AppTool(_) => "mcp",
         }
@@ -242,7 +269,9 @@ impl DesktopUpdate {
             TaskRunReply::OP => Some(Self::TaskRun(Box::new(frame.decode()?))),
             Stopping::OP => Some(Self::Stopping(Box::new(frame.decode()?))),
             AppsUpdate::OP => Some(Self::AppsUpdate(Box::new(frame.decode()?))),
+            ShowChat::OP => Some(Self::ShowChat(Box::new(frame.decode()?))),
             TurnEnded::OP => Some(Self::TurnEnded(Box::new(frame.decode()?))),
+            Exited::OP => Some(Self::Exited(Box::new(frame.decode()?))),
             LoginState::OP => Some(Self::LoginState(Box::new(frame.decode()?))),
             "mcp_open" | "mcp" | "mcp_close" | "mcp_late" => {
                 let mut event: AppToolEvent = frame.decode_as()?;
@@ -283,6 +312,32 @@ impl HostState {
         true
     }
 
+    /// What the chat says as a message starts its stopped agent again, and why it had stopped: nothing where it's
+    /// running, or nothing's been said in it.
+    pub fn resumes(&self, session: &str) -> Option<String> {
+        use crate::copy::say;
+        let chat = self.chats.iter().find(|c| c.id == session)?;
+        if chat.draft == Some(true) || self.transcripts.get(session).is_some_and(Transcript::unsaid) {
+            return None;
+        }
+        if chat.state != Some(SessionState::Stopped) {
+            return None;
+        }
+        let reason = match self.gone.get(session) {
+            Some(Gone::Exited) => "chat_notes.exited",
+            Some(Gone::Lost) => "chat_notes.lost",
+            None => return Some(say("chat_notes.resumed", &[])),
+        };
+        Some(say("chat_notes.resumed_from", &[("reason", say(reason, &[]).into())]))
+    }
+
+    /// Its connection lost: the chats open here with their agent running, looked at again as it's back.
+    pub(crate) fn lose_running(&mut self) {
+        let running = |c: &&Session| self.attached.contains_key(&c.id) && !matches!(c.state, None | Some(SessionState::Stopped));
+        let lost: Vec<_> = self.chats.iter().filter(running).map(|c| c.id.clone()).collect();
+        self.running_as_lost.extend(lost);
+    }
+
     /// Apply a typed desktop update in wire order.
     /// own_daemon: the main local host (its chats listed only are kept as any host's are).
     pub fn apply(&mut self, update: DesktopUpdate, own_daemon: bool) -> Result<(), Error> {
@@ -317,12 +372,28 @@ impl HostState {
                         if old.get(&chat.id).copied().flatten()
                             != chat.rotated.as_ref().and_then(Option::as_ref)
                         {
-                            self.transcripts.remove(&chat.id);
+                            // (its conversation another one now: only what was said of that stays)
+                            if let Some(mut transcript) = self.transcripts.remove(&chat.id)
+                                && transcript.keep_new()
+                            {
+                                self.transcripts.insert(chat.id.clone(), transcript);
+                            }
                             self.turn_ended.remove(&chat.id);
                             self.attached.remove(&chat.id);
+                            self.gone.remove(&chat.id);
                         }
                     }
+                    for id in std::mem::take(&mut self.running_as_lost) {
+                        if chats.iter().any(|c| c.id == id && c.state == Some(SessionState::Stopped)) {
+                            self.gone.entry(id).or_insert(Gone::Lost);
+                        }
+                    }
+                    // (started again since, by this window or another: why it had stopped is over)
+                    let stopped = |c: &Session| c.state == Some(SessionState::Stopped);
+                    let was_stopped: BTreeSet<_> = self.chats.iter().filter(|c| stopped(c)).map(|c| c.id.clone()).collect();
+                    self.gone.retain(|id, _| chats.iter().any(|c| &c.id == id && (stopped(c) || !was_stopped.contains(id))));
                     self.chats = chats;
+                    self.chats_listed = true;
                 }
             }
             DesktopUpdate::InboxReply(mut frame) => {
@@ -335,6 +406,14 @@ impl HostState {
                 }
                 self.inbox = frame.asks;
                 self.inbox_listed = true;
+            }
+            DesktopUpdate::Exited(frame) => {
+                let clean = frame.code.flatten().and_then(|c| c.as_i64()) == Some(0);
+                if frame.stopped == Some(true) || clean {
+                    self.gone.remove(&frame.session);
+                } else {
+                    self.gone.insert(frame.session, Gone::Exited);
+                }
             }
             DesktopUpdate::InboxDropped { id } => {
                 self.ask_drafts.remove(&id);
@@ -431,7 +510,7 @@ impl HostState {
                 }
             }
             // (the app's, handed to it by the network: nothing of the host's state)
-            DesktopUpdate::AppTool(_) => {}
+            DesktopUpdate::AppTool(_) | DesktopUpdate::ShowChat(_) => {}
         }
         Ok(())
     }
@@ -445,6 +524,8 @@ pub enum LiveKind {
     Spent,
     /// A message this window sent (`_said`).
     Said,
+    /// A quiet line this window put in the chat (`_note`, note_frame).
+    Note,
     /// A piece of a message as it streams (`stream_event`).
     Delta,
     /// The agent's answer to a control request (`control_response`).
@@ -465,6 +546,7 @@ impl From<&Value> for LiveMessage {
     fn from(frame: &Value) -> Self {
         let kind = match frame.get("type").and_then(Value::as_str) {
             Some("_said") => LiveKind::Said,
+            Some("_note") => LiveKind::Note,
             Some("stream_event") => LiveKind::Delta,
             Some("control_response") => LiveKind::Answer,
             Some("system") => LiveKind::System,
@@ -474,7 +556,22 @@ impl From<&Value> for LiveMessage {
     }
 }
 
+/// A quiet line for a chat, in order with what's said in it. of: the message it goes with, gone if that's queued
+/// instead. new: it starts a conversation.
+pub fn note_frame(text: &str, of: Option<&str>, new: bool) -> Value {
+    serde_json::json!({"type": "_note", "uuid": of.unwrap_or_default(), "text": text, "new": new})
+}
+
 impl LiveMessage {
+    fn starts_new(&self) -> bool {
+        #[derive(Deserialize)]
+        struct Noted {
+            #[serde(default)]
+            new: bool,
+        }
+        self.kind == LiveKind::Note && self.read::<Noted>().is_some_and(|n| n.new)
+    }
+
     /// What it says, as a T; None: nothing's left of it, or it isn't one.
     pub fn read<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         (self.kind != LiveKind::Spent).then(|| serde_json::from_str(&self.json).ok())?
@@ -566,6 +663,68 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_chat_says_its_resumed_only_where_its_agent_is_started_again() {
+        let chat = |state: &str| -> DesktopUpdate {
+            let frame = serde_json::json!({"op": "sessions", "sessions": [{"id": "c1", "state": state}, {"id": "new", "state": "stopped", "draft": true}]});
+            DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()))
+        };
+        let exited = |code: i64, stopped: bool| {
+            let frame = serde_json::json!({"op": "exited", "session": "c1", "code": code, "stopped": stopped});
+            DesktopUpdate::Exited(Box::new(serde_json::from_value(frame).unwrap()))
+        };
+        let mut host = HostState::default();
+        host.apply(chat("idle"), true).unwrap();
+        assert_eq!(host.resumes("c1"), None, "attached to, not resumed");
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"));
+        assert_eq!(host.resumes("new"), None, "nothing said in it");
+        host.apply(exited(-15, true), true).unwrap();
+        host.apply(exited(0, false), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"), "told to stop, or done");
+        host.apply(exited(1, false), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from claude binary error —"));
+        host.apply(chat("idle"), true).unwrap();
+        assert_eq!(host.resumes("c1"), None, "started again by another window");
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"), "why it had stopped before is over");
+        // (its end told before the listing that says it's stopped)
+        host.apply(chat("idle"), true).unwrap();
+        host.apply(exited(1, false), true).unwrap();
+        host.apply(chat("idle"), true).unwrap();
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from claude binary error —"));
+
+        host.gone.clear();
+        host.apply(chat("working"), true).unwrap();
+        host.attached.insert("c1".into(), Attached::default());
+        host.lose_running();
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from network error —"));
+
+        let moved = host.transcripts.entry("c1".into()).or_default();
+        moved.push_live(note_frame("Model → Sample: a new conversation", None, true));
+        assert_eq!(host.resumes("c1"), None, "a conversation just started");
+        let moved = host.transcripts.get_mut("c1").unwrap();
+        moved.push_live(serde_json::json!({"type": "assistant", "message": {"id": "m1", "content": []}}));
+        assert!(host.resumes("c1").is_some());
+    }
+
+    #[test]
+    fn a_note_goes_with_what_came_before_it_unless_it_starts_the_conversation() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(note_frame("Model → Opus", None, false));
+        transcript.push_live(note_frame("Model → Sample: a new conversation", None, true));
+        transcript.clear_live();
+        assert_eq!(transcript.live.len(), 1);
+        assert!(transcript.keep_new());
+        assert_eq!(transcript.live[0].read::<Value>().unwrap()["text"], "Model → Sample: a new conversation");
+        transcript.push_live(note_frame("— Resumed —", Some("m1"), false));
+        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "m1"}));
+        transcript.unsay(&["m1".into()]);
+        assert_eq!(transcript.live.len(), 1, "queued instead: nothing resumed");
+    }
+
+    #[test]
     fn a_message_said_stays_through_an_attach_again() {
         let mut transcript = Transcript::default();
         transcript.push_live(serde_json::json!({"type": "stream_event"}));
@@ -609,7 +768,7 @@ impl Transcript {
             uuid: String,
         }
         let held = |f: &LiveMessage| {
-            f.kind == LiveKind::Said && f.read::<Sent>().is_some_and(|sent| queued.contains(&sent.uuid))
+            matches!(f.kind, LiveKind::Said | LiveKind::Note) && f.read::<Sent>().is_some_and(|sent| queued.contains(&sent.uuid))
         };
         if !self.live.iter().any(held) {
             return;
@@ -637,11 +796,29 @@ impl Transcript {
     /// transcript's copy is left out as it comes (ChatHistory's said), so none is shown twice.
     pub fn clear_live(&mut self) {
         let before = self.live.len();
-        self.live.retain(|f| f.kind == LiveKind::Said);
+        // (a note's place is after what came live before it: gone with that, but for one that starts a conversation)
+        let nothing_read = self.chunks.is_empty();
+        self.live.retain(|f| f.kind == LiveKind::Said || nothing_read && f.starts_new());
         if self.live.len() != before {
             self.revision = Default::default();
         }
         self.settled = 0;
+    }
+
+    /// Nothing said in it yet: a conversation just started.
+    fn unsaid(&self) -> bool {
+        self.size == 0 && !self.live.iter().any(|m| matches!(m.kind, LiveKind::Said | LiveKind::Delta | LiveKind::Other))
+    }
+
+    /// Only the note its conversation was started with kept, the rest another conversation's: whether there's one
+    /// (the last of what's here: one with something said after it started the conversation that's over).
+    fn keep_new(&mut self) -> bool {
+        let said = |m: &LiveMessage| matches!(m.kind, LiveKind::Said | LiveKind::Delta | LiveKind::Spent | LiveKind::Other);
+        let live = std::mem::take(&mut self.live);
+        let since = live.iter().rposition(said).map_or(0, |at| at + 1);
+        let live: Vec<_> = live.into_iter().skip(since).filter(LiveMessage::starts_new).last().into_iter().collect();
+        *self = Self { live, ..Self::default() };
+        !self.live.is_empty()
     }
 
     /// A message come whole: the deltas streamed before it, its text as it came, let go (left empty, so where
@@ -807,7 +984,7 @@ impl TryFrom<&TranscriptReply> for TranscriptChunk {
 /// One `settings.json` key: its field, typed, and its name in the file (the field's own).
 macro_rules! settings {
     ($( $(#[doc = $doc:literal])* $field:ident: $ty:ty, )*) => {
-        /// settings.json, which Baude, Record and the Python apps share: the keys these apps read, each typed and
+        /// settings.json, which Baude and Record share: the keys these apps read, each typed and
         /// None while unset; every other key kept as it is.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Settings {
@@ -842,7 +1019,7 @@ macro_rules! settings {
     };
 }
 
-/// Keys the Python app had under older names (its Signal page was the Referencer), taken up under the new.
+/// Keys older versions had under other names (the Signal page was the Referencer), taken up under the new.
 const RENAMED: [(&str, &str); 10] = [
     ("referencer", "signal"),
     ("referencer_agent", "signal_reader"),
@@ -863,7 +1040,7 @@ fn taken<T: serde::de::DeserializeOwned>(rest: &mut Map<String, Value>, key: &st
     Some(typed)
 }
 
-/// A chat taken off the list while its host was away (sidebarmenu.hide_remote): when it was last updated, that it
+/// A chat taken off the list while its host was away: when it was last updated, that it
 /// was dead, when it was hidden. Back once its host is, or it's updated since, or it's at a turn.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HiddenChat {
@@ -901,20 +1078,20 @@ settings! {
     zoom_default: f64,
     /// The chat's text zoom now (Ctrl/⌘ + − 0), kept across restarts; unset: the Global Scale.
     zoom: f64,
-    /// The group each chat's been put in (Move to Group), by its id: "" for none (sessionlist.chat_groups).
+    /// The group each chat's been put in (Move to Group), by its id: "" for none.
     chat_groups: std::collections::BTreeMap<String, String>,
-    /// The groups made (New Group…), empty or not (sessionlist.made_groups).
+    /// The groups made (New Group…), empty or not.
     group_names: Vec<String>,
-    /// Chats of hosts not there, taken off the list (Delete), by id: as Python keeps them (sidebarmenu.hide_remote).
+    /// Chats of hosts not there, taken off the list (Delete), by id.
     hidden_remote: std::collections::BTreeMap<String, HiddenChat>,
-    /// How a file's link opens in the person's editor: a command with {path} and {line} (markdownview.editor_command).
+    /// How a file's link opens in the person's editor: a command with {path} and {line}.
     editor: String,
     /// How the sidebar groups regular chats.
     sidebar_group: SidebarGrouping,
     /// Explicit filter picks, including groups on hosts still connecting.
     sidebar_groups: BTreeSet<String>,
-    /// The host New session starts a chat on, by its key ("" or Python's "here": this machine), kept across restarts
-    /// and while it's gone or deactivated (sidebarmenu.pick_host).
+    /// The host New session starts a chat on, by its key ("" or "here": this machine), kept across restarts
+    /// and while it's gone or deactivated.
     new_session_host: String,
     /// Its name as it was picked, said while it isn't known.
     new_session_host_name: String,
@@ -922,11 +1099,11 @@ settings! {
     panel_width: f64,
     /// How much each part of the Git page has of the room it shares, as its dividers were last dragged (0 to 1).
     git_shares: BTreeMap<String, f64>,
-    /// The Inbox's sections folded ("warnings", "pending", "running"), as the person left them (inboxview.fold).
+    /// The Inbox's sections folded ("warnings", "pending", "running"), as the person left them.
     inbox_folded: Vec<String>,
     /// The Inbox's Dismissed section opened, and kept so.
     inbox_dismissed_open: bool,
-    /// The Inbox's Asks · Pictures switch: "pictures" or "asks" (inboxview.show_pictures).
+    /// The Inbox's Asks · Pictures switch: "pictures" or "asks".
     inbox_view: String,
     /// The Files page's gallery on.
     files_gallery: bool,
@@ -950,6 +1127,8 @@ settings! {
     /// Meta's conversations, on this machine's host, oldest first: the last is the one its page goes on with; none of
     /// them listed in the left bar (they're Meta's page's).
     meta_chats: Vec<String>,
+    /// Whether each of those was started to run commands; one not here (an older version's) isn't gone on with.
+    meta_started: BTreeMap<String, bool>,
     /// Each chat's Signal switches (on, links), the most recently changed last.
     signal_chats: SignalChats,
     /// Signal's reader: its model and budget (dollars).
@@ -1022,7 +1201,7 @@ impl<'de> Deserialize<'de> for SignalChats {
 }
 
 impl Settings {
-    /// Claude models saved by General settings or the legacy Python app.
+    /// Claude models saved by General settings or an older version.
     pub fn claude_models(&self) -> Option<Vec<crate::models::RawModel>> {
         Vec::deserialize(self.rest.get("claude_models")?).ok()
     }
@@ -1032,7 +1211,7 @@ impl Settings {
         self.full_width.unwrap_or(false)
     }
 
-    /// Where the Python desktop keeps settings.json, which Baude and Record share.
+    /// Where settings.json is, which Baude and Record share.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn default_path() -> io::Result<PathBuf> {
         use etcetera::BaseStrategy;
@@ -1063,7 +1242,7 @@ impl Settings {
     #[cfg(not(target_arch = "wasm32"))]
     /// Writes the settings whole beside the file and moves them into place, so another app reading them as
     /// they are written never sees half of them.
-    /// A settings file made new (the first save, Baude's or Record's) has full-width text on (widgets.save_settings).
+    /// A settings file made new (the first save, Baude's or Record's) has full-width text on.
     pub fn save(&self, path: &Path) -> io::Result<()> {
         let mut fresh = self.clone();
         if !path.exists() {

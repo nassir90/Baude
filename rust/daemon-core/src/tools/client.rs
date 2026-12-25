@@ -1,7 +1,7 @@
-//! The tool servers' side of the wire (baudelib/wire.py's client): a channel to a host process on this machine's
+//! The tool servers' side of the wire: a channel to a host process on this machine's
 //! socket (hello, with `as`: a chat's own tools are judged as the member that started it), or to a member of the mesh
 //! through it (relay, then hello through the tunnel), pings while it's kept, lines in and out. Blocking: each tool call
-//! runs on a thread of its own, as Python's do.
+//! runs on a thread of its own.
 
 #[cfg(unix)]
 use std::{
@@ -41,7 +41,7 @@ impl Where {
         }
     }
 
-    /// Its key, as Python's json.dumps(where, sort_keys=True) tells two apart.
+    /// Its key, telling two apart (its Debug text).
     pub fn key(&self) -> String {
         format!("{self:?}")
     }
@@ -76,7 +76,7 @@ pub(crate) struct Channel {
     closed: Arc<AtomicBool>,
 }
 
-/// What Python's str() of an OSError says.
+/// A system error's text, with its errno.
 pub(crate) fn os_said(e: &std::io::Error, path: Option<&Path>) -> String {
     if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock {
         return "timed out".into();
@@ -527,7 +527,7 @@ fn hello(
 /// A member's hello has this long: it says all its models (half a megabyte of them), over whatever way there is.
 pub(crate) const HELLO: Duration = Duration::from_secs(30);
 
-/// (channel, info) for a host process wherever it is (wire.reach): as_, meta, agent say who it's from.
+/// (channel, info) for a host process wherever it is: as_, meta, agent say who it's from.
 pub(crate) fn reach(
     place: &Where,
     timeout: Duration,

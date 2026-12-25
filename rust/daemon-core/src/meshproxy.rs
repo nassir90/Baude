@@ -1,5 +1,5 @@
 //! Other members' HTTP providers (Ollama's, MLX's, an OpenAI-style endpoint's) on 127.0.0.1 for what runs here, as
-//! Python's mesh.Proxy: at {url}/{member}/{provider}/..., each an OpenAI-compatible server's address for a member's
+//! a proxy: at {url}/{member}/{provider}/..., each an OpenAI-compatible server's address for a member's
 //! models, run there. A request, with the proxy's key (Authorization: Bearer, or x-api-key), is carried to the member
 //! through this host's own socket (infer, answered by infer.rs there) and its answer streamed back as it comes. Also
 //! /files/{member}/... (a member's model files) and /v2/{namespace}/... with no key (a registry this machine's Ollama

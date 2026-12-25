@@ -6,23 +6,6 @@
   "opens": [
     "header ☰ button"
   ],
-  "code": [
-    "baudewindow.py:BaudeWindow.__init__",
-    "baudewindow.py:BaudeWindow.open_settings",
-    "baudewindow.py:BaudeWindow.open_record",
-    "windowproc.py:WindowProc.copy_report",
-    "baudewindow.py:BaudeWindow.restart_app",
-    "windowremote.py:WindowRemote.restart_host",
-    "windowproc.py:WindowProc.set_read_only",
-    "windowview.py:WindowView.on_fullwidth_toggled",
-    "subscriptionpage.py:MenuUsage",
-    "menufamily.py:open_browser",
-    "baudelib/emissionlink.py:open_window",
-    "menufamily.py:FamilyRow",
-    "menufamily.py:open_family",
-    "terminalpane.py:TerminalView.open",
-    "baude.py:BaudeApp.quit_everything"
-  ],
   "copy": [
     "window",
     "changelog",
@@ -600,15 +583,6 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "01-empty",
-    "90-feedback-dialog",
-    "96-feedback-ready",
-    "62-full-width",
-    "38c-schema-diagram",
-    "38e-kubernetes",
-    "64-chat-maximised"
   ],
   "decisions": [
     {

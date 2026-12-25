@@ -56,7 +56,7 @@ import kotlin.math.roundToInt
 
 // ------------------------------------------------------------------------------------------------- the logo --
 
-/** A pull request's colour by its state (widgets.PR_COLORS); one not known is the accent. */
+/** A pull request's colour by its state; one not known is the accent. */
 fun prColor(state: String?, c: BaudeColors): Color = when (state) {
     "open" -> Tokens.Git.prOpen
     "draft" -> Tokens.Git.prDraft

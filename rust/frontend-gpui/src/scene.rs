@@ -1,4 +1,4 @@
-//! A theme's 3D scene behind a window (baude-scene, as themescene.py's Backdrop): Baude's, Multiplex's, Emission's: drawn on a thread of its own,
+//! A theme's 3D scene behind a window (baude-scene): Baude's, Multiplex's, Emission's: drawn on a thread of its own,
 //! where its GL context lives, frame after frame on a real clock, with what the window shows sent to it (its size,
 //! the shot, the stage the shot's framed in, the glass panes over it, the chats for its presents). Each frame comes
 //! back as a picture for the window's backdrop.
@@ -124,7 +124,7 @@ pub fn render_image(mut rgba: image::RgbaImage) -> Arc<RenderImage> {
     Arc::new(RenderImage::new([image::Frame::new(rgba)]))
 }
 
-/// How a window of one inside is dressed over its theme's scene (themeskin.scene_css's, for GPUI): the title in the
+/// How a window of one inside is dressed over its theme's scene (for GPUI): the title in the
 /// skin's title font, the bar's words in the header's ink; the package's fonts given to GPUI first.
 #[derive(Clone, Default)]
 pub struct Dress {

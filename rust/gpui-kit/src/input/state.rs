@@ -646,7 +646,6 @@ impl InputState {
         self
     }
 
-    /// Set this input is searchable, default is false (Default true for Code Editor).
     /// A page_layout's tables are left as they're written, not drawn as tables off the caret (a message being written).
     pub fn plain_tables(mut self) -> Self {
         self.text_wrapper.plain_tables = true;

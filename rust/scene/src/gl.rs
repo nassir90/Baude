@@ -1,4 +1,4 @@
-//! Small helpers over glow (scenegl.py's): programs with their uniforms' locations looked up once, textures and
+//! Small helpers over glow: programs with their uniforms' locations looked up once, textures and
 //! render targets, and every sized object deleted together when the size changes.
 
 use std::{cell::Cell, cell::RefCell, collections::HashMap, sync::Arc};

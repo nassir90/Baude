@@ -84,7 +84,7 @@ impl Alert {
                             .text_center()
                             .text_size(px(20.))
                             .font_weight(FontWeight::BOLD)
-                            .child(self.heading),
+                            .child(crate::words::words("alert-heading", self.heading)),
                     )
                     .when_some(self.body, |el, body| el.child(div().w_full().flex().justify_center().child(body)))
                     .child(

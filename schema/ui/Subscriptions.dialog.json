@@ -9,30 +9,15 @@
     "Settings… → Subscriptions (the dialog's page switcher; the phone's: the bar at Settings' foot)"
   ],
   "code": [
-    "subscriptionpage.py:Page",
-    "subscriptionpage.py:Ask",
-    "baudelib/hostaccounts.py:answer",
-    "baudelib/accounts.py",
     "Subscriptions.kt:HostAccounts",
     "Subscriptions.kt:SubscriptionsPage",
     "Subscriptions.kt:ClaudeLogin",
     "Subscriptions.kt:UsageBar",
     "Settings.kt:SettingsScreen",
-    "baudelib/deps.py",
-    "depsview.py:row",
     "Deps.kt:DepRow",
-    "subscriptionpage.py:CodexLogin",
-    "subscriptionpage.py:add_codex",
-    "subscriptionpage.py:add_antigravity",
-    "baudelib/hostaccounts.py:_sign_in",
     "Subscriptions.kt:CodexLogin",
     "Subscriptions.kt:CodexSignIn",
-    "Subscriptions.kt:CodexCard",
-    "baudelib/accounts.py:set_switch",
-    "baudelib/accounts.py:exhausted",
-    "baudelib/serversessions.py:subscription_disabled",
-    "baudelib/accounts.py:set_auto_resume",
-    "hostfilter.py:HostsFilter"
+    "Subscriptions.kt:CodexCard"
   ],
   "copy": [
     "subscriptions",

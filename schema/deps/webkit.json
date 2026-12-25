@@ -5,10 +5,10 @@
   "needed_by": ["bot_browser.title", "mesh_versions.emission"],
   "group": "mesh_versions.emission",
   "detect": {
-    "linux": [{"gi": "WebKit2", "version": "4.1"}]
+    "linux": [{"lib": "libwebkit2gtk-4.1.so.0"}]
   },
   "install": {
-    "debian": "sudo apt install gir1.2-webkit2-4.1",
+    "debian": "sudo apt install libwebkit2gtk-4.1-0",
     "fedora": "sudo dnf install webkit2gtk4.1",
     "arch": "sudo pacman -S webkit2gtk-4.1"
   },

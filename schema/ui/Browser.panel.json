@@ -8,21 +8,6 @@
     "Move to Its Own Window button in the pane's bar",
     "Baude restores a Bot's browser window as it was left when Baude last ran"
   ],
-  "code": [
-    "browserpane.py:BrowserPane",
-    "browserpane.py:BrowserPane.panel_bars",
-    "browserpane.py:BrowserPane.set_state",
-    "browserpane.py:BrowserPane.show_prompts",
-    "browserpane.py:BrowserPane.ask",
-    "browserpane.py:Presence",
-    "browserpane.py:BrowserWindow",
-    "browserpane.py:Here",
-    "browserpane.py:Stream",
-    "sidepanel.py:SidePanel.bot_changed",
-    "browserpane.py:BrowserPane.ask_pdf",
-    "emissionwindow.py:Window.ask_pdf",
-    "emissioncontrol.py:Control.save_pdf"
-  ],
   "copy": [
     "bot_browser",
     "browser",

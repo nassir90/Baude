@@ -1,4 +1,4 @@
-//! Small parts every page uses (widgets.py, the GTK frontend's widgets.rs): a symbolic icon from schema/icons,
+//! Small parts every page uses (the GTK frontend's widgets.rs): a symbolic icon from schema/icons,
 //! drawn in the text's colour, and a button that is only an icon, named for screen readers by its tooltip.
 
 use leptos::prelude::*;
@@ -36,8 +36,8 @@ pub fn IconButton(
     }
 }
 
-/// Text with every place the search's words are found in it shaded, as the sidebar's search shades them
-/// (chatfind.shade_found): case aside, each word on its own.
+/// Text with every place the search's words are found in it shaded, as the sidebar's search shades them:
+/// case aside, each word on its own.
 #[component]
 pub fn Shaded(#[prop(into)] text: String, #[prop(into)] query: Signal<String>) -> impl IntoView {
     move || {

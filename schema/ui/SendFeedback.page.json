@@ -2,7 +2,7 @@
   "description": "The phone's Send Feedback pane: a note with context and screen captures, saved on the phone until a host can file its issue. The host keeps captures with the note as Baude's desktop does.",
   "apps": ["phone"],
   "opens": ["☰ → Send Feedback…", "Settings → Send Feedback…", "the + button in Ongoing Feedback"],
-  "code": ["android/app/src/main/java/dev/baude/android/Feedback.kt:FeedbackScreen", "android/app/src/main/java/dev/baude/android/MainActivity.kt:takeFeedbackCapture", "baudelib/serverrun.py:ServerRunning.feedback"],
+  "code": ["android/app/src/main/java/dev/baude/android/Feedback.kt:FeedbackScreen", "android/app/src/main/java/dev/baude/android/MainActivity.kt:takeFeedbackCapture"],
   "copy": ["feedback", "fixes", "common"],
   "parts": [
     {

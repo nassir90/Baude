@@ -1,4 +1,4 @@
-//! The / list over the chat's box (chatinput.SlashCompleter): Baude's own commands, handled by the app and never sent
+//! The / list over the chat's box: Baude's own commands, handled by the app and never sent
 //! to the agent (/new, /cd, /btw), then Claude Code's (its host's init: commands), as they're typed. When a /word is
 //! one (the prompt's first word, or a / just typed at a word's start, not in code nor a path), how they rank, and what
 //! a message that's one of Baude's own asks for (local).

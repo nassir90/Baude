@@ -1,4 +1,4 @@
-//! A quiet filter menu (hostfilter.HostsFilter): its button says what's picked ("All hosts" till one is), its
+//! A quiet filter menu: its button says what's picked ("All hosts" till one is), its
 //! list has a search over it, and works as the Git branch list does: a click picks one, Shift, Ctrl or ⌘ adds,
 //! none picked means all, with no "All" row and no check boxes.
 

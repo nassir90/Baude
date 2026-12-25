@@ -1,0 +1,7 @@
+{
+ "id": "C-588-scenes-on-linux",
+ "rows": [],
+ "feature": "The scenes that press, drag, dictate and play pass on Linux as on macOS",
+ "check": "On Linux, with no display of your own used, run the scenes select-edge, select-edge:frame, voice:click-media, voice:click-media:frame and voice:escape-image, and draw the pull request tags. Each scene ends with \"passed\" in its log and every picture is drawn. The sound a scene plays goes to an output of its own, never the machine's, and nothing is left mounted or running once it has ended.",
+ "gpui": "rust/scenes/scenes.sh with those scenes, each with wait:30000 or more (click-media wait:80000, and SCENE_SETUP=rust/scenes/media.sh); rust/frontend-gpui/tests/pull-links.sh"
+}

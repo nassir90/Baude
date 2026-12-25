@@ -46,13 +46,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
-/** How often a view that isn't watched reads its list again, and the pods' CPU and memory (kubedata.KUBE_REFRESH_S). */
+/** How often a view that isn't watched reads its list again, and the pods' CPU and memory. */
 const val KUBE_REFRESH_S = 10
 
 private val PODS = Msg.KubePage(title = "Pods", resource = "pods", namespaced = true, served = true, optional = false,
     source = "kubectl")
 
-/** Home (kubedata.KUBE_HOME): the page the view opens on. */
+/** Home: the page the view opens on. */
 private val HOME = Msg.KubePage(title = "Home", resource = "home", namespaced = true, served = true, optional = false,
     source = "summary")
 
@@ -82,7 +82,7 @@ fun midCut(s: String, n: Int): String = if (s.length > n) s.take((n - 1) / 2) + 
 class YamlShown(val uid: String, val title: String, val version: String, val text: String = "", val file: String = "object.yaml",
                 val refs: List<Msg.KubeRef> = emptyList(), val loading: Boolean = true)
 
-/** The state of the Kubernetes view (kubeview.KubeView's): the cluster read through a host, the page shown, what's
+/** The state of the Kubernetes view: the cluster read through a host, the page shown, what's
  * filtered, sorted and selected, the object's YAML, the dock's tabs (pods' logs, shells in pods). */
 class KubeState(val hostId: String) {
     var contexts by mutableStateOf<List<Msg.KubeContext>>(emptyList())
@@ -637,7 +637,7 @@ class KubeState(val hostId: String) {
 
     /** kubectl exec -it in the container picked: bash if it has it, else sh. The one before is ended first. Only once
      * the host says its cluster's still there as it was shown (its server too: kube's check), and only on that server
-     * (kubectl's --server); failed at once on a kubeconfig caught half written, run once more (kubedock's again). */
+     * (kubectl's --server); failed at once on a kubeconfig caught half written, run once more. */
     fun startShell(s: ShellShown) {
         s.term?.close()
         s.term = null
@@ -706,7 +706,7 @@ class KubeState(val hostId: String) {
         if (nsShown != null && p.namespaced == true) count = Wording.Kube.inNamespaces(count, nsSummary())
         val fresh = note?.takeIf { it.second > SystemClock.elapsedRealtime() }?.first
         val m = if (p.resource == "pods" || p.resource == "nodes") {
-            if (metrics == true) null else Wording.Kube.noMetrics // (only when it's missing: kubeview)
+            if (metrics == true) null else Wording.Kube.noMetrics // (only when it's missing)
         } else null
         return listOfNotNull(fresh, count, m)
             .filter { it.isNotEmpty() }.joinToString(" · ")
@@ -727,14 +727,14 @@ class KubeState(val hostId: String) {
     companion object {
         private val nsByContext = HashMap<String, List<String>?>() // (memory only, as the desktop's)
         private val CLIMB = mapOf("ReplicaSet" to "replicasets", "Job" to "jobs")
-        /** What kubectl says of a kubeconfig it can't read (lookupkube._KUBE_BROKEN): one caught half written. */
+        /** What kubectl says of a kubeconfig it can't read: one caught half written. */
         private val KUBE_BROKEN = Regex("error loading config file", RegexOption.IGNORE_CASE)
 
         private fun prefs() = Mesh.app.getSharedPreferences("settings", Context.MODE_PRIVATE)
         /** A host's shells, kept while its page is made again. */
         private val parked = mutableMapOf<String, List<ShellShown>>()
 
-        /** The resource kubectl calls a kind by: Ingress, ingresses (kubedata.kube_resource). */
+        /** The resource kubectl calls a kind by: Ingress, ingresses. */
         fun resourceOf(kind: String): String {
             val k = kind.lowercase()
             return when {
@@ -751,7 +751,7 @@ class KubeState(val hostId: String) {
 @Composable
 fun kubeColours() = if (LocalBaude.current.dark) Tokens.dark.kube else Tokens.light.kube
 
-/** ☰ → Kubernetes… (kubeview.KubeView): a cluster's objects as Freelens lists them, read through the host. The title bar
+/** ☰ → Kubernetes…: a cluster's objects as Freelens lists them, read through the host. The title bar
  * and under it the context, the namespaces and the filter; the table of the kind shown (back: the categories to pick
  * from); a row's YAML in the table's place; pods' logs and shells docked under, a tab each. Back closes the picked tab,
  * then the YAML, then goes
@@ -808,7 +808,7 @@ private fun Controls(st: KubeState) {
     }
 }
 
-/** The context button (pickers.ContextPicker's face): the context shown, or "Choose a context", dim, when none is
+/** The context button: the context shown, or "Choose a context", dim, when none is
  * (the one shown was removed); tapped, the contexts to pick from, in the page (ContextsLevel). */
 @Composable
 private fun ContextButton(st: KubeState, centred: Boolean = false) {
@@ -823,7 +823,7 @@ private fun ContextButton(st: KubeState, centred: Boolean = false) {
     }
 }
 
-/** The contexts to pick from, in the page (pickers.ContextPicker's list): by name (numbers by their value), the one
+/** The contexts to pick from, in the page: by name (numbers by their value), the one
  * shown ticked; past CONTEXTS_SEARCHED of them, a search over them and their groups' names over them (context_groups).
  * It keeps up as tools add and delete clusters: a row is added or taken out where it is. */
 @Composable
@@ -860,10 +860,10 @@ private fun ContextsLevel(st: KubeState) {
     }
 }
 
-/** A context picker with more than this many has a search, and its contexts grouped (pickers.CONTEXTS_SEARCHED). */
+/** A context picker with more than this many has a search, and its contexts grouped. */
 const val CONTEXTS_SEARCHED = 15
 
-/** A context's place in a picker (pickers.context_order): by name, any case, numbers by their value. */
+/** A context's place in a picker: by name, any case, numbers by their value. */
 val contextOrder = Comparator<String> { a, b ->
     fun parts(s: String) = Regex("\\d+|\\D+").findAll(s).map { it.value }.toList()
     val x = parts(a)
@@ -884,7 +884,7 @@ val contextOrder = Comparator<String> { a, b ->
     x.size - y.size
 }
 
-/** Each context's group (pickers.context_groups): the start of its name up to its first - _ . : / or @, where two or
+/** Each context's group: the start of its name up to its first - _ . : / or @, where two or
  * more share it; "" for one alone. */
 fun contextGroups(names: List<String>): Map<String, String> {
     val sep = Regex("[-_.:/@]")

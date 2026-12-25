@@ -10,8 +10,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 
 /** What the phone's app holds, in a memory snapshot (MemorySnap: its caches' registry, each with its change since the
- * snapshot before), rolled up as they age (TelemetryStore.rollMemory, memsnap.roll's), and as the Telemetry page says
- * them (byProcess, memorySaid, memoryChildren: telemetryview's, the same). */
+ * snapshot before), rolled up as they age (TelemetryStore.rollMemory), and as the Telemetry page says
+ * them (byProcess, memorySaid, memoryChildren). */
 @RunWith(RobolectricTestRunner::class)
 class MemorySnapTest {
     @Test fun heldAndItsChange() {

@@ -1,4 +1,4 @@
-//! A picture's kind and size from its first bytes, without decoding it (Python's imagehead): PNG, JPEG, GIF, WebP and
+//! A picture's kind and size from its first bytes, without decoding it: PNG, JPEG, GIF, WebP and
 //! an MP4's video.
 
 /// What data is, by its first bytes: image/png, image/jpeg, image/gif, image/webp, video/mp4, or None.

@@ -23,6 +23,11 @@ pub fn config() -> PathBuf {
     set("XDG_CONFIG_HOME").unwrap_or_else(|| home().join(".config"))
 }
 
+/// $XDG_STATE_HOME, else ~/.local/state.
+pub fn state() -> PathBuf {
+    set("XDG_STATE_HOME").unwrap_or_else(|| home().join(".local/state"))
+}
+
 /// The folder a variable names, if it's set to one.
 pub fn set(variable: &str) -> Option<PathBuf> {
     std::env::var_os(variable).filter(|d| !d.is_empty()).map(PathBuf::from)

@@ -1,7 +1,7 @@
-//! Settings' General page as both desktop frontends draw it (baudewindow.SettingsDialog, theming's settings rows,
-//! update.settings_row / version_row): what each row shows, read from settings.json (shared with Record and the
-//! Python apps, followed live through `SettingsFile`), and what a change writes. Also the running version and its
-//! changelog (update.version / changelog), which ☰ → Changelog shows.
+//! Settings' General page as both desktop frontends draw it (the settings rows,
+//! the version's row): what each row shows, read from settings.json (shared with
+//! Record, followed live through `SettingsFile`), and what a change writes. Also the running version and its
+//! changelog, which ☰ → Changelog shows.
 
 use std::{
     path::{Path, PathBuf},
@@ -11,12 +11,12 @@ use std::{
 
 use crate::{copy::say, state::Settings};
 
-/// libadwaita's accents in Settings' order (widgets.ACCENTS, schema/tokens accent.*), System first in the row.
+/// libadwaita's accents in Settings' order (schema/tokens accent.*), System first in the row.
 pub const ACCENTS: [&str; 9] = [
     "blue", "teal", "green", "yellow", "orange", "red", "pink", "purple", "slate",
 ];
 
-/// The code fonts Settings offers, bundled under the SIL Open Font License (fontsetup.CODE_FONTS), then macOS's own.
+/// The code fonts Settings offers, bundled under the SIL Open Font License, then macOS's own.
 pub const CODE_FONTS: [&str; 8] = [
     "JetBrains Mono",
     "IBM Plex Mono",
@@ -30,14 +30,14 @@ pub const CODE_FONTS: [&str; 8] = [
 pub const MACOS_CODE_FONTS: [&str; 2] = ["SF Mono", "Menlo"];
 pub const DEFAULT_CODE_FONT: &str = "JetBrains Mono";
 
-/// Text and icon scale (widgets.SCALE_MIN/MAX) and the chat zoom Global Scale sets (ZOOM_MIN/MAX/STEP).
+/// Text and icon scale and the chat zoom Global Scale sets.
 pub const SCALE_MIN: f64 = 0.7;
 pub const SCALE_MAX: f64 = 2.0;
 pub const ZOOM_MIN: f64 = 0.6;
 pub const ZOOM_MAX: f64 = 2.5;
 pub const ZOOM_STEP: f64 = 0.1;
 
-/// The settings Baude and Record share and follow live (widgets.SHARED_SETTINGS).
+/// The settings Baude and Record share and follow live.
 pub const SHARED: [&str; 12] = [
     "accent",
     "theme",
@@ -283,7 +283,7 @@ impl GeneralSettings for Settings {
             .filter(|name| ACCENTS.contains(name))
     }
 
-    /// Settings → Code Font (fontsetup.code_font): DEFAULT_CODE_FONT unless one's been picked.
+    /// Settings → Code Font: DEFAULT_CODE_FONT unless one's been picked.
     fn code_font(&self) -> String {
         self.code_font
             .as_deref()
@@ -292,7 +292,7 @@ impl GeneralSettings for Settings {
             .to_owned()
     }
 
-    /// A size row's value, 1.0 the usual (widgets.scale_setting).
+    /// A size row's value, 1.0 the usual.
     fn scale(&self, scale: Scale) -> f64 {
         let (low, high) = scale_range(scale);
         let value = scale.get(self).filter(|v| *v != 0.0);
@@ -304,7 +304,7 @@ impl GeneralSettings for Settings {
         self.scale(Scale::Zoom)
     }
 
-    /// The chat's text zoom now: as Ctrl/⌘ + and − left it, else the Global Scale (windowview.zoom).
+    /// The chat's text zoom now: as Ctrl/⌘ + and − left it, else the Global Scale.
     fn zoom(&self) -> f64 {
         let (low, high) = scale_range(Scale::Zoom);
         round2(self.zoom.filter(|z| *z > 0.0).unwrap_or_else(|| self.zoom_default()).clamp(low, high))
@@ -315,12 +315,12 @@ impl GeneralSettings for Settings {
         flag.get(self).unwrap_or(false)
     }
 
-    /// Notifications: on unless switched off (widgets.notifications_on).
+    /// Notifications: on unless switched off.
     fn notify(&self) -> bool {
         self.notify != Some(false)
     }
 
-    /// Auto restart on update: off until turned on, and never with BAUDE_UPDATE=0 (update.enabled).
+    /// Auto restart on update: off until turned on, and never with BAUDE_UPDATE=0.
     fn auto_update(&self) -> bool {
         updates_allowed() && self.auto_update == Some(true)
     }
@@ -335,7 +335,7 @@ fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-/// A size row's range: Global Scale's the chat zoom's, Text and Icon Scale's widgets.SCALE_MIN/MAX.
+/// A size row's range: Global Scale's the chat zoom's, Text and Icon Scale's SCALE_MIN/MAX.
 pub fn scale_range(scale: Scale) -> (f64, f64) {
     if scale == Scale::Zoom {
         (ZOOM_MIN, ZOOM_MAX)
@@ -344,7 +344,7 @@ pub fn scale_range(scale: Scale) -> (f64, f64) {
     }
 }
 
-/// A size as settings.json keeps it: in its row's range, to 2 decimals (theming.settings_size).
+/// A size as settings.json keeps it: in its row's range, to 2 decimals.
 pub fn scale_value(scale: Scale, value: f64) -> f64 {
     let (low, high) = scale_range(scale);
     round2(value.clamp(low, high))
@@ -386,7 +386,7 @@ pub fn code_font_note(picked: &str, running: &str, app: &str) -> Option<String> 
     })
 }
 
-/// BAUDE_UPDATE=0 turns updating off whatever the setting (selfupdate.allowed).
+/// BAUDE_UPDATE=0 turns updating off whatever the setting.
 pub fn updates_allowed() -> bool {
     std::env::var("BAUDE_UPDATE").map_or(true, |v| v != "0")
 }
@@ -446,7 +446,7 @@ pub fn started() -> Option<String> {
         .clone()
 }
 
-/// The branch the checkout follows ("origin/main"), None where it follows none (update.upstream).
+/// The branch the checkout follows ("origin/main"), None where it follows none.
 pub fn upstream() -> Option<String> {
     git(
         &checkout(),
@@ -454,7 +454,7 @@ pub fn upstream() -> Option<String> {
     )
 }
 
-/// A commit's short hash and when it was made (seconds since 1970), None outside a checkout (update.version).
+/// A commit's short hash and when it was made (seconds since 1970), None outside a checkout.
 pub fn version(commit: Option<&str>) -> Option<(String, i64)> {
     let made = git(&checkout(), &["log", "-1", "--format=%h%x1f%ct", commit?])?;
     let (short, stamp) = made.split_once('\x1f')?;
@@ -469,7 +469,7 @@ pub struct Commit {
     pub subject: String,
 }
 
-/// The commits a version has, newest first, merges left out (update.changelog).
+/// The commits a version has, newest first, merges left out.
 pub fn changelog(commit: Option<&str>) -> Vec<Commit> {
     let Some(commit) = commit else { return vec![] };
     let out = git(
@@ -490,7 +490,7 @@ pub fn changelog(commit: Option<&str>) -> Vec<Commit> {
         .collect()
 }
 
-/// How the changelog and the Version row say when a commit was made: "5 December 2026, 14:03" (update.made_when).
+/// How the changelog and the Version row say when a commit was made: "5 December 2026, 14:03".
 pub fn made_when(stamp: i64) -> String {
     jiff::Timestamp::from_second(stamp)
         .map(|t| {
@@ -563,7 +563,7 @@ pub fn changelog_subtitle() -> String {
         .unwrap_or_default()
 }
 
-/// Where this machine keeps installed themes, a folder each (baudelib.themes.folder).
+/// Where this machine keeps installed themes, a folder each.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn themes_folder() -> Option<PathBuf> {
     let strategy = etcetera::choose_base_strategy().ok()?;
@@ -637,7 +637,7 @@ mod tests {
     }
 }
 
-/// Ctrl/⌘ + − 0 on the chat's text (windowview.set_zoom), for any head: from the zoom now and the Global Scale, a step
+/// Ctrl/⌘ + − 0 on the chat's text, for any head: from the zoom now and the Global Scale, a step
 /// (+0.1, −0.1) or None (0: back to the Global Scale) → the zoom to draw at and what settings.json keeps (None: the kept
 /// zoom let go of, the chat following the Global Scale again); None if nothing changes.
 pub fn zoom_step(now: f64, global: f64, step: Option<f64>) -> Option<(f64, Option<f64>)> {

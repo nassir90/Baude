@@ -1,4 +1,4 @@
-//! A Bot's browser on a phone (baudelib/phonebrowser.py): the Android app says it's showing a Bot of this host's
+//! A Bot's browser on a phone: the Android app says it's showing a Bot of this host's
 //! browser (emission_serve), and from then on that Bot's browser tools' requests here are carried to it on its
 //! connection (emission_call), its answer back (emission_answer), instead of to this host's Emission. Once it's
 //! Emission's again, the Bot's next request there is told so.

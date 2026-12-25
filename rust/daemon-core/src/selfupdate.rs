@@ -1,8 +1,8 @@
-//! Kept up to date from git, as baudelib/selfupdate.py and baude_headless.py's updater do it: a look at the checkout
+//! Kept up to date from git: a look at the checkout
 //! fetches and fast-forwards it if it's behind its upstream with nothing of its own (or, following: only its HEAD as
 //! something else moves it), then the commit checked out is restarted onto if it isn't the one that started, nothing's
-//! changed but what's committed, and it builds. Python's "imports from it" is, for this daemon, "baude-daemon builds
-//! from it" (the binary restarted onto: restart_exe). A version that won't build is never restarted onto. Never on by
+//! changed but what's committed, and it builds. What counts as changed is what baude-daemon builds
+//! from (the binary restarted onto: restart_exe). A version that won't build is never restarted onto. Never on by
 //! default: an update runs whatever the upstream has.
 
 use std::{
@@ -20,6 +20,36 @@ const CHECK_S: u64 = 30;
 const READY_S: u64 = 2;
 /// How long a build of an update may take before it's given up on (its processes stopped) as one that won't build.
 const BUILD_S: u64 = 30 * 60;
+
+/// How long an update waits for the work going on this host before it restarts onto it anyway, stopping that work.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum WaitLimit {
+    /// Till nothing's running, however long that is.
+    Never,
+    After(Duration),
+}
+
+/// The limit there is.
+const WAIT_LIMIT: WaitLimit = WaitLimit::Never;
+
+/// WAIT_LIMIT, or a test's own (BAUDE_UPDATE_WAIT_S: seconds).
+fn wait_limit() -> WaitLimit {
+    std::env::var("BAUDE_UPDATE_WAIT_S")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .map_or(WAIT_LIMIT, |s| WaitLimit::After(Duration::from_secs(s)))
+}
+
+impl WaitLimit {
+    fn passed(self, waited: Duration) -> bool {
+        matches!(self, WaitLimit::After(limit) if waited >= limit)
+    }
+}
+
+/// Has the updater's own restart waited past the limit? (One only a head asked for waits till it's free.)
+pub(crate) fn overdue(server: &Server) -> bool {
+    server.setup.update_since.is_some_and(|since| wait_limit().passed(since.elapsed()))
+}
 
 static BROKEN: Mutex<BTreeSet<String>> = Mutex::new(BTreeSet::new());
 static RESTART_EXE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -257,8 +287,13 @@ pub(crate) fn restart_when_free(
     if !server.restart_requested() {
         server.setup.restart_owners.clear();
         server.setup.restart_to = None;
+        server.setup.update_since = None;
     }
     server.setup.restart_owners.insert(by);
+    if by == "update" {
+        // (since the first: a newer version in its place doesn't start the wait again)
+        server.setup.update_since.get_or_insert_with(Instant::now);
+    }
     if to.is_some() {
         server.setup.restart_to = to;
     }
@@ -273,6 +308,9 @@ pub(crate) fn drop_restart(server: &mut Server, by: &'static str) {
         return;
     }
     server.setup.restart_owners.remove(by);
+    if by == "update" {
+        server.setup.update_since = None;
+    }
     if server.setup.restart_owners.is_empty() {
         server.setup.restart_to = None;
         server.cancel_restart();
@@ -299,6 +337,41 @@ pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
         paused: server.restart_paused(),
         blockers: server.restart_blockers(),
     })
+}
+
+/// restart_status: where the restart stands, and what one forced would stop, as conn may see it.
+pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req) -> wire::RestartStatusReply {
+    // (a chat's, a task's by its Bot's chat, and a terminal's name and command are theirs who may read them; that
+    // there's one is said to anybody reached)
+    let sees = |b: &wire::RestartBlocker| match b.kind {
+        wire::RestartBlockerKind::Terminal => server.allowed(conn, "shell", None),
+        wire::RestartBlockerKind::Chat | wire::RestartBlockerKind::Task => {
+            server.allowed(conn, "manage_read", b.session.as_ref().and_then(|s| server.sessions.get(s)))
+        }
+        wire::RestartBlockerKind::Agent => server.allowed(conn, "manage_read", None),
+    };
+    let shown = |all: Vec<wire::RestartBlocker>| -> Vec<wire::RestartBlocker> {
+        all.into_iter()
+            .map(|b| if sees(&b) { b } else { wire::RestartBlocker { kind: b.kind, name: String::new(), ..Default::default() } })
+            .collect()
+    };
+    let cuts = server
+        .sessions
+        .values()
+        .filter(|s| s.process.is_some() && (s.busy || !s.asks.is_empty()))
+        .count();
+    wire::RestartStatusReply {
+        req,
+        commit: server.commit.clone(),
+        to: server.restart_requested().then(|| server.setup.restart_to.clone()).flatten(),
+        pending: server.restart_requested(),
+        paused: server.restart_paused(),
+        blockers: shown(server.restart_blockers()),
+        left: shown(crate::terminal::left(server)),
+        cuts: (cuts as i64).into(),
+        may_restart: server.allowed(conn, "access_write", None),
+        ..Default::default()
+    }
 }
 
 /// update: the checkout brought up to date, and restarted onto once nothing blocks it; the apps on this machine told
@@ -339,8 +412,9 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::serve
 }
 
 /// The host kept up to date (once it's asked for: --auto-update, or Baude's setting): every CHECK_S a look at its
-/// checkout (installed from the site: a look at the site's feed as it starts, then hourly; release.rs), and a new
-/// commit that builds restarted onto once nothing blocks it; info's update says what it waits for.
+/// checkout (installed from the site: a look at the site's feed as it starts, then every 5 minutes, an update waiting or not;
+/// release.rs), and a new commit that builds restarted onto once nothing blocks it; info's update says what it waits
+/// for.
 pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
     started(&host.lock().unwrap());
     let weak = std::sync::Arc::downgrade(host);
@@ -353,12 +427,12 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
         let mut first = true;
         loop {
             // (following the site: a look as it starts, once it's served long enough to be kept (release.rs's
-            // CONFIRM_S), then every hour, as the Android app looks at its feed)
+            // CONFIRM_S), then every 5 minutes)
             let site = crate::install::follows_site();
             let wait = match (ready.is_some(), site, first) {
                 (true, _, _) => READY_S,
-                (false, true, true) => crate::release::CONFIRM_S + 5,
-                (false, true, false) => crate::release::CHECK_S,
+                (false, true, true) => crate::release::look_s().min(crate::release::CONFIRM_S + 5),
+                (false, true, false) => crate::release::look_s(),
                 (false, false, _) => CHECK_S,
             };
             first = false;
@@ -402,35 +476,51 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                     set_update(&mut server, None);
                 }
             }
-            if ready.is_none() {
+            // (following the site, looked at again as the restart waits: a newer version takes this one's place)
+            // (after downloads that failed, less often: they'd start over)
+            let resting = site && crate::release::resting();
+            let again = site && looked.is_some_and(|l| l.elapsed().as_secs() >= crate::release::look_s());
+            if !resting && (ready.is_none() || again) {
                 let (started_c, root_c) = (started.clone(), root.clone());
                 let found = tokio::task::spawn_blocking(move || check(started_c.as_deref(), &root_c, follow).0)
                     .await
                     .ok()
                     .flatten();
                 looked = Some(Instant::now());
-                let Some(r) = found else { continue };
-                let (started_c, root_c, r_c) = (started.clone(), root.clone(), r.clone());
-                let n = tokio::task::spawn_blocking(move || {
-                    started_c.as_deref().map_or(0, |s| new_commits(&root_c, s, &r_c))
-                })
-                .await
-                .unwrap_or(0);
-                log(&format!(
-                    "update: {}, {n} commit{} after {}",
-                    &r[..12.min(r.len())],
-                    if n != 1 { "s" } else { "" },
-                    started.as_deref().map_or("?", |s| &s[..12.min(s.len())])
-                ));
-                restart_when_free(&mut host.lock().unwrap(), "update", Some(r.clone()));
-                ready = Some(r);
+                if !host_enabled(asked) {
+                    // (turned off as it looked: the restart let go of now, the rest at the next turn of the loop)
+                    drop_restart(&mut host.lock().unwrap(), "update");
+                    continue;
+                }
+                if let Some(r) = found.filter(|r| ready.as_ref() != Some(r)) {
+                    let (started_c, root_c, r_c) = (started.clone(), root.clone(), r.clone());
+                    let n = tokio::task::spawn_blocking(move || {
+                        started_c.as_deref().map_or(0, |s| new_commits(&root_c, s, &r_c))
+                    })
+                    .await
+                    .unwrap_or(0);
+                    log(&format!(
+                        "update: {}, {n} commit{} after {}{}",
+                        &r[..12.min(r.len())],
+                        if n != 1 { "s" } else { "" },
+                        started.as_deref().map_or("?", |s| &s[..12.min(s.len())]),
+                        ready.as_ref().map_or(String::new(), |was| format!(
+                            ", in place of {}, which was still waiting",
+                            &was[..12.min(was.len())]
+                        ))
+                    ));
+                    restart_when_free(&mut host.lock().unwrap(), "update", Some(r.clone()));
+                    ready = Some(r);
+                }
             }
+            let Some(r) = ready.clone() else { continue };
             let mut server = host.lock().unwrap();
             let waiting = running(&server);
             if Some(&waiting) != waited.as_ref() {
                 waited = Some(waiting.clone());
             }
-            let r = ready.clone().unwrap();
+            // (a head's Update may have put a newer one in its place since)
+            let r = server.setup.restart_to.clone().unwrap_or(r);
             set_update(
                 &mut server,
                 Some(wire::Update {
@@ -467,4 +557,17 @@ fn set_update(server: &mut Server, update: Option<wire::Update>) {
 /// info's update: None, or {to, waiting}.
 pub(crate) fn update_state(server: &Server) -> Option<wire::Update> {
     server.setup.update.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_update_waits_for_work_without_a_limit() {
+        assert_eq!(WAIT_LIMIT, WaitLimit::Never);
+        assert!(!WaitLimit::Never.passed(Duration::from_secs(30 * 24 * 60 * 60)));
+        let hour = WaitLimit::After(Duration::from_secs(60 * 60));
+        assert!(!hour.passed(Duration::from_secs(59 * 60)) && hour.passed(Duration::from_secs(60 * 60)));
+    }
 }

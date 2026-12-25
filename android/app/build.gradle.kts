@@ -50,7 +50,7 @@ val (appVersionCode, appVersionName) = version()
 val appCommitTime = if (findProperty("baudeVersionCode") != null) "0" else git("log", "-1", "--format=%ct") ?: "0"
 /** The commit it's built from, whole ("" outside a checkout): said in its hello, as Baude's is (Mesh Versions). */
 val appCommit = if (findProperty("baudeVersionCode") != null) "" else git("rev-parse", "HEAD") ?: ""
-/** The same commit, short, and what update.changelog reads of it: every commit it has but merges, newest first, as
+/** The same commit, short, and what Changelog lists of it: every commit it has but merges, newest first, as
  * short hash, time and subject on a line each (the phone's Changelog, from the asset changelog.txt). */
 val appShort = if (findProperty("baudeVersionCode") != null) "" else git("log", "-1", "--format=%h") ?: ""
 val appChangelog = if (findProperty("baudeVersionCode") != null) "" else
@@ -212,7 +212,7 @@ androidComponents {
     onVariants { variant -> variant.sources.res?.addGeneratedSourceDirectory(uiFontResTask, UiFontRes::outputDir) }
 }
 
-/** update.changelog's list for the commit the app's built from (asset changelog.txt): the phone's ☰ → Changelog. */
+/** Changelog's list for the commit the app's built from (asset changelog.txt): the phone's ☰ → Changelog. */
 abstract class AppChangelog : DefaultTask() {
     @get:Input abstract val log: Property<String>
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
@@ -458,7 +458,7 @@ androidComponents {
     onVariants { variant -> variant.sources.java?.addGeneratedSourceDirectory(baudeTokens, BaudeTokens::outputDir) }
 }
 
-/** schema/copy (each file a group of messages, each message Unicode MessageFormat 2's, as baudelib/wording.py reads
+/** schema/copy (each file a group of messages, each message Unicode MessageFormat 2's, as rust/client-core/src/copy.rs reads
  * them), as Kotlin made as the app's built (dev.baude.android.Wording, in build/generated: never kept): an object
  * for each group (hosts.json: Wording.Hosts) and in it each message (a const val, or a fun of what it's given, by name:
  * Wording.Hosts.looking(host = name)). A {$n :number}'s a Number, said with its thousands grouped; a .match's variants
@@ -702,7 +702,7 @@ abstract class BaudeCopy : DefaultTask() {
             }
             out.append("    }\n")
         }
-        out.append("\n    /** Each message given nothing, by its key (\"group.key\", as baudelib/wording.py's say takes it). */\n")
+        out.append("\n    /** Each message given nothing, by its key (\"group.key\", as client-core's say takes it). */\n")
         out.append("    val byKey: Map<String, String> by lazy {\n        mapOf(\n")
         for ((k, name) in plain) out.append("            \"$k\" to $name,\n")
         out.append("        )\n    }\n")
@@ -802,7 +802,7 @@ abstract class BaudeIcons : DefaultTask() {
 
     private fun num(s: String?) = s?.takeIf { it.isNotEmpty() }?.toDouble() ?: 0.0
 
-    /** v as Python's repr says a float (a whole one with its ".0"), as the paths it's in were always written. */
+    /** v as text, a whole one with its ".0", as the paths it's in were always written. */
     private fun f(v: Double) = v.toString()
 
     /** v as %g says it: six significant figures, no trailing zeros. */
@@ -1192,8 +1192,8 @@ androidComponents {
 /** schema/types and schema/variables, the wire Baude's heads and hosts speak, as Kotlin (WireSchema.kt): Op's names,
  * WireConstants (the variables, the wire's version among them), Msg's classes, one for each message and entity (each
  * a file of schema/types, named for it: Name.json, or Name.kind.json for a message), built with their fields and made
- * JSON (json) or read from it (from), and WireCheck, what's sent and what a host's asked looked at as wire.py's check
- * and refusal do. The types themselves go in the app as a resource (wire-types.json, by name), for WireCheck's types. */
+ * JSON (json) or read from it (from), and WireCheck, what's sent and what a host's asked looked at before it goes
+ * or is answered. The types themselves go in the app as a resource (wire-types.json, by name), for WireCheck's types. */
 abstract class WireSchema : DefaultTask() {
     @get:InputDirectory abstract val typesDir: DirectoryProperty
     @get:InputDirectory abstract val variablesDir: DirectoryProperty
@@ -1279,7 +1279,7 @@ abstract class WireSchema : DefaultTask() {
         fail("$n: $e")
     }
 
-    /** What's wrong with a JSON text that JsonSlurper lets by, where wire.py's loader (Python's json) refuses it, if
+    /** What's wrong with a JSON text that JsonSlurper lets by, if
      * anything: a key twice in one object, and where (its path; JsonSlurper keeps the last one), a text cut short or
      * with more after its end, a } or ] that closes nothing or the other, a comma before one. */
     private fun lax(text: String): String? {
@@ -1403,7 +1403,7 @@ abstract class WireSchema : DefaultTask() {
             }}\n")
         }
         out.append("}\n\n")
-        // (WireCheck: what wire.check does, a field or op the schema hasn't, in what's sent; entities looked into)
+        // (WireCheck: a field or op the schema hasn't, in what's sent; entities looked into)
         fun closed(n: String) = defs[n]?.get("additionalProperties") == false
         fun nested(p: Map<String, Any?>): String? {
             ref(p)?.let { r -> return if ("array" in types(p) || !closed(r)) null else r }
@@ -1497,7 +1497,7 @@ abstract class WireSchema : DefaultTask() {
 
     /** What a request a host takes (one of takes' ops, as a request's line has it) is answered with if it can't be:
      * refused(UNSUPPORTED) for an op it doesn't take, refused(INVALID) for fields not as the schema has them; null for
-     * one it takes as it is (wire.refusal). What's wrong, in the log too. */
+     * one it takes as it is. What's wrong, in the log too. */
     fun refusal(msg: JSONObject, takes: Set<String> = TAKEN): JSONObject? {
         val op = msg.optString("op")
         val bad = if (op !in takes) "no op '" + op + "' here" else invalid(msg) ?: return null
@@ -1514,7 +1514,7 @@ abstract class WireSchema : DefaultTask() {
         if (LINES[msg.optString("op")].orEmpty().none { it.second in REQUEST }) "no request " + msg.optString("op")
         else problems(msg, REQUEST).firstOrNull()
 
-    /** Everything about a message that isn't as the schema has it, types too (wire.problems): as the one of its op's
+    /** Everything about a message that isn't as the schema has it, types too: as the one of its op's
      * lines (of those kinds, if kinds is given) it's nearest; none if it's one of them. */
     fun problems(msg: JSONObject, kinds: Set<String>? = null): List<String> {
         val op = msg.optString("op")

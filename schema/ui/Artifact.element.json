@@ -8,16 +8,6 @@
     "An artifact link in a reply",
     "A Claude Desktop transcript's frame-link record"
   ],
-  "code": [
-    "toolcards.py:artifact_from_tool",
-    "toolcards.py:html_title",
-    "toolcards.py:ToolCard.set_result",
-    "windowdrafts.py:WindowDrafts.register_artifact",
-    "windowdrafts.py:WindowDrafts.add_artifact_chips",
-    "windowview.py:WindowView.render_history",
-    "markdownview.py:link_markup",
-    "toolcards.py:ArtifactChip"
-  ],
   "copy": [
     "artifacts",
     "references"
@@ -66,11 +56,5 @@
       "name": "no publish in result",
       "shows": "Just a normal Artifact tool card; no Published line."
     }
-  ],
-  "scenes": [
-    "80-artifact-published",
-    "81-artifact-links",
-    "83-artifact-history",
-    "36-auto-links"
   ]
 }

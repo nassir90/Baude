@@ -7,11 +7,6 @@
     "Ctrl+M",
     "the right column's Meta page"
   ],
-  "code": [
-    "recordchat.py:RecordChat",
-    "recordmeta.py:RECORD_TOOLS",
-    "metachat.py:MetaChat"
-  ],
   "copy": [
     "meta_app",
     "meta",

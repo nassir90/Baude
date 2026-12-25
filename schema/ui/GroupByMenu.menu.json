@@ -6,14 +6,6 @@
   "opens": [
     "click ⋮ beside Search sessions"
   ],
-  "code": [
-    "sessionsidebar.py:SessionSidebar.__init__",
-    "sessionsidebar.py:SessionSidebar.fill_filters",
-    "sessionsidebar.py:SessionSidebar.group_menu",
-    "sessionsidebar.py:SessionSidebar.known_groups",
-    "sidebarmenu.py:SidebarMenu.open_group",
-    "pickers.py:CheckList"
-  ],
   "copy": [
     "sidebar",
     "new_session",
@@ -187,11 +179,5 @@
         }
       ]
     }
-  ],
-  "scenes": [
-    "55-network-group-menu",
-    "55l-network-hosts",
-    "55m-network-all",
-    "53e2-desktop-group-menu"
   ]
 }

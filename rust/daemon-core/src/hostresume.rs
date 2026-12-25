@@ -1,5 +1,5 @@
-//! A chat whose turn a usage limit stopped, carried on by its host once the limit resets, as baudelib/hostresume.py
-//! does it: where its subscription has Auto Resume on Reset on, the turn's end keeps when (resume_at, in the chat's
+//! A chat whose turn a usage limit stopped, carried on by its host once the limit resets:
+//! where its subscription has Auto Resume on Reset on, the turn's end keeps when (resume_at, in the chat's
 //! meta) and the host sends it MESSAGE then. A subscription that disabled itself as it was exhausted is enabled again
 //! as its limit resets (due). Resumes that keep failing back off and stop after MAX_RUNS till a turn succeeds.
 
@@ -30,7 +30,7 @@ fn log(text: &str) {
     eprintln!("baude-server: {text}");
 }
 
-/// Python's round(x): ties to even.
+/// x rounded, ties to even.
 fn round(x: f64) -> f64 {
     x.round_ties_even()
 }
@@ -459,7 +459,7 @@ mod tests {
 
     #[test]
     fn resets_said_as_python_reads_them() {
-        // (values from baudelib/hostresume.py's said_reset with the same now)
+        // (values recorded with the same now)
         let now = 1_765_000_000.0; // 2025-12-06T05:46:40Z
         assert_eq!(
             said_reset(

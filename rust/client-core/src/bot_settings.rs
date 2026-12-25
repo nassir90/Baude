@@ -1,6 +1,6 @@
-//! Promote to Bot… and Bot Settings… (sidebarmenu.ask_bot, bot_set): a chat on a host given a name and a picture,
+//! Promote to Bot… and Bot Settings… (bot_set): a chat on a host given a name and a picture,
 //! which its host then lists as a Bot, gives its agent its name and memory each time it starts, and keeps; Remove
-//! Picture; the row's Access… (accessview.chat_dialog) is access_rules'.
+//! Picture; the row's Access… is access_rules'.
 
 use base64::Engine;
 use baude_wire::types::{

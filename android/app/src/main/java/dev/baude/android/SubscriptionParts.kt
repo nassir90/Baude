@@ -25,11 +25,11 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import kotlin.math.floor
 
-/* A subscription's usage as Baude draws it (subscriptionparts.py): Settings → Subscriptions' rows and ⋮'s usage row;
+/* A subscription's usage as Baude draws it: Settings → Subscriptions' rows and ⋮'s usage row;
  * each limit its short name (5h, Week), when it resets, and the context bar with its percentage at its start;
  * Antigravity's under a heading for each kind of model. */
 
-/** Antigravity's limits' kinds of model, by key prefix: their headings (subscriptionparts.FAMILIES). */
+/** Antigravity's limits' kinds of model, by key prefix: their headings. */
 private val FAMILIES = listOf("gemini_" to Wording.Subscriptions.neon, "claude_gpt_" to Wording.Report.claude)
 
 /** A limit as the context bar (ContextMeter): used fraction of it, its percentage (text) at its start, over the fill in
@@ -72,10 +72,10 @@ fun resetsIn(resets: Double?): String? {
     return Wording.Subscriptions.resetsIn(time = span)
 }
 
-/** A limit's order in its group (subscriptionparts.slot): 5h's first, Week's second; null for another (after them). */
+/** A limit's order in its group: 5h's first, Week's second; null for another (after them). */
 fun slot(key: String) = if ("five_hour" in key || "5_hour" in key) 0 else if ("seven_day" in key || "7_day" in key) 1 else null
 
-/** A limit's place among its subscription's (subscriptionparts.family): its order and heading (null: none); the whole
+/** A limit's place among its subscription's: its order and heading (null: none); the whole
  * subscription's first, unheaded; a Claude model's own (seven_day_opus) under its name (Opus); Antigravity's kinds of
  * model (FAMILIES); extra usage, billed, last. */
 fun family(key: String): Pair<Int, String?> {
@@ -93,7 +93,7 @@ fun shortName(l: HostAccounts.Limit) = when (slot(l.key)) {
     else -> l.name
 }
 
-/** Whether a subscription's limits say one that stops it is used up (accounts.limits_exhausted): Claude's whole
+/** Whether a subscription's limits say one that stops it is used up: Claude's whole
  * subscription's (five_hour, seven_day), not a model's; for Antigravity, all reported model families (gemini,
  * claude_gpt) exhausted; any of Codex's. */
 fun exhausted(limits: List<HostAccounts.Limit>?, provider: String): Boolean {

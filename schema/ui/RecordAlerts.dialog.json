@@ -3,13 +3,6 @@
   "apps": [
     "record"
   ],
-  "code": [
-    "recordhosts.py:RecordHosts.rename",
-    "recordhosts.py:RecordHosts.delete",
-    "recordreader.py:PagesList.new_page",
-    "recordwindow.py:Window.delete_page",
-    "recordwindow.py:Window.ask_rename_chat"
-  ],
   "copy": [
     "common"
   ],

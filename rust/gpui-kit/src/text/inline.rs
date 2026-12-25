@@ -13,13 +13,24 @@ use gpui::{
 
 use crate::{global_state::GlobalState, input::Selection, text::node::LinkMark, ActiveTheme};
 
+use super::pills::{Moves, Pill, PlacedPill, place_pills};
+
 /// A soft wrap has two caret positions. A range ending at the break uses
 /// the preceding line end. The first selected glyph belongs to the new line.
 pub(super) fn glyph_start(layout: &TextLayout, offset: usize, ch: char) -> Option<Point<Pixels>> {
     glyph_span(layout, offset, ch).map(|(start, _)| start)
 }
 
-fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
+/// Where the first line drawn ends: at the text's first newline, or where it wraps before that.
+fn first_line_end(layout: &TextLayout, text: &str) -> Option<Pixels> {
+    let top = layout.position_for_index(0)?.y;
+    let line = text.split('\n').next().unwrap_or_default();
+    let ends: Vec<usize> = line.char_indices().map(|(i, _)| i).chain([line.len()]).collect();
+    let on = ends.partition_point(|&i| layout.position_for_index(i).is_some_and(|at| at.y <= top));
+    layout.position_for_index(*ends.get(on.checked_sub(1)?)?).map(|at| at.x)
+}
+
+pub(super) fn glyph_span(layout: &TextLayout, offset: usize, ch: char) -> Option<(Point<Pixels>, Option<Point<Pixels>>)> {
     let pos = layout.position_for_index(offset)?;
     let next = layout.position_for_index(offset + ch.len_utf8());
     Some((match next {
@@ -48,8 +59,17 @@ pub(super) struct Inline {
     mono: Vec<Range<usize>>,
     styled_text: StyledText,
     in_table: bool,
+    /// (Baude) its links drawn as pills: as they're given, then as they're laid out.
+    pills: Vec<(Range<usize>, Pill)>,
+    placed: Vec<PlacedPill>,
+    /// Where its text's places went as they were written into it.
+    moves: Option<Rc<Moves>>,
+    tips: Vec<gpui::AnyElement>,
+    font: Pixels,
 
     state: Arc<Mutex<InlineState>>,
+    /// Its first line's end kept in its state (a code block's, for its corner).
+    ends: bool,
 }
 
 /// The inline text state, used RefCell to keep the selection state.
@@ -59,18 +79,29 @@ pub(crate) struct InlineState {
     /// The text that actually rendering, matched with selection.
     pub(super) text: SharedString,
     pub(super) selection: Option<Selection>,
+    /// Where its first line ended across the window, as last laid out (a soft wrap ends it too).
+    pub(super) first_line_end: Option<Pixels>,
+    /// Its pills, and what copying each gives.
+    pub(super) pills: Vec<super::pills::Copies>,
 }
 
 impl InlineState {
     /// A state of its own with the same text, nothing selected or hovered (a parse taken by another view).
     pub(crate) fn fresh(state: &Arc<Mutex<InlineState>>) -> Arc<Mutex<InlineState>> {
         let text = state.lock().map(|s| s.text.clone()).unwrap_or_default();
-        Arc::new(Mutex::new(InlineState { hovered_index: None, text, selection: None }))
+        Arc::new(Mutex::new(InlineState { text, ..Default::default() }))
     }
 
     /// Save actually rendered text for selected text to use.
     pub(crate) fn set_text(&mut self, text: SharedString) {
         self.text = text;
+    }
+
+    /// What's selected of it, as it's copied.
+    pub(super) fn selected(&self) -> Option<String> {
+        let selection = self.selection.as_ref().filter(|s| s.start < s.end)?;
+        self.text.get(selection.start..selection.end)?;
+        Some(super::pills::copied(&self.text, selection.start..selection.end, &self.pills))
     }
 }
 
@@ -100,14 +131,26 @@ impl Inline {
             id: id.into(),
             links: Rc::new(links),
             cell: None,
+            ends: false,
             probes: Vec::new(),
             highlights,
             mono: Vec::new(),
             in_table: false,
+            pills: Vec::new(),
+            placed: Vec::new(),
+            moves: None,
+            tips: Vec::new(),
+            font: px(0.),
             text: text.clone(),
             styled_text: StyledText::new(text),
             state,
         }
+    }
+
+    /// Its first line's end kept in its state as it's laid out.
+    pub(super) fn measure_first_line(mut self) -> Self {
+        self.ends = true;
+        self
     }
 
     pub(super) fn cell_layout(mut self, cell: Option<(Range<usize>, super::TableCells)>) -> Self {
@@ -123,6 +166,74 @@ impl Inline {
     pub(super) fn table_cell(mut self, in_table: bool) -> Self {
         self.in_table = in_table;
         self
+    }
+
+    /// (Baude) These links drawn as pills, in order.
+    pub(super) fn pills(mut self, pills: Vec<(Range<usize>, Pill)>) -> Self {
+        self.pills = pills;
+        self
+    }
+
+    /// (Baude) Pills already written into its text (place_pills).
+    pub(super) fn placed(mut self, placed: Vec<PlacedPill>, moves: Option<Rc<Moves>>) -> Self {
+        self.placed = placed;
+        self.moves = moves;
+        self
+    }
+
+    /// Its pills written into its text, everything else in it moved with their words.
+    fn place(&mut self, style: &gpui::TextStyle, window: &mut Window) {
+        if !self.pills.is_empty() {
+            let (text, moves, placed) = place_pills(&self.text, std::mem::take(&mut self.pills), style, self.font, window);
+            self.text = text.into();
+            self.links = Rc::new(self.links.iter().map(|(r, link)| (moves.range(r), link.clone())).collect());
+            // (two styles in what's shortened to one number: the first has it)
+            let mut to = 0;
+            self.highlights = std::mem::take(&mut self.highlights)
+                .into_iter()
+                .filter_map(|(r, h)| {
+                    let r = moves.range(&r);
+                    let r = r.start.max(to)..r.end;
+                    to = to.max(r.end);
+                    (!r.is_empty()).then_some((r, h))
+                })
+                .collect();
+            self.mono.iter_mut().for_each(|r| *r = moves.range(r));
+            self.probes.iter_mut().for_each(|p| p.range = moves.range(&p.range));
+            self.placed = placed;
+            self.moves = Some(Rc::new(moves));
+        }
+        // (each in its own ink and the text's own letters, whatever its link's in; struck through only where its words are)
+        for pill in &self.placed {
+            let struck = pill.pill.struck.then_some(gpui::StrikethroughStyle { thickness: px(1.), color: None });
+            let (range, words) = (&pill.range, pill.words());
+            let mut looks = Vec::with_capacity(self.highlights.len() + 2);
+            for (r, h) in self.highlights.drain(..) {
+                if r.end <= range.start || range.end <= r.start {
+                    looks.push((r, h));
+                    continue;
+                }
+                let mut from = r.start;
+                for to in [range.start, words.start, words.end, range.end, r.end] {
+                    let to = to.clamp(from, r.end);
+                    if to > from {
+                        let look = if from < range.start || from >= range.end {
+                            h
+                        } else {
+                            let strikethrough = struck.filter(|_| words.contains(&from));
+                            HighlightStyle { color: Some(pill.pill.ink), background_color: None, underline: None, strikethrough, ..h }
+                        };
+                        looks.push((from..to, look));
+                        from = to;
+                    }
+                }
+            }
+            self.highlights = looks;
+            self.mono.retain(|r| r.end <= range.start || range.end <= r.start);
+        }
+        let mut state = self.state.lock().unwrap();
+        state.set_text(self.text.clone());
+        state.pills = self.placed.iter().map(PlacedPill::copies).collect();
     }
 
     /// (Baude) These ranges drawn in the code font (inline `code`: a highlight can't change the font).
@@ -178,7 +289,32 @@ impl Inline {
             let (a, b) = if (a.y, a.x) <= (b.y, b.x) { (a, b) } else { (b, a) };
             // (kept to its pane's columns: a conversation beside it not shaded)
             let lane = super::hooks::shared_lane(window.window_handle().window_id());
+            let in_lane = |x: Pixels| lane.is_none_or(|(l, r)| x >= l && x < r);
             let line_height = window.line_height();
+            // (in a view that scrolls: what's out of sight too)
+            if let Some(view) = super::hooks::shared_view(window.window_handle().window_id()) {
+                let (laid, shown) = (text_layout.bounds(), window.content_mask().bounds);
+                let from_margin = drag.include_margin_line && drag.anchor.y > drag.head.y
+                    && in_margin(drag.anchor.x, laid.left(), self.in_table.then(|| text_view_state.bounds.left()));
+                // (its column by the box it's in: a wide table's cells go on past it)
+                let Some((a, b)) = past_box(a, b, &laid, &shown, view).filter(|_| in_lane(shown.left())) else { return (true, false, None) };
+                if laid.bottom() <= a.y || laid.top() > b.y || self.text.is_empty() {
+                    return (true, false, None);
+                }
+                // (gone over from end to end: no letter looked at)
+                if a.y < laid.top() && b.y > laid.bottom() {
+                    return (true, true, Some((0..self.text.len()).into()));
+                }
+                let mut selection: Option<Selection> = None;
+                for (offset, c) in self.text.char_indices() {
+                    let Some((pos, end)) = glyph_span(text_layout, offset, c) else { continue };
+                    let width = end.filter(|n| n.y == pos.y).map_or(line_height.half(), |n| n.x - pos.x);
+                    if in_flow(pos, width, a, b, line_height, from_margin) {
+                        selection.get_or_insert((offset..offset).into()).end = offset + c.len_utf8();
+                    }
+                }
+                return (true, selection.is_some(), selection);
+            }
             // (what's in sight only: a box scrolled past its cap has lines laid out but clipped. All of it out of
             // sight, or none of its lines among the drag's: nothing of it, not a letter looked at)
             let shown = text_view_state.selection_bounds.unwrap_or_else(|| window.content_mask().bounds);
@@ -199,7 +335,7 @@ impl Inline {
                     let width = end
                         .filter(|n| n.y == pos.y)
                         .map_or(line_height.half(), |n| n.x - pos.x);
-                    if in_flow(pos, width, a, b, line_height, from_margin) && lane.is_none_or(|(l, r)| pos.x >= l && pos.x < r) {
+                    if in_flow(pos, width, a, b, line_height, from_margin) && in_lane(pos.x) {
                         selection.get_or_insert((offset..offset).into()).end = next;
                     }
                 }
@@ -422,6 +558,8 @@ impl Element for Inline {
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
         let text_style = window.text_style();
+        self.font = text_style.font_size.to_pixels(window.rem_size());
+        self.place(&text_style, window);
 
         let mut runs = text_runs(&self.text, &self.highlights, &text_style);
         // (inline code in the code font: its runs split where a code range starts or ends, those inside it given it)
@@ -474,6 +612,9 @@ impl Element for Inline {
     ) -> Self::PrepaintState {
         self.styled_text
             .prepaint(id, inspector_id, bounds, &mut (), window, cx);
+        if self.ends && let Ok(mut state) = self.state.lock() {
+            state.first_line_end = first_line_end(self.styled_text.layout(), &self.text);
+        }
 
         if let Some((range, cells)) = &self.cell {
             cells.borrow_mut().push(TableCell {
@@ -502,6 +643,8 @@ impl Element for Inline {
             }
         }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+        let layout = self.styled_text.layout().clone();
+        self.tips = self.placed.iter().enumerate().flat_map(|(n, p)| p.tip(n, &self.text, &layout, self.font, window, cx)).collect();
         hitbox
     }
 
@@ -520,6 +663,9 @@ impl Element for Inline {
         let mut state = self.state.lock().unwrap();
 
         let text_layout = self.styled_text.layout().clone();
+        for pill in &self.placed {
+            pill.paint(&self.text, &text_layout, self.font, window, cx);
+        }
         self.styled_text
             .paint(global_id, None, bounds, &mut (), &mut (), window, cx);
 
@@ -533,7 +679,8 @@ impl Element for Inline {
             && let Some(reader) = &view.read(cx).reading
         {
             let selected = state.selection.map(|s| s.start..s.end);
-            reader.line(&self.text, &text_layout, selected.clone(), |bytes| {
+            let copied = state.selected();
+            reader.line(&self.text, self.moves.as_deref(), &text_layout, selected.clone().zip(copied), |bytes| {
                 marked.push(bytes.clone());
                 if Some(&bytes) != selected.as_ref() {
                     self.paint_range(bytes.start, bytes.end, cx.theme().selection, &text_layout, &bounds, window);
@@ -554,18 +701,19 @@ impl Element for Inline {
             cx.notify(current_view);
         }
         // (under a shared selection: what's selected of it kept, for the copy across views)
-        if let Some(sel) = &state.selection
-            && sel.start < sel.end
-            && GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).is_shared)
-            && let Some(text) = self.text.get(sel.start..sel.end)
+        if GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).is_shared)
+            && let Some(text) = state.selected()
         {
             // (its top as it's seen: a box scrolled shows its lines from its own top, not its text's)
-            let top = if GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).selection_bounds.is_some()) {
+            // (in a view that scrolls, where it is, lines cut off too: two of them that say the same are two)
+            let top = if GlobalState::global(cx).text_view_state().is_some_and(|s| s.read(cx).selection_bounds.is_some())
+                || super::hooks::shared_view(window.window_handle().window_id()).is_some()
+            {
                 bounds.top()
             } else {
                 bounds.top().max(window.content_mask().bounds.top())
             };
-            super::hooks::add_piece(window.window_handle().window_id(), top, text.to_owned());
+            super::hooks::add_piece(window.window_handle().window_id(), top, text);
         }
 
         if is_selection || is_selectable {
@@ -581,7 +729,10 @@ impl Element for Inline {
         // (the words looked for (find), each match in found's tint, the current one's stronger: hooks::set_find)
         if let Some(marks) = super::hooks::find_marks(window.window_handle().window_id()) {
             let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
-            for (start, end) in occurrences(&self.text, &marks.words) {
+            // (looked for in its links' own words, as they're counted, and marked where those are now)
+            let looked_in = self.moves.as_ref().map_or(&self.text, |m| m.was());
+            for (start, end) in occurrences(looked_in, &marks.words) {
+                let Range { start, end } = self.moves.as_ref().map_or(start..end, |m| m.range(&(start..end)));
                 let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
                 self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
             }
@@ -657,6 +808,10 @@ impl Element for Inline {
                 }
             });
         }
+        drop(state);
+        for tip in &mut self.tips {
+            tip.paint(window, cx);
+        }
     }
 }
 
@@ -715,6 +870,31 @@ fn occurrences(text: &str, words: &str) -> Vec<(usize, usize)> {
 /// A press in one column is not a margin press beside every following cell.
 fn in_margin(x: Pixels, left: Pixels, table_left: Option<Pixels>) -> bool {
     x <= table_left.unwrap_or(left)
+}
+
+/// A selection's ends as a text sees them that may be in a box capped in height: an end past the box is past all the
+/// text's lines, those the box has scrolled out of sight too, laid out though they are over what's round the box. None:
+/// the selection doesn't reach the box. laid: the text's lines; shown: what's in sight of the box; view: the top and
+/// bottom of the view the box is in (an end past those may yet be in the box).
+fn past_box(
+    mut a: Point<Pixels>,
+    mut b: Point<Pixels>,
+    laid: &Bounds<Pixels>,
+    shown: &Bounds<Pixels>,
+    (top, bottom): (Pixels, Pixels),
+) -> Option<(Point<Pixels>, Point<Pixels>)> {
+    let far = px(f32::MAX);
+    let (own_top, own_bottom) = (shown.top() > top, shown.bottom() < bottom);
+    if (own_bottom && a.y >= shown.bottom()) || (own_top && b.y <= shown.top()) {
+        return None;
+    }
+    if a.y <= shown.top() && (own_top || a.y < laid.top()) {
+        a.y = -far;
+    }
+    if b.y >= shown.bottom() && (own_bottom || b.y > laid.bottom()) {
+        b.y = far;
+    }
+    Some((a, b))
 }
 
 /// Whether a character drawn at pos (this wide, its line this tall) is between a and b in reading order: on a's line
@@ -865,6 +1045,30 @@ mod tests {
         assert!(!hit(40., false));
         // A small vertical movement on the same display line keeps horizontal selection.
         assert!(!super::in_flow(point(px(80.), px(40.)), px(8.), point(px(35.), px(42.)), end, px(20.), true));
+    }
+
+    /// A 100 px box at 200 in a view from 0 to 600, 300 px of lines in it.
+    #[test]
+    fn a_selection_past_a_capped_box_takes_the_lines_it_hides() {
+        let rect = |top: f32, height: f32| Bounds::new(point(px(0.), px(top)), size(px(400.), px(height)));
+        let (view, laid, shown) = ((px(0.), px(600.)), rect(200., 300.), rect(200., 100.));
+        let ends = |a: f32, b: f32, laid: &Bounds<gpui::Pixels>, shown: &Bounds<gpui::Pixels>| {
+            super::past_box(point(px(10.), px(a)), point(px(20.), px(b)), laid, shown, view).map(|(a, b)| (f32::from(a.y), f32::from(b.y)))
+        };
+        let far = f32::MAX;
+        assert_eq!(ends(100., 350., &laid, &shown), Some((-far, far)), "over all of it");
+        assert_eq!(ends(250., 350., &laid, &shown), Some((250., far)), "from in it, out below");
+        assert_eq!(ends(100., 250., &laid, &shown), Some((-far, 250.)), "from above, into it");
+        assert_eq!(ends(220., 250., &laid, &shown), Some((220., 250.)), "in it");
+        assert_eq!(ends(320., 350., &laid, &shown), None, "below it, over lines it hides");
+        assert_eq!(ends(100., 150., &laid, &shown), None, "above it");
+        // (scrolled 150 down in its box: the lines before those shown too)
+        assert_eq!(ends(100., 250., &rect(50., 300.), &shown), Some((-far, 250.)));
+        // (no box: text cut by the view's top, an end in the part out of sight where it is)
+        assert_eq!(ends(-50., 100., &rect(-80., 300.), &rect(0., 600.)), Some((-50., 100.)));
+        assert_eq!(ends(-90., 100., &rect(-80., 300.), &rect(0., 600.)), Some((-far, 100.)));
+        // (a box wholly below the view: nothing of it shown, and all of it taken)
+        assert_eq!(ends(100., 1.0e7, &rect(620., 300.), &rect(620., 0.)), Some((-far, far)));
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! The dock under ☰ → Docker's table (kubedock.KubeDock, GTK's resources::dock), as Freelens docks them: a tab per log
+//! The dock under ☰ → Docker's table (GTK's resources::dock), as Freelens docks them: a tab per log
 //! followed or shell, any number of each, on a strip; the picked tab's controls at the strip's end, its log or
 //! terminal under it. Closing a tab stops what it runs; closing the last hides the dock. A middle click on a tab
 //! closes it, as a browser's.

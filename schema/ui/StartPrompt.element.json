@@ -7,11 +7,6 @@
   "opens": [
     "Opening a chat whose first message came from outside (its transcript's turnOrigin isn't human)"
   ],
-  "code": [
-    "composerview.py:start_prompt_view",
-    "windowview.py:WindowView.render_history",
-    "recordreader.py:Reader._add"
-  ],
   "copy": [
     "chat_turns"
   ],

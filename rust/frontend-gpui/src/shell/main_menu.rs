@@ -67,7 +67,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-shift-enter", Maximise, None),
         // (find in the chat: P271-1)
         KeyBinding::new(gpui_kit::secondary!("f"), OpenFind, None),
-        // (the chat's text zoomed, as Python's: + and = both, − and _, 0 back to the Global Scale)
+        // (the chat's text zoomed: + and = both, − and _, 0 back to the Global Scale)
         KeyBinding::new(gpui_kit::secondary!("="), ZoomIn, None),
         KeyBinding::new(gpui_kit::secondary!("+"), ZoomIn, None),
         KeyBinding::new(gpui_kit::secondary!("-"), ZoomOut, None),
@@ -79,7 +79,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(gpui_kit::secondary!("shift-f"), OpenTranscriptSearch, None),
         // (a new pane beside the active one: frames.rs pane_picker)
         KeyBinding::new(gpui_kit::secondary!("p"), OpenPanePicker, None),
-        // (Meta shown, or closed if it's showing: Control on macOS too, where ⌘M minimises (widgets.META_KEY))
+        // (Meta shown, or closed if it's showing: Control on macOS too, where ⌘M minimises)
         KeyBinding::new("ctrl-m", ToggleMeta, Some("BaudeShell")),
         // (the main area's tabs (main_tabs.rs): ⌘W the one in front closed (the chat stays); ⌥⌘ ← → ↑ a browser's back,
         // forward and up)
@@ -88,7 +88,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new(gpui_kit::secondary!("alt-left"), TabBack, Some("BaudeShell && !Terminal")),
         KeyBinding::new(gpui_kit::secondary!("alt-right"), TabForward, Some("BaudeShell && !Terminal")),
         KeyBinding::new(gpui_kit::secondary!("alt-up"), TabUp, Some("BaudeShell && !Terminal")),
-        // (another window: ⌘N on a Mac, Ctrl+Shift+N elsewhere, as GTK's; Ctrl+N stays New session there, as Python's)
+        // (another window: ⌘N on a Mac, Ctrl+Shift+N elsewhere, as GTK's; Ctrl+N stays New session there)
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-n", NewWindow, None),
         #[cfg(not(target_os = "macos"))]
@@ -271,7 +271,7 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         });
-        // (☰ → Browser on this machine: Emission's window brought to the front, else started: menufamily.open_browser)
+        // (☰ → Browser on this machine: Emission's window brought to the front, else started)
         if client_core::main_menu::browser_here(action, host.as_deref(), here.as_deref())
             && let Some(here) = here
         {

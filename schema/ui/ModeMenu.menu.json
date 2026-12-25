@@ -2,7 +2,6 @@
   "description": "The header's permission-mode drop-down: a plain list of the modes the chat's program offers, a tick on the current one, opened centred under its button.",
   "apps": ["baude"],
   "opens": ["header mode picker"],
-  "code": ["pickers.py:ChoiceDropDown", "windowdrafts.py:WindowDrafts.on_mode_changed", "windowdrafts.py:WindowDrafts.mode_refused", "windowdrafts.py:WindowDrafts.sync_mode", "baudelib/claude.py:MODES", "baudelib/models.py:CODEX_MODES", "baudelib/models.py:ANTIGRAVITY_MODES"],
   "copy": ["mode_effort", "chat_header"],
   "parts": [
     {
@@ -33,6 +32,5 @@
   ],
   "states": [
     {"name": "hidden", "shows": "Not shown for models whose program has no permission modes, unless the chat's host offers set_permission_mode"}
-  ],
-  "scenes": ["01-empty", "10-permission-bash"]
+  ]
 }

@@ -33,17 +33,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-/** A setting as Meta shows and changes it (meta.shared_settings, and Baude's group_by): its name, its title and its
+/** A setting as Meta shows and changes it (and Baude's group_by): its name, its title and its
  * value, what a value must be, and its row. */
 class MetaSetting(val name: String, val title: () -> String, val get: () -> Any, val takes: () -> String,
                   val coerce: (Any?) -> Any, val put: (Any) -> Unit, val note: String? = null, val metaSets: Boolean = true,
                   val row: @Composable (String?, (@Composable () -> Unit)?) -> Unit,
                   val changed: ((Any?) -> List<String>)? = null, val hostRows: (@Composable (List<String>) -> Unit)? = null)
 
-/** A number as Settings shows a scale: two places, the zeros after the point left off (widgets.fmt_scale). */
+/** A number as Settings shows a scale: two places, the zeros after the point left off. */
 fun fmtScale(v: Double): String = String.format(Locale.ROOT, "%.2f", v).trimEnd('0').let { if (it.endsWith(".")) it + "0" else it }
 
-/** A setting's value as the index and the replies say it (meta.said_value). */
+/** A setting's value as the index and the replies say it. */
 fun saidValue(v: Any?): String = when (v) {
     is Boolean -> if (v) "on" else "off"
     is Double -> fmtScale(v)
@@ -154,7 +154,7 @@ object MetaSet {
     ).apply { for (rule in PhoneAccess.RULES) put("access_$rule", MetaAccess.setting(rule)) }
 }
 
-/** Meta's access_<rule> settings (accessview.meta_settings: each of PhoneAccess.RULES, a split capability's read and
+/** Meta's access_<rule> settings (each of PhoneAccess.RULES, a split capability's read and
  * write each a setting): the rules of every host the phone reaches that has them, as each last said them (asked again
  * as they're read, the answers there for the next read), said "<host>: <rule>; ..." and shown as a row for each host,
  * titled "<host> / <capability>" (its capability's: both rules of a split one). Meta may set a rule itself
@@ -309,7 +309,7 @@ fun MetaShown(spec: JSONObject) {
     }
 }
 
-/** The running version's changelog (update.changelog_group): its last 5, the rest under Show more. */
+/** The running version's changelog: its last 5, the rest under Show more. */
 @Composable
 fun MetaChangelog() {
     val ctx = LocalContext.current
@@ -325,7 +325,7 @@ fun MetaChangelog() {
 /** A mark on a chat in the left bar: how it was changed, and a note on it. */
 class Mark(val how: String, val note: String)
 
-/** The last unkept change that marked a chat, else its highlight (meta.marks). */
+/** The last unkept change that marked a chat, else its highlight. */
 fun metaMark(h: String, sid: String): Mark? {
     val key = "$h/$sid"
     var found: Mark? = null
@@ -430,7 +430,7 @@ fun MetaChangesBar() {
 
 private fun withCommas(n: Int) = String.format(Locale.ENGLISH, "%,d", n)
 
-/** The report's head (meta.report_head): the pairs of the lines over a copied conversation. */
+/** The report's head: the pairs of the lines over a copied conversation. */
 private fun reportHead(): List<Pair<String, String>> {
     val c = Meta.chat
     val h = metaHost()
@@ -474,7 +474,7 @@ private fun reportHead(): List<Pair<String, String>> {
 private fun whenText(t: Double?): String =
     if (t == null || t <= 0) "" else " · " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.ENGLISH).format(Date((t * 1000).toLong()))
 
-/** The conversation as text for an issue (meta.report_text): the head, then who said what, each tool call with its
+/** The conversation as text for an issue: the head, then who said what, each tool call with its
  * input and what it gave back. */
 fun metaReport(): String {
     val c = Meta.chat

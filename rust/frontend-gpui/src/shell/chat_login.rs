@@ -1,4 +1,4 @@
-//! The chat's sign-in card (chatinput.LoginCard), at the chat's end: what its host says of the chat's sign-in (a turn
+//! The chat's sign-in card, at the chat's end: what its host says of the chat's sign-in (a turn
 //! failed for want of it: "Claude Code isn't signed in", Claude's reason, Sign in), or this window's own sign-in going
 //! on (/login, or Sign in pressed): the page to open, a box for the code the page shows, Cancel; once signed in, who
 //! as, and Send again for what the failed turn sent. client_core::chat_login decides what it says (as GTK's

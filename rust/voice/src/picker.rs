@@ -67,15 +67,14 @@ pub struct Row {
 }
 
 impl Row {
-    /// Match the vendor and language as well as the short palette label.
-    pub fn matches(&self, query: &str) -> bool {
+    /// What a search looks in: the vendor and language as well as the short palette label.
+    pub fn words(&self) -> String {
         let keywords = match &self.choice {
             Some(Choice::Input(Input::ParakeetV2)) => "nvidia english",
             Some(Choice::Input(Input::ParakeetV3 | Input::ParakeetMlx)) => "nvidia multilingual english",
             _ => "",
         };
-        let text = format!("{} {} {keywords}", self.group, self.label).to_lowercase();
-        query.to_lowercase().split_whitespace().all(|word| text.contains(word))
+        format!("{} {} {keywords}", self.group, self.label)
     }
 }
 
@@ -378,7 +377,7 @@ fn parakeet_choices_persist_and_keep_a_single_input_checked() {
         assert_eq!(loaded.input, input.supported());
         let rows = loaded.input_rows();
         assert_eq!(rows.iter().filter(|row| row.checked).count(), 1);
-        assert_eq!(rows.iter().filter(|row| row.matches("NVIDIA multilingual CPU")).count(), 1);
+        assert_eq!(rows.iter().filter(|row| ["nvidia", "multilingual", "cpu"].iter().all(|w| row.words().to_lowercase().contains(w))).count(), 1);
         assert!(rows.iter().any(|r| r.checked && r.label.contains("Parakeet")));
         assert_eq!(rows.iter().any(|r| r.label == "MLX / Parakeet TDT v3"), Engine::Mlx.available(false));
     }

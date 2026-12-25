@@ -1,5 +1,5 @@
-//! This host's subscription accounts for a head anywhere in the mesh (the accounts op: Python's hostaccounts), claude
-//! auth login run here for a head elsewhere (login, login_code: hostlogin), and a chat's sign-in (ChatLogin), kept by
+//! This host's subscription accounts for a head anywhere in the mesh (the accounts op), claude
+//! auth login run here for a head elsewhere (login, login_code), and a chat's sign-in (ChatLogin), kept by
 //! the host and told every head attached to it. The store itself is baude-accounts' (profiles.sqlite). Each request
 //! runs on a blocking task of its own (claude and codex are run for some), its answer sent on its connection.
 
@@ -78,7 +78,7 @@ fn claude_cli() -> Option<PathBuf> {
     crate::agent::claude()
 }
 
-/// A store error as Python's str(ValueError or OSError) says it.
+/// A store error.
 pub(crate) fn said(e: &StoreError) -> String {
     match e {
         StoreError::Say(key) => wording::say(key, &[]),
@@ -89,7 +89,7 @@ pub(crate) fn said(e: &StoreError) -> String {
 
 // ---- a chat's sign-in (ChatLogin), kept by the host
 
-/// A chat's sign-in as the host keeps it (Python's Session.login, login_before, signing, login_turns, login_heard).
+/// A chat's sign-in as the host keeps it.
 #[derive(Default)]
 pub(crate) struct ChatLogin {
     pub login: Option<wire::ChatLogin>,
@@ -244,7 +244,7 @@ fn needs_login(text: &str) -> bool {
     !text.is_empty() && NEEDS_LOGIN.is_match(text)
 }
 
-/// The error of a message of claude's that signing in again would fix, or None (hostlogin.login_error).
+/// The error of a message of claude's that signing in again would fix, or None.
 fn login_error(said: &AgentSaid) -> Option<String> {
     if said.is("result") {
         let text = said.result_str().unwrap_or_default();
@@ -296,7 +296,7 @@ fn asked(error: &str, turn: u64) -> wire::ChatLogin {
     }
 }
 
-/// What a chat's claude said, as it moves the chat's sign-in (hostlogin.heard): a reply or result saying it failed
+/// What a chat's claude said, as it moves the chat's sign-in: a reply or result saying it failed
 /// for want of signing in makes it needed; a turn that ends well ends it.
 pub(crate) fn heard(server: &mut Server, sid: &str, said: &AgentSaid) {
     if !(said.is("assistant") || said.is("result")) || said.parent().is_some() {
@@ -328,7 +328,7 @@ pub(crate) fn heard(server: &mut Server, sid: &str, said: &AgentSaid) {
 
 // ---- running a sign-in's program
 
-/// cmd started with its stdout and stderr on one pipe (Python's stderr=STDOUT), and that pipe's reading end.
+/// cmd started with its stdout and stderr on one pipe, and that pipe's reading end.
 fn spawn_merged(cmd: &mut Command, stdin: bool) -> std::io::Result<(Child, std::io::PipeReader)> {
     let (read, write) = std::io::pipe()?;
     let write2 = write.try_clone()?;
@@ -339,7 +339,7 @@ fn spawn_merged(cmd: &mut Command, stdin: bool) -> std::io::Result<(Child, std::
     Ok((child, read))
 }
 
-/// Lines as Python's text mode reads them (universal newlines), each without its line break.
+/// Lines split at \n, \r\n or \r, each without its line break.
 fn lines(reader: impl Read, mut each: impl FnMut(String)) {
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
@@ -357,7 +357,7 @@ fn lines(reader: impl Read, mut each: impl FnMut(String)) {
     }
 }
 
-/// A process's exit code as Python's returncode says it (-N for signal N).
+/// A process's exit code (-N for signal N).
 fn returncode(status: std::process::ExitStatus) -> i64 {
     i64::from(crate::platform::exit_code(status).unwrap_or(0))
 }
@@ -426,7 +426,7 @@ fn no_browser(env: &mut BTreeMap<String, String>) {
     env.insert("BROWSER".into(), "true".into());
 }
 
-// ---- the login and login_code ops (hostlogin)
+// ---- the login and login_code ops
 
 pub(crate) fn login(host: &Host, server: &mut Server, conn: u64, asked: &wire::Login) -> Option<Outgoing> {
     let key = ("login", conn);
@@ -720,7 +720,7 @@ fn tempfile_dir() -> std::io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// A child's stdout, waited for till timeout (then killed: Python's TimeoutExpired, an error).
+/// A child's stdout, waited for till timeout (then killed, an error).
 pub(crate) fn wait_output(mut child: Child, timeout: Duration) -> Result<Vec<u8>, StoreError> {
     let mut stdout = child.stdout.take();
     let reader = std::thread::spawn(move || {
@@ -895,7 +895,7 @@ pub(crate) fn seen_limits(dir: &Path, key: &str) -> Option<(Vec<Limit>, f64)> {
     Some((limits, latest))
 }
 
-// ---- the accounts op (hostaccounts)
+// ---- the accounts op
 
 /// An accounts answer: what it says (an error, a sign-in's line or end, usage…), and with most the accounts as they
 /// are (with_state).
@@ -957,7 +957,7 @@ fn sent(a: &wire::Accounts, said: Said) -> Said {
     Said { req: a.req.clone(), what, ..said }
 }
 
-/// An accounts request, answered on a blocking task of its own (Python answers it on its connection's thread).
+/// An accounts request, answered on a blocking task of its own.
 pub(crate) fn accounts(host: &Host, server: &mut Server, conn: u64, a: &wire::Accounts) -> Option<Outgoing> {
     let tx: Sender = server.connections[&conn].tx.clone();
     match a.what {
@@ -1782,7 +1782,7 @@ pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
     server.dirty = true;
 }
 
-/// A chat moved onto another of its host's accounts for its model's provider (serversessions.use_account).
+/// A chat moved onto another of its host's accounts for its model's provider.
 fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> {
     let (program, was, transcript, thread) = {
         let mut server = host.lock().unwrap();
@@ -1861,7 +1861,7 @@ fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> 
     Ok(())
 }
 
-/// A chat's own record carried from the account it ran under to the one it goes on under (accounts.carry_chat):
+/// A chat's own record carried from the account it ran under to the one it goes on under:
 /// Codex's rollouts from one CODEX_HOME to the other; claude's transcript into the account's projects folder.
 fn carry_chat(
     program: &str,
@@ -1967,7 +1967,7 @@ fn walk(dir: &Path, each: &mut dyn FnMut(&Path)) {
     }
 }
 
-/// What a chat's claude said, as its account hears it (claude.py's reader): the session it's in remembered on its
+/// What a chat's claude said, as its account hears it: the session it's in remembered on its
 /// account, a usage limit that refused its turn kept (till when), its rate_limit_events kept as its subscription's
 /// usage (usage_seen.json) and the subscription auto-disabled where that says it's exhausted; and its sign-in
 /// moved (heard).
@@ -2165,7 +2165,7 @@ pub(crate) fn tell_parent(server: &mut Server, sid: &str, title: Option<String>,
     crate::reports::add(server, parent, &text, sender, Some(format!("child-stopped:{sid}")));
 }
 
-/// hostresume.claude_limit: when the limit a Claude Code message says refused its request resets, or None.
+/// When the limit a Claude Code message says refused its request resets, or None.
 fn claude_limit(said: &AgentSaid) -> Option<f64> {
     let info = if said.is("rate_limit_event") {
         said.rate_limit_info.as_ref()
@@ -2177,7 +2177,7 @@ fn claude_limit(said: &AgentSaid) -> Option<f64> {
     info.filter(|i| i.status.as_deref() == Some("rejected"))?.resets_at
 }
 
-/// A chat's claude started under its Claude account (claude.py's claude_launch, with the profile the chat's meta
+/// A chat's claude started under its Claude account (with the profile the chat's meta
 /// keeps; "": the CLI's own sign-in, nothing changed). A folder account's folder is its CLAUDE_CONFIG_DIR; a token
 /// account's token goes on a pipe whose reading end only the child gets, nothing in its environment that would sign it
 /// in otherwise. The reading end returned is the caller's to drop once the child's started.
@@ -2249,7 +2249,7 @@ pub(crate) fn claude_profile(
     }
 }
 
-/// agy's own sign-in for an Antigravity account (hostaccounts.py's _antigravity_sign_in): `agy acp --login` in a new
+/// agy's own sign-in for an Antigravity account: `agy acp --login` in a new
 /// account's isolated folder (or the account's own: id), never the CLI's own keychain sign-in. What it says is told as
 /// it comes (line); once it's done and a disposable session there says it's signed in, the account's kept.
 pub(crate) fn antigravity_sign_in(

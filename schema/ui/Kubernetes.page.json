@@ -11,28 +11,6 @@
     "⌘K / Ctrl+K glossary: a running workload or a cluster context"
   ],
   "code": [
-    "kubeview.py:KubeView",
-    "kubeview.py:KUBE_SECTIONS",
-    "kubeview.py:KubeSquares",
-    "kubeview.py:kube_diagnose",
-    "baudewindow.py:BaudeWindow.__init__",
-    "record.py:RecordWindow.open_viewer",
-    "kubeview.py:KubeView.show_shell",
-    "multiplexterm.py:Terminal",
-    "kubedock.py:KubeDock",
-    "kubedock.py:LogsTab",
-    "kubedock.py:ShellTab",
-    "kubehost.py:Host",
-    "kubehost.py:Follow",
-    "viewwindow.py:Out",
-    "viewwindow.py:ViewWindow",
-    "kubehome.py:KubeHome",
-    "kubeview.py:KubeView.read_summary",
-    "baudelib/hostkube.py:_summary",
-    "kubedata.py:kube_summary",
-    "kubedata.py:kube_pod_asks",
-    "kubeview.py:ColumnFilters",
-    "kubeview.py:kube_filterable",
     "android/.../ColumnFilters.kt:ColumnFilters",
     "android/.../KubeTable.kt:KubeTable"
   ],
@@ -889,17 +867,5 @@
       ]
     },
     {"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app leaves out lines that explain how something works or what is plain from the screen: the Kubernetes foot's metrics note (only \"no metrics API\" when it's missing), a compaction's \"Tools used before\" count (the names on its heading's tooltip), a backgrounded call's \"running in background\" (its spinner and the status bar say it), Send Feedback's hint past \"Drag over what you mean\", a Bot's browser on a phone as just \"Shown on a phone\", the share banner's sentence (just \"Share\"), Record's empty-page pitches, and Emission's history rows' full address (its domain; the address in the tooltip).", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}
-  ],
-  "scenes": [
-    "39a-missing-kubectl",
-    "38e-kubernetes",
-    "38e-kubernetes-logs",
-    "38e-kubernetes-shell",
-    "38e-kubernetes-dock",
-    "38e-kubernetes-host",
-    "38e-kubernetes-window",
-    "38e-kubernetes-home",
-    "38e-kubernetes-home-prod",
-    "38e-kubernetes-home-crowded"
   ]
 }

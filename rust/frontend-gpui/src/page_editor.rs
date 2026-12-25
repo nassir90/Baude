@@ -301,7 +301,7 @@ pub fn enter_continues_list(input: &Entity<InputState>, window: &mut Window, cx:
     true
 }
 
-/// Alt and an arrow on a heading or a list item, as Org mode's (diaryfind._heading_key): Up or Down, the heading (all
+/// Alt and an arrow on a heading or a list item, as Org mode's: Up or Down, the heading (all
 /// under it going along) or the item (and what's nested in it) past its sibling that way; Alt Left or Right, the
 /// heading's level (every heading's in the selection) one up or down; Shift too, its children's with it. True if the key
 /// was one of these where it applies (with nothing to do, as no sibling or a level past 1 to 6, nothing's done):

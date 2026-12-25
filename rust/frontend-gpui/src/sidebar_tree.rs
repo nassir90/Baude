@@ -1,5 +1,5 @@
 //! The sessions list's measures (schema/tokens rows.*, gap.avatar…, as GTK's .session-sidebar rows) and its tree's
-//! lines (pickers.TreeList): one joined L per parent, down from under its picture or name to its last child's middle,
+//! lines: one joined L per parent, down from under its picture or name to its last child's middle,
 //! then a corner across to it. Drawn in pieces, each row the part that crosses it.
 
 use client_core::desktop::SidebarRow;

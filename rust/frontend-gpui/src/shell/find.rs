@@ -1,4 +1,4 @@
-//! Find in the chat (chatfind.ChatFind, ⌘F/Ctrl+F), as pre-Sayonara's: a bar over the chat with
+//! Find in the chat (⌘F/Ctrl+F): a bar over the chat with
 //! the words looked for, its count ("3 of 12", "No matches"), previous, next and ×; the matching's client-core's
 //! (find). Each match is marked where it is in the found.match tint, the current one in found.current's (the views
 //! mark them: gpui-kit's set_find), and its message scrolled to. Enter steps on, wrapping; Esc or × closes it.
@@ -149,12 +149,16 @@ impl Shell {
 }
 
 /// Markdown's text as it's drawn: its words and code, not its marks, links' targets or fences (each paragraph, item
-/// and block a line of its own), so a match counted here is one a view marks.
+/// and block a line of its own), so a match counted here is one a view marks. A picture's alt text isn't: it's drawn.
 fn drawn_text(markdown: &str) -> String {
-    use pulldown_cmark::{Event, Parser, TagEnd};
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut out = String::new();
+    let mut in_picture = false;
     for event in Parser::new(markdown) {
         match event {
+            Event::Start(Tag::Image { .. }) => in_picture = true,
+            Event::End(TagEnd::Image) => in_picture = false,
+            Event::Text(_) | Event::Code(_) if in_picture => {}
             Event::Text(t) | Event::Code(t) => out.push_str(&t),
             Event::SoftBreak | Event::HardBreak => out.push('\n'),
             Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => out.push('\n'),
@@ -170,5 +174,6 @@ mod tests {
     fn a_links_target_and_marks_arent_counted() {
         let drawn = super::drawn_text("see [docs](https://x/login) then **login**");
         assert_eq!(client_core::find::occurrences(&drawn, "login").len(), 1);
+        assert_eq!(super::drawn_text("![the login page](login.png)\n\nIts login").trim(), "Its login");
     }
 }

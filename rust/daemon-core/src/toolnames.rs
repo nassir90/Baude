@@ -1,5 +1,5 @@
 //! A tool's name as every app says it: Claude Code names an MCP server's tool mcp__<server>__<tool>; a host says in
-//! its info's tool_names the titles of Baude's own servers and of those its claude said it has (Python's toolnames).
+//! its info's tool_names the titles of Baude's own servers and of those its claude said it has.
 
 use std::collections::BTreeMap;
 
@@ -62,7 +62,7 @@ mod tests {
     }
 }
 
-// ---- a call named by a title (an ACP agent's, Antigravity's) given a tool's name (Python's normalize_call)
+// ---- a call named by a title (an ACP agent's, Antigravity's) given a tool's name
 
 use std::sync::LazyLock;
 
@@ -294,7 +294,7 @@ fn antigravity_input(inp: &Map<String, Value>, kind: Option<&str>) -> Option<(St
     None
 }
 
-/// Canonical (name, input) for a tool call (Python's normalize_call): a call named by a title (titled: an ACP
+/// Canonical (name, input) for a tool call: a call named by a title (titled: an ACP
 /// agent's always is; None: guessed) gets the name of the tool its arguments, else its ACP kind, say it is, the title
 /// kept as its description; an Antigravity web-search title becomes WebSearch. Any other call is unchanged.
 /// (a tool call's input: any JSON, each tool's own shape)
@@ -395,7 +395,7 @@ fn label(name: &str) -> String {
     }
 }
 
-/// str(v or ""), as Python says a value it was given.
+/// v as text, "" if it's empty.
 /// (a tool call's input: any JSON, each tool's own shape)
 fn said_or_empty(v: Option<&Value>) -> String {
     v.filter(|v| crate::state::truthy(v))

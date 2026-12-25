@@ -57,7 +57,7 @@ private fun DrawScope.draw(s: Shape, color: Color, clear: Boolean = false) {
     }
 }
 
-/** The tint a logo has of its own (widgets.REF_ICON_TINTS: where a pull request or an issue stands), or null. */
+/** The tint a logo has of its own (where a pull request or an issue stands), or null. */
 private fun own(name: String): Color? = when (name) {
     "pr_open" -> Tokens.Signal.prOpen
     "pr_merged" -> Tokens.Signal.prMerged

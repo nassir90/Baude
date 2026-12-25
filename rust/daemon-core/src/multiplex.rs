@@ -1,6 +1,6 @@
-//! Multiplex's terminals on this machine (baudelib/multiplexlink.py): a Bot's terminal tools' requests (the wire's
-//! multiplex op) taken to the process that has the terminal asked about, or to Multiplex's window (started, as
-//! Python, if it isn't running) for a new one. Each such process listens on a Unix socket of its own (its pid's), for
+//! Multiplex's terminals on this machine: a Bot's terminal tools' requests (the wire's
+//! multiplex op) taken to the process that has the terminal asked about, or to Multiplex's window (started,
+//! if it isn't running) for a new one. Each such process listens on a Unix socket of its own (its pid's), for
 //! a line of JSON each, its answer a line of JSON; a terminal's id is its process's pid and its number there.
 
 use std::{
@@ -26,7 +26,7 @@ const START: Duration = Duration::from_secs(20);
 const OPS: [&str; 7] = ["list", "open", "read", "type", "key", "wait", "close"];
 const WAIT_MOST_S: f64 = 120.0;
 
-/// What went wrong asking: Python's OSError (said as it says it) or ValueError (what the process said).
+/// What went wrong asking: a system error or what the process said.
 pub(crate) enum Failed {
     Gone(io::Error),
     Os(String),
@@ -63,8 +63,7 @@ fn say(e: &io::Error) -> String {
     }
 }
 
-/// A line of JSON to a process listening at path, its answer read (an object, its error said as one): the same as
-/// Python's socket ask.
+/// A line of JSON to a process listening at path, its answer read (an object, its error said as one).
 #[cfg(unix)]
 pub(crate) fn line_call<A: DeserializeOwned>(
     path: &Path,
@@ -187,11 +186,10 @@ pub(crate) fn call(
     msg: &Free,
     bot: Option<&baude_wire::types::BotRef>,
     checkout: &Path,
-    python: &str,
 ) -> Result<Free, String> {
     #[cfg(not(unix))]
     {
-        let _ = (msg, bot, checkout, python);
+        let _ = (msg, bot, checkout);
         return Err("Multiplex isn't on Windows yet".into());
     }
     #[cfg(unix)]
@@ -219,7 +217,7 @@ pub(crate) fn call(
             return Ok(Free::from([("terminals".to_owned(), Value::Array(terminals))]));
         }
         if op == "open" {
-            return opened(&msg, checkout, python).map_err(Failed::said);
+            return opened(&msg, checkout).map_err(Failed::said);
         }
         let tid = msg.get("terminal").unwrap_or(&Value::Null);
         if !crate::state::truthy(tid) {
@@ -258,7 +256,7 @@ pub(crate) fn call(
 }
 
 /// A new terminal in Multiplex's window here, started (and shown) if none's running: what it said.
-fn opened(msg: &Free, checkout: &Path, python: &str) -> Result<Free, Failed> {
+fn opened(msg: &Free, checkout: &Path) -> Result<Free, Failed> {
     let found = |list: Vec<(PathBuf, Info)>| list.into_iter().find(|(_, info)| info.opens);
     if let Some((path, _)) = found(processes()) {
         return ask(&path, msg, Duration::from_secs(30));
@@ -270,7 +268,6 @@ fn opened(msg: &Free, checkout: &Path, python: &str) -> Result<Free, Failed> {
         .create(true)
         .open(&log_path)
         .map_err(|e| Failed::Os(say(&e)))?;
-    let _ = python;
     let Some(exe) = crate::state::companion("multiplex") else {
         return Err(Failed::Value(
             "Multiplex isn't installed here (it comes with Baude's desktop: rust/BUILDING.md)"

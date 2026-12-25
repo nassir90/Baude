@@ -51,7 +51,7 @@ import org.json.JSONObject
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Home (kubehome.KubeHome): the whole stack's CPU and memory as the host added them up: a card each, Requested, Used
+/** Home: the whole stack's CPU and memory as the host added them up: a card each, Requested, Used
  * and Limits a bar each against the most of them and what the nodes can give pods, how they went under them; then the
  * same by namespace (a namespace's name a link: only its objects), and by node on a cluster of more than one, each
  * table sorted by a column tapped, its first ten and an "Other (n)" row of the rest. */
@@ -117,7 +117,7 @@ private fun KubeCard(use: Msg.KubeUse, samples: KubeSamples, memory: Boolean) {
 }
 
 /** A measure's bar: its track the card's scale; the measure filled in its colour up to allocatable, any part past it a
- * segment of its own in orange, and a tick at allocatable when the scale goes past it (kubehome.KubeBar). */
+ * segment of its own in orange, and a tick at allocatable when the scale goes past it. */
 @Composable
 private fun Bar(value: Double, alloc: Double, scale: Double, colour: Color, over: Color, fg: Color) {
     Canvas(Modifier.fillMaxWidth().height(16.dp)) {
@@ -148,20 +148,20 @@ private fun Bar(value: Double, alloc: Double, scale: Double, colour: Color, over
  * goes and how often it's sampled. */
 class KubeSamples(val at: List<Double>, val used: List<Double?>, val requested: List<Double?>, val minutes: Int, val every: Double)
 
-/** A core count as Home shows it (kubedata.kube_fmt_cores). */
+/** A core count as Home shows it. */
 fun kubeCores(n: Double?): String = if (n == null) "N/A" else String.format(java.util.Locale.ROOT, "%.2f", n)
 
-/** A byte count as Home shows it (kubedata.kube_fmt_bytes). */
+/** A byte count as Home shows it. */
 fun kubeBytes(n: Double?): String = formatBytes(n, ByteStyle.IEC)
 
-/** The value a history's top stands for, and whether that's allocatable (kubehome.spark_top): allocatable (and a
+/** The value a history's top stands for, and whether that's allocatable: allocatable (and a
  * little) while what's used or requested reaches a quarter of it (once it has, till it falls under a fifth: full, how
  * it was scaled before); under that, the most they reached (and a little), allocatable then out of view. */
 fun sparkTop(peak: Double, allocatable: Double?, full: Boolean = false): Pair<Double, Boolean> =
     if (allocatable != null && allocatable > 0 && peak >= allocatable * (if (full) 0.2 else 0.25)) maxOf(peak, allocatable) * 1.08 to true
     else (if (peak > 0) peak * 1.15 else 1.0) to false
 
-/** How a resource went (kubehome.KubeSpark): used a line, requested dashed, each sample at its time across the last
+/** How a resource went: used a line, requested dashed, each sample at its time across the last
  * `minutes` (to the newest), so a time with none is a gap; allocatable and the limits dashed across, as now, each
  * while in view (sparkTop); nothing with fewer than two samples. A finger held on it (a long press, so a scroll across
  * it shows nothing), then dragged, marks the sample nearest, its time, used, requested, limits and allocatable in a
@@ -242,7 +242,7 @@ private fun Spark(s: KubeSamples, allocatable: Double?, limits: Double?, fmt: (D
 
 private data class Quad(val value: Double?, val colour: Color, val dash: FloatArray, val width: Float)
 
-/** A history sample's values (kubehome.spark_values): its time, then used, requested, limits and allocatable (the last
+/** A history sample's values: its time, then used, requested, limits and allocatable (the last
  * two as now); N/A where there's none, as on the card. */
 fun sparkValues(at: Double, used: Double?, requested: Double?, limits: Double?, allocatable: Double?, fmt: (Double?) -> String): String {
     fun say(n: Double?) = fmt(n)
@@ -251,7 +251,7 @@ fun sparkValues(at: Double, used: Double?, requested: Double?, limits: Double?, 
         "${Wording.Kube.limits}  ${say(limits)}", "${Wording.Kube.allocatable}  ${say(allocatable)}").joinToString("\n")
 }
 
-/** A Home table's number as its column shows it (kubedata.kube_fmt_cell): none where there's none. */
+/** A Home table's number as its column shows it: none where there's none. */
 private fun kubeCell(kind: String?, n: Double?, none: String): String = when {
     kind == "share" -> if (n == null) "–" else "${n.roundToInt()}%"
     kind == "count" -> (n ?: 0.0).toLong().toString()
@@ -260,13 +260,13 @@ private fun kubeCell(kind: String?, n: Double?, none: String): String = when {
     else -> kubeCores(n)
 }
 
-/** What a column says where it has no number (kubedata._none): N/A for what's used without a metrics API, else –. */
+/** What a column says where it has no number: N/A for what's used without a metrics API, else –. */
 private fun kubeNone(col: Msg.KubeShareColumn, metrics: Boolean) =
     if (!metrics && (col.kind == "cores" || col.kind == "bytes") && col.title.orEmpty().endsWith(" used")) "N/A" else "–"
 
 private fun key(keys: JSONArray?, i: Int): Any? = keys?.opt(i)?.takeIf { it != JSONObject.NULL }
 
-/** An "Other (n)" row: rows added up under columns (kubedata.kube_shares_other): each number's sum (none where none has
+/** An "Other (n)" row: rows added up under columns: each number's sum (none where none has
  * one), a share the share of the sums over the rows that have what it's a share of (used ÷ limits only over the rows
  * with limits, top and bottom). */
 private fun kubeOther(columns: List<Msg.KubeShareColumn>, rows: List<Msg.KubeShare>, title: String, metrics: Boolean): Msg.KubeShare {
@@ -287,7 +287,7 @@ private fun kubeOther(columns: List<Msg.KubeShareColumn>, rows: List<Msg.KubeSha
     return Msg.KubeShare(name = "", cells = listOf(title) + (1 until columns.size).map { kubeCell(columns[it].kind, keys[it], kubeNone(columns[it], metrics)) })
 }
 
-/** A table of namespaces' or nodes' parts (kubehome.KubeShares), as the host laid it out, scrolling sideways when it's
+/** A table of namespaces' or nodes' parts, as the host laid it out, scrolling sideways when it's
  * wider than the screen: the rows any cell of which has the filter's text in it, sorted by the column tapped (again:
  * the other way; at first the host's, most CPU used), the first `shown` and an "Other (n)" row of the rest. */
 @Composable

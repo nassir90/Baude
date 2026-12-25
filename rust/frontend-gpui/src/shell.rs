@@ -45,12 +45,16 @@ mod area;
 mod attachments;
 mod resources_host;
 mod bookmarks;
+mod chat_line;
 mod chat_login;
 mod composer_corner;
 mod chat_select;
+mod copied_text;
 mod revert;
 mod desktop_tell;
 mod desktop_toast;
+#[cfg(target_os = "macos")]
+mod notifier;
 mod fade_text;
 mod find;
 mod host_draft;
@@ -71,10 +75,16 @@ mod meta_page;
 mod meta_forms;
 mod frames;
 mod model_palette;
+#[cfg(feature = "snapshot")]
+mod new_host_scene;
+#[cfg(feature = "snapshot")]
+mod notes_scene;
 mod permission_mode;
 mod markdown_input;
 mod md_links;
 mod prefs_kit;
+#[cfg(feature = "snapshot")]
+mod lost_answer_scene;
 mod outgoing;
 mod palette;
 use frontend_gpui::resources;
@@ -112,7 +122,7 @@ enum Menu {
 }
 
 /// What the main area shows in the chat's place, beside the Inbox: Meta's page or the Shared docs', their sidebar row
-/// lit while it's theirs (sessionsidebar's meta_row, shared_row).
+/// lit while it's theirs.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Aside {
     Meta,
@@ -139,9 +149,8 @@ struct Launch {
     open: Option<String>,
     /// A view moved out of another window (Move out): its kind (docker, kubernetes) and host, over this one.
     view_out: Option<(resources::ResourceWindow, String)>,
-    /// A restart's chat wells, split in again once their chats are listed, and the one that was active.
-    wells: Vec<client_core::wells::WellState>,
-    active: client_core::wells::WellId,
+    /// A restart's panes, opened again once their chats are listed.
+    layout: Option<client_core::panes::LayoutSpec>,
     /// A restart's Inbox: its page shown, its asks' tabs put back (inbox.rs put_inbox).
     inbox: Option<client_core::restart::InboxState>,
 }
@@ -198,7 +207,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     // (the commands in ~/.local/bin written again from this app's programs as it starts: Emission and the others
-    // always found, never said not to be installed; pre-Sayonara's bins.refresh)
+    // always found, never said not to be installed)
     std::thread::spawn(|| {
         if let Err(e) = client_core::app_list::refresh_bins() {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
@@ -228,7 +237,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
-            cx.set_http_client(crate::http::Client::new());
+            cx.set_http_client(frontend_gpui::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
             // (a file on this machine only if it's an Inbox ask's kept picture, whoever's text names it, as GTK's)
             gpui_kit::text::set_local_image_filter(client_core::inboxask::is_kept_picture);
@@ -253,7 +262,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
 
-            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:click-media:frame");
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame");
             let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
@@ -270,8 +279,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let first_kept = first.clone();
             let mut launch = launch;
             if let Some(first) = first {
-                launch.wells = first.wells;
-                launch.active = first.active;
+                launch.layout = first.layout();
                 launch.inbox = first.inbox;
             }
             let theme_path = launch.theme.clone();
@@ -294,8 +302,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     chat: other.session.clone(),
                     cwd: Some(other.cwd.clone()).filter(|c| !c.is_empty()),
                     panel: other.panel,
-                    wells: other.wells.clone(),
-                    active: other.active,
+                    layout: other.layout(),
                     inbox: other.inbox.clone(),
                     ..Launch::default()
                 };
@@ -324,8 +331,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 /// --snapshot: the window drawn into path once it's settled (its ready file written: its chat shown, a scene's
-/// dialog opened and its hosts answered; at most a minute), then the app quits. Its own frame read back (gpui's
-/// render_to_image, the snapshot feature).
+/// dialog opened and its hosts answered; at most a minute), then the app quits. Its own frame read back
+/// (snapshot::image).
 fn snapshot_once_settled(
     opening: gpui::Task<gpui::Result<gpui::WindowHandle<Root>>>,
     path: PathBuf,
@@ -381,6 +388,7 @@ fn snapshot_once_settled(
         }
         #[cfg(feature = "snapshot")]
         let _ = cx.update_window(any, |_, window, cx| row_menu::snapshot_drag(window, cx));
+        frontend_gpui::snapshot::pointer(any, cx).await;
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         // (the browser-window scene: the Bot's browser's own window, the other one, is the shot)
@@ -402,7 +410,9 @@ fn snapshot_once_settled(
         }
         #[cfg(feature = "snapshot")]
         disclosure_probe::measure(any, &path, cx).await;
-        let drawn = cx.update_window(any, |_, window, _| snapshot_image(window));
+        #[cfg(feature = "snapshot")]
+        frontend_gpui::snapshot::presented(cx.background_executor()).await;
+        let drawn = cx.update_window(any, |_, window, _| frontend_gpui::snapshot::image(window));
         match drawn {
             Ok(Ok(image)) => {
                 if let Err(error) = image.save(&path) {
@@ -442,16 +452,6 @@ fn time_frames((count, at): (usize, gpui::Point<gpui::Pixels>), window: &mut Win
     took.sort_by(f64::total_cmp);
     let part = |p: f64| took[((took.len() - 1) as f64 * p) as usize];
     println!("frames: {} drawn, p50 {:.2} ms, p95 {:.2} ms, worst {:.2} ms", took.len(), part(0.5), part(0.95), part(1.));
-}
-
-#[cfg(feature = "snapshot")]
-fn snapshot_image(window: &mut Window) -> gpui::Result<image::RgbaImage> {
-    window.render_to_image()
-}
-
-#[cfg(not(feature = "snapshot"))]
-fn snapshot_image(_: &mut Window) -> gpui::Result<image::RgbaImage> {
-    gpui::Result::Err(std::io::Error::other("--snapshot needs a build with the snapshot feature").into())
 }
 
 /// Where a window a restart kept opens again (BaudeInternal#708): at its kept top-left if its title bar's on the main
@@ -543,7 +543,7 @@ struct Frame {
     models: ModelChoices,
     /// What's wrong: a host lost, a host's health items.
     problems: Vec<String>,
-    /// This machine's host's health, by its name (healthlight's list: its items, the memory it and its agents take).
+    /// This machine's host's health, by its name (its list: its items, the memory it and its agents take).
     local_health: Option<(String, client_core::wire::types::Health)>,
 }
 
@@ -560,6 +560,10 @@ struct Shell {
     cwd: Option<String>,
     home: Option<String>,
     new_host: Option<String>,
+    /// Where the open New session, nothing sent in it yet, is to move to: the host picked beside it (follow_pick).
+    draft_to: Option<DraftTo>,
+    /// Baude was started in a folder of this machine's (--cwd): its own new chat stays here.
+    folder_given: bool,
     frame: Frame,
     history: Rc<ChatHistory>,
     /// The chat history is of.
@@ -570,7 +574,7 @@ struct Shell {
     /// Temporary bottom padding and the scroll offset before a card closed.
     collapse_room: Option<wells::CollapseRoom>,
     aside: Option<Aside>,
-    /// What Ctrl+M left to show Meta (windowdrafts.show_meta's meta_back, meta_from): whether the Inbox was shown, and
+    /// What Ctrl+M left to show Meta: whether the Inbox was shown, and
     /// what had the keys; closing Meta with it goes back there.
     meta_back: Option<(bool, Option<gpui::FocusHandle>)>,
     /// The chats opened in this window, watched for their turns' ends while you aren't looking (desktop_tell).
@@ -638,6 +642,8 @@ struct Shell {
     quad_scene:Option<String>,
     /// split-main:VIEW:SIDE[:CHAT]: the window split as Meta's frame tool splits it, once there's a host (and the chat).
     split_scene:Option<String>,
+    /// meta-tool:TOOL:ARGS, as many as given: Meta's own tools run in turn as its calls are, once the chats are listed.
+    tool_scenes: Vec<(String, serde_json::Value)>,
     scene_new_window: bool,
     /// The working chats' pulsing dots, each a view of its own (fade_text::PulseDot); held still under a scene.
     pulse_dots: std::cell::RefCell<BTreeMap<HostItem, Entity<fade_text::PulseDot>>>,
@@ -664,8 +670,12 @@ struct Shell {
     /// The subscription-exhausted:SECS scene: the chat shown runs on a subscription exhausted on its host, its limit
     /// resetting SECS from now (P765's shots).
     scene_sub_exhausted: Option<f64>,
+    /// The chat-line:KIND scene: the line over the box saying a state that can't be made for a picture (chat_line.rs).
+    scene_chat_line: Option<chat_line::Scene>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
+    /// A model the pick-model:KEY scene picks in the header, once it's offered and the chat's open.
+    scene_pick_model: Option<String>,
     scene_provider: bool,
     provider_moves: BTreeMap<HostItem, (String, String)>,
     /// Only the latest mode choice in a chat can report back to its picker.
@@ -686,7 +696,7 @@ struct Shell {
     /// The Inbox's pictures asked of their hosts (host, ask, version, name): each once.
     inbox_fetching: BTreeMap<(String, String, usize, String), Option<std::time::Instant>>,
     /// The usage alerts toasted already, (host, subscription, window, when it resets): each said once in a toast too
-    /// (inboxview's ALERTS_SAID, BaudeInternal#543).
+    /// (BaudeInternal#543).
     alerts_said: std::collections::BTreeSet<(String, String, String, String)>,
     /// What Running's working chats' tools look at (peek), by chat, kept till the next answer, and when each was
     /// last asked (inbox.rs: fetched again every PEEK_S while the Inbox is shown).
@@ -699,7 +709,7 @@ struct Shell {
     /// The main area's tabs: the chat, files' code, Ongoing Feedback (main_tabs.rs).
     main_tabs: main_tabs::MainTabs,
     /// Looked at again as a subscription's exhaustion resets (when, and the wait): what's said of it gone then
-    /// (client_core::chat::subscription_out; windowremote's exhausted_timer).
+    /// (client_core::chat::subscription_out).
     reset_watch: Option<(f64, gpui::Task<()>)>,
     /// A selection across the chat's text, and the focus the chat takes as it's clicked (chat_select.rs).
     chat_sel: Option<chat_select::ChatSel>,
@@ -708,12 +718,10 @@ struct Shell {
     /// swapped in (focus-only work skipped).
     wells: Vec<wells::Well>,
     well_ids: client_core::wells::Wells,
-    /// The active well's place (what it was split beside, the side), traded with the wells' as they're activated.
-    active_of: client_core::wells::WellId,
-    active_side: String,
-    /// A restart's chat wells still to split in again (its active one, since when), and their ids then → now.
-    restoring: Option<(Vec<client_core::wells::WellState>, client_core::wells::WellId, std::time::Instant)>,
-    restored_ids: BTreeMap<client_core::wells::WellId, client_core::wells::WellId>,
+    /// A restart's panes still to open again.
+    restoring: Option<frames::Restoring>,
+    /// The browser and terminal panes opened so far: the last one's number.
+    panes_made: u32,
     active_frame: Option<u64>,
     drawing_inactive: bool,
     /// A message of yours being taken back, not sent yet (revert.rs).
@@ -757,6 +765,8 @@ struct Shell {
     account_moved: std::cell::RefCell<BTreeMap<HostItem, String>>,
     /// The subagents the open chat's side panel lists, by their call's id (read each refresh).
     known_agents: BTreeSet<String>,
+    /// What background commands that have ended wrote, by their chat and call, read as their card's Output is opened.
+    task_outputs: Rc<BTreeMap<(HostItem, String), String>>,
     /// The header's two ends' widths as last laid out (the title kept clear of the wider).
     header_left: std::rc::Rc<std::cell::Cell<f32>>,
     /// The header's start (the sidebar's toggle, the status light) handed to the sidebar's top, under a skin whose
@@ -785,6 +795,8 @@ struct Shell {
     carried_children: std::collections::BTreeSet<HostItem>,
     /// A right-click → New session's parent, taken by start (as new_child): only a start that goes ahead shows it.
     new_parent: Option<HostItem>,
+    /// The chat its host lost that the next new one takes what's written from.
+    new_carries: Option<HostItem>,
     /// The pending:ID scene: the launch's new chat started as New session under this machine's chat ID would be.
     scene_pending: Option<String>,
     /// The attach:PATH scene: files attached as the box's + would, once the window's up.
@@ -840,30 +852,25 @@ struct Shell {
     /// inbox-peek: Running's working chats shown with a sample of what their tools look at (a browser page, a
     /// terminal's last lines), as peek would say them, for a shot without a browser at work.
     scene_inbox_peek: bool,
-    /// A group right-clicked in the Groups filter, and where: its menu (Rename Group…, Delete Group).
-    group_menu: Option<(String, gpui::Point<gpui::Pixels>)>,
-    /// A file link right-clicked, and where: its menu (Copy Path, Open in Your Browser, Open in Internal Browser).
-    link_menu: Option<(md_links::Linked, gpui::Point<gpui::Pixels>)>,
-    /// The chat's selection right-clicked, where: its menu (Copy, Bookmark…).
-    sel_menu: Option<gpui::Point<gpui::Pixels>>,
-    /// The proposal scene: the sample asks, and one a model's answered with its form filled (inboxview.draw_proposal).
+    /// The proposal scene: the sample asks, and one a model's answered with its form filled.
     scene_ask_proposal: bool,
     /// The chats picked with Ctrl/⌘ or Shift, and those cut (client_core::row_menu).
     picks: client_core::row_menu::Picks,
     sidebar_dirs: row_menu::FolderChecks,
     chat_drag: std::rc::Rc<std::cell::Cell<bool>>,
-    /// A row's right-click menu, open where it was asked for (row_menu.rs).
-    row_menu_open: Option<(Entity<gpui_kit::menu::PopupMenu>, gpui::Point<gpui::Pixels>, gpui::Subscription)>,
+    /// A right-click's menu, open where it was asked for: a chat's row's, a group's, a file link's, the selection's
+    /// (show_popup).
+    row_menu_open: Option<gpui_kit::menu::MenuAt>,
     /// The row-menu scene: the open chat's row's menu, opened once it's listed (row-menu:N, the nth row's).
     scene_row_menu: Option<usize>,
     host_press: Option<gpui::Task<()>>,
     host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
-    host_held: bool,
     scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
-    /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
-    scene_lightbox: bool,
+    /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn (0); `lightbox:ZOOM`: its
+    /// oldest, zoomed so far.
+    scene_lightbox: Option<f32>,
     /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
     scene_busy: bool,
     #[cfg(feature = "snapshot")]
@@ -877,7 +884,7 @@ struct Shell {
     /// The chat's sign-in card's state (chat_login.rs).
     login: chat_login::Login,
     /// Meta's forms (open_form), open and done (meta_forms.rs).
-    meta_forms: Vec<meta_forms::MetaForm>,
+    meta_forms: Vec<frontend_gpui::meta_forms::MetaForm>,
     /// The folder a New session on another host starts in, by host (Open a folder on <host>); its home if none.
     remote_cwd: std::collections::HashMap<String, String>,
     /// The databases scene's ask (select, rows, find:TEXT), done once its cards are in.
@@ -916,8 +923,8 @@ struct Shell {
     /// The theme's 3D scene, drawn on its own thread (scene.rs), and its last frame.
     backdrop: Option<scene::Backdrop>,
     scene_frame: Option<Arc<gpui::RenderImage>>,
-    /// Where a present can be picked: the stage and the composer on it, while the chat's empty (themescene's
-    /// _empty_at: the scene clear there); None otherwise.
+    /// Where a present can be picked: the stage and the composer on it, while the chat's empty (the
+    /// scene clear there); None otherwise.
     scene_open: Option<(baude_scene::Rect, baude_scene::Rect)>,
     /// The present under the pointer (its chat's opened on a click), and where the button went down.
     scene_hovered: Option<String>,
@@ -953,10 +960,41 @@ struct Shell {
     /// The working dots over time (client_core::dots), and whether a redraw's asked for their next step.
     dots: std::cell::RefCell<client_core::dots::DotsClock>,
     dots_ticking: std::cell::Cell<bool>,
+    /// The line over the box's own dots: a step waited for, and which they're at.
+    line_ticking: std::cell::Cell<bool>,
+    line_step: std::cell::Cell<usize>,
     /// Find in the chat, while its bar's open.
     find: Option<find::Find>,
     /// What's typed into the Inbox's asks.
     inbox_inputs: inbox::InboxInputs,
+}
+
+/// How long a host's there without listing the open chat before it's asked for it.
+const UNLISTED: Duration = Duration::from_secs(2);
+
+/// The host picked beside a New session that's open.
+struct DraftTo {
+    /// The New session; None: the one being started as it was picked.
+    chat: Option<HostItem>,
+    host: String,
+    state: Moving,
+    /// Its box was sent meanwhile: sent once it's there.
+    send: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moving {
+    /// Its own host hasn't listed it, or the one picked isn't reached yet.
+    Waiting,
+    Going,
+    /// The host picked couldn't start it: tried again only as something's sent.
+    Failed,
+}
+
+impl DraftTo {
+    fn new(chat: Option<HostItem>, host: String) -> Self {
+        Self { chat, host, state: Moving::Waiting, send: false }
+    }
 }
 
 impl Shell {
@@ -1051,6 +1089,7 @@ impl Shell {
             side_panel_open: launch.panel,
             ..Default::default()
         };
+        let folder_given = launch.cwd.is_some();
         let resource_window = launch.view_out.is_some() || launch.scene.iter().any(|s| s == "database-window-sample");
         let start_draft = launch.chat.is_none() && !resource_window
             && !launch.scene.iter().any(|s| s == "host-hold")
@@ -1091,6 +1130,8 @@ impl Shell {
             }),
             home: std::env::var("HOME").ok(),
             new_host: None,
+            draft_to: None,
+            folder_given,
             frame: Frame::default(),
             history: Rc::new(ChatHistory::default()),
             history_key: None,
@@ -1152,8 +1193,10 @@ impl Shell {
                 return disclosure_probe::scene_blocks(&launch.scene).map(Rc::new);
                 #[cfg(not(feature = "snapshot"))]
                 None
-            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh" || s.starts_with("copy-tools")).map(|which| {
                 let (blocks, open) = match which.as_str() {
+                    #[cfg(feature = "snapshot")]
+                    "copy-tools" | "copy-tools:frame" => copied_text::scene_blocks(),
                     "quiet" => tool_cards::quiet_blocks(),
                     "mesh" => tool_cards::mesh_blocks(),
                     _ => tool_cards::scene_blocks(),
@@ -1179,6 +1222,10 @@ impl Shell {
             pick_frame:false,
             quad:None,
             split_scene:launch.scene.iter().find_map(|s|s.strip_prefix("split-main:")).map(str::to_owned),
+            tool_scenes: launch.scene.iter().filter_map(|s| {
+                let (tool, args) = s.strip_prefix("meta-tool:")?.split_once(':')?;
+                Some((tool.to_owned(), serde_json::from_str(args).inspect_err(|e| eprintln!("meta-tool: {e}")).ok()?))
+            }).collect(),
             quad_scene:launch.scene.iter().find_map(|s|s.strip_prefix("voice:").filter(|s|s.starts_with("quad") || *s == "frame-meta").map(str::to_owned)),
             scene_new_window: launch.scene.iter().any(|s| s == "new-window"),
             pulse_dots: std::cell::RefCell::default(),
@@ -1224,9 +1271,11 @@ impl Shell {
                 Some((left.parse().ok()?, total.parse().ok()?))
             }),
             scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
-            scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
+            scene_chat_line: launch.scene.iter().find_map(|s| chat_line::Scene::named(s.strip_prefix("chat-line:")?)),
+            scene_provider: launch.scene.iter().any(|s| s == "provider-sample" || s == "provider-sample:apple"),
             provider_moves: Default::default(),
             mode_changes: Default::default(),
+            scene_pick_model: launch.scene.iter().find_map(|s| s.strip_prefix("pick-model:")).map(str::to_owned),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
@@ -1250,10 +1299,11 @@ impl Shell {
             chat_sel: None,
             wells: Vec::new(),
             well_ids: Default::default(),
-            active_of: wells::MAIN,
-            active_side: String::new(),
-            restoring: (!launch.wells.is_empty()).then(|| (launch.wells.clone(), launch.active, std::time::Instant::now())),
-            restored_ids: BTreeMap::new(),
+            // (restore-layout:LAYOUT: a scene's, as a restart kept it)
+            restoring: launch.layout.clone()
+                .or_else(|| launch.scene.iter().find_map(|s| serde_json::from_str(s.strip_prefix("restore-layout:")?).ok()))
+                .map(frames::Restoring::new),
+            panes_made: 0,
             active_frame: None,
             drawing_inactive: false,
             reverting: None,
@@ -1286,6 +1336,7 @@ impl Shell {
             host_accounts: std::cell::RefCell::default(),
             account_moved: std::cell::RefCell::default(),
             known_agents: BTreeSet::new(),
+            task_outputs: Rc::default(),
             header_left: std::rc::Rc::default(),
             sidebar_start: Default::default(),
             search_shown: false,
@@ -1304,6 +1355,7 @@ impl Shell {
             child_drafts: Default::default(),
             carried_children: Default::default(),
             new_parent: None,
+            new_carries: None,
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             #[cfg(target_os = "linux")]
             window_logo: Default::default(),
@@ -1337,9 +1389,6 @@ impl Shell {
             scene_ask_history: launch.scene.iter().any(|s| s == "ask-history"),
             scene_inbox_dismissed: launch.scene.iter().any(|s| s.starts_with("inbox-dismissed")),
             scene_inbox_peek: launch.scene.iter().any(|s| s == "inbox-peek"),
-            group_menu: None,
-            link_menu: None,
-            sel_menu: None,
             scene_ask_proposal: launch.scene.iter().any(|s| s == "ask-proposal"),
             scene_asks: {
                 let mut asks: Vec<client_core::wire::types::Ask> = if launch.scene.iter().any(|s| s == "tools") {
@@ -1372,13 +1421,12 @@ impl Shell {
             row_menu_open: None,
             host_press: None,
             host_button_bounds: Default::default(),
-            host_held: false,
             scene_host_hold: launch.scene.iter().any(|s| s == "host-hold"),
             scene_row_menu: launch.scene.iter().find_map(|s| {
                 (s == "row-menu").then_some(usize::MAX).or_else(|| s.strip_prefix("row-menu:")?.parse().ok())
             }),
             lightbox: None,
-            scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
+            scene_lightbox: launch.scene.iter().find_map(|s| s.strip_prefix("lightbox:").map_or_else(|| (s == "lightbox").then_some(0.), |z| z.parse().ok())),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),
             #[cfg(feature = "snapshot")]
             scene_next_turn: launch.scene.iter().any(|s| s == "next-turn"),
@@ -1430,6 +1478,8 @@ impl Shell {
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),
             dots_ticking: Default::default(),
+            line_ticking: Default::default(),
+            line_step: Default::default(),
             find: None,
             inbox_inputs: Default::default(),
             view: ViewState::default(),
@@ -1441,7 +1491,9 @@ impl Shell {
         shell.voice.scene_connection = launch.scene.iter().find_map(|s| baude_voice::Connection::scene(s.strip_prefix("voice:")?));
         #[cfg(feature = "snapshot")]
         for scene in &launch.scene {
-            if scene == "voice:escape-image" {
+            if let Some(path) = scene.strip_prefix("voice:viewer-mic:") {
+                shell.scene_viewer_mic(path, window, cx);
+            } else if scene == "voice:escape-image" {
                 shell.scene_escape_media(None, window, cx);
             } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
                 shell.scene_escape_media(Some(path), window, cx);
@@ -1449,6 +1501,24 @@ impl Shell {
                 shell.scene_click_media(window, cx);
             } else if scene == "voice:attached" {
                 shell.scene_attached(window, cx);
+            } else if scene == "select-edge" {
+                shell.scene_select_edge(window, cx);
+            } else if scene == "select-edge:frame" {
+                shell.scene_in_frame(Self::scene_select_edge, window, cx);
+            } else if scene == "copy-tools" {
+                shell.scene_copy_tools(window, cx);
+            } else if scene == "copy-tools:frame" {
+                shell.scene_in_frame(Self::scene_copy_tools, window, cx);
+            } else if scene == "voice:files-picture" {
+                shell.scene_files_picture(window, cx);
+            } else if scene == "voice:enter-sends" {
+                shell.scene_enter_sends(window, cx);
+            } else if scene == "voice:enter-sends:frame" {
+                shell.scene_in_frame(Self::scene_enter_sends, window, cx);
+            } else if scene == "voice:frame-links" {
+                shell.scene_in_frame(Self::scene_frame_links, window, cx);
+            } else if scene == "voice:frame-keys" {
+                shell.scene_in_frame(Self::scene_frame_keys, window, cx);
             } else if scene == "voice:web-picture" {
                 shell.scene_web_picture(window, cx);
             } else if scene == "voice:click-media:frame" {
@@ -1460,8 +1530,20 @@ impl Shell {
             shell.scene_send_timing(chat, window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {
+            shell.scene_new_host(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(steps) = launch.scene.iter().find_map(|s| s.strip_prefix("notes:")) {
+            shell.scene_notes(steps.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-edge:")) {
             shell.scene_send_edge(case.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:lost-answer:")) {
+            shell.scene_lost_answer(case.to_owned(), window, cx);
         }
         if let Some((meta, gesture)) = launch.scene.iter().find_map(|s| {
             let state = s.strip_prefix("voice:")?;
@@ -1505,7 +1587,7 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "voice:meta-form") {
             shell.voice.drawer = true;
             shell.sidebar = false;
-            let _ = shell.meta_form_open("scene", "new_group", &Default::default(), window, cx);
+            let _ = frontend_gpui::meta_forms::MetaFormsOps::meta_form_open(&mut shell, "scene", "new_group", &Default::default(), window, cx);
         }
         if launch.scene.iter().any(|s| s == "voice:meta-working") {
             shell.sidebar = false;
@@ -1557,6 +1639,22 @@ impl Shell {
         // (not under a screenshot or a scene, as GTK's: a build landing mid-run would restart it)
         if shell.ready_file.is_none() && !shell.scene_still {
             shell.watch_rebuilds(window, cx);
+            // (not a window made for one view moved out of another: a chat isn't its to open)
+            #[cfg(target_os = "macos")]
+            if launch.view_out.is_none() {
+                let (weak, handle) = (cx.weak_entity(), window.window_handle());
+                let (runtime, network) = (shell.runtime.clone(), shell.network.clone());
+                let another = move |chat: HostItem, cx: &mut App| {
+                    let package = match frontend_gpui::theme::load(None) {
+                        Ok(package) => package,
+                        Err(error) => return eprintln!("baude: the theme: {error}"),
+                    };
+                    let bounds = WindowBounds::Windowed(Bounds::centered(None, size(px(1250.), px(760.)), cx));
+                    let launch = Launch { chat: Some(chat.id), ..Launch::default() };
+                    open_shell(launch, package, runtime.clone(), network.clone(), bounds, cx).detach();
+                };
+                notifier::join(handle, move |chat, cx| Self::open_told(&weak, handle, chat, cx), another, cx);
+            }
         }
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id(), cx);
         shell.side.frame.open_settings(); // (the width a drag left the panel: panel_width)
@@ -1567,12 +1665,17 @@ impl Shell {
                 id,
             });
         }
-        // (Archived folded till it's opened, as GTK's and the Python sidebar's)
+        // (Archived folded till it's opened)
         view.folded_groups.insert("archived".to_owned());
         shell.view = view;
         if shell.scene_provider {
             shell.menu = Some(Menu::Provider);
-            shell.draft_options.model = Some("ollama/sample".into());
+            let apple = launch.scene.iter().any(|s| s.ends_with(":apple"));
+            shell.draft_options.model = Some(if apple { "apple" } else { "ollama/sample" }.into());
+        }
+        // (new-model:VALUE: a new session's model picked)
+        if let Some(value) = launch.scene.iter().find_map(|s| s.strip_prefix("new-model:")) {
+            shell.draft_options.model = Some(value.to_owned());
         }
         shell.area.scene = launch.open.clone().or_else(|| shell.scene_health.then(|| "health".into())).map(|o| (o, std::time::Instant::now()));
         shell.follow_settings(cx);
@@ -1582,6 +1685,7 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts();
+        shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
         // (what sender_face reads, from the start: Bots known before any picture's come)
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
@@ -1590,7 +1694,7 @@ impl Shell {
         if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
-        // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        // (the site looked at for a newer Baude, every 5 minutes; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
         // (inbox-search:WORDS: the Inbox searched for them, as if typed in its search)
@@ -1600,6 +1704,22 @@ impl Shell {
         // (Asks · Pictures as it was left; inbox-pictures: Pictures)
         shell.view.inbox_pictures = shell.area.settings.inbox_view.as_deref() == Some("pictures")
             || launch.scene.iter().any(|s| s == "inbox-pictures");
+        // (a restart's panes: looked for as the window's drawn, so it's drawn each second till they're all back)
+        if shell.restoring.is_some() {
+            cx.spawn(async move |weak, cx| {
+                loop {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    let waiting = weak.update(cx, |this: &mut Shell, cx| {
+                        cx.notify();
+                        this.restoring.is_some()
+                    });
+                    if !waiting.is_ok_and(|w| w) {
+                        break;
+                    }
+                }
+            })
+            .detach();
+        }
         // (a restart's Inbox: its page shown again at once; its asks' tabs once its hosts have said them, looked for
         // every second till RESTORE_WAIT's up (inbox.rs put_inbox))
         if let Some(state) = launch.inbox.clone() {
@@ -1654,7 +1774,7 @@ impl Shell {
         if let Some(path) = launch.scene.iter().find_map(|s| s.strip_prefix("file:")) {
             shell.side.files.update(cx, |files, _| files.open_file(path));
         }
-        // (meta:TEXT, as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
+        // (as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
             shell.meta.scene_ask = Some(text.to_owned());
             shell.aside = Some(Aside::Meta);
@@ -1674,6 +1794,7 @@ impl Shell {
             shell.aside = Some(Aside::Meta);
         }
         shell.meta_connect(cx);
+        shell.show_picked_chats(cx);
         shell.settings_changed(cx);
         if let Some(path) = launch.theme.clone() {
             shell.start_scene(path, window, cx);
@@ -1710,6 +1831,12 @@ impl Shell {
                 Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone(), home })
             }
         })
+    }
+
+    /// The open chat's host and folder: whose pull requests a bare #12 is one of, and who's asked where one stands.
+    fn pull_place(&self) -> Option<(String, String)> {
+        let chat = self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty())?;
+        Some((chat.host.clone(), self.current()?.cwd.clone().flatten()?))
     }
 
     /// Reads what the window shows out of the network, attaches the open chat, and redraws.
@@ -1814,28 +1941,13 @@ impl Shell {
                     if let Some(said) = &stopping {
                         problems.push(said.clone());
                     }
-                    let link = if stopping.is_some() { stopping } else { match &remote.link {
-                        LinkState::Connecting => {
-                            Some(say("hosts.looking", &[("host", label.as_str().into())]))
+                    let link = stopping.or_else(|| {
+                        let said = remote.in_the_way(&label)?;
+                        if matches!(remote.link, LinkState::Disconnected(_)) && (!remote.mine() || remote.chats.is_empty()) {
+                            problems.push(said.clone());
                         }
-                        LinkState::Connected => None,
-                        LinkState::Disconnected(reason) => {
-                            let line = say(
-                                "hosts.down_because",
-                                &[
-                                    ("host", label.as_str().into()),
-                                    ("why", reason.to_string().into()),
-                                ],
-                            );
-                            if !remote.mine() || remote.chats.is_empty() {
-                                problems.push(line.clone());
-                            }
-                            Some(line)
-                        }
-                        LinkState::Deactivated => {
-                            Some(say("hosts.deactivated", &[("host", label.as_str().into())]))
-                        }
-                    } };
+                        Some(said)
+                    });
                     // (a subscription out on it, once however many of its chats run on it (P765): the status light's)
                     let outs: std::collections::BTreeSet<String> = remote
                         .chats
@@ -1972,6 +2084,8 @@ impl Shell {
         self.forget_reply();
         self.open_asked_runs();
         self.keep_attached(cx);
+        self.follow_lost(cx);
+        self.follow_apart(cx);
         self.keep_draft(cx);
         self.tell_desktop(cx);
         self.tell_usage_alerts(cx);
@@ -1985,14 +2099,21 @@ impl Shell {
                 .any(|host| host.remote == local && host.alive)
         {
             self.start_draft = false;
-            // (the launch's own new chat, here, the host picked beside New session left as it's kept)
+            // (the launch's own new chat, here at once; to the host kept picked beside New session as that's reached)
             let picked = self.new_host.replace(local);
             // (the launch's own new chat: a page opened meanwhile (Ongoing Feedback, Meta) stays where it is)
             self.launch_start = true;
             self.start(self.cwd.clone(), cx);
             self.new_host = picked;
+            self.draft_to = self.picked_new_host().filter(|_| !self.folder_given).map(|host| DraftTo::new(None, host));
         }
+        self.follow_pick(cx);
         self.finish_provider_moves(cx);
+        if let Some(key) = self.scene_pick_model.take_if(|key| {
+            self.view.selected_chat.is_some() && self.frame.current.is_some() && self.frame.models.models.iter().any(|m| m.key == *key)
+        }) {
+            self.pick_header_model(key, cx);
+        }
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
         // (and the subagents it lists, kept for the cards' View; a card that loses its Output measured again)
@@ -2004,6 +2125,7 @@ impl Shell {
             self.known_agents = agents;
             self.list.remeasure();
         }
+        self.read_task_outputs(cx);
         // (the open chat's Signal: its two switches, and the replies it links)
         side_panel::signal::window(self, cx);
         // (the Shared page open with no notebook found yet, a host come back: looked for again)
@@ -2220,7 +2342,7 @@ impl Shell {
         let grew = apply(&mut self.history);
         let now = self.history.blocks.len();
         if fresh {
-            // (opened at its newest, as the Python chat is, and kept there as it grows and as it's read again,
+            // (opened at its newest, and kept there as it grows and as it's read again,
             // till it's scrolled up: back at its end, followed again; the list's tail following)
             self.reshape(None);
             self.list.set_follow_mode(gpui::FollowMode::Tail);
@@ -2254,10 +2376,6 @@ impl Shell {
         self.showing.as_ref()
             .filter(|shown| Some(&shown.chat) == self.view.selected_chat.as_ref())?
             .open_error.as_ref()
-    }
-
-    fn attach_failed(&self) -> bool {
-        self.chat_open_error().is_some_and(client_core::chat::ChatOpenError::blocks_send)
     }
 
     fn keep_attached(&mut self, cx: &mut Context<Self>) {
@@ -2296,6 +2414,7 @@ impl Shell {
         if !alive {
             if let Some(showing) = &mut self.showing {
                 showing.attaching = None;
+                showing.listed();
             }
             if self.attached.as_ref() == Some(&chat) {
                 self.attached = None;
@@ -2309,7 +2428,9 @@ impl Shell {
             }
             return;
         }
-        let connection = self.network.read(|app| app.hosts.remotes.get(&chat.host).map_or(0, |r| r.connection));
+        let (connection, relisted) = self.network.read(|app| {
+            app.hosts.remotes.get(&chat.host).map_or((0, false), |r| (r.connection, r.state.chats_listed))
+        });
         if self.attached.as_ref() == Some(&chat) {
             if self.showing.as_ref().is_some_and(|s| s.connection == connection) {
                 return;
@@ -2319,9 +2440,28 @@ impl Shell {
             self.attached = None;
             held_attach(&chat, -1);
         }
-        // (only a chat its host lists, or has attached)
-        if !self.listed(&chat) {
-            return;
+        // (one its host doesn't list: asked for a moment on, its list still coming in; the host having no such chat, said
+        // once (chat_line), not asked again till it lists it or is connected to again)
+        let listed = self.listed(&chat);
+        {
+            let Some(showing) = &mut self.showing else { return };
+            let gone = showing.open_error.as_ref().is_some_and(client_core::chat_line::no_such_chat);
+            if gone && showing.connection == connection && (!listed || showing.asked_listed) {
+                showing.asked_listed &= listed;
+                return;
+            }
+            if listed {
+                showing.listed();
+            } else if let Err(left) = showing.unlisted_for(UNLISTED) {
+                cx.spawn(async move |weak, cx| {
+                    cx.background_executor().timer(left + Duration::from_millis(50)).await;
+                    let _ = weak.update(cx, |this, cx| this.refresh(cx));
+                })
+                .detach();
+                return;
+            }
+            // (listed by the connection before counts for nothing: a host just back answers before it has looked)
+            showing.asked_listed = listed && relisted;
         }
         let Some(client) = self.network.client(&chat.host) else {
             return;
@@ -2384,9 +2524,17 @@ impl Shell {
                         pane.attached = None;
                         held_attach(&asked, -1);
                     }
+                    if error.is_none() && pane.frame.current.as_ref().is_some_and(|c| c.taken_up != Some(false)) {
+                        showing.retaken = false;
+                        showing.not_taken = None;
+                    }
+                    let lost = error.as_ref().is_some_and(client_core::chat_line::no_such_chat);
                     if error.is_some() || showing.open_error.is_some() {
                         showing.open_error = error;
                         cx.notify();
+                    }
+                    if lost {
+                        pane.chat_lost(cx);
                     }
                 });
             });
@@ -2449,19 +2597,89 @@ impl Shell {
         Some((key, name))
     }
 
-    /// A host picked beside New session: new chats start on it, kept across restarts.
-    pub(super) fn pick_new_host(&mut self, key: String) {
+    /// A host picked beside New session: new chats start on it, kept across restarts, and a New session open with
+    /// nothing sent in it yet moves there.
+    pub(super) fn pick_new_host(&mut self, key: String, cx: &mut Context<Self>) {
         let local = self.frame.local.as_ref() == Some(&key);
         // (its name; one not listed yet keeps the name it was kept with)
-        let name = self.frame.new_hosts.iter().find(|h| h.remote == key).map(|h| h.name.to_string())
-            .or_else(|| self.kept_host().filter(|(k, _)| *k == key).map(|(_, n)| n))
-            .unwrap_or_default();
+        let name = self.new_host_name(&key);
         let kept = if local { String::new() } else { key.clone() };
         self.save_setting(move |s| {
             s.new_session_host = Some(kept);
             s.new_session_host_name = Some(name);
         });
-        self.new_host = Some(key);
+        self.new_host = Some(key.clone());
+        // (a start under way: what that starts)
+        let chat = self.view.selected_chat.clone().filter(|_| !self.pending);
+        self.draft_to = Some(DraftTo::new(chat, key));
+        self.follow_pick(cx);
+    }
+
+    /// The open New session moved to the host picked for it, once it can be: listed by its own host, no other start
+    /// under way, that host reached (or something sent in it: then it's tried, and why it can't be is said). Something
+    /// sent in it already: it stays where it is.
+    fn follow_pick(&mut self, cx: &mut Context<Self>) {
+        let Some(pick) = &self.draft_to else { return };
+        if self.pending || pick.state != Moving::Waiting || pick.chat.is_none() || pick.chat != self.view.selected_chat { return; }
+        let (host, send) = (pick.host.clone(), pick.send);
+        match self.pick_move() {
+            desktop::DraftMove::Stay => self.draft_to = None,
+            desktop::DraftMove::Wait if !send => {}
+            _ => {
+                if let Some(pick) = self.draft_to.as_mut() { pick.state = Moving::Going; }
+                self.move_draft(host, cx);
+            }
+        }
+    }
+
+    /// What becomes of the chat a host's been picked for, as things are.
+    fn pick_move(&self) -> desktop::DraftMove {
+        use client_core::outbox::To;
+        let Some((chat, host)) = self.draft_to.as_ref().and_then(|p| Some((p.chat.as_ref()?, &p.host))) else {
+            return desktop::DraftMove::Stay;
+        };
+        if self.outbox.iter().any(|m| matches!(&m.to, To::Chat(c) if c == chat)) {
+            return desktop::DraftMove::Stay;
+        }
+        self.network.read(|app| desktop::draft_move(app, chat, host))
+    }
+
+    /// Whether the open chat's to be on another host, the one picked for it, and isn't yet.
+    fn pick_unmet(&self) -> bool {
+        self.draft_to.as_ref().is_some_and(|p| p.chat.is_some() && p.chat == self.view.selected_chat)
+            && self.pick_move() != desktop::DraftMove::Stay
+    }
+
+    /// Whether what's said at the open chat's foot is why the host picked for it couldn't start it.
+    fn pick_failed(&self) -> bool {
+        self.failure.is_some() && self.draft_to.as_ref().is_some_and(|p| p.state == Moving::Failed && p.chat == self.view.selected_chat)
+    }
+
+    /// A host picked while chat was being started (or moved) is picked for it.
+    fn bind_pick(&mut self, chat: &HostItem) {
+        if let Some(pick) = self.draft_to.as_mut().filter(|p| p.chat.is_none()) {
+            pick.chat = Some(chat.clone());
+        }
+    }
+
+    /// A send in a New session still to move to the host picked for it: it moves first, and what's in the box goes
+    /// there with it (not to the host it's on). false: nothing's in the way.
+    pub(super) fn send_moves(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.pick_unmet() { return false; }
+        if let Some(pick) = self.draft_to.as_mut() {
+            pick.send = true;
+            if pick.state == Moving::Failed { pick.state = Moving::Waiting; }
+        }
+        self.follow_pick(cx);
+        cx.notify();
+        true
+    }
+
+    /// The name of a host as it's picked beside New session, one not known now by the name it was kept with.
+    pub(super) fn new_host_name(&self, key: &str) -> String {
+        self.network.read(|app| app.hosts.remotes.get(key).and_then(|r| r.label().map(str::to_owned)))
+            .or_else(|| self.kept_host().filter(|(k, _)| k == key).map(|(_, n)| n))
+            .unwrap_or_else(|| key.to_owned())
     }
 
     /// A run with a picture opened by itself, once: closed after, it stays closed.
@@ -2794,6 +3012,55 @@ impl Shell {
     }
 
 
+    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
+    /// again since).
+    fn cut_tasks(&self) -> BTreeSet<String> {
+        use client_core::history::ChatBlock;
+        let Some(chat) = self.current() else { return BTreeSet::new() };
+        // (at a turn, one that turn started may not be listed yet: only those before it)
+        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
+        let before = if turn {
+            self.history.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
+        } else {
+            self.history.blocks.len()
+        };
+        self.history.blocks.iter().take(before).filter_map(|block| {
+            let ChatBlock::Tool(tool) = block else { return None };
+            let task = tool.background.as_ref().filter(|b| !b.over)?;
+            (!client_core::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
+        }).collect()
+    }
+
+    /// The end of what each ended background command wrote, read once its card's Output is open.
+    fn read_task_outputs(&mut self, cx: &mut Context<Self>) {
+        use client_core::history::ChatBlock;
+        let Some(chat) = self.view.selected_chat.clone() else { return };
+        let wanted: Vec<_> = self.history.blocks.iter().filter_map(|block| {
+            let ChatBlock::Tool(tool) = block else { return None };
+            let path = tool.background.as_ref().filter(|b| b.over)?.output_file.clone()?;
+            let key = (chat.clone(), tool.id.clone());
+            (self.disclosed.contains(&(tool.id.clone(), true)) && !self.task_outputs.contains_key(&key)).then_some((key, path))
+        }).collect();
+        for (key, path) in wanted {
+            let chat = chat.clone();
+            // (asked once: its summary's shown till it's here, and if there's nothing left of it)
+            Rc::make_mut(&mut self.task_outputs).insert(key.clone(), String::new());
+            let (client, session) = (self.network.client(&chat.host), chat.id.clone());
+            let task = self.runtime.spawn(async move {
+                client_core::side_panel::work::output_tail(client.as_ref(), &session, &path).await
+            });
+            cx.spawn(async move |weak, cx| {
+                let Ok(text) = task.await else { return };
+                let _ = weak.update(cx, |this, cx| {
+                    Rc::make_mut(&mut this.task_outputs).insert(key, text);
+                    this.with_chat_well(&chat, |this| this.list.remeasure());
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     /// The open chat's permission asks (the tools scene's, in its place), and those answered here still among them.
     fn chat_asks(&self) -> tool_cards::Asks {
         let list = if self.scene_asks.is_empty() {
@@ -2801,14 +3068,7 @@ impl Shell {
         } else {
             self.scene_asks.clone()
         };
-        // (an answer counts only while its ask's still there: gone, from here or the Inbox, it's let go of)
-        let here = self.view.selected_chat.as_ref();
-        let answered = self
-            .answered_asks
-            .iter()
-            .filter(|(chat, id)| Some(chat) == here && list.iter().any(|a| &a.request_id == id))
-            .map(|(_, id)| id.clone())
-            .collect();
+        let answered = self.answered_of(self.view.selected_chat.as_ref(), &list);
         // (the subagents the side panel lists, as the last refresh read them: their cards' View opens their page)
         // (the asks the chat's ask_user and revise_ask calls made, each shown under its latest call only: read from the
         // Inbox once for all the cards, and only if there are any)
@@ -2824,7 +3084,22 @@ impl Shell {
             self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
             Rc::new(tool_cards::InChat { live, listed, by_call, views: self.ask_views.clone() })
         };
-        tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
+        tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), cut: self.cut_tasks(), written: self.task_outputs.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
+    }
+
+    /// Meta's chat's permission asks: what it'd run that Claude Code's Auto mode holds back.
+    fn meta_asks(&self) -> tool_cards::Asks {
+        let chat = self.meta.chat();
+        let list = chat.as_ref().and_then(|c| self.network.read(|app| app.session(c).and_then(|s| s.asks.clone()))).unwrap_or_default();
+        let answered = self.answered_of(chat.as_ref(), &list);
+        tool_cards::Asks { chat, list, answered, trusted: self.trusted.clone(), ..Default::default() }
+    }
+
+    /// The asks of chat's (list) answered here: an answer counts only while its ask's still there (gone, from here or
+    /// the Inbox, it's let go of).
+    fn answered_of(&self, chat: Option<&HostItem>, list: &[client_core::wire::types::Ask]) -> BTreeSet<String> {
+        let mine = self.answered_asks.iter().filter(|(c, id)| Some(c) == chat && list.iter().any(|a| &a.request_id == id));
+        mine.map(|(_, id)| id.clone()).collect()
     }
 
     /// Whether the open chat's permissions can be handed to a Codex chat (Circumvent, BaudeInternal#632): its host
@@ -2882,7 +3157,7 @@ impl Shell {
     }
 
     /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
-    /// Code does (background_tasks); Codex, pi and Apple's model have no way to (windowdrafts.offers_background).
+    /// Code does (background_tasks); Codex, pi and Apple's model have no way to.
     fn offers_background(&self) -> bool {
         self.current().is_some_and(|c| c.model.clone().flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
     }
@@ -2939,15 +3214,20 @@ impl Shell {
 
     /// A run with a call asking the person opened, so its ask's in sight; left open once it's answered, as GTK's.
     fn open_asked_runs(&mut self) {
+        self.open_asked(self.chat_asks(), Rc::clone(&self.shown), self.list.clone());
+        self.open_asked(self.meta_asks(), Rc::clone(&self.meta.blocks), self.meta.list().clone());
+    }
+
+    /// open_asked_runs for a chat's asks: the blocks it shows, and the list they're in.
+    fn open_asked(&mut self, asks: tool_cards::Asks, shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>, list: gpui::ListState) {
         use client_core::tool_view;
-        let asks = self.chat_asks();
         if asks.list.is_empty() && self.opened_to_ask.is_empty() {
             return;
         }
         let mut asking = std::collections::HashSet::new();
         // (the calls shown, by id, and their rows: only theirs folded again, only those rows measured again)
         let mut rows: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for (ix, block) in self.shown.iter().enumerate() {
+        for (ix, block) in shown.iter().enumerate() {
             // (a run's calls, its own fold opened for one that asks; or a call on its own)
             let (run_key, calls): (Option<String>, Vec<&client_core::history::ToolCall>) = match block.as_ref() {
                 client_core::history::ChatBlock::Tools(run) => (Some(tool_view::run_key(run)), run.calls().collect()),
@@ -2964,7 +3244,7 @@ impl Shell {
                     changed |= self.disclosed.insert((key.clone(), false));
                 }
                 // (asked about it: what it would run opened, to judge it, once; closed again by you, it stays closed;
-                // folded again once it's answered unless you'd opened it: toolcards' opened_to_ask)
+                // folded again once it's answered unless you'd opened it)
                 if permission && t.name != "AskUserQuestion" && !tool_view::input_redundant(t) {
                     asking.insert(t.id.clone());
                     if !self.opened_to_ask.contains_key(&t.id) {
@@ -2975,7 +3255,7 @@ impl Shell {
                 }
             }
             if changed {
-                self.list.remeasure_items(ix..ix + 1);
+                list.remeasure_items(ix..ix + 1);
             }
         }
         // (answered: a call of this chat's that isn't asked about any more; another chat's are left as they are)
@@ -2983,7 +3263,7 @@ impl Shell {
             self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).filter_map(|id| rows.get(id).map(|ix| (id.clone(), *ix))).collect();
         for (id, ix) in answered {
             if self.opened_to_ask.remove(&id) == Some(true) && self.disclosed.remove(&(id, false)) {
-                self.list.remeasure_items(ix..ix + 1);
+                list.remeasure_items(ix..ix + 1);
             }
         }
     }
@@ -3044,7 +3324,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// Trust This Folder (windowdrafts' untrusted_note): Claude told to trust ask's folder on the open chat's host; its
+    /// Trust This Folder: Claude told to trust ask's folder on the open chat's host; its
     /// note then says it takes its rules from its next start there, or why not.
     pub(super) fn trust_folder(&mut self, ask: client_core::history::TrustAsk, cx: &mut Context<Self>) {
         let Some(chat) = self.view.selected_chat.clone() else { return };
@@ -3090,7 +3370,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Shared notebook shown from the host that keeps it (shareddocs.SharedPage.show, as GTK's): this machine's if
+    /// The Shared notebook shown from the host that keeps it (as GTK's): this machine's if
     /// its own has pages, else the first host's that has, else this machine's; looked for again each time it's opened.
     fn show_shared(&mut self, cx: &mut Context<Self>) {
         let hosts: Vec<(String, Option<client_core::connection::Client>)> = self.network.read(|app| {
@@ -3234,7 +3514,7 @@ impl Shell {
         cx.notify();
     }
 
-    /// The folder at the foot of the chat clicked: another picked (windowdrafts.change_cwd, as GTK's change_folder).
+    /// The folder at the foot of the chat clicked: another picked (as GTK's change_folder).
     /// A New session's is where it starts; a chat's moves there from its next message on (its host's set_cwd), the
     /// conversation kept; not at a turn. Another machine's (or a New session there) picked in Open a folder on <host>.
     pub(super) fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3272,7 +3552,7 @@ impl Shell {
         .detach();
     }
 
-    /// The left bar's Open folder… (sessionsidebar.open_folder): with another machine's host picked beside New session,
+    /// The left bar's Open folder…: with another machine's host picked beside New session,
     /// a folder there (Open a folder on <host>) and a new chat in it, or, that host out of reach, why, in a toast;
     /// here, a folder picked (open_folder_at).
     pub(super) fn open_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3300,7 +3580,7 @@ impl Shell {
         .detach();
     }
 
-    /// A folder picked in Open folder… (windowdrafts.pick_folder): the open chat carried on there, as /cd does, if
+    /// A folder picked in Open folder…: the open chat carried on there, as /cd does, if
     /// it's had a message, is this machine's and may be written in (not archived, not read-only); else a new chat
     /// there.
     fn open_folder_at(&mut self, cwd: String, cx: &mut Context<Self>) {
@@ -3341,7 +3621,7 @@ impl Shell {
         true
     }
 
-    /// /cd <path> (windowdrafts.change_cwd): the folder it names, from the chat's own (~ home), moved to as the foot's
+    /// /cd <path>: the folder it names, from the chat's own (~ home), moved to as the foot's
     /// folder moves it; not one that isn't a folder here.
     /// False if it couldn't (said why), the box's text kept.
     fn cd(&mut self, path: &str, cx: &mut Context<Self>) -> bool {
@@ -3423,6 +3703,7 @@ impl Shell {
         // (a right-click → New session's parent taken now, so a start that goes no further doesn't leave it for the next)
         let child = self.new_child.take();
         let parent = self.new_parent.take();
+        let carries = self.new_carries.take();
         // (the launch's own new chat's start: taken now, so a start that goes no further doesn't leave it for the next)
         let launch = std::mem::take(&mut self.launch_start);
         if self.pending {
@@ -3430,6 +3711,7 @@ impl Shell {
         }
         let well = sent.unwrap_or_else(|| self.active_well());
         let left = move |this: &Self| sent.is_some() && (!this.has_well(well) || this.well_chat(well).is_some());
+        self.draft_to = None;
         // (any other start takes a grey row away; this one's own shows once it goes ahead)
         if !left(self) {
             self.pending_parent = None;
@@ -3441,13 +3723,12 @@ impl Shell {
         // (a right-click → New session's, its chat's own there, kept)
         let cwd = if parent.is_none() { self.new_chat_cwd(&host, cwd) } else { cwd };
         let remote = !self.is_here(&host);
-        let Some(client) = self.network.client(&host) else {
-            return;
-        };
+        let wanted = host.clone();
         // A child is selected only after the start succeeds. Ordinary starts
         // still allow their caller to supply replacement text via draft_put.
         // (one a message starts: what's in the box by now is written after it)
-        if parent.is_none() && sent.is_none() {
+        let left_open = self.view.selected_chat.clone().filter(|_| parent.is_none() && sent.is_none() && carries.is_none());
+        if parent.is_none() && sent.is_none() && carries.is_none() {
             self.save_box_before_switch(cx);
             self.draft_put = Some(String::new());
         }
@@ -3460,8 +3741,7 @@ impl Shell {
         if let Some(cwd) = cwd.as_ref().filter(|_| !remote) {
             self.cwd = Some(cwd.clone());
         }
-        // (not a chat's child: in the one group picked or listed, picked in the Groups filter too so it's listed:
-        // sessionsidebar.new_chat's new_group and put_in)
+        // (not a chat's child: in the one group picked or listed, picked in the Groups filter too so it's listed)
         let mut options = if child.is_none() { self.new_chat_options() } else { self.draft_options.clone() };
         if child.is_none() && let Some(group) = &options.group {
             desktop::put_in(&mut self.view, group);
@@ -3480,9 +3760,9 @@ impl Shell {
             options.mode = Some(if options.model.is_some() { options.mode_or_default() } else { self.new_mode() });
         }
         let child_context = child.clone().map(|child| (child, cwd.clone(), options.clone()));
-        let task = self
-            .runtime
-            .spawn(async move { client.start_chat_of(cwd.as_deref(), &options, "", None, child.as_ref()).await });
+        let request = client_core::chat::start_request(cwd.as_deref(), &options, "", None, child.as_ref());
+        let (network, to, named) = (self.network.clone(), host.clone(), self.new_host_name(&host));
+        let task = self.runtime.spawn(async move { network.start_session(&to, &named, request).await });
         let voice_epoch = self.voice.starting();
         cx.spawn(async move |weak, cx| {
             let result = task.await;
@@ -3494,6 +3774,7 @@ impl Shell {
                             host,
                             id: session.id,
                         };
+                        this.bind_pick(&chat);
                         if parent.is_some() && this.pending_parent != parent {
                             this.pump(&To::New, cx);
                             return;
@@ -3526,6 +3807,9 @@ impl Shell {
                             }
                             this.pending_chat = Some(chat.clone());
                         }
+                        if let Some(old) = carries.filter(|old| this.view.selected_chat.as_ref() == Some(old)) {
+                            this.carry_box(&old, &chat, cx);
+                        }
                         this.voice.bind_new(&chat, voice_epoch);
                         // (the launch's own new chat: the page an --open put up meanwhile (the Inbox, an aside) kept)
                         let inbox = launch && this.view.inbox_open;
@@ -3539,6 +3823,11 @@ impl Shell {
                         this.history = Rc::new(ChatHistory::default());
                         this.history_key = None;
                         this.reshape(None);
+                        // (another host's been picked for it meanwhile: what was sent goes there with it, not here)
+                        if takes && this.pick_unmet() && this.new_written(well) {
+                            this.new_not_started(well, cx);
+                            if let Some(pick) = this.draft_to.as_mut() { pick.send = true; }
+                        }
                         this.refresh(cx);
                         if takes { this.new_started(well, &chat, cx); }
                     }
@@ -3551,6 +3840,18 @@ impl Shell {
                         if left(this) { this.toast(why, cx); } else {
                             this.failure = Some(why);
                             this.pending_parent = None;
+                            // (the chat still open: what was in its box back in it, before anything typed since)
+                            if let Some(open) = left_open.filter(|c| this.view.selected_chat.as_ref() == Some(c)) {
+                                let saved = this.drafts.get(&open).map(|t| t.to_string()).unwrap_or_default();
+                                let typed = this.draft_put.clone().unwrap_or_else(|| this.composer.read(cx).value().to_string());
+                                if !saved.is_empty() {
+                                    this.draft_put = Some(if typed.is_empty() { saved } else { voice::joined_words(&saved, &typed) });
+                                }
+                                // (what's sent in it is meant for the host New session was to start on: tried there
+                                // again, not sent to the one it's on)
+                                this.draft_to.get_or_insert(DraftTo { state: Moving::Failed, ..DraftTo::new(None, wanted) });
+                                this.bind_pick(&open);
+                            }
                         }
                         this.voice.failed_start(voice_epoch);
                         if parent.is_none() { this.new_not_started(well, cx); }
@@ -3632,7 +3933,7 @@ impl Shell {
     }
 
     /// The lines at the open chat's end, as its host lists it (client_core::chat::end_lines): cut short by a restart,
-    /// when it resumes (baudewindow.show_cut, show_resume).
+    /// when it resumes.
     pub(super) fn end_lines(&self) -> Vec<client_core::chat::EndLine> {
         if self.scene_end_lines {
             return vec![
@@ -3664,7 +3965,7 @@ impl Shell {
     /// Continue on a chat a restart cut short: cut_short.message sent to it; Continuing… till it's carried on, the line
     /// back if it couldn't be sent.
     pub(super) fn continue_cut(&mut self, item: HostItem, cx: &mut Context<Self>) {
-        if self.attach_failed() { return; }
+        if self.no_send() { return; }
         let Some(client) = self.network.client(&item.host) else { return };
         if self.continuing.as_ref() == Some(&item) {
             return;
@@ -3738,7 +4039,7 @@ impl Shell {
     /// Whether ⌘↵ would queue what's in the box (the chat at a turn, or asleep), or there's something queued to send
     /// now with the box empty: a hold to jump the queue. Something attached is sent now anyway.
     fn would_queue(&self, cx: &mut Context<Self>) -> bool {
-        if self.attach_failed() { return false; }
+        if self.no_send() { return false; }
         let Some(chat) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty()) else { return false };
         if self.attachments.get(&self.box_key()).is_some_and(|h| !h.is_empty()) || self.replying.is_some() {
             return false;
@@ -3827,11 +4128,11 @@ impl Shell {
         held
     }
 
-    /// A held answer's ↑ (windowproc.held_send): given its agent by its host, and no longer held, once nothing's in its
+    /// A held answer's ↑: given its agent by its host, and no longer held, once nothing's in its
     /// way (a turn going, what keeps anything from being sent here: said as it is); hidden meanwhile, back with why
     /// if its host says no.
     pub(super) fn held_send(&mut self, chat: HostItem, id: String, cx: &mut Context<Self>) {
-        if self.attach_failed() { return; }
+        if self.no_send() { return; }
         let why = if self.chat_busy() {
             Some("held_send.after_turn")
         } else if self.context_exhausted() {
@@ -3874,6 +4175,12 @@ impl Shell {
     /// A change to a chat's queue made on its host, its answer taken here (client_core::queue).
     fn queue_change(&mut self, chat: HostItem, change: QueueChange, cx: &mut Context<Self>) {
         if self.change_outgoing(&change, cx) { return; }
+        // (deleted or edited before its host said it had it: its host told that instead, however long that takes)
+        if let QueueChange::Drop(id) = &change && let Some(m) = self.stop_sending(id) {
+            self.unqueue(chat, id.clone());
+            self.pump(&m.to, cx);
+            return cx.notify();
+        }
         self.queue_then(chat, change, None, cx)
     }
 
@@ -3884,14 +4191,15 @@ impl Shell {
             QueueChange::Add(queued) => Some(queued.id.clone()),
             _ => None,
         };
-        let Some(client) = self.network.client(&chat.host) else {
+        let client = self.network.client(&chat.host);
+        let again = adding.as_ref().and_then(|id| self.outbox.get(id)).is_some_and(|m| m.again);
+        if client.is_none() && !again {
             if let Some(id) = adding { self.refused(&id, say("sidebar.no_connection", &[]), cx); }
             return;
-        };
+        }
         let network = self.network.clone();
         // (send now's: each command and subagent running in the foreground moved to the background first, so the turn
-        // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background):
-        // windowdrafts.move_foreground)
+        // takes in what's sent now (send now may stop the turn, and a command stopped can't go on in the background))
         // (the history this chat's, not the last one's still, a moment after a switch)
         let moving = if matches!(change, QueueChange::SendNow(_))
             && self.offers_background()
@@ -3914,14 +4222,27 @@ impl Shell {
             QueueChange::SendNow(_) => self.network.read(|app| client_core::queue::queued(app, &chat)),
             _ => Vec::new(),
         };
+        let going = adding.clone();
         let task = self.runtime.spawn(async move {
-            for tool_use_id in moving {
-                let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
-            }
-            let queue = match &change {
-                QueueChange::Add(queued) => client.queue_add(&chat.id, queued.clone()).await,
-                QueueChange::Drop(id) => client.queue_drop(&chat.id, id).await,
-                QueueChange::SendNow(id) => client.queue_send_now(&chat.id, id).await,
+            let tries = std::sync::atomic::AtomicUsize::new(0);
+            let queue = match (&change, client) {
+                // (its answer lost: sent again by its id till its host says it has it)
+                (QueueChange::Add(queued), _) => {
+                    let sent = client_core::resend::Sent { host: &chat.host, id: &queued.id, again, needs_once: true };
+                    network.answered(sent, |client, _| {
+                        tries.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let (chat, queued) = (chat.id.clone(), queued.clone());
+                        async move { client.queue_add(&chat, queued).await }
+                    }).await
+                }
+                (QueueChange::Drop(id), _) => outgoing::dropped(&network, &chat, id, again).await,
+                (_, None) => Err(client_core::connection::Error::Closed),
+                (QueueChange::SendNow(id), Some(client)) => {
+                    for tool_use_id in moving {
+                        let _ = client.control(&chat.id, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id }).await;
+                    }
+                    client.queue_send_now(&chat.id, id).await
+                }
             };
             // (its host's queue kept before the one shown meanwhile is let go: no frame without it)
             let result = queue.map(|queue| {
@@ -3930,25 +4251,30 @@ impl Shell {
                     network.said_now(&chat.host, &chat.id, &client_core::queue::sent_now(&before, id, &queue));
                 }
                 network.queue_now(&chat.host, &chat.id, queue);
-                kept
+                (kept, again || tries.into_inner() > 1)
             });
             if let Some(id) = &adding {
                 network.queue_added(&chat.host, &chat.id, id);
             }
             result
         });
+        if let Some(id) = &going { self.sending(id, true, task.abort_handle()); }
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
                 let error = match result {
+                    Err(stopped) if stopped.is_cancelled() => return,
                     Ok(Err(error)) => error.to_string(),
                     Err(error) => error.to_string(),
-                    Ok(Ok(kept)) => {
-                        // (its host's queue has it from here, or its agent at once: shown as said till its chat has it)
+                    Ok(Ok((kept, resent))) => {
+                        // (its host's queue has it from here, or its agent at once: shown as said till its chat has it.
+                        // One sent more than once may have gone meanwhile, joined with others by an id of its own:
+                        // the chat's own to show)
                         if let Some(id) = &added {
-                            if kept { this.outbox.take(id); } else { this.outbox.gone(id); }
+                            if kept || resent { this.outbox.take(id); } else { this.outbox.gone(id); }
                         }
-                        if let Some(next) = then {
+                        // (gone already: nothing of it to send now, and others would go in its place)
+                        if let Some(next) = then.filter(|_| kept) {
                             this.queue_change(next_chat.clone(), next, cx);
                         }
                         if added.is_some() { this.pump(&To::Chat(next_chat), cx); }
@@ -3968,11 +4294,11 @@ impl Shell {
     }
 
     fn provider_picker(&self) -> Option<client_core::provider_picker::Picker> {
-        if self.scene_provider { return Some(client_core::provider_picker::sample()); }
+        if self.scene_provider { return Some(client_core::provider_picker::sample(self.draft_options.model.as_deref() == Some("apple"))); }
         let chat = self.view.selected_chat.as_ref();
         let host = chat.map(|c| c.host.clone()).or_else(|| self.host_for_new())?;
         let value = chat.and_then(|c| self.provider_moves.get(c)).map(|(_, v)| v.clone()).or_else(|| self.model_value())?;
-        if client_core::models::runs_on(&value) != "pi" { return None; }
+        if !client_core::provider_picker::has_hosts(&value) { return None; }
         self.network.read(|app| {
             let remote = app.hosts.remotes.get(&host)?;
             let info = remote.info.as_ref()?;
@@ -3983,19 +4309,11 @@ impl Shell {
     }
 
     fn pick_provider(&mut self, value: String, cx: &mut Context<Self>) {
-        self.menu = None;
-        if !self.scene_provider && let Some(old) = self.model_value() {
-            if let Some(chat) = self.view.selected_chat.clone() {
-                self.provider_moves.remove(&chat);
-                if value != old && self.chat_busy() {
-                    self.provider_moves.insert(chat, (old, value));
-                    cx.notify();
-                    return;
-                }
-            }
-            if value != old { self.setting(ChatSetting::Model(value), cx); }
+        if self.scene_provider {
+            self.menu = None;
+            return cx.notify();
         }
-        cx.notify();
+        self.setting(ChatSetting::Model(value), cx);
     }
 
     // Keep a pending move with its chat even when another chat is selected.
@@ -4024,12 +4342,14 @@ impl Shell {
             return;
         };
         let sent = (chat.clone(), setting.clone());
+        let (was, same) = (self.model_of(&chat), self.already(&chat, &setting));
         let task = self.runtime.spawn(async move { client.control_chat(&chat.id, &setting).await });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
                 let error = match result {
                     Ok(Ok(_)) => {
+                        if !same { this.note_setting(&sent.0, &sent.1, was.as_deref()); }
                         this.child_drafts.setting(&sent.0, sent.1);
                         cx.notify();
                         return;
@@ -4044,6 +4364,37 @@ impl Shell {
         .detach();
     }
 
+    /// Whether setting is what chat's on already, as its host lists it.
+    pub(super) fn already(&self, chat: &HostItem, setting: &ChatSetting) -> bool {
+        self.network.read(|app| {
+            let listed = app.hosts.remotes.get(&chat.host)?.chats.iter().find(|c| c.id == chat.id)?;
+            let on = client_core::chat::ChatOptions::default().for_header(Some(listed), self.frame.models.default.as_deref());
+            Some(match setting {
+                ChatSetting::Effort(level) => {
+                    self.frame.models.find(on.model.as_deref())?.shown_effort(on.effort.as_deref()).as_ref() == Some(level)
+                }
+                ChatSetting::Mode(mode) => on.mode_or_default() == *mode,
+                _ => false,
+            })
+        }).unwrap_or(false)
+    }
+
+    /// chat's model as its host lists it.
+    pub(super) fn model_of(&self, chat: &HostItem) -> Option<String> {
+        self.network.read(|app| app.hosts.remotes.get(&chat.host)?.chats.iter().find(|c| c.id == chat.id)?.model.clone().flatten())
+    }
+
+    /// A setting its agent has taken said in the chat, model was before it; nothing in one not written in yet.
+    pub(super) fn note_setting(&self, chat: &HostItem, setting: &ChatSetting, was: Option<&str>) {
+        let begun = self.network.read(|app| {
+            let remote = app.hosts.remotes.get(&chat.host)?;
+            Some(remote.chats.iter().find(|c| c.id == chat.id)?.draft != Some(true))
+        });
+        if begun == Some(true) && let Some((text, new)) = client_core::chat::setting_note(setting, was, &self.frame.models) {
+            self.network.noted(chat, &text, None, new);
+        }
+    }
+
     fn setting(&mut self, setting: ChatSetting, cx: &mut Context<Self>) {
         self.menu = None;
         match self
@@ -4053,8 +4404,21 @@ impl Shell {
             .filter(|chat| !chat.host.is_empty())
         {
             Some(chat) => {
-                if matches!(setting, ChatSetting::Model(_)) {
+                if let ChatSetting::Model(value) = &setting {
                     self.provider_moves.remove(&chat);
+                    let old = self.model_of(&chat).unwrap_or_default();
+                    // (the one it's on: at most one waiting is dropped)
+                    if *value == old {
+                        return cx.notify();
+                    }
+                    // (one that starts its agent again would stop the reply: once the turn's over. Another program's
+                    // in a chat that's not a Bot's: refused, said now)
+                    use client_core::models::{program, starts_again};
+                    let taken = program(&old) == program(value) || self.current().is_some_and(|c| c.bot.clone().flatten().is_some());
+                    if self.chat_busy() && taken && starts_again(&old, value) {
+                        self.provider_moves.insert(chat, (old, value.clone()));
+                        return cx.notify();
+                    }
                 }
                 self.send_setting(chat, setting, cx);
             }
@@ -4166,7 +4530,7 @@ impl Shell {
         }
     }
 
-    /// The button down on the scene where nothing of the window's own is: what's under it held (scenerender.press).
+    /// The button down on the scene where nothing of the window's own is: what's under it held.
     pub(super) fn scene_press(&mut self, at: gpui::Point<gpui::Pixels>) {
         if let (Some((x, y)), Some(backdrop)) = (self.scene_at(at), &self.backdrop) {
             self.scene_down = true;

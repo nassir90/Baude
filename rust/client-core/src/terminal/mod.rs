@@ -23,7 +23,7 @@ struct MeshMe {
 }
 
 /// This machine's name as the mesh's members know it (its host process's, mesh-endpoints.json's), else its
-/// hostname's first part (mesh.this_name): what a terminal here says it runs on.
+/// hostname's first part: what a terminal here says it runs on.
 pub fn this_name() -> String {
     let kept = crate::connection::runtime_dir()
         .ok()

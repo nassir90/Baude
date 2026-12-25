@@ -1,11 +1,11 @@
-//! ☰ → Mesh (meshui.mesh_dialog, mesh_machines, version_standing): each machine in the mesh and each host known
+//! ☰ → Mesh (mesh_machines, version_standing): each machine in the mesh and each host known
 //! here, what code its daemon and the apps connected to it run against the newest in the mesh, Update on one
 //! that's behind and Update All; ⋮ Rename… (an alias here) and Remove…. Looked at again every 2 seconds.
 
 use std::collections::BTreeSet;
 
 use baude_wire::types::{
-    Head, Info, Member, RestartState as WireRestartState, UpdateNow, UpdateNowOp, Updating,
+    Head, Info, Member, UpdateNow, UpdateNowOp, Updating,
 };
 
 use crate::{copy::say, state::AppState};
@@ -97,6 +97,8 @@ pub struct Machine {
     pub apps: Vec<(String, Code)>,
     /// What's said of one not reached now (greyed), else None.
     pub down: Option<String>,
+    /// Where its daemon's restart stands (restart_status.rs), dim under its rows.
+    pub restart: Vec<String>,
 }
 
 impl Machine {
@@ -109,6 +111,11 @@ impl Machine {
     /// Update shows on it: behind, and reachable to ask.
     pub fn can_update(&self) -> bool {
         self.behind() && self.ask.is_some()
+    }
+
+    /// Restart… shows on it: a host process that's reached.
+    pub fn can_restart(&self) -> bool {
+        self.ask.is_some()
     }
 
     /// Its rows: (title, code).
@@ -201,6 +208,10 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
             .flatten()
             .map(|h| (h.client.clone(), code_of_head(h)))
             .collect();
+        let restart = r
+            .filter(|_| down.is_none() && !phone)
+            .map(|r| crate::restart_status::mesh_lines(app, &r.key, &name))
+            .unwrap_or_default();
         out.push(Machine {
             id: peer.id,
             name,
@@ -214,6 +225,7 @@ pub fn machines(app: &AppState) -> Option<(Newest, Vec<Machine>)> {
             daemon: peer.daemon,
             apps,
             down,
+            restart,
         });
     };
     let down_of = |r: Option<&crate::hosts::Remote>, listed: bool| -> Option<String> {
@@ -387,22 +399,16 @@ pub fn update_msg() -> UpdateNow {
     }
 }
 
-/// What Update's answer says (a toast), and the restart state it carries for Waiting For.
-pub fn update_said(
-    reply: &Result<Updating, String>,
-    host: &str,
-) -> (String, Option<WireRestartState>) {
+/// What Update's answer says (a toast), and whether its restart waits (its dialog then says for what).
+pub fn update_said(reply: &Result<Updating, String>, host: &str) -> (String, bool) {
     match reply {
         Ok(updating) => (
             say("mesh_versions.updating", &[("host", host.into())]),
-            updating.restart.clone().flatten(),
+            updating.restart.clone().flatten().is_some(),
         ),
         Err(why) => (
-            say(
-                "mesh_versions.update_failed",
-                &[("host", host.into()), ("why", why.as_str().into())],
-            ),
-            None,
+            say("mesh_versions.update_failed", &[("host", host.into()), ("why", why.as_str().into())]),
+            false,
         ),
     }
 }

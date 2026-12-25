@@ -29,7 +29,7 @@ impl<T> Loose<T> {
     }
 }
 
-/// A field's value as Python's str() says it (a string its text, anything else its JSON).
+/// A field's value as text (a string its text, anything else its JSON).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Said(pub String);
 
@@ -40,7 +40,7 @@ impl<'de> Deserialize<'de> for Said {
     }
 }
 
-/// Whether a field's value is truthy, as Python's bool() has it (whatever JSON it is).
+/// Whether a field's value is truthy (not null, false, 0 or empty).
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct Truthy(pub bool);
 

@@ -1,4 +1,4 @@
-//! What ☰ → Docker and ☰ → Kubernetes are both made of (kubeview.ResourceView, GTK's resources::Frame), over the window
+//! What ☰ → Docker and ☰ → Kubernetes are both made of (GTK's resources::Frame), over the window
 //! as ☰'s views are: the top bar (the title, the host, the view's pickers, a filter, Refresh, close), the sidebar of
 //! pages (a category's heading folding its pages away, a page the cluster doesn't serve dimmed), a page's objects in a
 //! table (sorted by any column, column filters, a namespace or an owner a link, a pod's containers as squares, its
@@ -31,16 +31,19 @@ use gpui::{
     IntoElement, KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
     Window, anchored, deferred, div, list, prelude::FluentBuilder, px, relative, svg, uniform_list,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme,
     input::{Input, InputEvent, InputState},
 };
 
 pub use crate::host_list::Item;
+use crate::pick_list::{PickList, PickRow};
+use client_core::kube_contexts;
 /// What a pick in a list does (crate::host_list's).
 pub type OnPick<H> = crate::host_list::Pick<H>;
 use dock::{Kind, Tab};
-use crate::ui::bar_button;
+use crate::{ui::bar_button, words::words};
 use self::{docker::DockerOps, kube::KubeOps, kube_home::KubeHomeOps};
 
 /// The views ☰ opens (Docker, Kubernetes, Databases), as the window showing them keeps them.
@@ -491,6 +494,48 @@ pub trait ResCore: ResourcesHost {
             }),
             cx,
         )
+    }
+
+    /// A view's contexts to pick one from: in order of their names, many of them searched and under their groups' names.
+    fn res_context_list(&self, w: Which, id: &'static str, names: &[String], picked: Option<&str>, on_pick: impl Fn(&mut Self, &str, &mut Context<Self>) + 'static, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let ink = crate::model_palette::Ink { fg: theme.foreground, dim: theme.muted_foreground };
+        let rows: Vec<PickRow> = kube_contexts::listed(names.iter().map(String::as_str))
+            .into_iter()
+            .map(|c| PickRow {
+                group: c.group,
+                ticked: picked == Some(c.name.as_str()),
+                tip: (c.name.chars().count() > 32).then(|| c.name.clone().into()),
+                ..PickRow::new(c.name.clone(), c.name)
+            })
+            .collect();
+        let searched = rows.len() > kube_contexts::SEARCHED;
+        let now = picked.map(str::to_owned);
+        let (host, closing) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let list = PickList::new(id, self.res_host_search(), rows, ink, say("kube.no_context_match", &[]), move |name, window, cx| {
+            let _ = host.update(cx, |this, cx| {
+                this.res_context_list_closed(w, window, cx);
+                // (the one it's on: nothing to read again)
+                if now.as_deref() != Some(name) {
+                    on_pick(this, name, cx);
+                }
+            });
+        })
+        .searched(searched)
+        .max(360.)
+        .on_close(move |window, cx| {
+            let _ = closing.update(cx, |this, cx| this.res_context_list_closed(w, window, cx));
+        });
+        popup(list, cx.theme(), 260.).into_any_element()
+    }
+
+    /// The contexts put away: the keys back to the view, the list not there to have them.
+    fn res_context_list_closed(&mut self, w: Which, window: &mut Window, cx: &mut Context<Self>) {
+        self.res_close_view_lists(w);
+        if let Some(focus) = self.res(w).map(|f| f.focus.clone()) {
+            window.focus(&focus, cx);
+        }
+        cx.notify();
     }
 
     fn res(&self, w: Which) -> Option<&Frame> {
@@ -1018,7 +1063,7 @@ pub trait ResCore: ResourcesHost {
                 bar_button("res-refresh", if spinning { "adwaita/content-loading-symbolic.svg" } else { "adwaita/view-refresh-symbolic.svg" }, say("common.read_again", &[]), &theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.res_reload(w, false, cx))),
             )
-            // (out to a window of its own, as ☰ → Terminal's goes: viewwindow.Out; none where the window has no
+            // (out to a window of its own, as ☰ → Terminal's goes; none where the window has no
             // windows of its own to move it to: Record's)
             .when(self.res_can_move_out(), |el| {
                 el.child(
@@ -1125,7 +1170,7 @@ pub trait ResCore: ResourcesHost {
                 let fix = dep.fix.clone().flatten();
                 centred()
                     .child(svg().path("adwaita/package-x-generic-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(title))
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(words("res-title", title)))
                     .children(fix.map(|fix| copy_line(w, "res-dep-fix", fix, &theme, cx)))
                     .into_any_element()
             }
@@ -1134,8 +1179,8 @@ pub trait ResCore: ResourcesHost {
                 let shows_said = !said.is_empty() && said.trim() != why;
                 centred()
                     .child(svg().path("adwaita/dialog-warning-symbolic.svg").size(px(32.)).text_color(theme.muted_foreground))
-                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(title.clone()))
-                    .when(!why.is_empty(), |el| el.child(div().max_w(px(560.)).text_center().text_color(theme.muted_foreground).child(why.clone())))
+                    .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).text_center().child(words("res-title", title.clone())))
+                    .when(!why.is_empty(), |el| el.child(div().max_w(px(560.)).text_center().text_color(theme.muted_foreground).child(words("res-why", why.clone()))))
                     .when(!fix.is_empty(), |el| el.child(copy_line(w, "res-fix", fix.clone(), &theme, cx)))
                     .child(
                         div()
@@ -1269,7 +1314,7 @@ pub trait ResCore: ResourcesHost {
                         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(say("kube.filter_column", &[("column", title.as_str().into())])).build(window, cx))
                         .child(svg().path("baude/baude-filter-symbolic.svg").size(px(12.)).text_color(theme.foreground))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .opens_on_press(t.funnel == Some(i), cx.listener(move |this, _: &ClickEvent, window, cx| {
                             let open = this.res(w).and_then(|f| f.table.as_ref()).is_some_and(|t| t.funnel != Some(i));
                             if open {
                                 this.res_list_opened(&say("kube.filter", &[]), window, cx);
@@ -1431,7 +1476,7 @@ pub trait ResCore: ResourcesHost {
                                     },
                                 ),
                             )
-                            .child(row_button(SharedString::from(format!("more-{id}")), "adwaita/view-more-symbolic.svg", String::new(), !acts.is_empty(), &th).on_click(move |_, _, cx| {
+                            .child(row_button(SharedString::from(format!("more-{id}")), "adwaita/view-more-symbolic.svg", String::new(), !acts.is_empty(), &th).opens_on_press(menu_row.as_deref() == Some(id.as_str()), move |_, _, cx| {
                                 cx.stop_propagation();
                                 let _ = e3.update(cx, |this, cx| {
                                     if let Some(f) = this.res_mut(w) {
@@ -1893,13 +1938,24 @@ pub fn popup(content: impl IntoElement, theme: &gpui_kit::Theme, width: f32) -> 
         .bg(theme.popover)
         .shadow_lg()
         .text_color(theme.foreground)
+        .picks_on_release()
         .child(content)
+}
+
+/// A context picker's words and tip: the context picked (whole under the pointer where it's cut), else a quiet ask for one.
+pub fn context_face(picked: Option<&str>, about: &str, theme: &gpui_kit::Theme) -> (AnyElement, String) {
+    let tip = picked.filter(|name| name.chars().count() > 32).map_or_else(|| say(about, &[]), str::to_owned);
+    let face = match picked {
+        Some(name) => name.to_owned().into_any_element(),
+        None => div().text_color(theme.muted_foreground).child(say("kube.pick_context", &[])).into_any_element(),
+    };
+    (face, tip)
 }
 
 /// A picker button in the bar: its words, a caret, its list under it while open.
 pub fn bar_picker(
     id: &'static str,
-    words: String,
+    words: AnyElement,
     tip: String,
     list: Option<AnyElement>,
     theme: &gpui_kit::Theme,
@@ -1923,7 +1979,7 @@ pub fn bar_picker(
                 .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 .child(div().max_w(px(220.)).truncate().child(words))
                 .child(svg().path("adwaita/pan-down-symbolic.svg").size(px(12.)).text_color(theme.foreground))
-                .on_click(on_click),
+                .opens_on_press(list.is_some(), on_click),
         )
         .children(list.map(|l| deferred(anchored().snap_to_window_with_margin(px(8.)).child(div().mt(px(30.)).on_mouse_down_out(on_out).child(l))).with_priority(3)))
         .into_any_element()

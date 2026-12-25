@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "One of a Bot's tasks (baudelib.tasks): a script its host runs, by hand or as a trigger fires, its form filled, its Bot asked when it can't decide or fails.",
+  "description": "One of a Bot's tasks: a script its host runs, by hand or as a trigger fires, its form filled, its Bot asked when it can't decide or fails.",
   "properties": {
     "id": {
       "type": "string",

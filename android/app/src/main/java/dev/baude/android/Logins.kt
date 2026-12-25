@@ -26,7 +26,7 @@ import androidx.compose.ui.unit.dp
 import org.json.JSONObject
 
 /** Signing in to Claude from a chat, on the machine the chat runs on (Baude's LoginCard): claude auth login run there
- * by its host process (hostlogin), on a connection of its own to it, for the chat (its session). What the card says
+ * by its host process, on a connection of its own to it, for the chat (its session). What the card says
  * is the chat's sign-in as its host has it (host: ChatLogin, told as login_state), the same on every head: a turn
  * that failed for want of it says so (that its sign-in expired, or that there's none, with claude's reason) with Sign
  * in; /login starts it at once. What a sign-in from here says comes as it's said: the sign-in page's address, a link
@@ -38,7 +38,7 @@ import org.json.JSONObject
 class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retry: Pair<String, List<Picked>>?, private val args: List<String>) {
     val key = java.util.UUID.randomUUID().toString()
     /** The chat's Claude account, for a chat run under one, signed in to in place of the CLI's own sign-in, on its
-     * host: a folder account's by claude auth login run there with its folder (hostaccounts' sign_in), a token
+     * host: a folder account's by claude auth login run there with its folder, a token
      * account's by a token from claude setup-token pasted in place of it, replacing that account's (saveToken). */
     val account = Mesh.session(hostId, sid)?.account?.takeIf { it.provider == "claude" && it.kind in listOf("token", "folder") }
     val token = account?.takeIf { it.kind == "token" }
@@ -236,7 +236,7 @@ object Logins {
     }
 
     /** A turn that failed for want of signing in (why: its error), on a host that doesn't keep the chat's sign-in:
-     * its card, worked out here as such a host would (hostlogin.asked), moved to each turn that fails so. */
+     * its card, worked out here as such a host would, moved to each turn that fails so. */
     fun ask(chat: Chat, why: String) {
         hostSaid(chat, Msg.ChatLogin(state = "needed", expired = EXPIRED.containsMatchIn(why), reason = why,
             turn = ++chat.chrome.loginTurns))

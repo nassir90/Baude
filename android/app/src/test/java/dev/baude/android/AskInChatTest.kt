@@ -6,7 +6,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
-/** An ask_user call's ask, from its result (toolcards.ask_made). */
+/** An ask_user call's ask, from its result. */
 @RunWith(RobolectricTestRunner::class)
 class AskInChatTest {
     @Test fun askMade() {

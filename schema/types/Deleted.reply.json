@@ -21,6 +21,10 @@
         "type": "string"
       },
       "description": "What was moved to the trash."
+    },
+    "kept_in": {
+      "type": "string",
+      "description": "The host's own folder what the trash there couldn't take was moved to instead. Missing: the trash took all of it."
     }
   },
   "required": ["op", "session"],

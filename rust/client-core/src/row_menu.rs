@@ -1,7 +1,7 @@
-//! A chat's row's right-click menu, Python's whole (sidebarmenu.SidebarMenu.show_menu, bot_menu, group_submenu), for any
+//! A chat's row's right-click menu, whole, for any
 //! head: what's in it for the row right-clicked (its sections, each item's action and whether it's offered or greyed),
 //! the groups Move to Group lists, and the chats picked with Ctrl/⌘ or Shift and cut, to be pasted under a Bot
-//! (sessionsidebar's chosen and cut, #525). The heads draw it and do what's picked.
+//! (#525). The heads draw it and do what's picked.
 //!
 //! A chat on a host that's there, in sections: New session, Rename…, Promote | Move to Group ▸, Access…, Stop (at a
 //! turn) | Persist (a Bot's finished child on its archive clock), Archive or Unarchive (greyed at a turn), Move to
@@ -24,6 +24,8 @@ use crate::{
 pub struct TrashDetails {
     title: Option<String>,
     codex: bool,
+    /// Earlier copies of the conversation listed as this one, which go with it.
+    copies: i64,
 }
 
 impl TrashDetails {
@@ -32,7 +34,7 @@ impl TrashDetails {
             .or_else(|| chat.title.clone().flatten());
         let codex = chat.model.as_ref().and_then(Option::as_deref)
             .is_some_and(|model| crate::models::program(model) == "codex");
-        Self { title: Some(title.unwrap_or_default()), codex }
+        Self { title: Some(title.unwrap_or_default()), codex, copies: chat.copies.as_ref().and_then(|n| n.as_i64()).unwrap_or(0) }
     }
 
     pub fn prompt(&self, fallback: &str, host: Option<&str>) -> (String, String) {
@@ -42,7 +44,10 @@ impl TrashDetails {
         };
         let title = self.title.as_deref().unwrap_or(fallback);
         let title = if title.trim().is_empty() { say("trash.this_session", &[]) } else { title.to_owned() };
-        let mut body = say("trash.body", &[("where", place.as_str().into())]);
+        let mut body = match self.copies {
+            0 => say("trash.body", &[("where", place.as_str().into())]),
+            n => say("trash.body_copies", &[("n", n.into()), ("where", place.as_str().into())]),
+        };
         if self.codex {
             body.push(' ');
             body.push_str(&say("trash.codex_copy", &[]));
@@ -96,7 +101,7 @@ impl RowFacts {
             child_clock: chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some),
             taken_up: chat.taken_up != Some(false),
             top: depth == 0,
-            // (claude's, codex's: not Apple's or a local MLX model, which Python's program() named apart)
+            // (claude's, codex's: not Apple's or a local MLX model)
             model_can_be_bot: match model.as_deref() {
                 None => true,
                 Some(m) if m == "apple" || m.starts_with("mlx") => false,
@@ -288,8 +293,8 @@ pub fn group_name(typed: &str) -> Option<String> {
     Some(typed.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|n| !n.is_empty())
 }
 
-/// A group as it was before it was deleted (its chats, whether it was made): put back by Undo, and only it, as
-/// sessionsidebar.restore_group_state (a chat moved meanwhile, another group made, left as they are).
+/// A group as it was before it was deleted (its chats, whether it was made): put back by Undo, and only it
+/// (a chat moved meanwhile, another group made, left as they are).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupsBefore {
     name: String,
@@ -487,6 +492,9 @@ mod tests {
         assert!(heading.contains(&say("trash.this_session", &[])));
         assert!(body.contains(&say("trash.yours", &[])));
         assert!(!body.contains(&say("trash.codex_copy", &[])));
+        chat.copies = Some(2.into());
+        let (_, body) = TrashDetails::from_session(&chat).prompt("", None);
+        assert_eq!(body, say("trash.body_copies", &[("n", 2.into()), ("where", say("trash.yours", &[]).into())]));
         assert!(TrashDetails::default().prompt("Named chat", None).0.contains("Named chat"));
     }
 

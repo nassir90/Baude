@@ -1,13 +1,13 @@
-//! A host's telemetry, as baudelib/telemetry.py keeps it: what the apps on its machine tell it (the telemetry op's
+//! A host's telemetry: what the apps on its machine tell it (the telemetry op's
 //! events, links, counts, line profiles, memory snapshots and errors), samples of its machine every SAMPLE_S while
 //! it's on (or the machine alone every MACHINE_S), all read back by telemetry_read and switched by telemetry_set.
 //! Kept in the host's state folder only: telemetry/<kind>/YYYY-MM-DD.jsonl (the day of each row's time, this
 //! machine's: a row of the wire's type a line), telemetry/errors.json and telemetry/state.json.
 //!
-//! This process isn't Python: there's nothing of its own to line-profile by name, trace or snapshot (lineprofile's,
-//! funccount's, memsnap's), so the host's row of profiling says what Python's would (its defaults, or what's named);
+//! There's nothing in this process to line-profile by name, trace or snapshot,
+//! so the host's row of profiling says its own picks, or what's named;
 //! while line profiling's on, its own code is sampled instead (crate::ownwatch, with its panics, ops and lock times);
-//! the apps (Baude's, Record's) still profile and send theirs, kept as Python keeps them.
+//! the apps (Baude's, Record's) send theirs, kept as they come.
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet, VecDeque},
@@ -81,16 +81,16 @@ const LINK_CAUSES: &[&str] = &[
     "screen_off",
 ];
 const TEXT_MAX: usize = 200;
-const ERROR_TEXT_MAX: usize = 300; // (errorbook.TEXT_MAX)
+const ERROR_TEXT_MAX: usize = 300;
 const STACK_MAX: usize = 20;
 const PENDING_MAX: usize = 500;
 const CRUMBS_MAX: usize = 8;
 const SENDERS_KEPT: usize = 5;
-const NAME_MAX: usize = 200; // (counters.NAME_MAX)
+const NAME_MAX: usize = 200;
 const COUNTS_MAX: usize = 2000;
-const WITHIN_MAX: usize = 3; // (funccount.WITHIN_MAX)
-const LINES_MAX: usize = 200; // (lineprofile.LINES_MAX)
-const MEM_NAME_MAX: usize = 120; // (memsnap.NAME_MAX)
+const WITHIN_MAX: usize = 3;
+const LINES_MAX: usize = 200;
+const MEM_NAME_MAX: usize = 120;
 const MEM_TOP: usize = 25;
 const MEM_GROWERS: usize = 10;
 const MEM_SITES: usize = 25;
@@ -101,31 +101,7 @@ const ROTATE_S: f64 = 600.0;
 const SINCE_S: f64 = 86400.0;
 const WEIGHT_S: f64 = 0.1;
 const WEIGHT_MAX: f64 = 10.0;
-const OWN: &[&str] = &[
-    "telemetryview",
-    "uitrack",
-    "baudelib.telemetry",
-    "baudelib.counters",
-    "baudelib.funccount",
-    "baudelib.errorbook",
-    "baudelib.lineprofile",
-    "baudelib.uiindex",
-    "baudelib.aim",
-];
 const ALIASES: &[&str] = &["opus", "sonnet", "haiku", "fable"];
-
-/// lineprofile.DEFAULTS: what each process profiles before it's counted anything to pick from.
-fn lp_defaults(app: &str) -> &'static [&'static str] {
-    match app {
-        "host" => &["baudelib.serverrun.ServerRunning.handle"],
-        "baude" => &[
-            "windowview.WindowView.load_history",
-            "markdownview.markdown_parse",
-        ],
-        "record" => &["recordstore.Store.take", "markdownview.markdown_parse"],
-        _ => &[],
-    }
-}
 
 fn kept_days(kind: &str) -> i32 {
     KEEP_DAYS
@@ -460,7 +436,7 @@ fn crumb_of(c: &wire::TelemetryCrumb) -> wire::TelemetryCrumb {
     }
 }
 
-/// wire.is_trace_id: lowercase hex of a trace's (32) or a span's (16) length, not all zeros.
+/// Whether it's a trace id: lowercase hex of a trace's (32) or a span's (16) length, not all zeros.
 fn is_trace_id(s: &str, span: bool) -> bool {
     let n = if span { 16 } else { 32 };
     s.len() == n
@@ -745,7 +721,7 @@ pub(crate) fn counted(
         .map(|((app, kind, name), t)| {
             let (own, within) = match t.own {
                 Some((own, mut within)) => {
-                    // (counters.own_of: the most first, WITHIN_MAX of them, those above 0)
+                    // (the most first, WITHIN_MAX of them, those above 0)
                     within.sort_by(|a, b| b.1.total_cmp(&a.1));
                     within.truncate(WITHIN_MAX);
                     let within = within
@@ -794,16 +770,11 @@ fn pick_kind(k: wire::TelemetryCountWithinItemKind) -> wire::TelemetryPickWithin
     }
 }
 
-/// aim.picks: what app's process profiles now, PER of its candidates in turn by the ROTATE_S window now is in.
+/// What app's process profiles now, PER of its candidates in turn by the ROTATE_S window now is in.
 fn aim_picks(app: &str, counted: &[wire::TelemetryCount], now: f64) -> Vec<wire::TelemetryPick> {
     let ours = |name: &str| {
-        let (module, qual) = name.split_once(':').unwrap_or((name, ""));
-        OWN.contains(&module)
-            || qual
-                .rsplit('.')
-                .next()
-                .unwrap_or("")
-                .starts_with("telemetry")
+        let (_, qual) = name.split_once(':').unwrap_or((name, ""));
+        qual.rsplit('.').next().unwrap_or("").starts_with("telemetry")
     };
     let of_app = |c: &wire::TelemetryCount| c.app.as_ref().is_some_and(|a| name_of(a) == app);
     let mut each: HashMap<(String, String), f64> = HashMap::new();
@@ -1349,7 +1320,7 @@ fn roll_counts(rows: &[wire::TelemetryCounters], span: i64) -> Vec<wire::Telemet
         .collect()
 }
 
-/// Items kept over rows in time order (memsnap._summed): each as the last row it's in had it, its changes added up.
+/// Items kept over rows in time order: each as the last row it's in had it, its changes added up.
 trait Changes: Clone {
     fn key(&self) -> &str;
     fn changes(&mut self) -> [&mut Option<Option<Integer>>; 2];
@@ -1394,7 +1365,7 @@ fn summed<T: Changes>(lists: &[&[T]]) -> Vec<T> {
     out
 }
 
-/// memsnap.roll: snapshots rolled up, a row each span seconds a process (and each version of its code).
+/// Snapshots rolled up, a row each span seconds a process (and each version of its code).
 fn roll_memory(rows: &[wire::TelemetryMemory], span: i64) -> Vec<wire::TelemetryMemory> {
     let mut groups = grouped(rows, |r| {
         (
@@ -1741,7 +1712,6 @@ struct Inner {
     profiling: bool,
     tracing: bool,
     machine: bool,
-    has_lp: bool,
     /// The functions named to profile, by app (PROFILED's).
     named: BTreeMap<String, Vec<String>>,
     errors: HashMap<String, Option<String>>,
@@ -1763,7 +1733,7 @@ struct Errs {
     due: bool,
 }
 
-/// The host's op counts (counters.Counters): kind, name -> (count, seconds, longest).
+/// The host's op counts: kind, name -> (count, seconds, longest).
 #[derive(Default)]
 struct Counts {
     counts: Vec<((wire::TelemetryCountKind, String), (i64, f64, f64))>,
@@ -1803,7 +1773,6 @@ impl Telemetry {
                 profiling: kept.line_profiling == Some(true),
                 tracing: kept.trace_memory == Some(true),
                 machine: kept.machine.map_or(on, |m| m),
-                has_lp: false,
                 named,
                 errors: HashMap::new(),
                 picked: Vec::new(),
@@ -1838,18 +1807,14 @@ impl Telemetry {
             std::thread::Builder::new()
                 .name("telemetry".into())
                 .spawn(move || {
-                    let has_lp = true;
                     let was = machine::disk_bytes();
                     {
                         let mut inner = me.inner.lock().unwrap();
-                        inner.has_lp = has_lp;
                         if let Some((r, w)) = was {
                             inner.disk_was = Some((crate::state::now(), r, w));
                         }
                     }
-                    if has_lp {
-                        me.changed();
-                    }
+                    me.changed();
                     me.run();
                 })
                 .ok();
@@ -1867,20 +1832,12 @@ impl Telemetry {
         if let Some(fs) = inner.named.get(app) {
             return fs.clone();
         }
-        let picked: Vec<String> = inner
+        inner
             .picked
             .iter()
             .find(|(a, _)| a == app)
             .map(|(_, ps)| ps.iter().map(|p| p.function.clone()).collect())
-            .unwrap_or_default();
-        if !picked.is_empty() {
-            return picked;
-        }
-        lp_defaults(app)
-            .iter()
-            .filter(|f| !OWN.iter().any(|o| f.starts_with(o)))
-            .map(|f| (*f).to_owned())
-            .collect()
+            .unwrap_or_default()
     }
 
     /// As the wire's TelemetryState has it.
@@ -1920,7 +1877,7 @@ impl Telemetry {
             .collect();
         wire::TelemetryState {
             on: inner.on,
-            line_profiler: inner.has_lp,
+            line_profiler: true,
             line_profiling: inner.profiling,
             trace_memory: Some(inner.tracing),
             profiling,
@@ -2027,10 +1984,8 @@ impl Telemetry {
 
     /// telemetry_set's: switched and kept, the state returned.
     pub(crate) fn set(&self, msg: &wire::TelemetrySet) -> std::io::Result<wire::TelemetryState> {
-        let has_lp = true;
         let (rerun, aim) = {
             let mut inner = self.inner.lock().unwrap();
-            inner.has_lp = has_lp;
             let sampling = (inner.on, inner.machine);
             if let Some(on) = msg.on.flatten()
                 && on != inner.on
@@ -2894,8 +2849,6 @@ impl Telemetry {
             .and_then(|l| l.as_i64())
             .map_or(LIMIT, |l| l.clamp(1, 100_000) as usize);
         let what = msg.what.clone().unwrap_or_default();
-        let has_lp = true;
-        self.inner.lock().unwrap().has_lp = has_lp;
         let mut cut_short = Vec::new();
         let asked = |w: What| what.contains(&w);
         let mut reply = wire::TelemetryReadReply {

@@ -1,4 +1,4 @@
-//! What's attached to a message as it's written (chatinput.Attachment): an image made one the API takes (a kind it
+//! What's attached to a message as it's written: an image made one the API takes (a kind it
 //! reads, its longest side and its bytes within the limits), a PDF as it is, anything else its path in the message.
 
 use std::path::{Path, PathBuf};
@@ -48,7 +48,7 @@ pub fn from_path(path: &Path) -> Picked {
     }
 }
 
-/// An image's bytes made one the API takes (chatinput.prepare_image): as they are if they already are, else scaled
+/// An image's bytes made one the API takes: as they are if they already are, else scaled
 /// to IMAGE_EDGE_MAX and written as PNG, or as JPEG if that's too big.
 pub fn image(name: String, data: Vec<u8>) -> Result<Attachment, String> {
     let format = image::guess_format(&data).map_err(|e| e.to_string())?;

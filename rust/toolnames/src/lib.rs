@@ -1,4 +1,4 @@
-//! A tool's name as every app says it (Python's baudelib/toolnames): Claude Code names an MCP server's tool
+//! A tool's name as every app says it: Claude Code names an MCP server's tool
 //! mcp__<server>__<tool>; shown as its server's title and its tool's ("Chat / Ask user", "Slack / Send message").
 //! One copy for the daemon (its tool_names, its "doing" lines) and every head (client-core's tool_label).
 
@@ -131,7 +131,7 @@ pub fn split(name: &str) -> Option<(String, String)> {
     Some((server.to_owned(), tool.to_owned()))
 }
 
-/// Each word's first letter capitalised, as Python's w[:1].upper() + w[1:].
+/// Each word's first letter capitalised, the rest as it is.
 pub fn capitalized(word: &str) -> String {
     let mut chars = word.chars();
     chars

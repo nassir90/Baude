@@ -4,11 +4,6 @@
     "baude",
     "record"
   ],
-  "code": [
-    "markdownview.py:markdown_table",
-    "markdownview.py:TableScroll",
-    "markdownview.py:relink_table"
-  ],
   "parts": [
     {
       "name": "frame",
@@ -50,11 +45,5 @@
       "name": "wide",
       "shows": "Scrolls sideways within its frame."
     }
-  ],
-  "scenes": [
-    "33-table-small",
-    "34-table-tall",
-    "35-table-wide",
-    "30-markdown-gallery"
   ]
 }

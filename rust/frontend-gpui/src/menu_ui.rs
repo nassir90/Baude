@@ -13,6 +13,7 @@ use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 
 use crate::{
     prefs_kit::{self as kit, Look},
@@ -56,6 +57,7 @@ pub fn panel(id: &'static str, width: f32, cx: &gpui::App) -> gpui::Stateful<gpu
         .text_color(theme.popover_foreground)
         .shadow_md()
         .occlude()
+        .picks_on_release()
 }
 
 /// A key as ☰ shows it beside its item.
@@ -151,7 +153,7 @@ pub fn family_row<H: MenuHost>(this: &mut H, action: Action, look: Look, cx: &mu
         .cursor_pointer()
         .hover(|s| s.bg(look.fg.opacity(0.08)))
         .child(kit::icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
-        .on_click(cx.listener(move |this, _, window, cx| {
+        .opens_on_press(open, cx.listener(move |this, _, window, cx| {
             let opening = this.menu_drop_open() != Some(open_id.as_str());
             *this.menu_drop() = opening.then(|| open_id.clone());
             if opening {

@@ -1,6 +1,6 @@
 //! Baude for the Web: the browser client. It signs in to the Baude server it was served from, reaches the
 //! account's hosts through it, and draws client-core's state as real, accessible DOM with Leptos. Its modules
-//! carry the same names as the desktop's (Python and Rust), so a feature is found by its name in every head.
+//! carry the same names as the desktop's, so a feature is found by its name in every head.
 //! It is only built for the browser (wasm32); natively the crate is empty.
 #![cfg(target_arch = "wasm32")]
 
@@ -14,6 +14,7 @@ mod inboxask;
 mod inboxview;
 mod mainmenu;
 mod markdownview;
+mod outgoing;
 mod server;
 mod sidebar;
 mod signin;

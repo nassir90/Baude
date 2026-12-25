@@ -1,4 +1,4 @@
-//! Signal in the GPUI window (windowsignal.WindowSignal, sidepanel.SignalPage, refpopovers): the side panel's Signal
+//! Signal in the GPUI window: the side panel's Signal
 //! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the links in
 //! replies (a reply with Signal links is drawn here, its paragraphs as interactive text: a click or hover on a name
 //! is Signal's), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
@@ -23,6 +23,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div,
     prelude::FluentBuilder, px, svg,
 };
+use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable, Theme,
     button::{Button, ButtonVariants},
@@ -86,6 +87,8 @@ pub trait SignalHost: Sized + 'static {
     /// The paths and addresses in a reply's text, as links (md_links'), and one of them opened.
     fn signal_find_links(text: &str) -> Vec<(Range<usize>, String)>;
     fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App);
+    /// A link in a reply right-clicked: its menu shown at a point of the window (a name's: what it copies).
+    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: LinkAt, at: Point<Pixels>, window: &mut Window, cx: &mut App);
 }
 
 // ------------------------------------------------------------------------------------------- the window's Signal --
@@ -519,7 +522,7 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
     let button = flat("signal-button")
         .tooltip(tip)
         .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
-        .on_click(cx.listener(|_, _, _, cx| {
+        .opens_on_press(open, cx.listener(|_, _, _, cx| {
             with(|w| {
                 let just_closed = w.menu_closed.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250));
                 w.menu = !w.menu && !just_closed;
@@ -555,6 +558,7 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
         let body = column()
             .id("signal-menu")
             .occlude()
+            .picks_on_release()
             .w(px(310.))
             .gap(px(10.))
             .pt(px(12.))
@@ -638,11 +642,13 @@ fn reply_links(text: &str) -> Rc<Vec<Link>> {
 
 /// A reply drawn with its Signal links (None: it has none, and the transcript's markdown view draws it): its
 /// paragraphs, headings, list items and quotes as interactive text, the rest (code, tables) by the markdown view.
+/// red_words: words of its prose drawn in red, as TextView::red_words has them.
 pub fn reply<H: SignalHost>(
     text: &str,
     index: usize,
     shell: &gpui::WeakEntity<H>,
     metrics: Metrics,
+    red_words: Option<&gpui_kit::text::WordFinder>,
     markdown: &dyn Fn(SharedString, &str, &mut Window, &mut App) -> AnyElement,
     window: &mut Window,
     cx: &mut App,
@@ -667,7 +673,7 @@ pub fn reply<H: SignalHost>(
         usize,
     )> = None;
     let mut styles: Vec<Style> = Vec::new();
-    let artifacts = std::cell::RefCell::new(Vec::new());
+    let addresses = std::cell::RefCell::new(Vec::new());
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut raw_from: Option<(usize, u32)> = None;
     let mut n = 0usize;
@@ -685,15 +691,24 @@ pub fn reply<H: SignalHost>(
                  prev_depth: &mut Option<usize>,
                  window: &mut Window,
                  cx: &mut App| {
-        if let Some((plain, runs, linked, level, depth)) = block.take() {
+        if let Some((plain, mut runs, linked, level, depth)) = block.take() {
             if plain.trim().is_empty() {
                 return;
+            }
+            // (not over code or a link; found here, before a link's logo or count goes into the text)
+            for r in red_words.map(|find| find(&plain)).unwrap_or_default() {
+                let over = |o: &Range<usize>| o.start < r.end && r.start < o.end;
+                let taken = linked.iter().any(|(l, _)| over(l))
+                    || runs.iter().any(|(c, style)| matches!(style, Style::Code | Style::Link(_) | Style::Elsewhere) && over(c));
+                if !taken {
+                    runs.push((r, Style::Red));
+                }
             }
             *n += 1;
             let tight = prev_depth.is_none() || depth > 0 && prev_depth.is_some_and(|d| d > 0);
             *prev_depth = Some(depth);
             let drawn = paragraph(
-                index, *n, plain, runs, linked, level, depth, &found, &artifacts.borrow(), shell, metrics, &theme, &base, window, cx,
+                index, *n, plain, runs, linked, level, depth, &found, &addresses.borrow(), shell, metrics, &theme, &base, window, cx,
             );
             out.extend([div().when(!tight, |d| d.mt(gpui::rems(0.35))).child(drawn).into_any_element()]);
         }
@@ -701,15 +716,15 @@ pub fn reply<H: SignalHost>(
     let mut raws = 0usize;
     for (event, range) in parser {
         if let Some((start, depth)) = raw_from {
-            // (a code block, a table or a rule: by the markdown view, as written)
+            // (a code block, a table or a block of HTML: by the markdown view, as written)
             match &event {
-                Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {
+                Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
                     raw_from = Some((start, depth + 1))
                 }
-                Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) if depth > 1 => {
+                Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) if depth > 1 => {
                     raw_from = Some((start, depth - 1))
                 }
-                Event::End(TagEnd::CodeBlock) | Event::End(TagEnd::Table) => {
+                Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) => {
                     raw_from = None;
                     // (spaced from what's before it as any block)
                     let gap = prev_depth.is_some();
@@ -725,7 +740,7 @@ pub fn reply<H: SignalHost>(
             continue;
         }
         match event {
-            Event::Start(Tag::CodeBlock(_)) | Event::Start(Tag::Table(_)) => {
+            Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
                 flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
                 raw_from = Some((range.start, 1));
             }
@@ -780,13 +795,14 @@ pub fn reply<H: SignalHost>(
                 ));
             }
             Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx),
-            Event::Start(Tag::Link { dest_url, .. }) if client_core::side_panel::artifacts::url_re()
-                .find(&dest_url).is_some_and(|m| m.as_str() == dest_url.as_ref()) => {
-                let mut urls = artifacts.borrow_mut();
-                styles.push(Style::Artifact(urls.len()));
+            // (a link as written, on the web: Signal's own are found by name, below)
+            Event::Start(Tag::Link { dest_url, .. }) if ["https://", "http://", "mailto:"].iter().any(|s| dest_url.starts_with(s)) => {
+                let mut urls = addresses.borrow_mut();
+                styles.push(Style::Link(urls.len()));
                 urls.push(dest_url.to_string());
             }
-            Event::End(TagEnd::Link) if matches!(styles.last(), Some(Style::Artifact(_))) => {
+            Event::Start(Tag::Link { .. }) => styles.push(Style::Elsewhere),
+            Event::End(TagEnd::Link) if matches!(styles.last(), Some(Style::Link(_) | Style::Elsewhere)) => {
                 styles.pop();
             }
             Event::Start(Tag::Strong) => styles.push(Style::Bold),
@@ -809,7 +825,7 @@ pub fn reply<H: SignalHost>(
                 if code {
                     b.1.push((span.clone(), Style::Code));
                 }
-                if styles.iter().any(|s| matches!(s, Style::Artifact(_))) {
+                if styles.iter().any(|s| matches!(s, Style::Link(_))) {
                     continue;
                 }
                 // (the Signal links in this stretch of the source, where they land in the plain text)
@@ -833,6 +849,17 @@ pub fn reply<H: SignalHost>(
                     b.0.push('\n');
                 }
             }
+            // (<module>, Vec<String>: seen as they are in the chat's Markdown)
+            Event::InlineHtml(t) => {
+                let words = between_brackets(&t);
+                if !words.is_empty() {
+                    let b = block.get_or_insert_with(|| (String::new(), Vec::new(), Vec::new(), 0, 0));
+                    let at = b.0.len();
+                    b.0.push_str(words);
+                    let span = at..b.0.len();
+                    b.1.extend(styles.iter().map(|s| (span.clone(), *s)));
+                }
+            }
             _ => {}
         }
     }
@@ -840,13 +867,42 @@ pub fn reply<H: SignalHost>(
     Some(out.into_any_element())
 }
 
+/// What's drawn of what Markdown takes for a tag: as it's written where it isn't one of HTML's, a <br>'s new line.
+fn between_brackets(raw: &str) -> &str {
+    if !gpui_kit::text::is_html(raw) {
+        return raw;
+    }
+    let name = raw.trim_start_matches('<').split([' ', '/', '>', '\n']).next().unwrap_or_default();
+    if name.eq_ignore_ascii_case("br") { "\n" } else { "" }
+}
+
+#[cfg(test)]
+mod bracket_tests {
+    #[test]
+    fn only_tags_of_htmls_go_unseen() {
+        let shown = ["<T>", "<module>", "<path/to>", "<br>", "<br />", "<br class=\"x\">", "<sub>", "</sub>", "<!-- note -->"].map(super::between_brackets);
+        assert_eq!(shown, ["<T>", "<module>", "<path/to>", "\n", "\n", "\n", "", "", ""]);
+    }
+}
+
+/// A link in a reply under the pointer: an address, or one of Signal's names, as what it copies.
+pub enum LinkAt {
+    Url(String),
+    Name(client_core::links::Copied),
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Style {
-    Artifact(usize),
+    /// A link as written: which of the block's addresses.
+    Link(usize),
+    /// A link's words that open nothing from here (a file beside another): as the text around them.
+    Elsewhere,
     Bold,
     Italic,
     Strike,
     Code,
+    /// A word marked in red (reply's red_words).
+    Red,
 }
 
 /// One block of a reply as interactive text: its styles (code in the code's letters), its Signal links styled by how
@@ -862,7 +918,7 @@ fn paragraph<H: SignalHost>(
     level: u8,
     depth: usize,
     found: &[Link],
-    artifacts: &[String],
+    addresses: &[String],
     shell: &gpui::WeakEntity<H>,
     metrics: Metrics,
     theme: &Theme,
@@ -875,8 +931,31 @@ fn paragraph<H: SignalHost>(
     let mut runs = runs;
     let mut linked = linked;
     let mut logos: Vec<(usize, &'static str)> = Vec::new();
+    // (paths and addresses besides Signal's links linked too, as anywhere in a reply: not in code, not over one of its)
+    let mut extra: Vec<(Range<usize>, String, bool)> = H::signal_find_links(&plain)
+        .into_iter()
+        .filter(|(r, _)| {
+            let over = |o: &Range<usize>| o.start < r.end && r.start < o.end;
+            !linked.iter().any(|(l, _)| over(l)) && !runs.iter().any(|(c, st)| matches!(st, Style::Code | Style::Link(_)) && over(c))
+        })
+        .map(|(r, url)| (r, url, true))
+        .collect();
+    // (a link written in several styles is one)
+    for (r, st) in &runs {
+        let Style::Link(i) = st else { continue };
+        match extra.last_mut() {
+            Some((last, url, false)) if last.end == r.start && *url == addresses[*i] => last.end = r.end,
+            _ => extra.push((r.clone(), addresses[*i].clone(), false)),
+        }
+    }
+    // (pull requests' as their pills, whichever found them)
+    let mut pills: Vec<(Range<usize>, gpui_kit::text::Pill)> = linked
+        .iter()
+        .filter_map(|(r, i)| Some((r.clone(), crate::link_pills::named(found[*i].pull.as_ref()?, &plain[r.clone()], cx)?)))
+        .chain(extra.iter().filter_map(|(r, url, bare)| Some((r.clone(), crate::link_pills::link(url, &plain[r.clone()], *bare, cx)?))))
+        .collect();
     let mut inserts: Vec<(usize, String, Option<&'static str>)> = Vec::new();
-    for (r, i) in &linked {
+    for (r, i) in linked.iter().filter(|(r, _)| !pills.iter().any(|(p, _)| p == r)) {
         let link = &found[*i];
         if let Look::Several(c) = link.look {
             inserts.push((r.end, c.to_string(), None));
@@ -900,7 +979,8 @@ fn paragraph<H: SignalHost>(
         for (r, _) in runs.iter_mut() {
             *r = shift(r.start, true)..shift(r.end, false);
         }
-        for (r, _) in linked.iter_mut() {
+        let links = linked.iter_mut().map(|(r, _)| r).chain(extra.iter_mut().map(|(r, ..)| r)).chain(pills.iter_mut().map(|(r, _)| r));
+        for r in links {
             *r = shift(r.start, true)..shift(r.end, false);
         }
         for r in counts.iter_mut() {
@@ -916,22 +996,26 @@ fn paragraph<H: SignalHost>(
             None => counts.push(at..at + len),
         }
     }
-    // (paths and addresses besides Signal's links linked too, as anywhere in a reply: not in code, not over one of its)
-    let extra: Vec<(Range<usize>, String)> = H::signal_find_links(&plain)
-        .into_iter()
-        .filter(|(r, _)| {
-            !linked.iter().any(|(l, _)| l.start < r.end && r.start < l.end)
-                && !counts.iter().any(|c| c.start < r.end && r.start < c.end)
-                && !runs.iter().any(|(c, st)| matches!(st, Style::Code | Style::Artifact(_)) && c.start < r.end && r.start < c.end)
-        })
-        .chain(runs.iter().filter_map(|(r, st)| match st {
-            Style::Artifact(i) => Some((r.clone(), artifacts[*i].clone())),
-            _ => None,
-        }))
-        .collect();
+    pills.sort_by_key(|(r, _)| r.start);
+    let size = match level {
+        1 => 22.,
+        2 => 18.,
+        3 => 16.,
+        _ => metrics.body,
+    };
+    let spaced = gpui::TextStyle { font_weight: if level > 0 { FontWeight::BOLD } else { base.font_weight }, ..base.clone() };
+    let (plain, moves, pills) = gpui_kit::text::place_pills(&plain, pills, &spaced, px(size), window);
+    let moved = linked.iter_mut().map(|(r, _)| r).chain(extra.iter_mut().map(|(r, ..)| r)).chain(runs.iter_mut().map(|(r, _)| r)).chain(&mut counts);
+    for r in moved {
+        *r = moves.range(r);
+    }
+    for (at, _) in &mut logos {
+        *at = moves.range(&(*at..*at)).start;
+    }
+    let pill_at = |r: &Range<usize>| pills.iter().find(|p| p.range == *r);
     // (the text cut where any style starts or ends; each piece a run of its own)
     let mut cuts: Vec<usize> = vec![0, plain.len()];
-    cuts.extend(extra.iter().flat_map(|(r, _)| [r.start, r.end]));
+    cuts.extend(extra.iter().flat_map(|(r, ..)| [r.start, r.end]));
     cuts.extend(runs.iter().flat_map(|(r, _)| [r.start, r.end]));
     cuts.extend(linked.iter().flat_map(|(r, _)| [r.start, r.end]));
     cuts.extend(counts.iter().flat_map(|r| [r.start, r.end]));
@@ -945,8 +1029,10 @@ fn paragraph<H: SignalHost>(
         if a == b {
             continue;
         }
+        // (a pill in the text's own letters, whatever its link's in)
+        let pill = pills.iter().any(|p| p.range.start <= a && p.range.end >= b);
         let has = |s: Style| {
-            runs.iter()
+            !(pill && s == Style::Code) && runs.iter()
                 .any(|(r, st)| *st == s && r.start <= a && r.end >= b)
         };
         let mut font = base.font();
@@ -962,7 +1048,7 @@ fn paragraph<H: SignalHost>(
         let mut run = gpui::TextRun {
             len: b - a,
             font,
-            color: base.color,
+            color: if has(Style::Red) { theme.danger } else { base.color },
             background_color: has(Style::Code).then(|| theme.foreground.opacity(0.08)),
             underline: None,
             strikethrough: has(Style::Strike).then_some(gpui::StrikethroughStyle {
@@ -985,7 +1071,7 @@ fn paragraph<H: SignalHost>(
                 wavy: link.look == Look::Stale,
             });
         }
-        if extra.iter().any(|(r, _)| r.start <= a && r.end >= b) {
+        if extra.iter().any(|(r, ..)| r.start <= a && r.end >= b) {
             run.color = theme.link;
             run.underline = Some(gpui::UnderlineStyle { thickness: px(1.), color: Some(theme.link), wavy: false });
         }
@@ -996,21 +1082,41 @@ fn paragraph<H: SignalHost>(
         text_runs.push(run);
     }
     let signals = linked.len();
-    let extra_urls: Vec<String> = extra.iter().map(|(_, u)| u.clone()).collect();
+    let extra_urls: Vec<String> = extra.iter().map(|(_, u, _)| u.clone()).collect();
     let mut ranges: Vec<Range<usize>> = linked.iter().map(|(r, _)| r.clone()).collect();
     let surfaces: Vec<(String, String, String)> = linked
         .iter()
-        .map(|(_, i)| {
+        .map(|(r, i)| {
             (
                 found[*i].surface.clone(),
-                found[*i].title.clone(),
+                pill_at(r).map_or_else(|| found[*i].title.clone(), |p| p.pill.tip.to_string()),
                 found[*i].href.clone(),
             )
         })
         .collect();
     let (s1, s2, s3) = (surfaces.clone(), surfaces.clone(), surfaces);
     let (r2, r3) = (ranges.clone(), ranges.clone());
-    ranges.extend(extra.iter().map(|(r, _)| r.clone()));
+    ranges.extend(extra.iter().map(|(r, ..)| r.clone()));
+    let extra_tips: Vec<(Range<usize>, SharedString)> = extra.iter().filter_map(|(r, ..)| Some((r.clone(), pill_at(r)?.pill.tip.clone()))).collect();
+    // (their tooltips are the interactive text's, over it)
+    let seen_pills = pills.into_iter().map(|mut p| { p.pill.tip = SharedString::default(); p }).collect();
+    let menu = {
+        let (ranges, surfaces, urls, weak, layout_of) = (ranges.clone(), s3.clone(), extra_urls.clone(), shell.clone(), std::rc::Rc::new(std::cell::OnceCell::<gpui::TextLayout>::new()));
+        (layout_of.clone(), move |ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
+            let Some(at) = layout_of.get().and_then(|l| l.index_for_position(ev.position).ok()) else { return };
+            let Some(i) = ranges.iter().position(|r| r.contains(&at)) else { return };
+            let link = match urls.get(i.wrapping_sub(signals)) {
+                Some(url) if i >= signals => LinkAt::Url(url.clone()),
+                _ => {
+                    let Some(signal) = current() else { return };
+                    let message = links::decode(&surfaces[i].2).and_then(|(_, m)| m);
+                    LinkAt::Name(page::copied(&signal, &surfaces[i].0, message.as_deref()))
+                }
+            };
+            cx.stop_propagation();
+            H::signal_link_menu(&weak, link, ev.position, window, cx);
+        })
+    };
     let weak = shell.clone();
     // (what's seen: the same runs as text under the chat's shared selection, selected and copied by the drag across
     // the chat (chat_select.rs); the interactive text over it, its ink clear, only for its links' clicks, hover and
@@ -1045,6 +1151,7 @@ fn paragraph<H: SignalHost>(
         cx,
     )
     .mono(mono_ranges)
+    .pills(seen_pills, moves)
     // (a list's items copied a line apart; a paragraph or heading a paragraph of its own, a blank line between)
     .lines(depth > 0);
     let clear = gpui::transparent_black();
@@ -1060,6 +1167,7 @@ fn paragraph<H: SignalHost>(
         .collect();
     let styled = StyledText::new(plain).with_runs(text_runs);
     let layout = styled.layout().clone();
+    let _ = menu.0.set(layout.clone());
     let text = InteractiveText::new(SharedString::from(format!("reply:{index}:{n}")), styled)
         .on_click(ranges, move |i, window, cx| {
             if i >= signals {
@@ -1101,16 +1209,12 @@ fn paragraph<H: SignalHost>(
             }
         })
         .tooltip(move |ix, window, cx| {
-            let i = r3.iter().position(|r| r.contains(&ix))?;
-            let tip = s3[i].1.clone();
+            let tip: SharedString = match r3.iter().position(|r| r.contains(&ix)) {
+                Some(i) => s3[i].1.clone().into(),
+                None => extra_tips.iter().find(|(r, _)| r.contains(&ix))?.1.clone(),
+            };
             Some(Tooltip::new(tip).build(window, cx))
         });
-    let size = match level {
-        1 => 22.,
-        2 => 18.,
-        3 => 16.,
-        _ => metrics.body,
-    };
     let ink = base.color;
     let logo_px = (size * 0.9).round();
     let logos_layer = gpui::canvas(
@@ -1125,7 +1229,7 @@ fn paragraph<H: SignalHost>(
                         gpui::size(px(logo_px), px(logo_px)),
                     );
                     // (a pull request's or an issue's logo in the colour of where it stands (signal.pr-*), the rest the
-                    // text's: widgets.REF_ICON_TINTS)
+                    // text's)
                     let tint = match *icon {
                         "pr_open" => crate::theme::token("signal.pr-open", cx),
                         "pr_merged" => crate::theme::token("signal.pr-merged", cx),
@@ -1153,7 +1257,7 @@ fn paragraph<H: SignalHost>(
         .text_size(px(size))
         .when(depth > 0, |el| el.pl(px(6. + 18. * (depth - 1) as f32)))
         // (the seen text and the clear one over it in one box inside the item's indent: laid out at the same place)
-        .child(div().relative().child(seen).child(div().absolute().top_0().left_0().size_full().child(text)))
+        .child(div().relative().child(seen).child(div().absolute().top_0().left_0().size_full().on_mouse_down(gpui::MouseButton::Right, menu.1).child(text)))
         .child(logos_layer)
         .into_any_element()
 }
@@ -1195,7 +1299,11 @@ fn open_ref<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, cx: 
             })
         }),
         Click::Git { rev, sha, folder } => show_git(shell, rev, sha, folder, cx),
-        Click::Url(url) => cx.open_url(&url),
+        // (an issue of the feedback's opens in the app: after this, which it's in the middle of)
+        Click::Url(url) => {
+            let weak = cx.weak_entity();
+            cx.defer(move |cx| H::signal_open_url(&weak, &url, cx));
+        }
         Click::Card => show_ref(shell, surface, cx),
         Click::CommitFirst => match page::commit_now(&signal, surface) {
             Some(sha) => show_git(shell, None, Some(sha), None, cx),

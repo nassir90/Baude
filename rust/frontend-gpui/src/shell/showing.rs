@@ -45,13 +45,23 @@ pub(super) struct Showing {
     /// Which of its host's connections (Remote's connections) it's attached to.
     pub connection: u64,
     pub open_error: Option<client_core::chat::ChatOpenError>,
+    /// Since when its host's been there without listing it.
+    unlisted: Option<std::time::Instant>,
+    /// Whether its host listed it as it was last asked for.
+    pub asked_listed: bool,
+    /// The chat as its host last had it, for it to be put back as it was should the host lose it (chat_line.rs).
+    pub was: Option<client_core::wire::types::Session>,
+    /// It was put back once: a host that loses it again isn't asked over and over.
+    pub retaken: bool,
+    /// Why its host wouldn't take it up again.
+    pub not_taken: Option<String>,
 }
 
 impl Showing {
     pub fn new(chat: HostItem, network: &Network) -> Self {
         let shown = count(&chat, |n| n + 1);
         network.chat_opened(&chat);
-        Self { chat, network: network.clone(), shown, asked: false, attaching: None, connection: 0, open_error: None }
+        Self { chat, network: network.clone(), shown, asked: false, attaching: None, connection: 0, open_error: None, unlisted: None, asked_listed: false, was: None, retaken: false, not_taken: None }
     }
 
     /// Its host out of reach and none of it held (let go of since it was left, or not opened since the app started):
@@ -66,6 +76,16 @@ impl Showing {
             let mut copied = copied.lock().await;
             *copied |= mirror::restore(&network, &chat, &lifetime).await;
         });
+    }
+
+    pub fn listed(&mut self) {
+        self.unlisted = None;
+    }
+
+    /// Whether its host's been there without listing it for so long. Not yet: wait is how long's left.
+    pub fn unlisted_for(&mut self, long: std::time::Duration) -> Result<(), std::time::Duration> {
+        let since = self.unlisted.get_or_insert_with(std::time::Instant::now).elapsed();
+        if since >= long { Ok(()) } else { Err(long - since) }
     }
 
     /// For its attach to know whether what's held is this machine's copy, for its host to confirm.

@@ -2,7 +2,6 @@
   "description": "A small alert dialog over the main window asking for a session's (or a Bot's) new name.",
   "apps": ["baude"],
   "opens": ["session row right-click → Rename…", "key F2 on a session row"],
-  "code": ["sidebarmenu.py:SidebarMenu.ask_rename", "sidebarmenu.py:SidebarMenu.rename", "sidebarmenu.py:SidebarMenu.renamed_remote"],
   "copy": ["common", "sidebar"],
   "parts": [
     {
@@ -34,6 +33,5 @@
   ],
   "states": [
     {"name": "blank name", "shows": "Pressing Rename does nothing."}
-  ],
-  "scenes": ["53-rename-session", "55j-network-renamed"]
+  ]
 }

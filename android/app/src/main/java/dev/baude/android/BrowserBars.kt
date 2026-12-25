@@ -52,12 +52,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
-// An Emission window's bars (emissiongtk.Chrome), as the phone's browser has them: back, forward, reload (a stop while
+// An Emission window's bars, as the phone's browser has them: back, forward, reload (a stop while
 // a page loads), the address, a new tab and the profile, in an Adw.HeaderBar's place on the frame; under it the tabs'
 // strip (Adw.TabBar's: every tab, each as wide as the others, the one in front raised with its close), a page's
 // progress along its foot. The window's own close is the phone's back.
 
-/** The bar: emissiongtk.Chrome's bar, its parts in its order. go: the address typed (activated, as its entry is). */
+/** The bar: Emission's own, its parts in its order. go: the address typed (activated, as its entry is). */
 @Composable
 fun EmissionBar(b: Browser, profile: String, profileMenu: () -> Unit, exitNode: @Composable () -> Unit, go: (String) -> Unit, nav: (String) -> Unit, newTab: () -> Unit) {
     val c = LocalBaude.current
@@ -198,8 +198,8 @@ fun TabStrip(b: Browser, pick: (String) -> Unit, close: (String) -> Unit) = TabS
     progress = b.progress.value,
 )
 
-/** The tab a Bot's at its tools in: a glow inside its edge in the accent, as the page's edges glow (theming's
- * .tab-agent-glow, BaudeInternal#483): a faint line at the edge and a few softer ones in from it. */
+/** The tab a Bot's at its tools in: a glow inside its edge in the accent, as the page's edges glow
+ * (.tab-agent-glow, BaudeInternal#483): a faint line at the edge and a few softer ones in from it. */
 private fun Modifier.agentGlow(accent: Color) = drawWithContent {
     drawContent()
     val r = 8.dp.toPx()
@@ -214,7 +214,7 @@ private fun Modifier.agentGlow(accent: Color) = drawWithContent {
 
 private val TAB_MIN = 120.dp // (a tab's least width, as Adw.TabBar's)
 
-/** What the pages wait on, each a card (browserpane.show_prompts'): answered here, or by the Bot. */
+/** What the pages wait on, each a card: answered here, or by the Bot. */
 @Composable
 fun PromptCards(b: Browser, answer: (org.json.JSONObject) -> Unit) {
     val c = LocalBaude.current

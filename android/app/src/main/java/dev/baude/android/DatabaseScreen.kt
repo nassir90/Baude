@@ -52,7 +52,7 @@ private fun cutMiddle(s: String, n: Int) = if (s.length > n) s.take((n - 1) / 2)
 /** The cut of a cell's text the rows grid shows. */
 private const val CELL_MAX = 120
 
-/** Databases (schemaview.SchemaView): the running databases' tables as a diagram, read through the host: pick a
+/** Databases: the running databases' tables as a diagram, read through the host: pick a
  * server, a database and a schema; a table's first rows under it. table and column (and hint, code) name what to find. */
 @Composable
 fun DatabaseScreen(hostId: String, back: () -> Unit, table: String? = null, column: String? = null, hint: String = "",
@@ -155,7 +155,7 @@ fun DatabaseScreen(hostId: String, back: () -> Unit, table: String? = null, colu
         }
     }
 
-    /** The servers looked for again (a local cluster added or deleted, schemaview.servers_again): the pickers keep up,
+    /** The servers looked for again (a local cluster added or deleted): the pickers keep up,
      * the diagram shown stays while its server's still there; gone, the first server's shown, as on opening. */
     fun serversAgain() {
         Mesh.ask(hostId, Msg.Databases(what = "servers").json()) { r ->
@@ -181,7 +181,7 @@ fun DatabaseScreen(hostId: String, back: () -> Unit, table: String? = null, colu
         }
     }
 
-    // (the host's local Kubernetes clusters followed while the page is open, schemaview.watch_clusters: its kubeconfig's
+    // (the host's local Kubernetes clusters followed while the page is open: its kubeconfig's
     // contexts whose API server is on it, as tools add and delete them; the connection dropped, followed again in a while)
     DisposableEffect(hostId) {
         var clusters: List<String>? = null

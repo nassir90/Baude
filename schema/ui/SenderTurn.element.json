@@ -11,19 +11,6 @@
     "Auto-fix, the chat's host following the pull request of its branch (Git.panel's Auto-fix), sends what needs fixing on it: from \"Auto-fix\" (a host's kind of sender, by its name)",
     "A chat or subagent this chat started or messaged without waiting (start_session's or message_chat's wait false) ends its turn: its answer, what stopped it, or the permission or question it waits on its user for, from it (a stopped or failed turn says so in the from line), sent between this chat's turns by this chat's own host, which follows it across the mesh and across restarts; once per turn end, and not at all with notify false"
   ],
-  "code": [
-    "chatparts.py:SenderTurn",
-    "windowdrafts.py:WindowDrafts.sender_turn",
-    "windowdrafts.py:WindowDrafts.sender_bubble",
-    "windowdrafts.py:WindowDrafts.senders_came",
-    "baudelib/wire.py:sender_name",
-    "baudelib/autofix.py:send",
-    "windowdrafts.py:WindowDrafts.open_sender",
-    "baudelib/wire.py:sender_about",
-    "baudelib/tasks.py:asked_head",
-    "baudelib/hostreports.py:give",
-    "baudelib/serverrun.py:ServerRunning.answer_wait"
-  ],
   "copy": [
     "senders",
     "common",

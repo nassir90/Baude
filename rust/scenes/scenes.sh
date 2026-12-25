@@ -195,6 +195,16 @@ if [ "${SCENES:-}" = missing ]; then
     done
     exit 0
 fi
+if [ "${SCENES:-}" = restart-paused ]; then
+    # (a restart held by a chat at work (SENDNOW=1), its dialog open and See Thread pressed: the chat, its restart still
+    # paused; POINTER_BAUDE: what's pressed after, as the health light, beside the sidebar button)
+    size=1250x760
+    for mode in ${MODES:-light dark}; do
+        BAUDE_POINTER="left@${SEE:?SENDNOW=1 SEE=X:Y, where See Thread is} up wait=1500 ${POINTER_BAUDE:-}" shot restart-paused default "$mode" \
+            --session "$(id login)" --open waiting-for:restart --scene wait:6000
+    done
+    exit 0
+fi
 if [ "${SCENES:-}" = restart-toast ]; then
     # (Restart Daemon asked with a terminal open, which holds it: its toast, in Baude (☰ → Restart Daemon pressed) and
     # in Record. POINTER_BAUDE, POINTER_RECORD: something in it pressed after, as BAUDE_POINTER)

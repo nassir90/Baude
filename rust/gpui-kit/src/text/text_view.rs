@@ -6,10 +6,11 @@ use std::time::Duration;
 
 use gpui::prelude::FluentBuilder;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClipboardItem, Context, Element, ElementId, Entity,
-    EntityId, FocusHandle, GlobalElementId, InspectorElementId, InteractiveElement, IntoElement,
-    KeyBinding, LayoutId, ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement,
-    Pixels, Point, RenderOnce, SharedString, Size, StyleRefinement, Styled, Window, div, px,
+    AnyElement, App, AppContext, BackgroundExecutor, Bounds, ClipboardItem, Context, Element,
+    ElementId, Entity, EntityId, FocusHandle, GlobalElementId, InspectorElementId,
+    InteractiveElement, IntoElement, KeyBinding, LayoutId, ListState, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, RenderOnce, SharedString, Size,
+    StyleRefinement, Styled, Task, Window, div, px,
 };
 use smol::stream::StreamExt;
 
@@ -55,7 +56,8 @@ impl RenderOnce for TextViewElement {
                 .map(|this| match &mut state.parsed_result {
                     Some(Ok(content)) => {
                         content.node_cx.red_words = self.red_words.clone();
-                        content.node_cx.links_from = self.links_from.clone().map(super::node::LinksFrom);
+                        content.node_cx.links_from =
+                            self.links_from.clone().map(super::node::LinksFrom);
                         content.node_cx.picture_lines = self.picture_lines;
                         this.child(content.root_node.render_root(
                             self.list_state.clone(),
@@ -142,7 +144,9 @@ struct UpdateFuture {
     type_: TextViewType,
     current_style: TextViewStyle,
     current_text: SharedString,
-    timer: smol::Timer,
+    executor: BackgroundExecutor,
+    /// The wait since the last change, while there is one.
+    timer: Option<Task<()>>,
     rx: Pin<Box<smol::channel::Receiver<Update>>>,
     tx_result: smol::channel::Sender<Result<ParsedContent, SharedString>>,
     delay: Duration,
@@ -152,6 +156,7 @@ struct UpdateFuture {
 impl UpdateFuture {
     #[allow(clippy::too_many_arguments)]
     fn new(
+        executor: BackgroundExecutor,
         type_: TextViewType,
         style: TextViewStyle,
         text: SharedString,
@@ -164,7 +169,8 @@ impl UpdateFuture {
             type_,
             current_style: style,
             current_text: text,
-            timer: smol::Timer::never(),
+            executor,
+            timer: None,
             rx: Box::pin(rx),
             tx_result,
             delay,
@@ -192,8 +198,7 @@ impl Future for UpdateFuture {
                         _ => false,
                     };
                     if changed {
-                        let delay = self.delay;
-                        self.timer.set_after(delay);
+                        self.timer = Some(self.executor.timer(self.delay));
                     }
                     continue;
                 }
@@ -201,8 +206,12 @@ impl Future for UpdateFuture {
                 Poll::Pending => {}
             }
 
-            match self.timer.poll_next(cx) {
-                Poll::Ready(Some(_)) => {
+            let Some(timer) = self.timer.as_mut() else {
+                return Poll::Pending;
+            };
+            match Pin::new(timer).poll(cx) {
+                Poll::Ready(()) => {
+                    self.timer = None;
                     let res = parse_content(
                         self.type_,
                         &self.current_text,
@@ -213,7 +222,7 @@ impl Future for UpdateFuture {
                     _ = self.tx_result.try_send(res);
                     continue;
                 }
-                Poll::Ready(None) | Poll::Pending => return Poll::Pending,
+                Poll::Pending => return Poll::Pending,
             }
         }
     }
@@ -560,7 +569,10 @@ impl TextView {
     }
 
     /// Links found in its plain text by find, in place of the app's own finder (hooks::set_link_finder).
-    pub fn links_from(mut self, find: impl Fn(&str) -> Vec<(std::ops::Range<usize>, String)> + Send + Sync + 'static) -> Self {
+    pub fn links_from(
+        mut self,
+        find: impl Fn(&str) -> Vec<(std::ops::Range<usize>, String)> + Send + Sync + 'static,
+    ) -> Self {
         self.links_from = Some(std::sync::Arc::new(find));
         self
     }
@@ -653,7 +665,8 @@ impl Element for TextView {
             && self.state.read(cx).look.as_ref() != Some(&style)
         {
             let _ = tx.try_send(Update::Style(Box::new(style.clone())));
-            self.state.update(cx, |state, _| state.look = Some(style.clone()));
+            self.state
+                .update(cx, |state, _| state.look = Some(style.clone()));
         }
         if let Some(InitState::Initializing {
             type_,
@@ -669,7 +682,13 @@ impl Element for TextView {
             // (Baude: a view made again for text parsed a moment ago (a block scrolled back into sight, whose view's
             // state went with it) takes that parse, not parsed once more: at fling speeds that was a frame's work)
             let parsed_result = parsed_before(type_, &text, &style).unwrap_or_else(|| {
-                let parsed = parse_content(type_, &text, style.clone(), &highlight_theme, &code_block_actions);
+                let parsed = parse_content(
+                    type_,
+                    &text,
+                    style.clone(),
+                    &highlight_theme,
+                    &code_block_actions,
+                );
                 keep_parsed(type_, &text, &style, &parsed);
                 parsed
             });
@@ -707,6 +726,7 @@ impl Element for TextView {
             .detach();
 
             cx.background_spawn(UpdateFuture::new(
+                cx.background_executor().clone(),
                 type_,
                 style,
                 text,
@@ -796,7 +816,9 @@ impl Element for TextView {
             // (its selection gone: no longer the window's selected view)
             let window_id = window.window_handle().window_id();
             SELECTED.with_borrow_mut(|s| {
-                if s.get(&window_id).is_some_and(|(_, st)| st.entity_id() == self.state.entity_id()) {
+                if s.get(&window_id)
+                    .is_some_and(|(_, st)| st.entity_id() == self.state.entity_id())
+                {
                     s.remove(&window_id);
                 }
             });
@@ -807,7 +829,10 @@ impl Element for TextView {
             state.update_bounds(bounds);
             state.is_selectable = is_selectable;
             state.is_shared = is_shared;
-            state.reading = self.passages.as_ref().map(|marks| marks.reading(self.id.to_string()));
+            state.reading = self
+                .passages
+                .as_ref()
+                .map(|marks| marks.reading(self.id.to_string()));
             state.selection_bounds = self.selection_height.map(|limit| {
                 let mut clip = bounds;
                 clip.size.height = clip.size.height.min(limit);
@@ -829,7 +854,10 @@ impl Element for TextView {
                 let state = self.state.clone();
                 move |event: &MouseDownEvent, phase, _, cx| {
                     // (another button's leaves what's selected: a menu may copy it)
-                    if event.button != gpui::MouseButton::Left || !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left
+                        || !bounds.contains(&event.position)
+                        || !phase.bubble()
+                    {
                         return;
                     }
 
@@ -877,7 +905,9 @@ impl Element for TextView {
                 window.on_mouse_event({
                     let state = self.state.clone();
                     move |event: &MouseDownEvent, _, _, cx| {
-                        if event.button != gpui::MouseButton::Left || bounds.contains(&event.position) {
+                        if event.button != gpui::MouseButton::Left
+                            || bounds.contains(&event.position)
+                        {
                             return;
                         }
 
@@ -893,7 +923,12 @@ impl Element for TextView {
 }
 
 /// Parses kept, the latest last: (kind, text, style, what came of it).
-type Parsed = (TextViewType, SharedString, TextViewStyle, Result<ParsedContent, SharedString>);
+type Parsed = (
+    TextViewType,
+    SharedString,
+    TextViewStyle,
+    Result<ParsedContent, SharedString>,
+);
 const PARSES_KEPT: usize = 256;
 const PARSES_BYTES: usize = 4 * 1024 * 1024;
 
@@ -901,7 +936,10 @@ const PARSES_BYTES: usize = 4 * 1024 * 1024;
 fn fresh_copy(p: &ParsedContent) -> ParsedContent {
     let mut root_node = p.root_node.clone();
     root_node.fresh_states();
-    ParsedContent { root_node, node_cx: p.node_cx.clone() }
+    ParsedContent {
+        root_node,
+        node_cx: p.node_cx.clone(),
+    }
 }
 
 /// What a parse kept is of: the theme too (its syntax colours, made as it's parsed), cleared when that changes.
@@ -913,7 +951,11 @@ thread_local! {
     static PARSES: std::cell::RefCell<Vec<Parsed>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
-fn parsed_before(type_: TextViewType, text: &str, style: &TextViewStyle) -> Option<Result<ParsedContent, SharedString>> {
+fn parsed_before(
+    type_: TextViewType,
+    text: &str,
+    style: &TextViewStyle,
+) -> Option<Result<ParsedContent, SharedString>> {
     PARSES.with_borrow(|all| {
         all.iter()
             .rev()
@@ -928,20 +970,35 @@ fn parsed_before(type_: TextViewType, text: &str, style: &TextViewStyle) -> Opti
 /// The same look: TextViewStyle's own == leaves out its code blocks' (the chat's zoom, the code's height at most) and
 /// dark, which a parse keeps.
 fn same_style(a: &TextViewStyle, b: &TextViewStyle) -> bool {
-    a == b && a.heading_font_size.is_some() == b.heading_font_size.is_some() && format!("{:?}", a.code_block) == format!("{:?}", b.code_block)
+    a == b
+        && a.heading_font_size.is_some() == b.heading_font_size.is_some()
+        && format!("{:?}", a.code_block) == format!("{:?}", b.code_block)
 }
 
-fn keep_parsed(type_: TextViewType, text: &str, style: &TextViewStyle, parsed: &Result<ParsedContent, SharedString>) {
+fn keep_parsed(
+    type_: TextViewType,
+    text: &str,
+    style: &TextViewStyle,
+    parsed: &Result<ParsedContent, SharedString>,
+) {
     let kept = match parsed {
         Ok(p) => Ok(fresh_copy(p)),
         Err(e) => Err(e.clone()),
     };
     PARSES.with_borrow_mut(|all| {
         // (a count and a size at most: long code kept 256 times was tens of megabytes)
-        while all.len() >= PARSES_KEPT || (!all.is_empty() && all.iter().map(|p| p.1.len()).sum::<usize>() + text.len() > PARSES_BYTES) {
+        while all.len() >= PARSES_KEPT
+            || (!all.is_empty()
+                && all.iter().map(|p| p.1.len()).sum::<usize>() + text.len() > PARSES_BYTES)
+        {
             all.remove(0);
         }
-        all.push((type_, SharedString::from(text.to_owned()), style.clone(), kept));
+        all.push((
+            type_,
+            SharedString::from(text.to_owned()),
+            style.clone(),
+            kept,
+        ));
     });
 }
 
@@ -999,11 +1056,23 @@ mod tests {
     struct Page(bool);
 
     impl gpui::Render for Page {
-        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
-            let find: crate::text::WordFinder = Arc::new(|text| text.match_indices("the platform").map(|(at, s)| at..at + s.len()).collect());
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let find: crate::text::WordFinder = Arc::new(|text| {
+                text.match_indices("the platform")
+                    .map(|(at, s)| at..at + s.len())
+                    .collect()
+            });
             let md = "Then the **platform** and `the platform` and [the platform](https://example.org) ran.";
             div().w(px(900.)).child(
-                div().debug_selector(|| "view".into()).child(TextView::markdown("page", md, window, cx).selectable(true).red_words(self.0.then_some(find))),
+                div().debug_selector(|| "view".into()).child(
+                    TextView::markdown("page", md, window, cx)
+                        .selectable(true)
+                        .red_words(self.0.then_some(find)),
+                ),
             )
         }
     }
@@ -1019,12 +1088,17 @@ mod tests {
             });
             cx.run_until_parked();
             let bounds = cx.debug_bounds("view").expect("drawn");
-            let (from, to) = (bounds.origin + point(px(1.), px(8.)), bounds.origin + point(px(300.), px(8.)));
+            let (from, to) = (
+                bounds.origin + point(px(1.), px(8.)),
+                bounds.origin + point(px(300.), px(8.)),
+            );
             cx.simulate_mouse_down(from, gpui::MouseButton::Left, Default::default());
             cx.simulate_mouse_move(to, gpui::MouseButton::Left, Default::default());
             cx.simulate_mouse_up(to, gpui::MouseButton::Left, Default::default());
             cx.run_until_parked();
-            let picked = cx.update(|window, cx| crate::text::selected_text_view(window.window_handle().window_id(), cx));
+            let picked = cx.update(|window, cx| {
+                crate::text::selected_text_view(window.window_handle().window_id(), cx)
+            });
             (bounds.size, picked.expect("selected").1)
         };
         let (plain, red) = (dragged(false), dragged(true));

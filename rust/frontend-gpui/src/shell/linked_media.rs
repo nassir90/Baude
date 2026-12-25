@@ -165,6 +165,8 @@ const EMBEDDED: f32 = 480.;
 const LINE_GAP: f32 = 4.;
 /// Previews made at a time.
 const MAKING: usize = 3;
+/// Videos looked into there at a time, whatever asks (a chat's cards, Files).
+static LOOKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAKING);
 /// A preview its host was away for is made again this long after, or as it's back.
 const ANEW: Duration = Duration::from_secs(30);
 
@@ -436,12 +438,12 @@ impl Shell {
     }
 
     /// A host's file read there as it comes; peek: only a look at a little of it, its host not hurried to if it's away.
-    fn stream(&self, file: &File, peek: bool) -> Option<tokio::task::JoinHandle<Result<Stream, Trouble>>> {
+    fn stream(&self, file: &File, peek: bool) -> Option<impl Future<Output = Result<Stream, Trouble>> + Send + use<>> {
         let (host, session) = file.from.clone()?;
         let (name, network, path) = (self.host_label(&host), self.network.clone(), file.path.clone());
         let client = move || if peek { network.client(&host) } else { network.wanted(&host) };
         let source = OnHost { client, session, path: path.clone() };
-        Some(self.runtime.spawn(async move { if peek { Stream::peek(source, &path, &name).await } else { Stream::open(source, &path, &name).await } }))
+        Some(async move { if peek { Stream::peek(source, &path, &name).await } else { Stream::open(source, &path, &name).await } })
     }
 
     /// A file to be played: itself, a host's video as it comes, any other of a host's fetched (got: how much of it has
@@ -452,6 +454,7 @@ impl Shell {
             return cx.background_spawn(async move { brought.await.map(Media::Here) });
         }
         let Some(opened) = self.stream(file, false) else { return Task::ready(Err(say("linked_media.host_gone", &[]))) };
+        let opened = self.runtime.spawn(opened);
         let file = file.clone();
         cx.spawn(async move |weak, cx| match opened.await.map_err(|e| e.to_string())? {
             Ok(stream) => Ok(Media::There(stream)),
@@ -755,17 +758,20 @@ impl Shell {
                             tokio::time::sleep(Duration::from_millis(250)).await;
                         }
                     };
-                    let opened = tokio::select! {
-                        opened = opened => opened.map_err(|e| e.to_string()),
+                    let opened = async {
+                        let look = LOOKS.acquire().await;
+                        (tokio::time::timeout(OPENS, opened).await.unwrap_or(Err(Trouble::Away)), look)
+                    };
+                    let (opened, _look) = tokio::select! {
+                        opened = opened => opened,
                         () = hidden => return Ok(None),
-                        () = tokio::time::sleep(OPENS) => return Ok(None),
                     };
                     Ok(match opened {
-                        Ok(Ok(stream)) => film(stream, of, seen, || network.client(&host).is_some()).await,
-                        Ok(Err(Trouble::Away)) => None,
+                        Ok(stream) => film(stream, of, seen, || network.client(&host).is_some()).await,
+                        Err(Trouble::Away) => None,
                         // (a host that can't send part of one: by the rule for any other file, below)
-                        Ok(Err(Trouble::Whole)) => return Err(Trouble::Whole),
-                        Ok(Err(Trouble::Refused(why))) | Err(why) => Some(Err(why)),
+                        Err(Trouble::Whole) => return Err(Trouble::Whole),
+                        Err(Trouble::Refused(why)) => Some(Err(why)),
                     })
                 }))
             });
@@ -809,7 +815,8 @@ impl Shell {
     pub(super) fn files_there(&self, chat: &client_core::state::HostItem, cx: &mut Context<Self>) -> frontend_gpui::side_pages::files::Elsewhere {
         let home = self.network.read(|app| app.hosts.remotes.get(&chat.host)?.info.as_ref()?.home.clone());
         let (host, from) = (chat.host.clone(), (chat.host.clone(), chat.id.clone()));
-        let (lists, fetches) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (lists, fetches, films) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
+        let filmed = from.clone();
         frontend_gpui::side_pages::files::Elsewhere {
             host: host.clone(),
             home,
@@ -829,6 +836,14 @@ impl Shell {
                     None => Task::ready(Err(String::new())),
                 });
                 brought.unwrap_or_else(|e| Task::ready(Err(e.to_string())))
+            }),
+            film: Rc::new(move |path, item, visit, cx| {
+                let (file, shell) = (there(&filmed, path, item), films.clone());
+                cx.spawn(async move |cx| {
+                    let file = file?;
+                    let made = Self::made_preview(&shell, &file, &visit, cx).await?;
+                    made.inspect_err(|why| eprintln!("{}: no preview of it: {why}", file.path.display())).ok()?.picture
+                })
             }),
         }
     }

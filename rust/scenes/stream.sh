@@ -10,7 +10,7 @@
 #   CUT=1: the link goes quiet once it plays, is back once that's said, and ▶ is pressed; OLD=1: Desk answers as a host too old to say where a part starts does
 #   CARDS="VIDEO…": a chat on Desk whose reply links these and VIDEO open meanwhile: drawn before VIDEO's opened (SHOTS'
 #   0-cards) and once it's played and closed (7-closed); with ONLY=PNG, just that chat drawn, WAIT ms after it's there
-#   (for an app from before this scene)
+#   (for an app from before this scene), and with FILES=1 the chat's folder in Files beside it, as a gallery
 #
 # Needs cargo build -p baude-daemon -p baude-testkit and -p frontend-gpui --features snapshot (macOS: and
 # runtime-shaders), and python3. Make a video with ffmpeg; never one of a person's.
@@ -75,7 +75,7 @@ for h in desk studio; do
 done
 args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home")
 [ -n "${CARDS:-}" ] && args+=(--session "$(sed -E 's/.*"tea": *"([^"]+)".*/\1/' "$box/desk.ids")")
-if [ -n "${ONLY:-}" ]; then args+=(--snapshot "$ONLY" --scene "wait:${WAIT:-20000}")
+if [ -n "${ONLY:-}" ]; then args+=(--snapshot "$ONLY" --scene "wait:${WAIT:-20000}" ${FILES:+--scene linked-files:./ --scene files-gallery})
 else args+=(--scene "stream:Desk:$box/desk/home/clips/$(basename "$video")"); fi
 [ -n "${DARK:-}" ] && args+=(--dark) || args+=(--light)
 [ -n "${SHOTS:-}" ] && mkdir -p "$SHOTS" && SHOTS=$(cd "$SHOTS" && pwd)

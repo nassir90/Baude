@@ -59,7 +59,7 @@ pub use geometry::*;
 pub use icon::*;
 pub use index_path::IndexPath;
 pub use input::{Rope, RopeExt, RopeLines};
-pub use root::{Root, WindowExt, set_root_images};
+pub use root::{Root, Tab as FocusNext, TabPrev as FocusPrev, WindowExt, set_root_images};
 pub use styled::*;
 pub use theme::*;
 pub use title_bar::*;

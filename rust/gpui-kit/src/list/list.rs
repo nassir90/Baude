@@ -271,7 +271,7 @@ where
                     });
 
                     // Always wait 100ms to avoid flicker
-                    cx.background_executor().timer(Duration::from_millis(100)).await;
+                    window.background_executor().timer(Duration::from_millis(100)).await;
                     _ = this.update_in(window, |this, window, cx| {
                         this.set_searching(false, window, cx);
                     });

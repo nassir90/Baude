@@ -102,6 +102,9 @@ static void own_clipboard(void) {
     mine = [NSPasteboard pasteboardWithUniqueName];
     Class board = NSPasteboard.class;
     IMP named = method_getImplementation(class_getClassMethod(board, @selector(pasteboardWithName:)));
+    // (WebKit lets a page paste by the clipboard's name)
+    IMP name = method_getImplementation(class_getInstanceMethod(board, @selector(name)));
+    put(board, @selector(name), ^NSString *(NSPasteboard *b) { return b == mine ? NSPasteboardNameGeneral : ((id (*)(id, SEL))name)(b, @selector(name)); });
     put_class(board, @selector(generalPasteboard), ^NSPasteboard *(id c) { return mine; });
     put_class(board, @selector(pasteboardWithName:), ^NSPasteboard *(id c, NSString *name) {
         if ([name isEqualToString:NSPasteboardNameGeneral] || [name isEqualToString:@"Apple CFPasteboard general"]) return mine;

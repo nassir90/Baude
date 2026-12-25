@@ -122,8 +122,19 @@ button.circular { border-radius: 9999px; }
 /* (block layout, not flex: a message added is laid out alone, not with every one before it; a run out of view is
    skipped altogether) */
 .run { content-visibility: auto; contain-intrinsic-size: auto 3000px; }
-.run + .run, .message + .message { margin-top: var(--gap-message); }
+.run + .run, .run + .message, .message + .message { margin-top: var(--gap-message); }
 .message.user { display: flex; justify-content: flex-end; }
+/* what's queued or held, under the conversation: grey, its buttons beside it with the pointer on it */
+.waiting { align-items: flex-end; gap: 6px; }
+.waiting .user-bubble { background: color-mix(in srgb, currentColor 7%, transparent); }
+.waiting .user-bubble > .markdown { opacity: 0.75; }
+.waiting-from { text-align: right; }
+.waiting-buttons { display: flex; gap: 2px; margin-bottom: 7px; opacity: 0; }
+.waiting:hover .waiting-buttons, .waiting-buttons:focus-within { opacity: 1; }
+@media (hover: none) { .waiting-buttons { opacity: 1; } }
+.waiting-buttons .image-button { width: 24px; height: 24px; min-width: 24px; min-height: 24px; padding: 0; border-radius: 50%; }
+.waiting-buttons .icon { width: 12px; height: 12px; }
+.waiting-asleep { margin-bottom: 8px; }
 .sent-pictures { flex-wrap: wrap; gap: 6px; }
 .sent-pictures img { max-width: min(320px, 100%); max-height: 240px; border-radius: 9px; }
 /* (with the prompt a chat was started with: small, over it) */

@@ -21,7 +21,7 @@ use client_core::{
     restart::{SentTo, Unanswered},
     state::{HostItem, Transcript},
     wells::WellId,
-    wire::types::{ChatQueue, QueuedMessage, SessionState},
+    wire::types::QueuedMessage,
 };
 use gpui::{App, Context, InteractiveElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 use gpui_kit::ActiveTheme;
@@ -470,7 +470,7 @@ impl Shell {
         if self.view.selected_chat.as_ref() == Some(chat) {
             return self.chat_busy();
         }
-        self.network.read(|app| app.session(chat).is_some_and(|c| matches!(c.state, Some(SessionState::Working | SessionState::Waiting))))
+        self.network.read(|app| app.session(chat).is_some_and(client_core::queue::busy))
     }
 
     /// The messages on their way to the open chat (or the new one being written) that it doesn't show itself yet: those
@@ -579,7 +579,7 @@ impl Shell {
         let left = Unanswered { id: id.clone(), to: SentTo::Chat(chat.clone()), text: String::new(), queued: true, chat: None, files: Vec::new(), named: String::new(), cancelled: true, after: None };
         let kept = client_core::unsent::keep(&left).inspect_err(|e| eprintln!("baude: a message's cancel not kept: {e}")).ok();
         self.runtime.spawn(async move {
-            if let Ok(queue) = dropped(&network, &chat, &id, away).await { network.queue_now(&chat.host, &chat.id, queue); }
+            let _ = network.queue_dropped(&chat, &id, away).await;
             if let Some(kept) = kept { kept.let_go(); }
         });
     }
@@ -1127,13 +1127,4 @@ async fn files_first<'a>(network: &Network, chat: &HostItem, sent: Sent<'a>, tex
     };
     let text = network.send_files(chat, sent, &text, files, read).await?;
     Ok((text, Sent { again: sent.again || network.client(sent.host).is_none(), ..sent }))
-}
-
-/// A queued message taken out of its host's queue, told till it answers: one out already is no different taken out again.
-pub(super) async fn dropped(network: &Network, chat: &HostItem, id: &str, again: bool) -> Result<ChatQueue, Error> {
-    let sent = Sent { host: &chat.host, id: &format!("drop {id}"), again, needs_once: false };
-    network.answered(sent, |client, _| {
-        let (chat, id) = (chat.id.clone(), id.to_owned());
-        async move { client.queue_drop(&chat, &id).await }
-    }).await
 }

@@ -18,6 +18,7 @@ mod mainmenu;
 mod markdownview;
 mod outgoing;
 mod picked;
+mod queue;
 mod server;
 mod sidebar;
 mod signin;

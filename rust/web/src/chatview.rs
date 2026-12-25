@@ -100,15 +100,34 @@ pub fn ChatPane() -> impl IntoView {
             }
         });
     }
-    // (what's on its way to it, till its transcript shows it)
-    let unsent = {
+    // (what's on its way to it, till its transcript shows it: said, and to be queued)
+    let going = {
         let (shell, outgoing) = (shell.clone(), crate::outgoing::outgoing());
         Signal::derive(move || {
             blocks.track();
-            let Some(chat) = shell.view.with(|v| v.selected_chat.clone()) else { return Vec::new() };
-            let mut going = outgoing.to_chat(&chat);
-            going.retain(|g| !kept.with_value(|kept| kept.history.shows_turn(&g.message.id)));
-            going
+            let Some(chat) = shell.view.with(|v| v.selected_chat.clone()) else { return Default::default() };
+            let (mut said, mut waiting) = shell.read(|app| outgoing.shown_in(app, &chat));
+            kept.with_value(|kept| {
+                said.retain(|g| !kept.history.shows_turn(&g.message.id));
+                waiting.retain(|t| !kept.history.shows_turn(&t.id));
+            });
+            (said, waiting)
+        })
+    };
+    let unsent = Signal::derive(move || going.get().0);
+    let waiting = Signal::derive(move || going.get().1);
+    let shows = Callback::new(move |id: String| {
+        blocks.track();
+        kept.with_value(|kept| kept.history.shows_turn(&id))
+    });
+    let moving = {
+        let shell = shell.clone();
+        Callback::new(move |()| {
+            let Some(chat) = cards.chat.get_untracked() else { return Vec::new() };
+            let moves = shell.network.read(|app| app.session(&chat).is_some_and(client_core::chat::moves_to_background));
+            let ours = kept.with_value(|kept| kept.chat.as_ref() == Some(&chat));
+            if !moves || !ours { return Vec::new(); }
+            cards.asks.with_untracked(|asks| kept.with_value(|kept| kept.history.backgroundable(asks)))
         })
     };
     let title = {
@@ -124,7 +143,10 @@ pub fn ChatPane() -> impl IntoView {
                 when=move || shell.view.with(|v| v.selected_chat.is_some())
                 fallback=|| view! { <div class="chat-empty"></div> }
             >
-                <Transcript items=blocks><crate::outgoing::Unsent messages=unsent/></Transcript>
+                <Transcript items=blocks>
+                    <crate::outgoing::Unsent messages=unsent/>
+                    {move || cards.chat.get().map(|chat| view! { <crate::queue::Queue chat=chat waiting=waiting shown=shows moving=moving/> })}
+                </Transcript>
                 <crate::askcards::Unplaced asks=unplaced/>
                 <ChatComposer/>
             </Show>
@@ -209,7 +231,7 @@ fn ChatComposer() -> impl IntoView {
     let outgoing = crate::outgoing::outgoing();
     let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
         let Some(chat) = shell.view.with_untracked(|v| v.selected_chat.clone()) else { return };
-        let from = crate::boxdraft::Whose { host: chat.host.clone(), field: "session", key: chat.id.clone() };
+        let from = crate::boxdraft::Whose::chat(&chat);
         let (to, home) = match replying.get_untracked() {
             Some(ask) => {
                 replying.set(None);
@@ -227,7 +249,7 @@ fn ChatComposer() -> impl IntoView {
         </div>
         {move || {
             // (the chat's draft, kept by its host: a box of its own for each chat, made again only as the chat changes)
-            let whose = chat.get().map(|c| crate::boxdraft::Whose { host: c.host, field: "session", key: c.id });
+            let whose = chat.get().as_ref().map(crate::boxdraft::Whose::chat);
             view! { <crate::composerview::Composer label=say("composer.label", &[]) send_tip=tip.clone() send=send.clone() draft=whose/> }
         }}
     }

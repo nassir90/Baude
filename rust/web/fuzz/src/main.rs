@@ -10,6 +10,7 @@
 mod cards;
 mod cdp;
 mod files;
+mod queue;
 mod rig;
 
 use std::{
@@ -28,6 +29,8 @@ struct Walk<'a> {
     chrome: &'a Chrome,
     out: &'a Path,
     axe: &'a str,
+    /// The page's.
+    url: String,
     name: String,
     failures: Vec<String>,
     seed: u64,
@@ -179,14 +182,15 @@ async fn main() -> ExitCode {
     }
     let mut out = PathBuf::from("web-shots");
     let mut long_turns = 1500;
-    let (mut web, mut only_cards, mut only_files) = (None, false, false);
+    let (mut web, mut only_cards, mut only_files, mut only_queue) = (None, false, false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            // (another build of the page, to picture beside this one; only the chat's cards, or what's sent,
-            // walked)
+            // (another build of the page, to picture beside this one; only the chat's cards, what's sent, or what's
+            // queued, walked)
             "--web" => web = args.next().map(PathBuf::from),
             "--cards" => only_cards = true,
             "--files" => only_files = true,
+            "--queue" => only_queue = true,
             "--out" => out = args.next().map(PathBuf::from).unwrap_or(out),
             "--long" => {
                 long_turns = args
@@ -240,6 +244,7 @@ async fn main() -> ExitCode {
                 chrome: &chrome,
                 out: &out,
                 axe: &axe,
+                url: rig.url.clone(),
                 name: format!("{name}-{}", if dark { "dark" } else { "light" }),
                 failures: Vec::new(),
                 seed: 0x9e3779b97f4a7c15 ^ width as u64 ^ dark as u64,
@@ -310,6 +315,11 @@ async fn main() -> ExitCode {
             }
             if only_files {
                 report.extend(files::walk(&mut walk, &rig, mobile).await);
+                failures.extend(walk.failures);
+                continue;
+            }
+            if only_queue {
+                queue::walk(&mut walk, mobile).await;
                 failures.extend(walk.failures);
                 continue;
             }
@@ -553,6 +563,7 @@ async fn main() -> ExitCode {
                     .await;
             }
             cards::walk(&mut walk, &rig, mobile).await;
+            queue::walk(&mut walk, mobile).await;
             report.extend(files::walk(&mut walk, &rig, mobile).await);
             if mobile {
                 let _ = chrome

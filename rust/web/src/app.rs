@@ -126,6 +126,8 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl I
         }
     };
     provide_context(crate::outgoing::Outgoing::new(account, &shell));
+    // (the window's, not the chat pane's: what's picked in a form is there after a look at the Inbox)
+    provide_context(crate::toolcards::Cards::new(&shell));
     crate::sidebar::attach_open(&shell);
     provide_context(shell);
     let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);

@@ -146,7 +146,7 @@ button.circular { border-radius: 9999px; }
 /* code: long lines wrap, round its corner's Copy, which stays as a tall box is scrolled */
 .code-block { margin: 0; padding: 8px 10px; background: var(--baude-raised); border-radius: var(--radius-code);
     white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
-.code-wrap { margin: 0 0 8px; padding: 8px 0; max-height: 66vh; overflow: auto; background: var(--baude-raised);
+.code-wrap { margin: 0 0 8px; padding: 8px 0; overflow: auto; background: var(--baude-raised);
     border-radius: var(--radius-code); }
 .code-wrap .code-block { padding: 0 10px; background: none; border-radius: 0; }
 .code-tools { float: right; position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px;
@@ -230,7 +230,7 @@ button.note-button { min-height: 0; padding: 0 6px; font-weight: normal; }
     background: var(--baude-raised); }
 .tool-toggle[aria-expanded="true"] { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) 25%, transparent); }
 .tool-header { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: 0.7; }
-.tool-card .code-wrap { margin: 0; }
+.tool-card .code-wrap { margin: 0; max-height: 66vh; }
 .spinner { width: 16px; height: 16px; border-radius: 50%; flex: none;
     border: 2px solid color-mix(in srgb, currentColor 20%, transparent); border-top-color: currentColor;
     animation: spin 0.8s linear infinite; }

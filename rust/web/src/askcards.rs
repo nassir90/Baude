@@ -117,6 +117,9 @@ fn Questions(request: String, input: serde_json::Value) -> impl IntoView {
         })
     });
     let Some(form) = form else { return ().into_any() };
+    if form.with_untracked(|f| f.picked.len() != asked.len()) {
+        form.set(Form { picked: vec![Picked::default(); asked.len()], own: vec![String::new(); asked.len()] });
+    }
     let answered = {
         let about = cards.here(&request);
         Memo::new(move |_| cards.answered.with(|a| a.contains(&about)))

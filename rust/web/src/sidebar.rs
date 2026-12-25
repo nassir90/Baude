@@ -201,10 +201,15 @@ pub fn attach_open(shell: &crate::app::Shell) {
         })
     };
     Effect::new(move |_| {
-        let Some((chat, _)) = open.get() else { return };
+        let Some((chat, connection)) = open.get() else { return };
         let Some(client) = shell.network.client(&chat.host) else { return };
         spawn_local(async move {
-            let _ = client.attach_chat(&chat.id, true).await;
+            // (not taken: tried again while it's the chat open on this connection)
+            for wait in [1, 2, 5, 10] {
+                if client.attach_chat(&chat.id, true).await.is_ok() { return; }
+                client_core::rt::sleep(std::time::Duration::from_secs(wait)).await;
+                if open.try_get_untracked().flatten().is_none_or(|now| now != (chat.clone(), connection)) { return; }
+            }
         });
     });
 }

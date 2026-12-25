@@ -30,6 +30,8 @@ pub struct Cards {
     pub chat: Memo<Option<HostItem>>,
     /// What the chat's agent is asking.
     pub asks: Memo<Vec<Ask>>,
+    /// Whether its host has said what it's asking (a listing from the cache doesn't).
+    told: Memo<bool>,
     pub disclosed: RwSignal<Disclosed>,
     /// The calls opened as they asked (tool_view::open_asked).
     opened: StoredValue<HashMap<String, bool>>,
@@ -61,6 +63,10 @@ impl Cards {
         let (asking, shell) = (shell.clone(), shell.clone());
         Self {
             chat,
+            told: {
+                let shell = shell.clone();
+                Memo::new(move |_| chat.get().is_some_and(|c| shell.read(|app| app.session(&c).is_some_and(|s| s.asks.is_some()))))
+            },
             asks: Memo::new(move |_| {
                 chat.get().and_then(|c| asking.read(|app| app.session(&c)?.asks.clone())).unwrap_or_default()
             }),
@@ -89,6 +95,9 @@ impl Cards {
         let changed = self.opened.try_update_value(|opened| tool_view::open_asked(shown, asks, &mut disclosed, opened));
         if changed.is_some_and(|rows| !rows.is_empty()) {
             self.disclosed.set(disclosed);
+        }
+        if self.chat.with_untracked(Option::is_none) || !self.told.get_untracked() {
+            return;
         }
         // (another chat's are left as they are: its asks aren't these)
         let here = self.here("");
@@ -264,8 +273,10 @@ fn Call(tool: ToolCall) -> impl IntoView {
         Memo::new(move |_| cards.cut.with(|c| c.contains(&id)))
     };
     let interrupted = move || tool_view::interrupted(&get()) || cut.get();
-    // (the permission or the questions it waits on)
+    // (the permission or the questions it waits on: its own chat's, not those of one gone to while it's still here)
+    let mine = cards.chat.get_untracked();
     let ask = Memo::new(move |_| {
+        if cards.chat.with(|c| *c != mine) { return None; }
         let tool = get();
         cards.asks.with(|asks| tool_view::ask_for(&tool, asks).or_else(|| tool_view::question_ask_for(&tool, asks)).cloned())
     });

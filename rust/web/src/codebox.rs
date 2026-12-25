@@ -2,7 +2,7 @@
 //! `--syntax-*` colours, so light and dark are the stylesheet's), a Read's line numbers dim, an edit's lines on red and
 //! green, Copy in its corner. As tall as its text up to a cap, then scrolled.
 
-use std::ops::Range;
+use std::{cell::RefCell, hash::{DefaultHasher, Hash, Hasher}, ops::Range, time::Duration};
 
 use client_core::{
     copy::say,
@@ -18,6 +18,21 @@ use crate::widgets::IconButton;
 /// What a piece of code is: a syntax token's name, or None for a line's number.
 type Piece = (Range<usize>, Option<&'static str>);
 
+/// How long a reply's code must have been the same to be coloured, and how many of those last coloured are kept so.
+const STILL: Duration = Duration::from_millis(150);
+const KEPT: usize = 64;
+
+thread_local! {
+    /// A reply's code coloured lately, by its language and text.
+    static COLOURED: RefCell<Vec<(u64, Vec<Piece>)>> = const { RefCell::new(Vec::new()) };
+}
+
+fn hash(language: &str, text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    (language, text).hash(&mut hasher);
+    hasher.finish()
+}
+
 /// A block of code in a language ("" none), its language named beside Copy where `named`.
 pub fn code_box(language: &str, code: String, named: bool) -> impl IntoView + use<> {
     let shown = code.trim_end().to_owned();
@@ -28,9 +43,34 @@ pub fn code_box(language: &str, code: String, named: bool) -> impl IntoView + us
         }
         tokens(&text, &lang).into_iter().map(|(a, b, token)| (a..b, Some(token))).collect()
     };
+    let language_of = language.to_owned();
     let label = (named && !language.is_empty()).then(|| language.to_owned());
     // (what's copied is the code as it was written, its last line's break too)
-    framed(label, code, move |seen| coloured(shown, seen, pieces).into_any())
+    framed(label, code, move |seen| {
+        // (a reply's is made again with each piece of it that streams in: one coloured already is so at once, and one
+        // still growing is left plain till it's still)
+        let key = named.then(|| hash(&language_of, &shown));
+        let known = key.and_then(|key| COLOURED.with_borrow(|c| c.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone())));
+        let done = RwSignal::new(known);
+        if done.with_untracked(Option::is_none) {
+            Effect::new(move |_| {
+                if !seen.get() || done.with_untracked(Option::is_some) { return; }
+                let pieces = pieces.clone();
+                let colour = move || {
+                    let made = pieces();
+                    if let Some(key) = key {
+                        COLOURED.with_borrow_mut(|c| { c.truncate(KEPT - 1); c.insert(0, (key, made.clone())); });
+                    }
+                    let _ = done.try_set(Some(made));
+                };
+                if key.is_none() { return colour(); }
+                if let Ok(wait) = set_timeout_with_handle(colour, STILL) {
+                    on_cleanup(move || wait.clear());
+                }
+            });
+        }
+        (move || done.with(|p| spans(&shown, p.as_deref().unwrap_or_default()))).into_any()
+    })
 }
 
 /// A Read's output: its numbers a dim gutter, its code in its file's colours.
@@ -65,11 +105,6 @@ pub fn diff_box(language: &str, hunk: Hunk) -> impl IntoView + use<> {
         }
         .into_any()
     })
-}
-
-/// text plain till it's seen, then in its pieces' colours.
-fn coloured(text: String, seen: Signal<bool>, pieces: impl Fn() -> Vec<Piece> + Send + 'static) -> impl IntoView {
-    move || spans(&text, &if seen.get() { pieces() } else { Vec::new() })
 }
 
 fn spans(text: &str, pieces: &[Piece]) -> Vec<AnyView> {
@@ -123,13 +158,17 @@ fn seen(node: NodeRef<Div>) -> Signal<bool> {
     let seen = RwSignal::new(false);
     Effect::new(move |_| {
         let Some(element) = node.get().filter(|_| !seen.get_untracked()) else { return };
-        let told = Closure::<dyn Fn(js_sys::Array)>::new(move |entries: js_sys::Array| {
+        let told = Closure::<dyn Fn(js_sys::Array, web_sys::IntersectionObserver)>::new(move |entries: js_sys::Array, observer: web_sys::IntersectionObserver| {
             let near = |entry: wasm_bindgen::JsValue| entry.unchecked_into::<web_sys::IntersectionObserverEntry>().is_intersecting();
             if entries.iter().any(near) {
+                // (once: seen again, it isn't coloured again)
+                observer.disconnect();
                 seen.set(true);
             }
         });
         let options = web_sys::IntersectionObserverInit::new();
+        // (a margin counts only round the box it scrolls in)
+        options.set_root(element.closest(".chat-scroll, .ask-scroll, .inbox-list").ok().flatten().as_ref());
         options.set_root_margin("400px");
         let Ok(observer) = web_sys::IntersectionObserver::new_with_options(told.as_ref().unchecked_ref(), &options) else {
             seen.set(true);

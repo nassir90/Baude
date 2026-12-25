@@ -179,7 +179,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
         .collect();
     let mut out = Vec::with_capacity(blocks.len());
     let mut run: Vec<std::sync::Arc<ChatBlock>> = Vec::new();
-    let mut flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
+    let flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
         if run.len() >= 2 {
             let made = ToolRun(std::mem::take(run));
             let kept = made.0.first().and_then(|f| earlier.get(&std::sync::Arc::as_ptr(f))).filter(

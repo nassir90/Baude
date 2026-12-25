@@ -4,7 +4,7 @@
 use std::{cell::RefCell, collections::HashMap};
 
 use client_core::{copy::say, history::ToolImage, wire::types::InboxPicture};
-use leptos::{prelude::*, task::spawn_local};
+use leptos::{portal::Portal, prelude::*, task::spawn_local};
 
 use crate::{app::shell, widgets::IconButton};
 
@@ -145,11 +145,13 @@ fn Lightbox(
 ) -> impl IntoView {
     let count = count.max(1);
     let showing = RwSignal::new(start);
-    let close = on_close.clone();
+    // (stored, so everything here is Copy: the page's portal may draw its children again)
+    let (at, on_close) = (StoredValue::new(at), StoredValue::new(on_close));
+    let close = move || on_close.get_value()();
     let step =
         move |by: isize| showing.update(|a| *a = (*a as isize + by).rem_euclid(count as isize) as usize);
     let shown = move || {
-        let Large { url, video, alt } = at(showing.get())?;
+        let Large { url, video, alt } = at.with_value(|at| at(showing.get()))?;
         Some(move || {
             let src = url.get().unwrap_or_default();
             if video {
@@ -167,15 +169,17 @@ fn Lightbox(
         }
     });
     view! {
+        // (on the page itself: in the chat it would be held inside its run's box, content-visibility's)
+        <Portal>
         <div class="lightbox" role="dialog" aria-modal="true" tabindex="-1" node_ref=dialog
             aria-label=say("inbox.picture", &[])
-            on:click={let close = close.clone(); move |_| close()}
-            on:keydown={let close = close.clone(); move |e| match e.key().as_str() {
+            on:click=move |_| close()
+            on:keydown=move |e| match e.key().as_str() {
                 "Escape" => close(),
                 "ArrowRight" => step(1),
                 "ArrowLeft" => step(-1),
                 _ => {}
-            }}>
+            }>
             {shown}
             {(count > 1).then(|| view! {
                 <span class="lightbox-step prev" on:click=|e| e.stop_propagation()>
@@ -185,8 +189,9 @@ fn Lightbox(
                     <IconButton icon="go-next-symbolic" tip=say("browser.forward", &[]) on_click=move || step(1)/>
                 </span>
             })}
-            <IconButton icon="window-close-symbolic" tip=say("common.close", &[]) class="lightbox-close" on_click=on_close/>
+            <IconButton icon="window-close-symbolic" tip=say("common.close", &[]) class="lightbox-close" on_click=close/>
         </div>
+        </Portal>
     }
 }
 
@@ -195,7 +200,9 @@ fn Lightbox(
 #[component]
 pub fn Pictures(pictures: Vec<ToolImage>, #[prop(into)] alt: String) -> impl IntoView {
     // (their URLs let go of with them: a long chat's pictures aren't held for the page's life)
-    let urls: Vec<Option<String>> = pictures.iter().map(|p| object_url(&p.media_type, &p.data)).collect();
+    // (only kinds that are nothing but a picture: an SVG opened on its own would be a page of ours)
+    let plain = |p: &&ToolImage| matches!(p.media_type.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp");
+    let urls: Vec<Option<String>> = pictures.iter().filter(plain).map(|p| object_url(&p.media_type, &p.data)).collect();
     let made = urls.clone();
     on_cleanup(move || {
         for url in made.iter().flatten() {

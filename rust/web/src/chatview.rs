@@ -19,7 +19,7 @@ use crate::{
     app::shell,
     imageviews::Pictures,
     markdownview::{Markdown, safe_link},
-    toolcards::{Cards, RunCard, ToolCard, cards},
+    toolcards::{RunCard, ToolCard, cards},
 };
 
 /// A block drawn, under a key that changes only when the block does; equal by its key alone, so telling what
@@ -100,8 +100,7 @@ pub fn ChatPane() -> impl IntoView {
     });
     let kept = StoredValue::new(Kept::default());
     let blocks = RwSignal::new(Vec::<Item>::new());
-    let cards = Cards::new(&shell);
-    provide_context(cards);
+    let cards = cards();
     {
         let shell = shell.clone();
         Effect::new(move |_| {
@@ -125,10 +124,25 @@ pub fn ChatPane() -> impl IntoView {
     // (what its agent asks, opened where it's asked, and the asks no call shown waits on)
     Effect::new(move |_| {
         blocks.track();
-        cards.asks.with(|asks| kept.with_value(|kept| cards.take_asks(&kept.shown, asks)));
+        let chat = cards.chat.get();
+        cards.asks.with(|asks| kept.with_value(|kept| if kept.chat == chat { cards.take_asks(&kept.shown, asks) }));
     });
+    // (none till its transcript's here to its end: the call it's about may be in what's still to come)
+    let read = {
+        let shell = shell.clone();
+        Memo::new(move |_| {
+            let Some(chat) = cards.chat.get() else { return false };
+            shell.read(|app| {
+                let Some(t) = app.hosts.remotes.get(&chat.host).and_then(|r| r.transcripts.get(&chat.id)) else { return false };
+                t.held().map_or(t.size == 0 && !t.live.is_empty(), |(_, end)| end >= t.size)
+            })
+        })
+    };
     let unplaced = Memo::new(move |_| {
         blocks.track();
+        if !read.get() || kept.with_value(|kept| kept.chat != cards.chat.get()) {
+            return Vec::new();
+        }
         cards.asks.with(|asks| kept.with_value(|kept| client_core::tool_view::unplaced_asks(&kept.shown, asks).into_iter().cloned().collect::<Vec<_>>()))
     });
     {
@@ -251,6 +265,8 @@ fn take_in(
             .min(history.settled())
             .min(kept.drawn.len())
             .min(waiting)
+            // (one changed where it is: a compaction that's over, a task's result told in full)
+            .min(history.touched.first().copied().unwrap_or(usize::MAX))
     };
     kept.rebuilds = history.rebuilds;
     kept.settled = history.settled();

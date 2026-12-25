@@ -99,6 +99,12 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
         walk.shot(&format!("cards-{name}")).await;
     }
     walk.check("cards-open").await;
+    // A picture opened large is over the whole window, wherever in the chat it is.
+    let _ = chrome.eval("document.querySelector('.tool-pictures .picture-button')?.click()").await;
+    let large = chrome.wait_for("(() => { const l = document.querySelector('.lightbox'); if (!l || !l.querySelector('img')?.naturalWidth) return false; const r = l.getBoundingClientRect(); return r.top == 0 && r.left == 0 && r.width == innerWidth && r.height == innerHeight; })()", "the picture large over the window").await;
+    walk.step("picture large", large).await;
+    walk.shot("picture-large").await;
+    let _ = chrome.eval("document.querySelector('.lightbox')?.click()").await;
     let wide = chrome.eval("[...document.querySelectorAll('.chat-column .code-wrap')].filter(e => e.scrollWidth > e.clientWidth + 1).length").await.unwrap_or_default();
     if wide != json!(0) {
         walk.failures.push(format!("cards {}: {wide} boxes of code run past their side", walk.name));
@@ -118,6 +124,12 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
         if early != json!(true) {
             walk.failures.push(format!("questions {}: Answer before each has one", walk.name));
         }
+        // What's picked is there after a look at the Inbox.
+        let _ = chrome.eval("[...document.querySelectorAll('.sidebar-action')].find(b => b.textContent.includes('Inbox')).click()").await;
+        let _ = chrome.wait_for("!!document.querySelector('.inbox-page')", "the Inbox").await;
+        let _ = chrome.eval(&click_text(TITLE)).await;
+        let kept = chrome.wait_for("document.querySelectorAll('.question input:checked').length == 1", "what was picked, after a look at the Inbox").await;
+        walk.step("form kept", kept).await;
         for words in ["Docked", "Uncategorised"] {
             let _ = chrome.eval(&pick(words)).await;
         }

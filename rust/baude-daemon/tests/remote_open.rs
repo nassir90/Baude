@@ -1,7 +1,7 @@
 //! Opening a chat that's on another host, as the desktop app does it (client_core's own network, mirror and history),
 //! over real host processes shaped like two Macs that reach each other only through a third machine: the app's host, one
 //! in the middle, and the chat's, with a slow way each side of the middle, a list of a thousand chats, and agents at
-//! work in a few of them. (BAUDE_OPEN_BENCH=1: the whole table, --ignored; the rest hold it to a bound.)
+//! work in a few of them. (The whole table: --ignored how_long; the other test holds it to a bound.)
 #![cfg(unix)]
 
 mod lab;
@@ -407,7 +407,7 @@ fn row(name: &str, all: &[Opened]) {
 fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
     let _alone = alone();
     const OPENS: usize = 5;
-    let mut set = Set::new(OPENS);
+    let mut set = Set::new(OPENS + 1);
     set.slow(40, 5.0);
     std::thread::sleep(Duration::from_secs(4));
     let far = set.key(&set.far_id);
@@ -420,15 +420,14 @@ fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
     assert!(cold.newest < Duration::from_millis(1500), "{cold:?}");
     assert!(cold.bytes < 500_000, "{cold:?}");
     // (a chat whose end is one long line, a picture's, isn't blank)
-    append(&set, &chats[0], &picture(1, 600_000));
-    set.restart();
-    let _ = fs::remove_dir_all(set.lab.home("app/baude/mirrors"));
+    let pictured = HostItem { host: far.clone(), id: chat_id(OPENS) };
+    append(&set, &pictured, &picture(1, 600_000));
     std::thread::sleep(Duration::from_secs(2));
     // (nor is one whose opening was cut short, the picture's end all that had come)
-    let size = fs::metadata(set.transcript("far", &chats[0].id)).unwrap().len();
+    let size = fs::metadata(set.transcript("far", &pictured.id)).unwrap().len();
     let client = set.network.client(&far).unwrap();
-    set.rt.block_on(client.read_chat_from(&chats[0].id, size - 20_000)).unwrap();
-    set.open(&chats[0], "Done, part 2");
+    set.rt.block_on(client.read_chat_from(&pictured.id, size - 20_000)).unwrap();
+    set.open(&pictured, "Done, part 2");
     set.restart();
     for chat in &chats {
         append(&set, chat, &went_on());

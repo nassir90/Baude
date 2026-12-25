@@ -1766,7 +1766,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         // (the host picked isn't there, or is deactivated: said over its chats, as they were last seen,
         // quietly)
         let host_note = new_key.filter(|k| self.frame.local.as_ref() != Some(k)).and_then(|key| {
-            let name = self.kept_host().filter(|(k, _)| *k == key).map_or_else(|| key.clone(), |(_, n)| n);
+            let name = self.new_host_name(&key);
             self.network.read(|app| desktop::host_state(app, &key, &name))
         });
         let mut menu = self

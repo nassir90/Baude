@@ -2679,8 +2679,9 @@ impl Shell {
     /// The name of a host as it's picked beside New session, one not known now by the name it was kept with.
     pub(super) fn new_host_name(&self, key: &str) -> String {
         self.network.read(|app| app.hosts.known(key).and_then(|r| r.label().map(str::to_owned)))
-            .or_else(|| self.kept_host().filter(|(k, _)| k == key).map(|(_, n)| n))
-            .unwrap_or_else(|| key.to_owned())
+            .or_else(|| self.kept_host().filter(|(k, n)| k == key && n != key).map(|(_, n)| n))
+            .or_else(|| self.network.read(|app| app.hosts.name_of(key).map(str::to_owned)))
+            .unwrap_or_else(|| say("hosts.picked", &[]))
     }
 
     /// A run with a picture opened by itself, once: closed after, it stays closed.
@@ -3560,7 +3561,7 @@ impl Shell {
         let Some(host) = self.host_for_new() else { return };
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
         if here.as_deref() != Some(host.as_str()) {
-            let name = self.frame.new_hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            let name = self.new_host_name(&host);
             if let Some(said) = self.network.read(|app| desktop::host_state(app, &host, &name)) {
                 return self.toast(said, cx);
             }

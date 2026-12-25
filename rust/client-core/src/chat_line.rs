@@ -102,7 +102,10 @@ pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<
         };
         return Some(ChatLine::new(Kind::HostAway, said));
     }
-    if there && around.open_error.is_some_and(no_such_chat) {
+    // (known by another id than the chat's, its host has it no more: a chat it still has is moved to that id's)
+    let left = there && !app.hosts.remotes.contains_key(&item.host)
+        && remote.is_some_and(|r| r.chats_listed && !r.chats.iter().any(|c| c.id == item.id));
+    if left || there && around.open_error.is_some_and(no_such_chat) {
         let mut line = ChatLine::new(Kind::Missing, match around.not_taken {
             Some(why) => say("chat_banner.missing_because", &[("name", start.into()), ("reason", why.into())]),
             None => say("chat_banner.missing", &[("name", start.into())]),
@@ -209,6 +212,15 @@ mod tests {
         let old = |id: &str| HostItem { host: id.into(), id: "c".into() };
         let was = said(&far, &old("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f"));
         assert_eq!(was.as_deref(), Some("Can't connect to studio at the moment: timed out"));
+        // (there, and it hasn't the chat; till it's said what it has, nothing's known to be in the way)
+        change(&mut far, |r| r.state.link = LinkState::Connected);
+        let was = |app: &AppState| chat_line(app, &old("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f"), Around::default());
+        assert_eq!(was(&far), None);
+        change(&mut far, |r| r.chats_listed = true);
+        let line = was(&far).unwrap();
+        assert_eq!((line.kind, line.text.as_str(), line.button.is_some()), (Kind::Missing, "studio no longer has this chat", true));
+        change(&mut far, |r| r.chats = vec![Session { id: "c".into(), ..Default::default() }]);
+        assert_eq!(was(&far), None);
         let unknown = said(&far, &old("11111111-2222-4333-8444-555555555555"));
         assert_eq!(unknown.as_deref(), Some("Looking for this chat's host on the network…"));
         let (mut here, item) = app(WhereVia::Local, LinkState::Connecting);

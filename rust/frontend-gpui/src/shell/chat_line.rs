@@ -1,10 +1,11 @@
 //! The one quiet line over a chat's message box: what's in its way from outside it (client_core::chat_line), its
 //! button beside it; and a chat this machine's host lost while it was open, put right by itself where it can be.
 
-use std::cell::RefCell;
+use std::{cell::RefCell, collections::BTreeMap};
 
 use client_core::{
     chat_line::{self, Act, Around, ChatLine, Kind},
+    outbox::To,
     code_apart::{self, Older},
     state::HostItem,
     wire::types::{Info, Session},
@@ -158,7 +159,9 @@ impl Shell {
         match act {
             Act::NewChat => {
                 let Some(item) = self.view.selected_chat.clone() else { return };
-                let picked = self.new_host.replace(item.host.clone());
+                // (known by another id since, maybe)
+                let host = self.network.read(|app| app.hosts.known(&item.host).map(|r| r.key.clone()));
+                let picked = self.new_host.replace(host.unwrap_or_else(|| item.host.clone()));
                 self.new_carries = Some(item);
                 self.start(self.cwd.clone(), cx);
                 self.new_host = picked;
@@ -308,50 +311,88 @@ impl Shell {
         .detach();
     }
 
-    /// A chat shown whose host came back with another id (its data made again, at the same place): it's that chat still,
-    /// on the host as it's known now. What's shown and what's written in its box stay; it's attached again as any is
-    /// whose host is back.
+    /// A host that came back with another id (its data made again, at the same place): a chat shown or written in is
+    /// that chat still, on the host as it's known now, once that lists it (another machine at that address has no such
+    /// chat). What's shown, written and on its way stays; it's attached again as any is whose host is back. The host
+    /// picked beside New session is it still too.
     pub(super) fn follow_host_ids(&mut self, cx: &mut Context<Self>) {
-        let moved: std::collections::BTreeMap<HostItem, HostItem> = self.network.read(|app| {
+        let (chats, picked) = self.network.read(|app| {
+            let now = |key: &str| app.hosts.known(key).filter(|r| r.key != key);
             let shown = self.wells.iter().filter_map(|w| self.well_chat(w.id)).chain(self.view.selected_chat.clone());
-            let written = self.drafts.iter().map(|(chat, _)| chat.clone());
-            shown.chain(written)
-                .filter(|chat| !chat.host.is_empty() && !app.hosts.remotes.contains_key(&chat.host))
+            let written = self.drafts.iter().map(|(chat, _)| chat.clone()).chain(self.attachments.keys().flatten().cloned());
+            let sent = self.outbox.iter().filter_map(|m| match &m.to { To::Chat(chat) => Some(chat.clone()), _ => None });
+            let chats: BTreeMap<HostItem, HostItem> = shown.chain(written).chain(sent)
                 .filter_map(|chat| {
-                    let host = app.hosts.known(&chat.host)?.key.clone();
-                    Some((chat.clone(), HostItem { host, id: chat.id }))
+                    let host = now(&chat.host).filter(|r| r.chats_listed && r.chats.iter().any(|c| c.id == chat.id))?;
+                    Some((chat.clone(), HostItem { host: host.key.clone(), id: chat.id }))
                 })
-                .collect()
+                .collect();
+            let picked = self.picked_new_host().and_then(|key| Some((now(&key).filter(|r| r.alive())?.key.clone(), key)));
+            (chats, picked)
         });
-        if moved.is_empty() {
-            return;
+        for (old, new) in &chats {
+            self.chat_renamed(old, new);
         }
+        if let Some((now, was)) = picked {
+            if let Some(pick) = self.draft_to.as_mut().filter(|p| p.host == was) {
+                pick.host = now.clone();
+            }
+            if self.new_host.as_ref() == Some(&was) {
+                self.new_host = Some(now.clone());
+            }
+            if self.kept_host().is_some_and(|(key, _)| key == was) {
+                self.save_setting(move |s| s.new_session_host = Some(now));
+            }
+        }
+        if !chats.is_empty() {
+            cx.notify();
+        }
+    }
+
+    /// old is new from now on, wherever the window has it: the same chat, its host known by another id.
+    fn chat_renamed(&mut self, old: &HostItem, new: &HostItem) {
+        let put = |item: &mut Option<HostItem>| {
+            if item.as_ref() == Some(old) {
+                *item = Some(new.clone());
+            }
+        };
         let wells: Vec<_> = self.wells.iter().map(|w| w.id).chain([self.active_well()]).collect();
         for well in wells {
             self.with_well(well, |this| {
-                let Some(old) = this.view.selected_chat.clone() else { return };
-                let Some(new) = moved.get(&old) else { return };
-                if !this.composer.read(cx).value().is_empty() || this.draft_put.is_some() {
-                    this.carry_box(&old, new, cx);
+                if this.view.selected_chat.as_ref() != Some(old) {
+                    return;
                 }
-                this.view.selected_chat = Some(new.clone());
-                this.history_key.take_if(|key| *key == old).is_some().then(|| this.history_key = Some(new.clone()));
+                put(&mut this.view.selected_chat);
+                put(&mut this.history_key);
+                put(&mut this.continuing);
+                put(&mut this.cancelling);
                 this.reading_pages = None;
-                if this.attached.take_if(|chat| *chat == old).is_some() {
-                    super::held_attach(&old, -1);
+                this.fetching_older.clear();
+                this.draft_renamed(old, new);
+                if this.attached.take_if(|chat| chat == old).is_some() {
+                    super::held_attach(old, -1);
                 }
-                if let Some(was) = this.showing.take().filter(|s| s.chat == old) {
-                    let mut showing = super::showing::Showing::new(new.clone(), &this.network);
-                    showing.was = was.was.clone();
-                    this.showing = Some(showing);
-                }
+                this.showing = this.showing.take().map(|s| if s.chat == *old { s.renamed(new.clone()) } else { s });
             });
         }
-        for (old, new) in moved {
-            if let Some(text) = self.drafts.get(&old).cloned() {
-                client_core::chat::transfer_draft(&mut self.drafts, &mut self.attachments, &old, &new, text);
-            }
+        self.drafts.renamed(old, new);
+        if let Some(files) = self.attachments.remove(&Some(old.clone())) {
+            self.attachments.entry(Some(new.clone())).or_default().extend(files);
         }
+        self.child_drafts.renamed(old, new);
+        if self.carried_children.remove(old) {
+            self.carried_children.insert(new.clone());
+        }
+        put(&mut self.pending_chat);
+        put(&mut self.pending_parent);
+        if let Some(pick) = &mut self.draft_to {
+            put(&mut pick.chat);
+        }
+        if let Some((chat, _)) = &mut self.replying && chat == old {
+            *chat = new.clone();
+        }
+        self.outgoing_renamed(old, new);
+        self.voice.renamed(old, new);
     }
 
     /// What's written for the open chat, its files with it, made new's: saved on its host as it opens.

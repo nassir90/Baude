@@ -1035,7 +1035,7 @@ impl DraftTo {
 
 impl Shell {
     fn new(
-        launch: Launch,
+        mut launch: Launch,
         package: Theme,
         runtime: Arc<tokio::runtime::Runtime>,
         network: Network,

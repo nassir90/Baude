@@ -87,7 +87,7 @@ fn Process(id: String, row: Memo<Option<Row>>) -> impl IntoView {
     let toggle = move || lists.change(|chat, _| kept.with_value(|id| chat.toggle_process(id)));
     let fill = move || lists.change(|chat, _| chat.proc_shown = Some(kept.get_value()));
     view! {
-        <li class="panel-row" data-row=id.clone() class:finished=move || mark.get() != Mark::Running>
+        <li class="panel-row" data-row=id class:finished=move || mark.get() != Mark::Running>
             <div class="panel-line">
                 <StatusMark mark=mark/>
                 <div class="panel-words">
@@ -95,7 +95,7 @@ fn Process(id: String, row: Memo<Option<Row>>) -> impl IntoView {
                     <Show when=move || !line.with(String::is_empty)><span class="panel-sub">{move || line.get()}</span></Show>
                 </div>
                 <span class="panel-buttons">
-                    <Stop id=id mark=mark/>
+                    <Stop id=kept.get_value() mark=mark/>
                     <IconButton icon=Signal::derive(move || if is_open.get() { "list-remove-symbolic" } else { "pan-down-symbolic" }.to_owned())
                         tip=Signal::derive(move || say(if is_open.get() { "side_panel.hide_output" } else { "side_panel.show_output" }, &[]))
                         on_click=toggle/>

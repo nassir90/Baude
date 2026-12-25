@@ -35,28 +35,27 @@ pub fn FoldedList(
     rows: Memo<Folded>,
     empty: String,
     #[prop(into)] finished_open: Signal<bool>,
-    on_finished: impl Fn() + Clone + Send + Sync + 'static,
-    row: impl Fn(String) -> AnyView + Clone + Send + Sync + 'static,
+    on_finished: impl Fn() + Copy + Send + Sync + 'static,
+    row: impl Fn(String) -> AnyView + Send + Sync + 'static,
 ) -> impl IntoView {
     let ids = move |of: fn(&Folded) -> &Vec<Row>| Memo::new(move |_| rows.with(|f| of(f).iter().map(|r| r.id.clone()).collect::<Vec<_>>()));
     let (live, done) = (ids(|f| &f.live), ids(|f| &f.done));
+    let row = StoredValue::new(row);
     let card = move |ids: Memo<Vec<String>>| {
-        let row = row.clone();
-        view! { <ul class="boxed-list panel-rows"><For each=move || ids.get() key=String::clone children=move |id| row(id)/></ul> }
+        view! { <ul class="boxed-list panel-rows"><For each=move || ids.get() key=String::clone children=move |id| row.with_value(|row| row(id))/></ul> }
     };
-    let (live_card, done_card) = (card.clone(), card);
     view! {
         <Show when=move || live.with(Vec::is_empty) && done.with(Vec::is_empty)>
             <Empty text=empty.clone()/>
         </Show>
-        <Show when=move || !live.with(Vec::is_empty)>{live_card(live)}</Show>
+        <Show when=move || !live.with(Vec::is_empty)>{card(live)}</Show>
         <Show when=move || !done.with(Vec::is_empty)>
             <button type="button" class="flat finished-head" aria-expanded=move || finished_open.get().to_string()
-                on:click={ let on_finished = on_finished.clone(); move |_| on_finished() }>
+                on:click=move |_| on_finished()>
                 {say("meta.finished", &[])}
                 <span class="finished-arrow" class:open=move || finished_open.get()><Icon name="pan-end-symbolic"/></span>
             </button>
-            <Show when=move || finished_open.get()>{done_card(done)}</Show>
+            <Show when=move || finished_open.get()>{card(done)}</Show>
         </Show>
     }
 }

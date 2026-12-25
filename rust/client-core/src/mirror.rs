@@ -194,6 +194,12 @@ pub async fn restore(
     network.seed_transcript(item, &wanted, lifetime, offset, bytes)
 }
 
+/// A browser keeps no copies: nothing to put in place.
+#[cfg(target_arch = "wasm32")]
+pub async fn restore(_: &crate::network::Network, _: &crate::state::HostItem, _: &std::sync::Weak<()>) -> bool {
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

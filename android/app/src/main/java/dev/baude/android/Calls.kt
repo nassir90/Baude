@@ -18,6 +18,8 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
     val base = name.substringAfterLast("__")
     var input by mutableStateOf(input)
     var state by mutableStateOf("running")
+    /** Interrupted only by what its host listed (settle), not by a mark of its own that it was stopped. */
+    var guessed = false
     var decision by mutableStateOf<String?>(null)
     val outputs = mutableStateListOf<Out>()
     val images = mutableStateListOf<HeldPicture>()
@@ -237,6 +239,7 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
             val since = lines.takeLastWhile { it.kind != "you" }
             val cut = since.any { l -> l.kind == "call" && calls.byId[l.text]?.state.let { it == "running" || it == "interrupted" } }
             if (!cut) lines.add(Line("note", Wording.ChatNotes.interrupted, line.uuid))
+            for (l in since) if (l.kind == "call") calls.byId[l.text]?.guessed = false
         }
     }
 }
@@ -246,6 +249,18 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
 fun settle(calls: ChatCalls, state: String?) {
     if (state != "idle" && state != "stopped") return
     for (call in calls.byId.values) {
+        if (call.state == "running") call.guessed = true
         if (call.state == "running" || state == "stopped" && call.state == "background") call.state = "interrupted"
+    }
+}
+
+/** (its host lists its session at work) The calls since you last wrote that settle took for over, going on again: the
+ * listing it went by was from before their turn (a chat opened as the app comes back, a call read before its turn's
+ * listed). */
+fun goingOn(calls: ChatCalls, lines: List<Line>) {
+    for (l in lines.takeLastWhile { it.kind != "you" }) {
+        val call = (if (l.kind == "call") calls.byId[l.text] else null) ?: continue
+        if (call.guessed && call.state == "interrupted") call.state = "running"
+        call.guessed = false
     }
 }

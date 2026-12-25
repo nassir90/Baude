@@ -126,7 +126,8 @@ class FindSpots {
             current = spot to i
             val layout = spot.layout!!
             val box = layout.getBoundingBox(spot.starts[i].coerceAtMost(layout.layoutInput.text.length - 1))
-            spot.requester.bringIntoView(Rect(box.left, box.top - covered - box.height, box.right, box.bottom + box.height))
+            spot.requester.bringIntoView(Rect(box.left, box.top - covered - box.height, box.right,
+                box.bottom + box.height * 3)) // (clear of the fade over the chat's foot)
             return true
         }
         return false

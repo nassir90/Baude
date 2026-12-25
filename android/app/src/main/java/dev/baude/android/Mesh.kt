@@ -138,7 +138,8 @@ class Chat(hostId: String, sid: String) {
     var queueRev = -1L                        // (its host's queue: the last revision it's said, Mesh.queueIn)
     var stopAsked = false                     // (the turn was stopped: its queue stays)
     val edit = mutableStateOf<String?>(null)  // (a queued message's revert: text for the box, before what's written)
-    var typed by mutableStateOf("")           // (what's in the box: the chat's, on every page that shows it, and as one's made anew)
+    val box = mutableStateOf("")              // (what's in its box: the chat's, whatever page shows it, one made anew too)
+    var typed by box
     val boxText = mutableStateOf<String?>(null) // (text for the box in place of what's there: its host's draft)
     val sync = HostDraft("session") { this.sid } // (its box's draft, as its host keeps it: every box's rules, Mesh.bindDraft)
     val head get() = sync.head
@@ -662,6 +663,7 @@ object Mesh {
                     listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
                     for (it in opened(c.id)) {
                         val listed = now.firstOrNull { s -> s.id == it.sid }
+                        if (isWorking(it)) goingOn(it.calls, it.lines)
                         val rotated = listed?.rotated?.toDouble()
                         if (listed == null) Unit // (not listed now: nothing to go by)
                         else if (!it.rotatedKnown) {

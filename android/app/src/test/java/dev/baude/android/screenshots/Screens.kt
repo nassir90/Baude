@@ -2768,8 +2768,14 @@ Which one leads the listing?
         val moved = mutableListOf<String>()
         for ((prefix, text) in listOf("" to "", "draft-" to draft)) {
             var rest = ""
-            fun state(name: String) {
-                laidOut()
+            // (soon: laid out with the clock where it is, for what a moment changes)
+            fun state(name: String, soon: Boolean = false) {
+                if (!soon) laidOut() else repeat(2) {
+                    androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                    org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                    for (v in windows()) if (v.width > 0 && v.height > 0)
+                        v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
+                }
                 if (place() != rest) moved += "$prefix$name: $rest -> ${place()}"
                 activity.window.decorView.captureRoboImage("$shots/voice-states/$prefix$name.png")
             }
@@ -2783,10 +2789,18 @@ Which one leads the listing?
             fun finger(action: Int) = activity.window.decorView.dispatchTouchEvent(
                 android.view.MotionEvent.obtain(at, android.os.SystemClock.uptimeMillis(), action, button.x, button.y, 0))
             finger(android.view.MotionEvent.ACTION_DOWN)
-            while (android.os.SystemClock.uptimeMillis() - at < dev.baude.android.Hold.DICTATE + 170) settle()
-            state("hold")
+            while (android.os.SystemClock.uptimeMillis() - at < dev.baude.android.Hold.DICTATE + 170)
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+            state("hold", soon = true)
+            // (taken away by the system, not let go: no microphone, and no call)
             finger(android.view.MotionEvent.ACTION_CANCEL)
             laidOut()
+            if (dev.baude.android.Dictating.now != null || dev.baude.android.Voice.call != null) {
+                moved += "${prefix}hold: taken away by the system, it started the microphone"
+                dev.baude.android.Dictating.cancel()
+                dev.baude.android.Voice.stop()
+                laidOut()
+            }
             var d = dictate()
             state("starting")
             d.onReadyForSpeech(null)
@@ -2806,11 +2820,7 @@ Which one leads the listing?
             rest = after
             state("words")
             d.finish {} // (as Send, with nothing sent: its last words still to come)
-            org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            for (v in windows()) if (v.width > 0 && v.height > 0)
-                v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
-            if (place() != rest) moved += "${prefix}sending: $rest -> ${place()}"
-            activity.window.decorView.captureRoboImage("$shots/voice-states/${prefix}sending.png")
+            state("sending", soon = true)
             dev.baude.android.Dictating.cancel()
             type(text)
             rest = before
@@ -2829,7 +2839,7 @@ Which one leads the listing?
             dev.baude.android.Voice.stop()
             settle()
         }
-        assertEquals("the box moved", "", moved.joinToString("\n"))
+        assertEquals("what voice did to the box", "", moved.joinToString("\n"))
     }
 
     @Test fun chat() = chatAt("10-chat", "chat")

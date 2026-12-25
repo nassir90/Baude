@@ -127,7 +127,8 @@ internal fun HoldSend(
                     var last: androidx.compose.ui.input.pointer.PointerInputChange? = null
                     while (true) {
                         val change = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
-                        if (!change.pressed) { last = change; break }
+                        // (let go; or taken away by the system, told as an up already used: nothing's asked for then)
+                        if (!change.pressed) { last = change.takeUnless { it.isConsumed }; break }
                     }
                     last
                 } finally { // (the gesture cancelled too, its keys changed mid-hold: the chip shut)

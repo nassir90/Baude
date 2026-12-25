@@ -4063,12 +4063,12 @@ impl Record {
                         Said::Assistant { text, .. } => {
                             let names = frontend_gpui::signal_ui::names(text, &weak, cx);
                             let body = TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).names(names).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(c.unexplained.of(i, text));
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
                         Said::Start { text, .. } => {
                             let said = TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone())
                                 .into_any_element();
                             let prompt = chat_marks::start_prompt(("start-prompt", i), Vec::new(), said, metrics.body, window, cx);

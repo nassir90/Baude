@@ -15,7 +15,8 @@ with tempfile.TemporaryDirectory() as root:
         env[key] = str(folder)
     env.update(BAUDE_SNAPSHOT_RENDER="1", BAUDE_UPDATE="0", BAUDE_SSH="false",
                BAUDE_MENU_BAR="0")
-    for mode, expected in (("remove", "Record passage removal passed"), ("shared", "Ordinary chat selection ")):
+    for mode, expected in (("remove", "Record passage removal passed"), ("shared", "Ordinary chat selection "),
+                           ("prompt", "Record selection 0 Some(\"Day 30")):
         env["RECORD_ACT"] = "passages:" + mode
         shot = Path(root, mode + ".png")
         result = subprocess.run([sys.argv[1], "--snapshot", shot, "--scene", "light", *(["--scene", "shared-wrap"] if mode == "shared" else []), "--size", "1100x720"],

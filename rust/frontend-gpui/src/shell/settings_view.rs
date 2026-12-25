@@ -97,17 +97,10 @@ impl Shell {
             self.remeasure_wells();
             self.meta.list().remeasure();
         }
-        let grouping = client_core::state::SidebarGrouping::from_setting(&self.area.settings);
         // (a group made, or a chat moved into one: the Groups filter lists it now, not at the next refresh)
         let made = desktop_made(&self.area.settings);
-        let picked = self.area.settings.sidebar_groups.clone().unwrap_or_default();
-        if self.applied_made_groups.as_ref() != Some(&made)
-            || self.view.sidebar_grouping != grouping
-            || self.view.sidebar_groups != picked
-        {
+        if self.view.take_settings(&self.area.settings) || self.applied_made_groups.as_ref() != Some(&made) {
             self.applied_made_groups = Some(made);
-            self.view.sidebar_groups = picked;
-            self.view.sidebar_grouping = grouping;
             self.refresh(cx);
         }
         frontend_gpui::accent::apply_with_logo("baude", self.area.settings.accent(), cx);

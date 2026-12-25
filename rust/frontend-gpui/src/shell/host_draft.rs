@@ -8,7 +8,7 @@ use std::time::Duration;
 use client_core::{
     boxdraft::{BoxDraft, Draft, Flight, Io},
     state::HostItem,
-    wire::types::{DraftSave, DraftSaved},
+    wire::types::DraftSave,
 };
 use gpui::{Context, Window};
 
@@ -116,13 +116,10 @@ impl Shell {
         }
         for (message, flight) in saves {
             // (its host gone meanwhile: answered as one that couldn't be given, so the draft isn't left waiting on it)
-            let Some(client) = self.network.client(&item.host) else {
-                self.with_draft(cx, move |draft, io| draft.done(io, flight, None));
-                continue;
-            };
-            let task = self.runtime.spawn(async move { client.call_or_error::<DraftSave, DraftSaved>(&message).await });
+            let (network, host) = (self.network.clone(), item.host.clone());
+            let task = self.runtime.spawn(async move { network.save_draft(&host, &message).await });
             cx.spawn(async move |weak, cx| {
-                let reply = task.await.ok().and_then(Result::ok);
+                let reply = task.await.ok().flatten();
                 let _ = weak.update(cx, |this, cx| {
                     if this.host_draft.as_ref().is_some_and(|hd| hd.id == id) {
                         this.with_draft(cx, |draft, io| draft.done(io, flight, reply.as_ref()));

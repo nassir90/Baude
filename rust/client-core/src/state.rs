@@ -1455,7 +1455,7 @@ fn taken<T: serde::de::DeserializeOwned>(rest: &mut Map<String, Value>, key: &st
 }
 
 /// A chat taken off the list while its host was away: when it was last updated, that it
-/// was dead, when it was hidden. Back once its host is, or it's updated since, or it's at a turn.
+/// was dead, when it was hidden. Back once its host is, or it's updated since.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HiddenChat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1792,8 +1792,9 @@ pub struct ViewState {
     /// The group each chat's been put in, by its id ("" for none), over the one it was started in (settings'
     /// chat_groups, as the window last read them).
     pub chat_groups: BTreeMap<String, String>,
-    /// Chats of hosts not there that were taken off the list (Delete): not listed while their host's away.
-    pub hidden_chats: BTreeSet<String>,
+    /// Chats of hosts not there that were taken off the list (Delete; settings' hidden_remote): not listed while
+    /// their host's away.
+    pub hidden_remote: BTreeMap<String, HiddenChat>,
     pub sidebar_hosts: BTreeSet<String>,
     pub sidebar_grouping: SidebarGrouping,
     pub inbox_hosts: BTreeSet<String>,

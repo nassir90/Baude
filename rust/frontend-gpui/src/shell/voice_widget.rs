@@ -229,7 +229,7 @@ pub(super) fn open_sessions(
         display_id: display.map(|d| d.id()),
         titlebar: None,
         is_resizable: false,
-        focus: true,
+        focus: !client_core::dock::kept_off(),
         window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
         ..Default::default()
     }, move |window, cx| {

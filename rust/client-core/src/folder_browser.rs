@@ -112,9 +112,144 @@ pub fn into(dir: &str, name: &str) -> String {
     format!("{}/{name}/", dir.trim_end_matches('/'))
 }
 
+/// What's typed and listed in the dialog, and what its path field's keys do, the same in every app.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Chooser {
+    /// The host's home.
+    pub home: String,
+    /// The folder listed, and the part of a name those listed begin with (listing_for's).
+    pub dir: String,
+    pub part: String,
+    pub rows: Vec<String>,
+    /// The row Up and Down picked.
+    pub picked: Option<usize>,
+    /// Hidden folders shown.
+    pub hidden: bool,
+}
+
+/// The path field's keys, as file choosers have them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Key {
+    /// Tab.
+    Complete,
+    Up,
+    Down,
+    Enter,
+    /// Alt+Up (⌘↑): the folder above.
+    Above,
+    /// Alt+Down (⌘↓): into the one picked, or the only one.
+    Into,
+    /// Alt+Home (⌘⇧H).
+    Home,
+    /// Ctrl+H, Alt+. (⌘⇧.).
+    Hidden,
+}
+
+/// What a key did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Did {
+    /// Nothing more to do: the row picked may be another.
+    Stay,
+    /// The path to have in the field, its folders listed.
+    Go(String),
+    /// The same path's folders to list again.
+    List,
+    /// Open pressed.
+    Open,
+}
+
+impl Chooser {
+    pub fn new(home: String) -> Self {
+        Self { home, ..Default::default() }
+    }
+
+    /// The path the field starts with: a folder's, its "/" there to list what's in it.
+    pub fn first(start: &str) -> String {
+        format!("{}/", start.trim_end_matches('/'))
+    }
+
+    /// What to list for what's typed now, the row picked let go of (it was picked in the list before).
+    pub fn listing(&mut self, typed: &str) -> (String, String) {
+        self.picked = None;
+        listing_for(typed, &self.home)
+    }
+
+    /// A host's answer for the folder and part asked for (None: it has no such folder, nothing listed).
+    pub fn listed(&mut self, dir: String, part: String, entries: Option<&[(String, bool)]>) {
+        self.rows = entries.map(|e| shown(&dir, &part, e, self.hidden)).unwrap_or_default();
+        self.picked = None;
+        self.dir = dir;
+        self.part = part;
+    }
+
+    pub fn key(&mut self, typed: &str, key: Key) -> Did {
+        let (dir, part) = listing_for(typed, &self.home);
+        // (the rows are those for what's typed now, not an older listing's, the new one still on its way)
+        let current = (&dir, &part) == (&self.dir, &self.part);
+        // (the one picked, else the only folder listed)
+        let real = || self.rows.iter().filter(|n| *n != "..");
+        let target = self.picked.and_then(|p| self.rows.get(p)).or_else(|| real().next().filter(|_| real().count() == 1));
+        let go_in = || target.map_or(Did::Stay, |name| Did::Go(into(&self.dir, name)));
+        let n = self.rows.len();
+        match key {
+            Key::Complete | Key::Up | Key::Down | Key::Into if !current || n == 0 => Did::Stay,
+            Key::Complete => completion(typed, &self.part, &self.rows).map_or(Did::Stay, Did::Go),
+            Key::Up => {
+                self.picked = Some(self.picked.map_or(n - 1, |p| p.saturating_sub(1)));
+                Did::Stay
+            }
+            // (at first the first folder past "..")
+            Key::Down => {
+                self.picked = Some(self.picked.map_or(usize::from(self.rows[0] == ".." && n > 1), |p| (p + 1).min(n - 1)));
+                Did::Stay
+            }
+            Key::Enter if self.picked.is_some() => go_in(),
+            Key::Enter => Did::Open,
+            Key::Above => Did::Go(into(&dir, "..")),
+            Key::Into => go_in(),
+            Key::Home => Did::Go(Self::first(&self.home)),
+            Key::Hidden => {
+                self.hidden = !self.hidden;
+                Did::List
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_path_fields_keys() {
+        let mut c = Chooser::new("/home/n".into());
+        let entries = [("a".to_owned(), true), ("b".to_owned(), true), (".git".to_owned(), true)];
+        c.listed("/x".into(), String::new(), Some(&entries));
+        assert_eq!(c.rows, ["..", "a", "b"]);
+        assert_eq!(c.key("/x/", Key::Enter), Did::Open);
+        assert_eq!((c.key("/x/", Key::Down), c.picked), (Did::Stay, Some(1)));
+        assert_eq!(c.key("/x/", Key::Enter), Did::Go("/x/a/".into()));
+        assert_eq!((c.key("/x/", Key::Down), c.key("/x/", Key::Down), c.picked), (Did::Stay, Did::Stay, Some(2)));
+        assert_eq!(c.key("/x/", Key::Into), Did::Go("/x/b/".into()));
+        assert_eq!(c.key("/x/", Key::Above), Did::Go("/".into()));
+        assert_eq!(c.key("/x/a/", Key::Above), Did::Go("/x/".into()));
+        assert_eq!(c.key("/x/", Key::Home), Did::Go("/home/n/".into()));
+        assert_eq!((c.key("/x/", Key::Hidden), c.hidden), (Did::List, true));
+        c.listed("/x".into(), String::new(), Some(&entries));
+        assert_eq!(c.rows, ["..", ".git", "a", "b"]);
+        assert_eq!((c.key("/x/", Key::Up), c.picked), (Did::Stay, Some(3)));
+        // (another path typed: Return opens it, its listing there yet or not)
+        assert_eq!(c.listing("/x/b"), ("/x".into(), "b".into()));
+        assert_eq!(c.key("/x/b", Key::Enter), Did::Open);
+        // (what's typed since, not listed yet: nothing to complete it from)
+        c.listed("/x".into(), "a".into(), Some(&entries));
+        assert_eq!(c.key("/x/a", Key::Complete), Did::Go("/x/a/".into()));
+        for key in [Key::Complete, Key::Up, Key::Down, Key::Into] {
+            assert_eq!((c.key("/x/b", key), c.picked), (Did::Stay, None), "{key:?}");
+        }
+        c.listed("/gone".into(), String::new(), None);
+        assert_eq!((c.rows.len(), c.key("/gone/", Key::Down)), (0, Did::Stay));
+    }
 
     #[test]
     fn what_is_listed_for_what_is_typed() {

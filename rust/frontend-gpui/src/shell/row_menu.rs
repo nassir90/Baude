@@ -78,7 +78,7 @@ fn act(shell: &gpui::WeakEntity<Shell>, facts: Option<RowFacts>, action: RowActi
 
 impl Shell {
     /// An item of a row's menu picked.
-    fn row_act(&mut self, facts: Option<RowFacts>, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn row_act(&mut self, facts: Option<RowFacts>, action: RowAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             RowAction::ArchivePicked => return self.archive_picked(cx),
             RowAction::TrashPicked => return self.ask_trash_picked(cx),

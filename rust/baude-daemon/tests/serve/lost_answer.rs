@@ -19,9 +19,11 @@ while IFS= read -r line; do
         printf '{"type":"control_response","response":{"request_id":"%s","subtype":"success","response":{}}}\n' "$id" ;;
       *'"type":"user"'*)
         echo "$line" >> "$HOME/heard"
+        echo "${CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR:+account} $$ $line" >> "$HOME/ran-on"
         case "$line" in *'ask me'*) echo '{"type":"control_request","request_id":"q1","request":{"subtype":"can_use_tool","tool_name":"AskUserQuestion","tool_use_id":"t1","input":{"questions":[{"question":"Which milk?","options":[{"label":"Oat"},{"label":"Soy"}]}]}}}'; continue ;; esac
         case "$line" in *'signed out'*) echo '{"type":"result","subtype":"success","is_error":true,"result":"Failed to authenticate: this login reached its time limit and cannot be renewed. Run claude auth login."}'; continue ;; esac
         case "$line" in *'wait here'*) i=0; while [ ! -f "$HOME/go" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done ;; esac
+        case "$line" in *'at the limit'*) echo '{"type":"rate_limit_event","rate_limit_info":{"rateLimitType":"five_hour","status":"rejected","utilization":1.0,"resetsAt":4102444800}}' ;; esac
         echo '{"type":"result","subtype":"success","result":"ok"}' ;;
     esac
 done

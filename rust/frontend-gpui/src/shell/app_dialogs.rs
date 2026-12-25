@@ -1523,11 +1523,33 @@ impl Shell {
                 });
                 frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, other.unwrap_or(host), cx);
             }
-            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given)
+            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given;
+            // codex-elsewhere: Codex's, its sign-in going on on another machine, at its page)
             "add-account" => {
                 let picked = self.picked_host();
                 let provider = arg.unwrap_or_else(|| "claude".into());
+                let elsewhere = provider.strip_suffix("-elsewhere").map(str::to_owned);
+                let provider = elsewhere.clone().unwrap_or(provider);
                 frontend_gpui::host_pages::HostPagesOps::account_form(self, &picked, frontend_gpui::host_pages::FormKind::Add, &provider, None, window, cx);
+                if elsewhere.is_some()
+                    && let Some(frontend_gpui::host_pages::SubDialog::Account(f)) = self.area.pages.sub_dialog.as_mut()
+                {
+                    use client_core::wire::types::{ChatLogin, ChatLoginMethod, ChatLoginState};
+                    let mut card = client_core::subscriptions::SignInCard::codex(false, false);
+                    card.login(&ChatLogin {
+                        state: ChatLoginState::SigningIn,
+                        method: Some(ChatLoginMethod::Browser),
+                        url: Some("https://example.org/sign-in".into()),
+                        code: None,
+                        port: None,
+                        opened: None,
+                        expired: None,
+                        reason: None,
+                        who: None,
+                        turn: None,
+                    });
+                    f.card = Some(card);
+                }
                 cx.notify();
             }
             "quit" => self.quit_all(false, cx),

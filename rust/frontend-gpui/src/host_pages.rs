@@ -198,7 +198,9 @@ pub struct AccountForm {
     pub busy: bool,
     pub card: Option<SignInCard>,
     pub sign_in: Option<Arc<tokio::sync::Mutex<SignIn>>>,
+    /// What's pasted from the sign-in's page: a code (Claude's), the address it ended on (Codex's).
     pub code: Entity<InputState>,
+    pub _code_typed: gpui::Subscription,
     pub account: Option<Account>,
 }
 
@@ -952,7 +954,14 @@ pub trait HostPagesOps: HostPagesHost {
         };
         let text = cx.new(|cx| InputState::new(window, cx).placeholder(hint).masked(true));
         let folder = input(&words.folder_hint, "", window, cx);
-        let code = input(&say("sign_in.code_hint", &[]), "", window, cx);
+        // (what the sign-in's page gives: Claude's a code, Codex's the address it ended on)
+        let hint = if provider == "codex" { "subscriptions.address_hint" } else { "sign_in.code_hint" };
+        let code = input(&say(hint, &[]), "", window, cx);
+        let code_typed = cx.subscribe_in(&code, window, |this, _, event: &gpui_kit::input::InputEvent, window, cx| match event {
+            gpui_kit::input::InputEvent::PressEnter { .. } => this.sign_in_paste(window, cx),
+            gpui_kit::input::InputEvent::Change => cx.notify(),
+            _ => {}
+        });
         // (the first box focused as it opens: the name, or the token where there's no name)
         match kind {
             FormKind::Add => name.update(cx, |s, cx| s.focus(window, cx)),
@@ -981,6 +990,7 @@ pub trait HostPagesOps: HostPagesHost {
             card: None,
             sign_in: None,
             code,
+            _code_typed: code_typed,
             account: account.clone(),
         }), cx);
         if kind == FormKind::SignInAgain
@@ -1182,26 +1192,32 @@ pub trait HostPagesOps: HostPagesHost {
             }
             col = col.child(line.child(after.clone()));
         }
-        if card.code_box {
-            let c = code.clone();
+        let paste = card.code_box || card.address_box;
+        // (Cancel beside Continue while there's something to paste, else among the buttons under the card's words)
+        let mut cancel = card.cancel.then(|| {
+            kit::dialog_button("signin-cancel", say("common.cancel", &[])).on_click(cx.listener(|this, _, window, cx| {
+                if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() {
+                    f.sign_in = None;
+                    f.card = None;
+                    // (nothing typed for this one left in the next one's box)
+                    let code = f.code.clone();
+                    code.update(cx, |s, cx| s.set_value("", window, cx));
+                }
+                cx.notify();
+            }))
+        });
+        if paste {
+            let ready = !code.read(cx).value().trim().is_empty() && !(card.address_box && card.checking);
             col = col.child(
                 kit::row()
                     .gap(px(6.))
-                    .child(div().flex_1().child(Input::new(code)))
+                    .child(div().flex_1().min_w_0().child(Input::new(code)))
                     .child(
-                        kit::dialog_suggested("code-go", say("common.continue", &[])).on_click(
-                            cx.listener(move |this, _, window, cx| {
-                                let text = c.read(cx).value().trim().to_owned();
-                                c.update(cx, |s, cx| s.set_value("", window, cx));
-                                this.sign_in_code(text, cx);
-                                if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut()
-                                    && let Some(card) = f.card.as_mut()
-                                {
-                                    card.code_sent();
-                                }
-                            }),
-                        ),
-                    ),
+                        kit::dialog_suggested("code-go", say("common.continue", &[]))
+                            .disabled(!ready)
+                            .on_click(cx.listener(|this, _, window, cx| this.sign_in_paste(window, cx))),
+                    )
+                    .children(cancel.take()),
             );
         }
         if let Some(device) = &card.device_code {
@@ -1254,19 +1270,7 @@ pub trait HostPagesOps: HostPagesHost {
                     })),
             );
         }
-        if card.cancel {
-            buttons = buttons.child(
-                kit::dialog_button("signin-cancel", say("common.cancel", &[])).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() {
-                            f.sign_in = None;
-                            f.card = None;
-                        }
-                        cx.notify();
-                    },
-                )),
-            );
-        }
+        buttons = buttons.children(cancel);
         col.child(buttons).into_any_element()
     }
 
@@ -1463,14 +1467,22 @@ pub trait HostPagesOps: HostPagesHost {
         cx.notify();
     }
 
-    fn sign_in_code(&mut self, code: String, cx: &mut Context<Self>) {
-        let Some(SubDialog::Account(f)) = &self.hp().sub_dialog else {
+    /// Continue (or Enter) at the sign-in's box: the code, or Codex's address, passed to the sign-in on the host.
+    fn sign_in_paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(SubDialog::Account(f)) = self.hp_mut().sub_dialog.as_mut() else { return };
+        let (Some(sign_in), Some(card), code) = (f.sign_in.clone(), f.card.as_mut(), f.code.clone()) else { return };
+        let text = code.read(cx).value().trim().to_owned();
+        if text.is_empty() || !(card.code_box || card.address_box) || card.address_box && card.checking {
             return;
-        };
-        let Some(s) = f.sign_in.clone() else { return };
-        let _ = self
-            .res_runtime()
-            .spawn(async move { s.lock().await.code(&code).await });
+        }
+        if card.address_box {
+            card.address_sent();
+            self.res_runtime().spawn(async move { sign_in.lock().await.callback(&text).await });
+        } else {
+            card.code_sent();
+            self.res_runtime().spawn(async move { sign_in.lock().await.code(&text).await });
+            code.update(cx, |s, cx| s.set_value("", window, cx));
+        }
         cx.notify();
     }
 

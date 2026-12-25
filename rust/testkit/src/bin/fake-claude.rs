@@ -669,7 +669,24 @@ fn models() -> Value {
     ])
 }
 
+/// `auth login`: a page to open, then the code it shows asked for till it's "right".
+fn auth_login() {
+    println!("Opening browser to sign in…");
+    println!("If the browser didn't open, visit: https://example.org/sign-in");
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        if line.trim() == "right" {
+            println!("Login successful.");
+            return;
+        }
+        println!("Invalid code. Please make sure the full code was copied.");
+    }
+    std::process::exit(1);
+}
+
 fn main() {
+    if env::args().skip(1).take(2).eq(["auth", "login"]) {
+        return auth_login();
+    }
     let mut session = "fake-session-0001".to_owned();
     let mut forked_from = None;
     if env::var_os("FAKE_CLAUDE_SESSION_IDS").is_some() {

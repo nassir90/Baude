@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ParentElement, Render, RenderOnce,
-    ScrollDelta, ScrollHandle, ScrollWheelEvent, StatefulInteractiveElement as _, Styled, Window, canvas, div, point,
+    ScrollDelta, ScrollHandle, ScrollEvent, StatefulInteractiveElement as _, Styled, Window, canvas, div, point,
     prelude::FluentBuilder as _, px,
 };
 use gpui_kit::{ActiveTheme as _, menu::{ContextMenuExt as _, PopupMenu}};
@@ -172,7 +172,7 @@ impl RenderOnce for Strip {
                         }
                     },
                     move |_, hitbox, window, _| {
-                        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                             let ScrollDelta::Lines(lines) = event.delta else { return };
                             let by = if lines.x == 0. { lines.y } else { lines.x };
                             if phase != gpui::DispatchPhase::Capture || by == 0. || !hitbox.should_handle_scroll(window) {
@@ -312,12 +312,12 @@ mod tests {
         };
         assert_eq!(draw(cx), px(0.));
         for _ in 0..2 {
-            cx.simulate_event(ScrollWheelEvent { position: point(px(300.), px(10.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
+            cx.simulate_event(ScrollEvent { position: point(px(300.), px(10.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
         }
         std::thread::sleep(EASE + Duration::from_millis(20));
         assert_eq!(draw(cx), px(-6. * CLICK));
         // (under the bar: not its)
-        cx.simulate_event(ScrollWheelEvent { position: point(px(300.), px(60.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
+        cx.simulate_event(ScrollEvent { position: point(px(300.), px(60.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
         std::thread::sleep(EASE + Duration::from_millis(20));
         assert_eq!(draw(cx), px(-6. * CLICK));
     }

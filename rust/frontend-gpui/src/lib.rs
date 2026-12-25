@@ -107,6 +107,9 @@ pub mod chat_find;
 pub mod own_turn;
 
 pub mod meta_forms;
+/// Notifications on the desktop, Baude's and Record's.
+#[cfg(feature = "gpui")]
+pub mod notices;
 /// The prompt a chat was started with and where it was compacted, in Baude's chats, Meta's and Record's.
 #[cfg(feature = "gpui")]
 pub mod chat_marks;

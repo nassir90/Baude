@@ -53,9 +53,6 @@ mod chat_select;
 mod copied_text;
 mod revert;
 mod desktop_tell;
-mod desktop_toast;
-#[cfg(target_os = "macos")]
-mod notifier;
 mod fade_text;
 mod find;
 mod host_draft;
@@ -242,7 +239,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             if cfg!(windows) {
-                desktop_toast::identify(cx);
+                frontend_gpui::notices::identify(&frontend_gpui::notices::BAUDE, cx);
             }
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
@@ -1742,7 +1739,7 @@ impl Shell {
                     let launch = Launch { chat: Some(chat.id), ..Launch::default() };
                     open_shell(launch, package, runtime.clone(), network.clone(), bounds, cx).detach();
                 };
-                notifier::join(handle, move |chat, cx| Self::open_told(&weak, handle, chat, cx), another, cx);
+                frontend_gpui::notices::join(&frontend_gpui::notices::BAUDE, handle, move |chat, cx| Self::open_told(&weak, handle, chat, cx), another, cx);
             }
         }
         md_links::install(cx.entity().downgrade(), window.window_handle().window_id(), cx);

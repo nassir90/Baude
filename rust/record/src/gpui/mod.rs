@@ -90,6 +90,9 @@ pub fn run(launch: Launch) -> ExitCode {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
+            if cfg!(windows) {
+                frontend_gpui::notices::identify(&frontend_gpui::notices::RECORD, cx);
+            }
             gpui_kit::init(cx);
             frontend_gpui::chat_find::bind_keys(cx);
             frontend_gpui::picture::init(cx);
@@ -130,6 +133,13 @@ pub fn run(launch: Launch) -> ExitCode {
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
                             me.scale = scale;
                             me.apply_sizes();
+                            #[cfg(target_os = "macos")]
+                            if !launch.still() {
+                                let (weak, handle) = (cx.weak_entity(), window.window_handle());
+                                let open = move |_, cx: &mut App| Record::meta_open_told(&weak, handle, cx);
+                                // (its one window closed, it quits: a click then starts it again)
+                                frontend_gpui::notices::join(&frontend_gpui::notices::RECORD, handle, open, |_, _| {}, cx);
+                            }
                             me
                         });
                         cx.new(|cx| Root::new(view, window, cx))
@@ -344,6 +354,8 @@ pub struct Record {
     host_search: Entity<gpui_kit::input::InputState>,
     feedback_shown: Option<frontend_gpui::feedback_ui::Shown>,
     handle: Option<gpui::AnyWindowHandle>,
+    /// Drawn for a picture: nothing said on the desktop.
+    still: bool,
     export_rows: Vec<(bool, String, Option<String>)>,
     /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
     /// notebooks and its Bots' docs, with what each host last had and the writes on their way.
@@ -559,6 +571,7 @@ impl Record {
             host_search: frontend_gpui::host_list::search(window, cx),
             feedback_shown: None,
             handle: Some(window.window_handle()),
+            still: launch.still(),
             export_rows: Vec::new(),
             hosted,
             parked,
@@ -789,7 +802,7 @@ impl Record {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             me.sample_changes();
         }
-        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-summary:"].iter().any(|p| s.starts_with(p))).cloned().collect();
+        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-summary:", "meta-behind:"].iter().any(|p| s.starts_with(p))).cloned().collect();
         if !steps.is_empty() {
             me.meta_scene(steps, window, cx);
         }

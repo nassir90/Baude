@@ -4,7 +4,8 @@ Baude posts macOS notifications through a small notifier app, `Baude Notifier.ap
 `~/.local/state/baude/notifier/`. Through it a notification shows Baude's name and logo, an Open button that opens the
 chat, and a Bot's picture. Its program is compiled from `tools/notifier/main.swift` when Baude is built
 (`rust/frontend-gpui/build.rs`) and comes inside Baude, so your Mac needs no compiler for it. Baude makes the app from it
-for the first notification, and again when the source or the certificate changes.
+for the first notification, and again when the source or the certificate changes. Record has one of its own beside it,
+`Record Notifier.app`, made and signed the same way.
 
 It works without this page: with no certificate, Baude signs the notifier ad hoc, on your Mac. An ad hoc signature is
 different each time the notifier changes. In a test on macOS 27 an app allowed quiet notifications was still allowed
@@ -61,7 +62,8 @@ Mac, run the tool there to make that Mac's own.
 ## What macOS asks
 
 - The first time Baude has something to say, macOS asks whether **Baude** may send notifications. Choose Allow. If you
-  leave the question, macOS counts it as a no. You can change it any time in System Settings → Notifications.
+  leave the question, macOS counts it as a no. You can change it any time in System Settings → Notifications. Record asks
+  the same for itself, the first time Meta answers while you're elsewhere.
 - Nothing else: the tool doesn't ask for your password, doesn't touch the login keychain and doesn't change any trust
   settings. The keychain search list is written only for the moment described above.
 

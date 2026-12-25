@@ -138,7 +138,7 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             vec![]
         } else if let Some(by) = step.strip_prefix("wheel=").and_then(|by| by.parse().ok()) {
             let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(by)));
-            vec![PlatformInput::Scroll(gpui::ScrollWheelEvent { position: at, delta, modifiers, ..Default::default() })]
+            vec![PlatformInput::Scroll(gpui::ScrollEvent { position: at, delta, modifiers, ..Default::default() })]
         } else if let Some(words) = step.strip_prefix("type=") {
             for c in words.replace('+', " ").chars() {
                 let key = Keystroke { key: c.to_lowercase().to_string(), key_char: Some(c.to_string()), modifiers };

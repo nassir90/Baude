@@ -17,7 +17,7 @@ fn main() {
 }
 
 /// The notifier (tools/notifier), compiled with the Swift of the Command Line Tools a Mac's build needs anyway: kept in
-/// Baude's own program (shell/notifier.rs), so every build of it has one.
+/// Baude's own program (notices/notifier.rs), so every build of it has one.
 fn notifier() {
     let source = "../../tools/notifier/main.swift";
     println!("cargo:rerun-if-changed=build.rs");

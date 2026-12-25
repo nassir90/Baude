@@ -289,12 +289,19 @@ impl Render for Shell {
             }
             self.area_ready(path, window, cx);
         }
-        // (the lightbox scene: the newest picture opened large, as a click on it would)
-        if self.scene_lightbox
-            && let Some(last) = self.pictures().pop()
-        {
-            self.scene_lightbox = false;
-            self.open_picture(&last, None, window, cx);
+        // (the lightbox scene: the newest picture opened large, as a click on it would; lightbox:ZOOM, the oldest, zoomed
+        // so far once it's open)
+        if self.scene_lightbox.is_some() && !self.shown.is_empty() {
+            let mut all = self.pictures();
+            let zoom = self.scene_lightbox.filter(|z| *z > 0.);
+            if !all.is_empty() {
+                self.scene_lightbox = None;
+                let me = if zoom.is_some() { all.swap_remove(0) } else { all.swap_remove(all.len() - 1) };
+                self.open_picture(&me, None, window, cx);
+                if let Some(zoom) = zoom {
+                    self.lightbox_zoom(zoom, None, window, cx);
+                }
+            }
         }
         #[cfg(feature = "snapshot")]
         self.scene_linked(window, cx);
@@ -3795,7 +3802,7 @@ pub(super) fn transcript_item_beside(
         TextView::markdown(id, text.to_owned(), window, cx)
             // (selected with the rest of the chat, across paragraphs: chat_select.rs)
             .shared_selection(true)
-            .links_from(super::md_links::find_in_chat)
+            .links_from(super::md_links::find_in_chat).picture_lines(true)
             .style(TextViewStyle::default().code_block(refinement).over(over))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
@@ -4289,7 +4296,7 @@ fn queued_turns(
                         let _ = e2.update(cx, |this, cx| this.held_send(c2.clone(), i2.clone(), cx));
                     }),
             );
-        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx).links_from(super::md_links::find_in_chat);
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx).links_from(super::md_links::find_in_chat).picture_lines(true);
         let line_row = row()
             .group(group)
             .w_full()
@@ -4352,7 +4359,7 @@ fn queued_turns(
                     this.queue_change(c3.clone(), super::QueueChange::Drop(i3.clone()), cx)
                 });
             }));
-        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx).links_from(super::md_links::find_in_chat);
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx).links_from(super::md_links::find_in_chat).picture_lines(true);
         let line_row = row()
             .group(group)
             .w_full()

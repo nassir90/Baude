@@ -43,26 +43,19 @@
   "states": [
     {
       "name": "local file",
-      "shows": "The src as a path (absolute, ~/, relative to the chat's folder, or file://): drawn at once."
+      "shows": "The src as a path (absolute or file://; in Baude's chats ~/ and relative to the chat's folder too): drawn at once. In Baude it's after the paragraph or list it's written in."
     },
     {
       "name": "web image loading",
-      "shows": "Until it arrives, just a link \"Image: <alt or URL>\" (opens in the browser); then the source line and picture replace it.",
-      "copy": [
-        "images.link"
-      ]
+      "shows": "Until it arrives, the source line over an empty place; then the picture under it."
     },
     {
       "name": "can't be loaded / shown",
-      "shows": "The \"Image: …\" link stays; its tooltip says \"Couldn't load the image: <why>\" or \"Couldn't show the image: <why>\".",
-      "copy": [
-        "images.couldnt_load",
-        "images.couldnt_show"
-      ]
+      "shows": "Its alt text, in italics."
     },
     {
       "name": "local file missing",
-      "shows": "Only the \"Image: <alt>\" link."
+      "shows": "Its alt text, in italics."
     }
   ],
   "removed": [

@@ -42,6 +42,7 @@ struct TextViewElement {
     table_click: Option<TableClick>,
     red_words: Option<super::hooks::WordFinder>,
     links_from: Option<super::hooks::LinkFinder>,
+    picture_lines: bool,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
 }
@@ -55,6 +56,7 @@ impl RenderOnce for TextViewElement {
                     Some(Ok(content)) => {
                         content.node_cx.red_words = self.red_words.clone();
                         content.node_cx.links_from = self.links_from.clone().map(super::node::LinksFrom);
+                        content.node_cx.picture_lines = self.picture_lines;
                         this.child(content.root_node.render_root(
                             self.list_state.clone(),
                             self.table_click.clone(),
@@ -110,6 +112,7 @@ pub struct TextView {
     passages: Option<super::PassageMarks>,
     red_words: Option<super::hooks::WordFinder>,
     links_from: Option<super::hooks::LinkFinder>,
+    picture_lines: bool,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     look: Box<TextViewStyle>,
@@ -463,6 +466,7 @@ impl TextView {
             passages: None,
             red_words: None,
             links_from: None,
+            picture_lines: false,
             table_click: None,
             scrollable: false,
             code_block_actions: None,
@@ -501,6 +505,7 @@ impl TextView {
             passages: None,
             red_words: None,
             links_from: None,
+            picture_lines: false,
             table_click: None,
             scrollable: false,
             code_block_actions: None,
@@ -557,6 +562,13 @@ impl TextView {
     /// Links found in its plain text by find, in place of the app's own finder (hooks::set_link_finder).
     pub fn links_from(mut self, find: impl Fn(&str) -> Vec<(std::ops::Range<usize>, String)> + Send + Sync + 'static) -> Self {
         self.links_from = Some(std::sync::Arc::new(find));
+        self
+    }
+
+    /// Its pictures as a chat shows them: at most 480 on their longer side, where each is from over it
+    /// (hooks::set_picture_line), and their right-click menu (hooks::set_picture_menu).
+    pub fn picture_lines(mut self, lines: bool) -> Self {
+        self.picture_lines = lines;
         self
     }
 
@@ -734,6 +746,7 @@ impl Element for TextView {
                 table_click: self.table_click.clone(),
                 red_words: self.red_words.clone(),
                 links_from: self.links_from.clone(),
+                picture_lines: self.picture_lines,
                 list_state: if self.scrollable {
                     Some(list_state.clone())
                 } else {

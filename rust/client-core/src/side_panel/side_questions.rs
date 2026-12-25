@@ -466,7 +466,7 @@ mod tests {
         let key = list.add("why?");
         let q = list.get(key).unwrap();
         q.session = Some(HostItem { host: "h".into(), id: "s".into() });
-        q.asks.push(("why?".into(), 0));
+        q.asks.push(Asked::new("why?".into(), 0));
         assert!(list.unfinished(|_| vec![echo()]));
         assert!(!list.unfinished(|_| result()));
         assert!(!list.unfinished(|_| vec![]), "its host's connection lost");

@@ -9,6 +9,8 @@ pub mod app_list;
 pub mod counters;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod freezes;
 pub mod encoded;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pictures;

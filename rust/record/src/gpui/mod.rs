@@ -2715,7 +2715,7 @@ impl Record {
                     self.card_epoch += 1;
                     return;
                 }
-                let (items, _) = self.at_space();
+                let (items, _) = self.names_space();
                 if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) {
                     self.card_epoch += 1;
                     self.name_card = Some((item, at));
@@ -3594,35 +3594,55 @@ impl Record {
             self.issues = None;
         }
         self.refresh_pickers(cx);
-        if self.palette.is_none() && !self.at_list.as_ref().is_some_and(|l| l.mark == '@') { return; }
+        if !self.names_asked() { return; }
         if self.catalogue_loading.is_some() { return; }
-        self.load_catalogue(cx);
+        self.load_catalogue(true, cx);
     }
 
-    fn load_catalogue(&mut self, cx: &mut Context<Self>) {
+    /// The names the folder's host has of it, asked again while it's still looking (first: what it has at once).
+    fn load_catalogue(&mut self, first: bool, cx: &mut Context<Self>) {
         use frontend_gpui::resources::ResourcesHost;
         let (Some(folder), Some(place), Some(host)) = (self.project.folder.clone(), self.project.place.clone(), self.res_local()) else { return };
         let Some(client) = self.network.client(&host) else { return };
         let connection = client_core::side_panel::signal::live::Host { client, runtime: self.res_runtime() };
         let generation = self.project.generation;
         self.catalogue_loading = Some(generation);
-        let task = self.res_runtime().spawn_blocking(move || client_core::record::reading::live_names(&folder, place, &host, connection));
+        let task = self.res_runtime().spawn_blocking(move || client_core::folder_names::live_names(&folder, place, &host, connection, first));
         cx.spawn(async move |weak, cx| {
-            let names = task.await;
+            let (names, more) = task.await.unwrap_or_default();
+            if more && !first {
+                cx.background_executor().timer(client_core::folder_names::AGAIN).await;
+            }
             let _ = weak.update(cx, |this, cx| {
                 this.catalogue_loading = None;
+                cx.notify();
                 if this.project.generation != generation {
-                    if !this.project.loading && (this.palette.is_some() || this.at_list.as_ref().is_some_and(|l| l.mark == '@')) {
-                        this.load_catalogue(cx);
+                    if !this.project.loading && this.names_asked() {
+                        this.load_catalogue(true, cx);
                     }
                     return;
                 }
-                if let Ok(names) = names && names != this.project.names {
+                if !names.is_empty() && names != this.project.names {
                     this.project.names = names;
                     this.refresh_pickers(cx);
                 }
+                if more && this.names_asked() {
+                    this.load_catalogue(false, cx);
+                }
             });
         }).detach();
+    }
+
+    /// The chats and the folder's names, as @ finds them.
+    fn names_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
+        let (mut items, host) = self.network.read(|app| client_core::ref_search::chats_space(app, None));
+        items.extend(self.project.names.iter().cloned());
+        (items, host)
+    }
+
+    /// Whether a list of names is up.
+    fn names_asked(&self) -> bool {
+        self.palette.is_some() || self.at_list.as_ref().is_some_and(|l| l.mark == '@')
     }
 
     fn refresh_pickers(&mut self, cx: &mut Context<Self>) {
@@ -4147,7 +4167,7 @@ impl Render for Record {
         if let Some(at) = self.scene.iter().position(|s| s.starts_with("card:")) {
             use frontend_gpui::ref_list::AtHost;
             let name = self.scene[at]["card:".len()..].to_owned();
-            if let Some(item) = self.at_space().0.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) {
+            if let Some(item) = self.names_space().0.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) {
                 self.scene.remove(at);
                 self.name_card = Some((item, gpui::point(px(460.), px(300.))));
             }
@@ -5436,10 +5456,15 @@ impl frontend_gpui::ref_list::AtHost for Record {
         }
     }
 
-    fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        let (mut items, host) = self.network.read(|app| client_core::ref_search::space(app, None));
-        items.extend(self.project.names.iter().cloned());
-        (items, host)
+    fn at_search(&self, query: &str, limit: usize) -> (Vec<client_core::ref_search::RefItem>, usize, usize) {
+        let (chats, host) = self.network.read(|app| client_core::ref_search::chats_space(app, None));
+        let names = &self.project.names;
+        let (found, matched) = client_core::ref_search::search(chats.iter().chain(names), query, limit, &host);
+        (found, matched, chats.len() + names.len())
+    }
+
+    fn names_loading(&self) -> bool {
+        self.project.loading || self.catalogue_loading.is_some()
     }
 }
 
@@ -5461,10 +5486,9 @@ impl frontend_gpui::palette::PaletteHost for Record {
     }
 
     fn palette_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        let (mut items, host, _) = self.network.read(|app| client_core::ref_search::initial_space(app, None));
+        let (mut items, host) = self.names_space();
         let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
         items.extend(client_core::record::pages::notes_items(&books, self.current.as_deref()));
-        items.extend(self.project.names.iter().cloned());
         (items, host)
     }
 

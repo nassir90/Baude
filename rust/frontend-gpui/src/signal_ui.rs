@@ -1423,6 +1423,12 @@ pub fn cancel_pick<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
     with(|w| w.pop = None);
 }
 
+/// Said in passing at the window's foot, gone after a while.
+pub fn tell<H: SignalHost>(shell: &mut H, text: String, cx: &mut Context<H>) {
+    shell.signal_state().toast = Some((text, false, std::time::Instant::now()));
+    cx.notify();
+}
+
 /// A project name from either palette. A saved name does not require the reader to be on.
 pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     shell: &mut H, item: &client_core::ref_search::RefItem, window: &mut Window, cx: &mut Context<H>,
@@ -1758,48 +1764,15 @@ fn names_popover_of<H: SignalHost>(
     if !card.places.is_empty() {
         let mut table = column()
             .id("pop-places")
-            .max_h(px(12. * 28.))
+            .max_h(px(12. * crate::ref_list::ROW_H))
             .overflow_y_scroll();
         for (i, place) in card.places.iter().enumerate() {
             let (s, index, was) = (surface.to_owned(), place.index, place.as_it_was);
             let saved = project.as_ref().and_then(|(root, r)| r.locations.get(index).map(|loc| (root.clone(), loc.clone())));
             table = table.child(
-                row()
+                crate::ref_list::ref_row(&crate::ref_list::Row { item: place.item(), face: None }, &[], false, cx)
                     .id(SharedString::from(format!("place:{i}")))
-                    .gap(px(8.))
-                    .h(px(28.))
-                    .px(px(6.))
-                    .rounded(px(6.))
-                    .when(was, |el| el.opacity(0.6))
                     .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                    .child(
-                        svg()
-                            .path(link_icon(place.icon))
-                            .size(px(16.))
-                            .text_color(theme.foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(220.))
-                            .truncate()
-                            .child(place.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(
-                                [place.kind.as_str(), place.where_.as_str()]
-                                    .into_iter()
-                                    .filter(|s| !s.is_empty())
-                                    .collect::<Vec<_>>()
-                                    .join(" · "),
-                            ),
-                    )
                     .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
                         if let Some((root, loc)) = saved.clone().filter(|_| !was) {

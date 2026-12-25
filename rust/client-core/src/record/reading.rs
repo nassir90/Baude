@@ -48,15 +48,6 @@ impl Load {
     }
 }
 
-/// The host refresh follows the first (local) results. Slow host calls must
-/// not delay opening saved names or sending a passage.
-pub fn live_names(folder: &str, place: glossary::Place, host: &str, connection: crate::side_panel::signal::live::Host) -> Vec<RefItem> {
-    let signal = crate::side_panel::signal::Signal::for_place(folder, place.clone(), true);
-    signal.set_host(Some(connection));
-    signal.catalogue();
-    ref_search::palette_names_at(place, host)
-}
-
 impl Reading {
     pub fn existing_tab<'a>(
         mut tabs: impl Iterator<Item = Option<&'a OpenChat>>,

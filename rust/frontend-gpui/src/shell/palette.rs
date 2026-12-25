@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use client_core::{
     copy::say,
+    folder_names::{self, Folder},
     ref_search::{self, RefItem, RefTarget},
+    side_panel::signal::live::Entry,
 };
 use gpui::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement,
@@ -36,8 +38,15 @@ impl AtHost for Shell {
         self.at_list.as_ref()
     }
 
-    fn at_space(&self) -> (Vec<RefItem>, String) {
-        self.ref_space()
+    fn at_search(&self, query: &str, limit: usize) -> (Vec<RefItem>, usize, usize) {
+        let (chats, host) = self.chats_space();
+        let names = self.folder_names.of(self.names_folder().as_ref());
+        let (found, matched) = ref_search::search(chats.iter().chain(names), query, limit, &host);
+        (found, matched, chats.len() + names.len())
+    }
+
+    fn names_loading(&self) -> bool {
+        self.folder_names.loading().is_some()
     }
 
     fn at_rows(&self, items: Vec<RefItem>) -> Vec<Row> {
@@ -56,16 +65,10 @@ impl PaletteHost for Shell {
         self.palette.as_ref()
     }
 
-    fn initial_palette(&self) -> (Vec<RefItem>, String, Option<String>) {
-        let open = self.view.selected_chat.clone();
-        self.network.read(|app| ref_search::initial_space(app, open.as_ref()))
-    }
-
-    fn palette_progress(&self, since: std::time::Instant, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use client_core::dots::{Dots, STEP};
-        let shown = Dots::Working(1 + (since.elapsed().as_millis() / STEP.as_millis() % 3) as u8);
-        self.tick_dots(shown, cx);
-        Some(super::view::dots_row(shown, cx).into_any_element())
+    fn palette_space(&self) -> (Vec<RefItem>, String) {
+        let (mut items, host) = self.chats_space();
+        items.extend_from_slice(self.folder_names.of(self.names_folder().as_ref()));
+        (items, host)
     }
 
     fn palette_open(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
@@ -76,6 +79,7 @@ impl PaletteHost for Shell {
     fn palette_shown(&mut self, open: bool, cx: &mut Context<Self>) {
         frontend_gpui::signal_ui::cancel_pick(self, cx);
         if open {
+            self.ask_names(cx);
             self.area.overlays.push(Overlay::Palette);
         } else if matches!(self.area.overlays.last(), Some(Overlay::Palette)) {
             self.close_overlay(cx);
@@ -100,10 +104,90 @@ impl Shell {
             .collect()
     }
 
-    /// What ⌘K and @ search now.
-    fn ref_space(&self) -> (Vec<RefItem>, String) {
+    /// Every host's chats, and the host ranked first.
+    fn chats_space(&self) -> (Vec<RefItem>, String) {
         let open = self.view.selected_chat.clone();
-        self.network.read(|app| ref_search::space(app, open.as_ref()))
+        self.network.read(|app| ref_search::chats_space(app, open.as_ref()))
+    }
+
+    /// The folder whose names are listed: the open chat's on its host, else this machine's one a new chat starts in.
+    fn names_folder(&self) -> Option<Folder> {
+        let (host, path) = match &self.view.selected_chat {
+            Some(open) => (open.host.clone(), self.network.read(|app| ref_search::open_folder(app, open))?),
+            None if self.picked_new_host().is_none() => (self.frame.local.clone()?, self.cwd.clone()?),
+            None => return None,
+        };
+        Some(Folder { host, path })
+    }
+
+    /// The folder's names asked of its host as a list of them opens, the lists filled as they come.
+    fn ask_names(&mut self, cx: &mut Context<Self>) {
+        let folder = self.names_folder();
+        let Some(asked) = self.folder_names.open(folder.clone()) else { return };
+        let Some(folder) = folder else { return };
+        let here = self.frame.local.as_ref() == Some(&folder.host);
+        let (client, runtime) = (self.network.client(&folder.host), self.runtime.handle().clone());
+        cx.spawn(async move |weak, cx| {
+            if here {
+                // (what's saved of it first: read from this disk)
+                let of = folder.clone();
+                let saved = cx.background_executor().spawn(async move { ref_search::palette_names(&of.path, &of.host) }).await;
+                let _ = weak.update(cx, |this, cx| this.names_came(asked, Some(saved), true, cx));
+            }
+            let mut first = true;
+            loop {
+                let (of, client, handle) = (folder.clone(), client.clone(), runtime.clone());
+                let came = match client {
+                    Some(client) if here => {
+                        let reading = runtime.spawn_blocking(move || {
+                            let place = client_core::side_panel::signal::glossary::place(&of.path);
+                            let connection = client_core::side_panel::signal::live::Host { client, runtime: handle };
+                            folder_names::live_names(&of.path, place, &of.host, connection, first)
+                        });
+                        reading.await.ok()
+                    }
+                    client => runtime.spawn(async move { folder_names::ask(client, &of).await }).await.ok().flatten(),
+                };
+                let (names, more) = came.map_or((None, false), |(names, more)| (Some(names), more));
+                if !weak.update(cx, |this, cx| this.names_came(asked, names, more, cx)).unwrap_or(false) {
+                    return;
+                }
+                if !(here && first) {
+                    cx.background_executor().timer(folder_names::AGAIN).await;
+                }
+                first = false;
+            }
+        })
+        .detach();
+    }
+
+    /// Names that came, put in the lists open now. Whether to ask for more.
+    fn names_came(&mut self, asked: u64, names: Option<Vec<RefItem>>, more: bool, cx: &mut Context<Self>) -> bool {
+        let on = self.folder_names.found(asked, names, more);
+        if self.palette.is_some() {
+            let (items, host) = self.palette_space();
+            if let Some(p) = self.palette.as_mut() {
+                p.replace_items(items, host);
+            }
+        }
+        if let Some(list) = self.at_list.as_mut() {
+            list.refresh = true;
+            self.at_last = None;
+        }
+        cx.notify();
+        on
+    }
+
+    /// The chat picked in ⌘K or the @ list now: lit in the left bar.
+    pub(super) fn lit_chat(&self) -> Option<&client_core::state::HostItem> {
+        let picked = match &self.palette {
+            Some(p) => p.picked(),
+            None => self.at_list.as_ref().and_then(|l| l.shown.get(l.pick)).map(|row| &row.item),
+        };
+        match &picked?.target {
+            RefTarget::Chat { item, .. } => Some(item),
+            RefTarget::Name { .. } => None,
+        }
     }
 
     pub(super) fn on_open_palette(&mut self, _: &super::main_menu::OpenPalette, window: &mut Window, cx: &mut Context<Self>) {
@@ -114,9 +198,34 @@ impl Shell {
     fn open_ref_item(&mut self, item: &RefItem, window: &mut Window, cx: &mut Context<Self>) {
         match &item.target {
             RefTarget::Chat { item: chat, .. } => self.open_chat(chat.clone(), window, cx),
+            RefTarget::Name { found: Some(found), .. } if self.frame.local.as_ref() != Some(&item.host) => {
+                self.open_name_there(&item.surface, item.host.clone(), found, window, cx);
+            }
             RefTarget::Name { .. } => frontend_gpui::signal_ui::open_project_name(self, item, window, cx),
         }
         cx.notify();
+    }
+
+    /// A name of another host's folder opened.
+    fn open_name_there(&mut self, name: &str, host: String, found: &Entry, window: &mut Window, cx: &mut Context<Self>) {
+        use client_core::side_panel::signal::page::{Click, Destination, destination_there};
+        use frontend_gpui::resources::{databases::DatabasesOps as _, kube::{KubeOps as _, KubeScene}};
+        match destination_there(name, found) {
+            Some(Destination::Link(Click::Url(url))) => cx.open_url(&url),
+            Some(Destination::Link(Click::Open { path, .. })) => {
+                let session = self.view.selected_chat.as_ref().map(|c| c.id.clone()).unwrap_or_default();
+                self.open_there((host, session), path.into(), Vec::new(), window.window_handle(), cx);
+            }
+            Some(Destination::Kubernetes { context, namespace, resource, name }) => {
+                self.open_kube(Some(host), Some(KubeScene::target(context, namespace, Some((resource, name)))), window, cx);
+            }
+            Some(Destination::Database(target)) => self.open_diagram(Some(host), false, Some(target), window, cx),
+            _ => {
+                let host = self.network.read(|app| app.hosts.remotes.get(&host).and_then(|r| r.label().map(str::to_owned))).unwrap_or(host);
+                let said = say("glossary.only_there", &[("name", name.into()), ("host", host.into())]);
+                frontend_gpui::signal_ui::tell(self, said, cx);
+            }
+        }
     }
 
     /// The @ list followed as the box changes: an @ typed at a word's start starts it; what's typed after it is its
@@ -136,7 +245,11 @@ impl Shell {
         if self.at_list.as_ref().is_some_and(|l| l.chat != self.view.selected_chat) {
             self.at_list = None;
         }
+        let was = self.at_list.as_ref().map(|l| l.at);
         ref_list::follow(self, &value, caret, before.as_deref(), self.view.selected_chat.clone());
+        if was.is_none() && self.at_list.is_some() {
+            self.ask_names(cx);
+        }
     }
 
     fn at_list_up(&self, cx: &App) -> bool {
@@ -384,6 +497,6 @@ impl Shell {
         .track_scroll(&l.scroll)
         .h(px(height));
         let count = say("glossary.count", &[("matched", (l.shown.len() as i64).into()), ("total", (l.total as i64).into())]);
-        Some(frontend_gpui::ui::caret_list("slash-pop", AT_WIDTH, spot.origin, list, count, |pop| pop, cx))
+        Some(frontend_gpui::ui::caret_list("slash-pop", AT_WIDTH, spot.origin, list, count, false, |pop| pop, cx))
     }
 }

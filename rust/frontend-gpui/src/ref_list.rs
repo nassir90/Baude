@@ -98,7 +98,7 @@ pub fn ref_row(r: &Row, words: &[String], picked: bool, cx: &App) -> gpui::Div {
             svg().path(format!("links/{file}.svg")).size(px(ICON_PX)).flex_shrink_0().text_color(theme.foreground).into_any_element()
         }
     };
-    let name = middle(&item.surface, NAME_MOST);
+    let name = middle(item.label.as_deref().unwrap_or(&item.surface), NAME_MOST);
     let said = if item.summary != item.what { item.summary.as_str() } else { "" };
     let tip = item.tip.clone().filter(|t| !t.is_empty());
     row()
@@ -143,8 +143,13 @@ pub fn middle(text: &str, n: usize) -> String {
 pub trait AtHost: Sized + 'static {
     fn at_list(&mut self) -> &mut Option<AtList>;
     fn at_list_ref(&self) -> Option<&AtList>;
-    /// What @ searches now (ref_search::space's), and the host it's from (its names first).
-    fn at_space(&self) -> (Vec<RefItem>, String);
+    /// What @ finds for what's typed, best first, at most limit; how many matched, and out of how many
+    /// (ref_search::search over the chats and the folder's names).
+    fn at_search(&self, query: &str, limit: usize) -> (Vec<RefItem>, usize, usize);
+    /// Whether the folder's names are still coming (the dots at a list's foot).
+    fn names_loading(&self) -> bool {
+        false
+    }
     /// The marks that bring a list up as they're typed: @ (names) everywhere; + (the notebook's pages) and # (the
     /// folder's GitHub issues and pull requests) where the host has them (Record's pages: recordnotes').
     fn at_marks(&self) -> &'static str {
@@ -228,11 +233,7 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
             let n = issues.len();
             (issues, n, n)
         }
-        _ => {
-            let (items, host) = this.at_space();
-            let (found, matched) = ref_search::search(&items, &q, PICK_LIMIT, &host);
-            (found, matched, items.len())
-        }
+        _ => this.at_search(&q, PICK_LIMIT),
     };
     let pick = this.at_list_ref().filter(|l| same_query && l.moved).map_or(0, |l| {
         ref_search::refreshed_pick(l.shown.get(l.pick).map(|row| &row.item), l.pick, &found)
@@ -361,7 +362,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
                 _ => {}
             }
         });
-    Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot.origin, list, count, |pop| pop.on_mouse_move(moved), cx))
+    Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot.origin, list, count, l.mark == '@' && this.names_loading(), |pop| pop.on_mouse_move(moved), cx))
 }
 
 /// A name's card, the pointer over it in a page: its row as the lists draw it (logo, name,

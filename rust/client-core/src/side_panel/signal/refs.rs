@@ -83,6 +83,8 @@ pub struct RefPr {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub merged: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub updated: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue: Option<bool>,

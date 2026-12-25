@@ -1728,6 +1728,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         // (the chats open in the wells besides the active one: each pane's own open chat, marked in the list)
+        let lit_chat = self.lit_chat().cloned();
         let in_panes: Vec<client_core::state::HostItem> = {
             let active = self.active_well();
             let mut ids: Vec<_> = self.wells.iter().map(|w| w.id).collect();
@@ -2037,6 +2038,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
                 let in_pane = !active && in_panes.contains(chat);
+                // (picked in ⌘K or the @ list: which of these it is)
+                let lit = lit_chat.as_ref() == Some(chat);
                 const SELECTED: &[&str] = &["selected"];
                 let list = Node::new("list", &["navigation-sidebar"]);
                 let chat_node = Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] });
@@ -2317,7 +2320,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .flex()
                         .items_center()
                         .rounded(px(if is_bot { 10. } else { 6. }));
-                    let inner = if css.rest.has_background() {
+                    let inner = if lit {
+                        inner.bg(theme.link.opacity(0.16))
+                    } else if css.rest.has_background() {
                         let hover = css.hover.clone();
                         skin.dress(inner, &css.rest).hover(move |s| super::skin::refine(s, &hover))
                     } else {
@@ -3579,28 +3584,6 @@ pub(super) fn context_meter(
                 .text_color(theme.muted_foreground)
                 .child(meter_text),
         )
-}
-
-/// The working dots (client_core::dots), all three laid out, the rest see-through, so what's after them doesn't move.
-pub(super) fn dots_row(shown: client_core::dots::Dots, cx: &App) -> Div {
-    let theme = cx.theme();
-    let dot_colour = match shown {
-        client_core::dots::Dots::Asking => theme.warning,
-        client_core::dots::Dots::Quiet(_) => theme.muted_foreground.opacity(0.6),
-        _ => theme.muted_foreground,
-    };
-    let lit = match shown {
-        client_core::dots::Dots::None => 0,
-        client_core::dots::Dots::Asking => 1,
-        client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
-        client_core::dots::Dots::Quiet(_) => 3,
-    };
-    row().w(px(22.)).children((0..3).map(|i| {
-        div()
-            .text_color(dot_colour)
-            .when(i >= lit, |el| el.opacity(0.))
-            .child(if matches!(shown, client_core::dots::Dots::Asking) { "●" } else { "•" })
-    }))
 }
 
 impl Shell {

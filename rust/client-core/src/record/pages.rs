@@ -671,8 +671,9 @@ pub fn notes_items(books: &[&super::store::Notebook], current: Option<&str>) -> 
         tip: None,
         at: None,
         faint: false,
+        label: None,
         host: String::new(),
-        target: RefTarget::Name { kind: kind.to_owned() },
+        target: RefTarget::Name { kind: kind.to_owned(), found: None },
     };
     let mine = |b: &&&super::store::Notebook| current.is_some_and(|c| b.id == c);
     let mut out = Vec::new();
@@ -700,7 +701,7 @@ pub enum NoteRef {
 
 /// Which notebook or page a notes_items item is (its notebook's id), or None if it's not one (or not there now).
 pub fn note_of(item: &crate::ref_search::RefItem, books: &[&super::store::Notebook], current: Option<&str>) -> Option<NoteRef> {
-    let crate::ref_search::RefTarget::Name { kind } = &item.target else { return None };
+    let crate::ref_search::RefTarget::Name { kind, .. } = &item.target else { return None };
     match kind.as_str() {
         "notebook" => books.iter().find(|b| b.full_name() == item.surface).map(|b| NoteRef::Notebook(b.id.clone())),
         "page" => {

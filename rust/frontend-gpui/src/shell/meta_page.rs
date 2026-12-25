@@ -886,7 +886,7 @@ impl Shell {
                     .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("meta.rotate_tip", &[])).build(window, cx))
                     .on_click(cx.listener(|this, _, _, cx| this.meta_rotate(cx))),
             )
-            .child(super::view::dots_row(dots, cx))
+            .child(frontend_gpui::ui::dots_row(dots, cx))
             .child(div().flex_1().min_w_0().truncate().child(named))
             .child(
                 div()

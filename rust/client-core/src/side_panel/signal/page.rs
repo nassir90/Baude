@@ -159,6 +159,26 @@ pub struct Place {
     pub as_it_was: bool,
 }
 
+impl Place {
+    /// As the lists of names draw it: its file, what's there and the folder it's in.
+    pub fn item(&self) -> crate::ref_search::RefItem {
+        crate::ref_search::RefItem {
+            surface: self.name.clone(),
+            label: None,
+            canonical: String::new(),
+            icon: Some(self.icon.to_owned()),
+            what: String::new(),
+            summary: [self.kind.as_str(), self.where_.as_str()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · "),
+            place: self.where_.clone(),
+            tip: Some(self.full.clone()),
+            at: None,
+            faint: self.as_it_was,
+            host: String::new(),
+            target: crate::ref_search::RefTarget::Name { kind: "place".into(), found: None },
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Card {
     pub surface: String,
@@ -881,6 +901,31 @@ pub enum Destination {
     Link(Click),
 }
 
+/// Where a name of another host's folder opens, by what its host's catalogue says of it (nothing of it is on this
+/// machine): a pull request or issue on GitHub, a file or a definition as that host has it, what runs in a cluster or
+/// a database there in its view. None: nothing here shows it (a branch).
+pub fn destination_there(surface: &str, entry: &super::live::Entry) -> Option<Destination> {
+    if let Some(url) = entry.github.as_ref().and_then(|g| g.url.clone()) {
+        return Some(Destination::Link(Click::Url(url)));
+    }
+    let source = entry.sources.first();
+    if let Some((kind, (cluster, namespace))) = source.and_then(|(what, at)| Some((what.strip_suffix(" running")?, at.split_once(" · ")?))) {
+        return Some(Destination::Kubernetes {
+            context: Some(cluster.to_owned()), namespace: Some(namespace.to_owned()),
+            resource: crate::kube_view::resource_of(kind), name: surface.to_owned(),
+        });
+    }
+    if let Some((database, container)) = source.filter(|(what, _)| what == "Database table")
+        .and_then(|(_, at)| at.strip_suffix(')')?.split_once(" ("))
+    {
+        return Some(Destination::Database(crate::db_view::Target {
+            container: container.to_owned(), database: database.to_owned(), table: Some(surface.to_owned()), ..Default::default()
+        }));
+    }
+    let path = entry.path.clone().filter(|p| !p.is_empty())?;
+    Some(Destination::Link(Click::Open { path, line: entry.line }))
+}
+
 #[cfg(test)]
 fn destination(folder: &str, surface: &str) -> Destination {
     destination_on(folder, surface, None).1
@@ -1578,7 +1623,7 @@ mod tests {
 }
 
 impl Signal {
-    pub(crate) fn palette_refs(&self) -> Vec<Ref> {
+    pub(crate) fn palette_refs(&self) -> Vec<(Ref, super::live::Entry)> {
         use super::live::catalogue_ref;
         let state = self.live.lock().unwrap();
         let Some((_, entries)) = &state.catalogue else { return Vec::new() };
@@ -1587,7 +1632,7 @@ impl Signal {
         entries.iter().filter_map(|(name, entry)| {
             let table = by_name.get(name.as_str()).map_or(&[][..], |t| std::slice::from_ref(*t));
             (!table.is_empty() || matches!(entry.kind.as_str(), "k8s" | "file" | "branch" | "issue" | "pr"))
-                .then(|| catalogue_ref(name, entry, table))
+                .then(|| (catalogue_ref(name, entry, table), entry.clone()))
         }).collect()
     }
 }

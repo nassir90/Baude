@@ -3,13 +3,15 @@
 //! ranked as you type. One list of rows for both, drawn by one row (the heads' RefRow), so
 //! the two never drift apart.
 
-use crate::{copy::say, state::AppState, state::HostItem, when};
+use crate::{copy::say, side_panel::signal::live::{Entry, Listed}, state::AppState, state::HostItem, when};
 
 /// One name a list shows: its name, its logo (a link's SVG name) or a Bot's face, its kind's word, a dim line on
 /// where it is, its full place under the pointer, when it was last touched, and what opening it does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RefItem {
     pub surface: String,
+    /// What a row says in place of the name (a pull request's #12: its repository's the folder's).
+    pub label: Option<String>,
     pub canonical: String,
     /// Its logo: one of schema/icons/links (claude for a chat).
     pub icon: Option<String>,
@@ -31,8 +33,9 @@ pub struct RefItem {
 pub enum RefTarget {
     /// A chat: opened. A Bot's shows its face (its picture's stamp, to fetch it).
     Chat { item: HostItem, bot_picture: Option<String> },
-    /// A name the open chat's folder's glossary looked up: opened as its link is.
-    Name { kind: String },
+    /// A name of the open chat's folder's, looked up or only listed: opened as its link is. found: as its host's
+    /// catalogue has it (another host's is opened by that).
+    Name { kind: String, found: Option<Box<Entry>> },
 }
 
 /// Only the most recent palette choice may open a delayed viewer.
@@ -84,7 +87,7 @@ pub fn refreshed_pick(previous: Option<&RefItem>, index: usize, found: &[RefItem
     let Some(old) = previous else { return 0 };
     found.iter().position(|new| match (&old.target, &new.target) {
         (RefTarget::Chat { item: a, .. }, RefTarget::Chat { item: b, .. }) => a == b,
-        (RefTarget::Name { kind: a }, RefTarget::Name { kind: b }) => {
+        (RefTarget::Name { kind: a, .. }, RefTarget::Name { kind: b, .. }) => {
             a == b && old.host == new.host && old.surface == new.surface && old.canonical == new.canonical
         }
         _ => false,
@@ -120,6 +123,7 @@ pub fn issue_items(
                 number,
                 RefItem {
                     surface: format!("#{number}"),
+                    label: None,
                     canonical: format!("#{number}"),
                     icon: Some(icon.to_owned()),
                     what: if pr { "Pull request" } else { "Issue" }.to_owned(),
@@ -129,7 +133,7 @@ pub fn issue_items(
                     at: None,
                     faint: state == "closed" || state == "merged",
                     host: host.to_owned(),
-                    target: RefTarget::Name { kind: e.kind.clone() },
+                    target: RefTarget::Name { kind: e.kind.clone(), found: None },
                 },
             ))
         })
@@ -186,6 +190,7 @@ pub fn page_items(pages: &std::collections::BTreeMap<String, String>, page: &str
         .into_iter()
         .map(|p| RefItem {
             surface: p.name.clone(),
+            label: None,
             canonical: p.link,
             icon: Some("page".to_owned()),
             what: p.what.to_owned(),
@@ -195,7 +200,7 @@ pub fn page_items(pages: &std::collections::BTreeMap<String, String>, page: &str
             at: None,
             faint: false,
             host: String::new(),
-            target: RefTarget::Name { kind: "page".to_owned() },
+            target: RefTarget::Name { kind: "page".to_owned(), found: None },
         })
         .collect()
 }
@@ -256,6 +261,7 @@ pub fn chat_items(app: &AppState) -> Vec<RefItem> {
             let bot = chat.bot.clone().flatten();
             out.push(RefItem {
                 surface: name,
+                label: None,
                 canonical: String::new(),
                 icon: Some("claude".into()),
                 what: say(if bot.is_some() { "sidebar.bot" } else { "chats.chat" }, &[]),
@@ -276,24 +282,21 @@ pub fn chat_items(app: &AppState) -> Vec<RefItem> {
     out
 }
 
-/// What ⌘K and the @ list search now: every host's chats, then the open chat's folder's names (when its folder is on
-/// this machine); and the host ranked first, the open chat's (else this machine's).
-pub fn space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String) {
-    let (mut items, host, folder) = initial_space(app, open);
-    if let Some(folder) = folder {
-        items.extend(name_items(&folder, &host));
-    }
-    (items, host)
+/// Every host's chats, and the host ranked first: the open chat's, else this machine's (the folder's names:
+/// folder_names).
+pub fn chats_space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String) {
+    let host = open.map(|i| i.host.clone()).or_else(|| mine(app)).unwrap_or_default();
+    (chat_items(app), host)
 }
 
-/// Snapshot chats and the local glossary path without reading the filesystem under the app lock.
-pub fn initial_space(app: &AppState, open: Option<&HostItem>) -> (Vec<RefItem>, String, Option<String>) {
-    let items = chat_items(app);
-    let mine = app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default();
-    let host = open.map_or_else(|| mine.clone(), |i| i.host.clone());
-    // (the open chat as its host lists it, or as it's attached there: app.session)
-    let folder = open.filter(|i| !mine.is_empty() && i.host == mine).and_then(|i| app.session(i)?.cwd.clone().flatten());
-    (items, host, folder.filter(|f| !f.is_empty()))
+/// This machine's host.
+pub fn mine(app: &AppState) -> Option<String> {
+    app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())
+}
+
+/// The open chat's folder, as its host lists it (or as it's attached there).
+pub fn open_folder(app: &AppState, open: &HostItem) -> Option<String> {
+    app.session(open)?.cwd.clone().flatten().filter(|f| !f.is_empty())
 }
 
 /// The text an item goes in the box as: @name, or @{a name} when it has spaces; a space after.
@@ -322,16 +325,8 @@ pub fn at_starts_word(text: &str, at: usize) -> bool {
         && text[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{\"'".contains(c))
 }
 
-/// The names the open chat's folder's glossary has looked up (found ones only).
-pub fn name_items(folder: &str, host: &str) -> Vec<RefItem> {
-    let mut glossary = crate::side_panel::signal::glossary::Glossary::new(crate::side_panel::signal::glossary::place(folder));
-    if !glossary.exists() {
-        return Vec::new();
-    }
-    names_from(glossary.load_all(), host)
-}
-
-/// Include the live catalogue even when the folder doesn't have a glossary database.
+/// A folder's names on this machine as they're known now: those its glossary looked up, and the catalogue Signal last
+/// read of it, if it has. Reads the disk.
 pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
     palette_names_at(crate::side_panel::signal::glossary::place(folder), host)
 }
@@ -340,16 +335,22 @@ pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
 pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place, host: &str) -> Vec<RefItem> {
     use crate::side_panel::signal::{Signal, glossary};
     let signal = Signal::cached(&place);
+    let root = place.top.clone().unwrap_or_default();
     let saved = glossary::Glossary::new(place).load_all();
-    let mut names: std::collections::BTreeMap<_, _> = saved.into_iter()
-        .filter(|r| r.found()).map(|r| (r.surface.clone(), r)).collect();
-    if let Some(signal) = signal {
-        for active in signal.palette_refs() {
-            let saved = names.remove(&active.surface);
-            names.insert(active.surface.clone(), preferred_name(saved, active));
-        }
+    let mut saved: std::collections::BTreeMap<_, _> = saved.into_iter().filter(|r| r.found()).map(|r| (r.surface.clone(), r)).collect();
+    let mut names = Vec::new();
+    for (active, entry) in signal.iter().flat_map(|s| s.palette_refs()) {
+        let kept = preferred_name(saved.remove(&active.surface), active);
+        names.push(if kept.data.catalogue == Some(true) {
+            entry_item(&kept.surface, "", entry, host)
+        } else {
+            let at = entry.at;
+            let item = saved_item(&kept, &root, host);
+            RefItem { at: item.at.or(at), ..item }
+        });
     }
-    names_from(names.into_values(), host)
+    names.extend(saved.values().map(|r| saved_item(r, &root, host)));
+    names
 }
 
 /// A running object takes precedence over its saved manifest, but not an unrelated symbol.
@@ -361,23 +362,57 @@ pub(crate) fn preferred_name(
     saved.filter(|r| !running || (r.kind != "k8s" && r.status != "stale")).unwrap_or(active)
 }
 
-fn names_from(names: impl IntoIterator<Item = crate::side_panel::signal::refs::Ref>, host: &str) -> Vec<RefItem> {
-    names.into_iter()
-        .filter(|r| r.found())
-        .map(|r| RefItem {
-            what: crate::side_panel::signal::refs::kind_word(&r.kind),
-            summary: r.line(),
-            place: r.line(),
-            canonical: r.canonical.clone(),
-            icon: r.icon().map(str::to_owned),
-            surface: r.surface.clone(),
-            tip: None,
-            at: None,
-            faint: false,
-            host: host.to_owned(),
-            target: RefTarget::Name { kind: r.kind.clone() },
-        })
-        .collect()
+/// A name looked up: its line, and when the file it's in last changed.
+fn saved_item(r: &crate::side_panel::signal::refs::Ref, root: &str, host: &str) -> RefItem {
+    let file = r.locations.iter().find(|l| !l.path.is_empty()).map(|l| std::path::Path::new(root).join(&l.path));
+    let changed = |p: &std::path::PathBuf| Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64());
+    RefItem {
+        what: crate::side_panel::signal::refs::kind_word(&r.kind),
+        summary: r.line(),
+        place: r.line(),
+        canonical: r.canonical.clone(),
+        icon: r.icon().map(str::to_owned),
+        surface: r.surface.clone(),
+        label: None,
+        tip: file.as_ref().map(|p| p.to_string_lossy().into_owned()),
+        at: file.as_ref().and_then(changed),
+        faint: false,
+        host: host.to_owned(),
+        target: RefTarget::Name { kind: r.kind.clone(), found: None },
+    }
+}
+
+/// A name of a host's catalogue: its logo, where it is (a file, its folder), when it last changed; a pull request or
+/// an issue, #12 and its title.
+fn entry_item(surface: &str, canonical: &str, entry: Entry, host: &str) -> RefItem {
+    let github = entry.github.as_ref().filter(|_| matches!(entry.kind.as_str(), "issue" | "pr"));
+    let label = github.and_then(|g| g.number).map(|n| format!("#{n}"));
+    let title = github.and_then(|g| g.title.clone());
+    let (what, place) = entry.sources.first().cloned().unwrap_or_default();
+    let icon = entry.icon.clone().or_else(|| Some(match entry.kind.as_str() {
+        "branch" => "git",
+        "symbol" => "code",
+        kind => kind,
+    }.to_owned()));
+    RefItem {
+        surface: surface.to_owned(),
+        label,
+        canonical: canonical.to_owned(),
+        icon,
+        what,
+        place: title.clone().unwrap_or_else(|| if place.is_empty() { entry.summary.clone() } else { place }),
+        summary: title.unwrap_or_else(|| entry.summary.clone()),
+        tip: entry.path.clone().or_else(|| github.and_then(|g| g.url.clone())),
+        at: entry.at,
+        faint: false,
+        host: host.to_owned(),
+        target: RefTarget::Name { kind: entry.kind.clone(), found: Some(Box::new(entry)) },
+    }
+}
+
+/// A host's catalogue as @ and ⌘K list it.
+pub fn listed_items(listed: Vec<Listed>, host: &str) -> Vec<RefItem> {
+    listed.into_iter().map(|l| entry_item(&l.surface, &l.canonical, l.entry, host)).collect()
 }
 
 fn at_word_start(name: &str, w: &str, mut i: usize) -> bool {
@@ -445,13 +480,13 @@ fn rank(item: &RefItem, words: &[&str], joined: &str, now: f64) -> Option<(u8, u
 
 /// The items matching what's typed, best first (the open chat's host's first, a fainter one last), at most limit; and
 /// how many matched (SearchSpace.search with MetaNames.later).
-pub fn search(items: &[RefItem], q: &str, limit: usize, host: &str) -> (Vec<RefItem>, usize) {
+pub fn search<'a>(items: impl IntoIterator<Item = &'a RefItem>, q: &str, limit: usize, host: &str) -> (Vec<RefItem>, usize) {
     let q = q.trim().to_lowercase();
     let words: Vec<&str> = q.split_whitespace().collect();
     let joined = words.join(" ");
     let now = when::now();
     let mut ranked: Vec<_> = items
-        .iter()
+        .into_iter()
         .filter_map(|it| {
             let r = rank(it, &words, &joined, now)?;
             Some(((it.faint, it.host != host, r, it.surface.to_lowercase()), it))
@@ -539,6 +574,7 @@ mod tests {
     fn item(name: &str, at: Option<f64>, host: &str) -> RefItem {
         RefItem {
             surface: name.into(),
+            label: None,
             canonical: String::new(),
             icon: None,
             what: "Chat".into(),
@@ -548,7 +584,7 @@ mod tests {
             at,
             faint: false,
             host: host.into(),
-            target: RefTarget::Name { kind: "x".into() },
+            target: RefTarget::Name { kind: "x".into(), found: None },
         }
     }
 
@@ -569,7 +605,7 @@ mod tests {
     #[test]
     fn palette_pick_follows_the_third_page_when_a_page_arrives_above_it() {
         let page = |name| RefItem {
-            target: RefTarget::Name { kind: "page".into() },
+            target: RefTarget::Name { kind: "page".into(), found: None },
             ..item(name, None, "")
         };
         let mut found = ["Brief", "Draft", "Plan", "Review"].map(page).to_vec();
@@ -615,10 +651,10 @@ mod code_tests {
     #[test]
     fn glossary_search_counts_all_matches_and_keeps_the_open_host_first() {
         let row = |host: &str| RefItem {
-            surface: "Deploy API".into(), canonical: String::new(), icon: None,
+            surface: "Deploy API".into(), label: None, canonical: String::new(), icon: None,
             what: "service".into(), summary: String::new(), place: "sandbox".into(),
             tip: None, at: None, faint: false, host: host.into(),
-            target: RefTarget::Name { kind: "service".into() },
+            target: RefTarget::Name { kind: "service".into(), found: None },
         };
         let items = [row("other"), row("open")];
         let (shown, count) = search(&items, "api sandbox DEPLOY", 1, "open");

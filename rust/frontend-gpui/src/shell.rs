@@ -620,6 +620,8 @@ struct Shell {
     /// ⌘⇧F open (transcript_search.rs).
     transcript_search: Option<transcript_search::TranscriptSearch>,
     at_list: Option<palette::AtList>,
+    /// The open chat's folder's names, as @ and ⌘K list them.
+    folder_names: client_core::folder_names::FolderNames,
     /// The / list over the box (palette::SlashList).
     slash_list: Option<palette::SlashList>,
     at_last: Option<(String, usize)>,
@@ -1206,6 +1208,7 @@ impl Shell {
             palette: None,
             transcript_search: None,
             at_list: None,
+            folder_names: Default::default(),
             slash_list: None,
             at_last: None,
             scene_palette: launch.scene.iter().find_map(|s| s.strip_prefix("palette:").or((s == "palette").then_some(""))).map(str::to_owned),

@@ -69,15 +69,20 @@ pub fn Composer(
     // (refused, or cancelled: back here, before what's written since)
     if let Some(whose) = draft {
         let outgoing = crate::outgoing::outgoing();
+        outgoing.shown(&whose, true);
+        let left = whose.clone();
+        on_cleanup(move || outgoing.shown(&left, false));
         Effect::new(move |_| {
-            for back in outgoing.taken(&whose) {
-                let typed = text.get_untracked();
-                let words = [back.words, typed].into_iter().filter(|t| !t.trim().is_empty()).collect::<Vec<_>>().join("\n\n");
-                text.set(words);
-                kept.with_value(|k| k.typed(None));
-                attached.update(|a| { a.splice(0..0, back.files); });
-                note.set(back.why);
-            }
+            let back = outgoing.taken(&whose);
+            if back.is_empty() { return; }
+            let why = back.iter().rev().find_map(|b| b.why.clone());
+            let (mut words, files): (Vec<_>, Vec<_>) = back.into_iter().map(|b| (b.words, b.files)).unzip();
+            words.push(text.get_untracked());
+            words.retain(|t| !t.trim().is_empty());
+            text.set(words.join("\n\n"));
+            kept.with_value(|k| k.typed(None));
+            attached.update(|a| { a.splice(0..0, files.into_iter().flatten()); });
+            note.set(why);
         });
     }
     // (a box edit put in: the text, and the caret where it goes)

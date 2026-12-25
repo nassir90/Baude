@@ -13,16 +13,20 @@ const devtools = await new Promise((done) => {
     let said = "";
     browser.stderr.on("data", (d) => { said += d; const at = /listening on ws:\/\/([^/]+)/.exec(said); if (at) done(at[1]); });
 });
-const page = (await (await fetch(`http://${devtools}/json`)).json()).find((t) => t.type === "page");
-const socket = new WebSocket(page.webSocketDebuggerUrl);
-await new Promise((done) => { socket.onopen = done; });
 let next = 0;
 const waiting = new Map();
-socket.onmessage = ({ data }) => {
-    const m = JSON.parse(data);
-    if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); }
-    if (m.method === "Runtime.exceptionThrown") console.log("page:", m.params.exceptionDetails.exception?.description?.split("\n")[0]);
+const tab = async (page) => {
+    const socket = new WebSocket(page.webSocketDebuggerUrl);
+    await new Promise((done) => { socket.onopen = done; });
+    socket.onmessage = ({ data }) => {
+        const m = JSON.parse(data);
+        if (m.id) { waiting.get(m.id)(m); waiting.delete(m.id); }
+        if (m.method === "Runtime.exceptionThrown") console.log("page:", m.params.exceptionDetails.exception?.description?.split("\n")[0]);
+    };
+    return socket;
 };
+// (the tab what's below looks at and acts in)
+let socket = await tab((await (await fetch(`http://${devtools}/json`)).json()).find((t) => t.type === "page"));
 const call = (method, params = {}) => new Promise((done) => { waiting.set(++next, done); socket.send(JSON.stringify({ id: next, method, params })); });
 const run = async (js) => {
     const { result } = await call("Runtime.evaluate", { expression: js, awaitPromise: true, returnByValue: true });
@@ -73,7 +77,7 @@ if (name === "ask") {
 await wait(500);
 await write(WORDS);
 const sent = Date.now();
-let last = "", away = false;
+let last = "", away = false, others = null;
 while (Date.now() - sent < 14000) {
     const now = await look();
     if (now !== last) console.log(`${Date.now() - sent} ms: ${now}`);
@@ -89,14 +93,31 @@ while (Date.now() - sent < 14000) {
             await call("Page.reload");
             await till("the page again", `!!document.querySelector(".composer textarea")`);
         }
+        if (name === "tabs") {
+            // (another tab, which has both to send too; cancelled in the first)
+            await write(BEHIND);
+            const first = socket;
+            socket = await tab(await (await fetch(`http://${devtools}/json/new?http://127.0.0.1:${port}/`, { method: "PUT" })).json());
+            await call("Runtime.enable");
+            await till("both in the other tab", `document.querySelectorAll(".unsent").length === 2`);
+            const other = socket;
+            socket = first;
+            await click(`document.querySelector(".unconfirmed button")`);
+            await wait(300);
+            socket = other;
+            console.log(`the other tab: ${await run(`document.querySelectorAll(".unsent").length`)} on their way`);
+            others = async () => { socket = other; const now = JSON.parse(await look()); socket = first; return now; };
+            socket = first;
+        }
         if (name === "cancel") await click(`document.querySelector(".unconfirmed button")`);
     }
     await wait(50);
 }
 await shot("after");
 const { box, shown, behind, under, error } = JSON.parse(last);
-const wanted = { chat: ["", 1, 0], ask: [null, 0, 0], reload: ["", 1, 1], cancel: [WORDS, 0, 0] }[name];
+const wanted = { chat: ["", 1, 0], ask: [null, 0, 0], reload: ["", 1, 1], cancel: [WORDS, 0, 0], tabs: [`${WORDS}\n\n${BEHIND}`, 0, 0, 0, 0] }[name];
 const got = [box, shown, behind];
+if (others) { const o = await others(); got.push(o.shown, o.behind); }
 console.log(`web ${name} ${away && !under && !error && JSON.stringify(got) === JSON.stringify(wanted) ? "passed" : `FAILED: ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`}`);
 browser.kill();
 process.exit(0);

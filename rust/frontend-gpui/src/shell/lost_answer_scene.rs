@@ -6,7 +6,8 @@
 //! queued, and deleted before its answer's known to be lost; closed (no lossy.sh): a reply taken up after a restart, its ask
 //! gone, its words then in its chat's box; quit: a second one written behind it, and the app quit while its host's away;
 //! cancel (LOSS=lost), cancel-queued: cancelled while its host's away, then back in the box and nowhere else;
-//! again: the app started after that (AGAIN), both sent. Shown sent the whole time, said to be unconfirmed while
+//! cancel-quit: cancel-queued, and the app quit at once (then AGAIN's again-cancelled: out of its host's queue all the
+//! same); again: the app started after quit (AGAIN), both sent. Shown sent the whole time, said to be unconfirmed while
 //! its host's away, never back in the box, and there once after. Each says what it saw on stderr, "lost-answer CASE
 //! passed" last; the window while the host's away is drawn beside the snapshot (its name and -away).
 
@@ -25,6 +26,15 @@ impl Shell {
     pub(super) fn scene_lost_answer(&mut self, case: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |owner, cx| {
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
+            if case == "again-cancelled" {
+                wait(cx, 14000).await;
+                let (there, drawn) = owner.update(cx, |s, cx| {
+                    (s.view.selected_chat.as_ref().is_some_and(|c| s.network.client(&c.host).is_some()), s.scene_drawn(cx))
+                }).unwrap();
+                assert!(there, "its host's back");
+                assert!(!drawn.is_empty() && !drawn.iter().any(|t| t.contains(WORDS)), "{drawn:?}");
+                return eprintln!("lost-answer again-cancelled passed: {drawn:?}");
+            }
             if case == "again" {
                 let (from, mut last) = (Instant::now(), None);
                 while from.elapsed() < Duration::from_secs(16) {
@@ -46,7 +56,7 @@ impl Shell {
                 assert_eq!(last.unwrap(), (String::new(), 1, 1, None));
                 return eprintln!("lost-answer again passed");
             }
-            let busy = matches!(case.as_str(), "queued" | "joined" | "deleted" | "cancel-queued");
+            let busy = matches!(case.as_str(), "queued" | "joined" | "deleted" | "cancel-queued" | "cancel-quit");
             let mut calm = 0;
             while calm < 5 {
                 wait(cx, 100).await;
@@ -61,7 +71,7 @@ impl Shell {
                 let _ = owner.update(cx, |s, cx| {
                     let chat = s.view.selected_chat.clone().unwrap();
                     let to = client_core::restart::SentTo::Ask(client_core::state::HostItem { host: chat.host.clone(), id: "gone".into() });
-                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new(), named: String::new() };
+                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new(), named: String::new(), cancelled: false };
                     s.resume_unanswered(vec![kept], cx);
                 });
                 wait(cx, 3000).await;
@@ -163,6 +173,11 @@ impl Shell {
                             let id = s.outbox.iter().find_map(|m| s.unanswered(m)?.cancel).expect("Cancel under it");
                             s.cancel_unanswered(&id, cx);
                         });
+                        if case == "cancel-quit" {
+                            eprintln!("lost-answer cancel-quit passed: quit as it's cancelled");
+                            let _ = cx.update(|_, cx| cx.quit());
+                            return;
+                        }
                         wait(cx, 300).await;
                         let now = owner.update(cx, look).unwrap();
                         eprintln!("lost-answer {case}: cancelled: box {:?}, shown {} times", now.0, now.1);

@@ -59,6 +59,9 @@ pub struct Unanswered {
     /// Its host's name, to say while the app, started again, hasn't heard from it.
     #[serde(default)]
     pub named: String,
+    /// Cancelled, or deleted, with its host away: its host's queue may have it, and is told to drop it.
+    #[serde(default)]
+    pub cancelled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

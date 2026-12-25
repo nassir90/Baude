@@ -1691,6 +1691,28 @@ abstract class Screens(private val theme: String) {
         assertEquals(0, java.io.File(activity.filesDir, "replies").list()!!.size)
     }
 
+    // (two cancelled, back in the order they were written, after what's in the box, though it has the same word in it; one
+    // left when its host's taken off the phone: gone from the disk too)
+    @Test @Config(qualifiers = "+h1300dp") fun inboxRepliesCancelled() {
+        inboxFixture()
+        val said = replies { null }
+        show { dev.baude.android.AskScreen("h1", "deploy", {}) }
+        for (t in listOf("no", "wait", "third")) reply(t)
+        dev.baude.android.Inbox.incoming("h1", "deploy").value = "not yet"
+        for (i in 0 until 50) if (!written("not yet")) laidOut()
+        for (t in listOf("no", "wait")) {
+            dev.baude.android.Replies.cancel(dev.baude.android.Replies.of("h1", "deploy").first { it.text == t })
+            sent() // (the one behind it tried, its host still away)
+        }
+        for (i in 0 until 50) if (!written("not yet\n\nno\n\nwait")) laidOut()
+        assertEquals("not yet\n\nno\n\nwait", dev.baude.android.Inbox.draft("h1", "deploy").value)
+        dev.baude.android.Replies.forget("h1")
+        linkBack()
+        assertEquals(1, said.size)
+        dev.baude.android.Replies.start(activity.filesDir)
+        assertEquals(0, dev.baude.android.Replies.of("h1", "deploy").size)
+    }
+
     // (written in its chat's box (Reply on the ask): shown in the chat; cancelled, back in that box, still a reply to it)
     @Test fun inboxReplyFromChat() {
         inboxFixture()

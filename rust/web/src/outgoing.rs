@@ -26,6 +26,8 @@ pub struct Going {
     pub message: Unanswered,
     /// The box it was written in.
     from: Whose,
+    /// An ask's: the chat it's from (its session).
+    asked_by: Option<String>,
     /// Sent before the page was loaded.
     again: bool,
     done: Option<Done>,
@@ -45,6 +47,8 @@ pub struct Back {
 pub struct Outgoing {
     going: RwSignal<Vec<Going>>,
     back: RwSignal<Vec<Back>>,
+    /// The boxes on the page.
+    boxes: StoredValue<Vec<Whose>>,
     /// Each line's message being sent, by where it goes: let go of, it's no longer sent.
     sending: StoredValue<Vec<(SentTo, rt::Task)>, LocalStorage>,
     /// Whose sign-in it is: another's messages aren't sent as theirs.
@@ -73,19 +77,44 @@ impl Outgoing {
         let this = Self {
             going: RwSignal::new(Vec::new()),
             back: RwSignal::new(Vec::new()),
+            boxes: StoredValue::new(Vec::new()),
             sending: StoredValue::new_local(Vec::new()),
             account: StoredValue::new(account),
         };
-        for message in this.kept() {
+        for (message, asked_by) in this.kept() {
             let from = match (&message.to, &message.chat) {
                 (SentTo::Chat(chat), _) | (SentTo::Ask(_), Some(chat)) => Whose { host: chat.host.clone(), field: "session", key: chat.id.clone() },
                 (SentTo::Ask(ask), None) => Whose { host: ask.host.clone(), field: "ask", key: ask.id.clone() },
             };
             let to = message.to.clone();
-            this.going.update(|g| g.push(Going { message, from, again: true, done: None }));
+            this.going.update(|g| g.push(Going { message, from, asked_by, again: true, done: None }));
             this.pump(shell, &to);
         }
+        let shell = shell.clone();
+        let elsewhere = window_event_listener(leptos::ev::storage, move |event| {
+            // (none: all of it cleared)
+            let ours = this.key("");
+            if event.key().is_none_or(|key| key.starts_with(&ours)) && event.new_value().is_none() {
+                this.elsewhere(&shell, event.key().map(|key| key[ours.len()..].to_owned()));
+            }
+        });
+        on_cleanup(move || elsewhere.remove());
         this
+    }
+
+    /// Another tab's done with one kept here too (its host has it, it's cancelled there, or it's signed out; none: with
+    /// all of them): not this tab's to send either.
+    fn elsewhere(&self, shell: &Shell, id: Option<String>) {
+        let done = |m: &Unanswered| id.as_ref().is_none_or(|id| *id == m.id);
+        let gone: Vec<_> = self.going.with_untracked(|g| {
+            let first = |m: &Unanswered| g.iter().find(|g| g.message.to == m.to).is_some_and(|g| g.message.id == m.id);
+            g.iter().map(|g| &g.message).filter(|m| done(m)).map(|m| (m.to.clone(), first(m))).collect()
+        });
+        if gone.is_empty() { return; }
+        self.going.update(|g| g.retain(|g| !done(&g.message)));
+        for (to, sending) in gone {
+            if sending { self.next(shell, &to); }
+        }
     }
 
     /// Words, with what's attached, on their way from a box. chat: a reply's, written in that chat's box.
@@ -99,9 +128,14 @@ impl Outgoing {
             chat,
             files: files.into_iter().map(Into::into).collect(),
             named,
+            cancelled: false,
         };
-        self.keep(&message);
-        self.going.update(|g| g.push(Going { message, from, again: false, done }));
+        let asked_by = shell.network.read(|app| match &to {
+            SentTo::Ask(ask) => app.hosts.remotes.get(&ask.host)?.inbox.iter().find(|a| a.id == ask.id).map(|a| a.session.clone()),
+            SentTo::Chat(_) => None,
+        });
+        self.keep(&message, asked_by.as_deref());
+        self.going.update(|g| g.push(Going { message, from, asked_by, again: false, done }));
         self.pump(shell, &to);
     }
 
@@ -167,11 +201,24 @@ impl Outgoing {
             Err(why) => {
                 // (still kept in the browser: its box may not be on the page)
                 self.going.update(|g| g.retain(|g| g.message.id != m.id));
+                let to = self.home(shell, &sent);
                 let why = if there || sent.again { why.to_string() } else { say("server.host_offline", &[]) };
-                self.back.update(|b| b.push(Back { id: m.id.clone(), to: sent.from.clone(), words: m.text.clone(), files, why: Some(why) }));
+                self.back.update(|b| b.push(Back { id: m.id.clone(), to, words: m.text.clone(), files, why: Some(why) }));
             }
         }
         self.next(shell, &m.to);
+    }
+
+    /// The box one that's refused goes back to: the one it's from, or, its ask gone and its box with it, the box of the
+    /// chat that asked.
+    fn home(&self, shell: &Shell, sent: &Going) -> Whose {
+        let SentTo::Ask(ask) = &sent.message.to else { return sent.from.clone() };
+        let there = sent.from.field != "ask" || self.boxes.with_value(|b| b.contains(&sent.from))
+            || shell.network.read(|app| app.hosts.remotes.get(&ask.host).is_some_and(|r| r.inbox.iter().any(|a| a.id == ask.id)));
+        match &sent.asked_by {
+            Some(chat) if !there => Whose { host: ask.host.clone(), field: "session", key: chat.clone() },
+            _ => sent.from.clone(),
+        }
     }
 
     /// No longer on its way: neither shown nor kept.
@@ -188,13 +235,31 @@ impl Outgoing {
         self.pump(shell, to);
     }
 
-    /// Cancel, under one not confirmed: no longer sent, and back in its box.
+    /// Cancel, under one not confirmed: no longer sent, and back in its box; those written behind it too with its host
+    /// away, in the order they were written (the next would only be refused).
     pub fn cancel(&self, shell: &Shell, id: &str) {
-        let Some(sent) = self.going.with_untracked(|g| g.iter().find(|g| g.message.id == id).cloned()) else { return };
-        self.gone(id);
-        let files = sent.message.files.into_iter().filter_map(client_core::resend::KeptFile::attachment).collect();
-        self.back.update(|b| b.push(Back { id: id.to_owned(), to: sent.from, words: sent.message.text, files, why: None }));
-        self.next(shell, &sent.message.to);
+        let Some(to) = self.going.with_untracked(|g| g.iter().find(|g| g.message.id == id).map(|g| g.message.to.clone())) else { return };
+        let away = shell.network.client(host(&to)).is_none();
+        let mut line: Vec<_> = self.going.with_untracked(|g| g.iter().filter(|g| g.message.to == to).skip_while(|g| g.message.id != id).cloned().collect());
+        if !away { line.truncate(1); }
+        for m in &line { self.gone(&m.message.id); }
+        self.back.update(|b| b.extend(line.into_iter().map(|sent| Back {
+            id: sent.message.id,
+            to: sent.from,
+            words: sent.message.text,
+            files: sent.message.files.into_iter().filter_map(client_core::resend::KeptFile::attachment).collect(),
+            why: None,
+        })));
+        self.next(shell, &to);
+    }
+
+    /// A box on the page, or gone from it.
+    pub fn shown(&self, whose: &Whose, there: bool) {
+        self.boxes.update_value(|b| match b.iter().position(|b| b == whose) {
+            None if there => b.push(whose.clone()),
+            Some(at) if !there => { b.swap_remove(at); }
+            _ => {}
+        });
     }
 
     /// What's come back to a box, taken by it.
@@ -210,19 +275,19 @@ impl Outgoing {
     }
 
     /// Kept in the browser, its place in line with it (more than it has room for: sent all the same).
-    fn keep(&self, message: &Unanswered) {
-        if let (Some(storage), Ok(json)) = (crate::app::storage(), serde_json::to_string(&(rt::now(), message))) {
+    fn keep(&self, message: &Unanswered, asked_by: Option<&str>) {
+        if let (Some(storage), Ok(json)) = (crate::app::storage(), serde_json::to_string(&(rt::now(), message, asked_by))) {
             let _ = storage.set_item(&self.key(&message.id), &json);
         }
     }
 
-    fn kept(&self) -> Vec<Unanswered> {
+    fn kept(&self) -> Vec<(Unanswered, Option<String>)> {
         let Some(storage) = crate::app::storage() else { return Vec::new() };
         let ours = self.key("");
-        let mut kept: Vec<(f64, Unanswered)> = keys(&storage).filter(|k| k.starts_with(&ours))
+        let mut kept: Vec<(f64, Unanswered, Option<String>)> = keys(&storage).filter(|k| k.starts_with(&ours))
             .filter_map(|k| serde_json::from_str(&storage.get_item(&k).ok()??).ok()).collect();
         kept.sort_by(|a, b| a.0.total_cmp(&b.0));
-        kept.into_iter().map(|(_, m)| m).collect()
+        kept.into_iter().map(|(_, m, by)| (m, by)).collect()
     }
 }
 

@@ -1,7 +1,8 @@
 //! Messages on their way as their window closed or the app quit, kept on this machine till their hosts have them
 //! (BaudeInternal#754): with its host away, a message was lost with the app. Each is a file of its own (its sender's to
 //! read alone), let go of as its host answers; what's left is sent again by the app as it next starts, by the ids they
-//! have, so one its host had all along is taken once.
+//! have, so one its host had all along is taken once. One cancelled is
+//! kept the same way till its host has dropped it.
 
 use std::{
     fs, io,
@@ -65,7 +66,7 @@ mod tests {
 
     fn message(id: &str) -> Unanswered {
         let chat = HostItem { host: "studio".into(), id: "chat".into() };
-        Unanswered { id: id.into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: false, chat: None, files: vec![], named: String::new() }
+        Unanswered { id: id.into(), to: SentTo::Chat(chat), text: "buy milk".into(), queued: false, chat: None, files: vec![], named: String::new(), cancelled: false }
     }
 
     #[test]

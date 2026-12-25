@@ -1112,6 +1112,7 @@ fun AskScreen(host: String, id: String, back: () -> Unit) {
                         AskBox("", compact = true, sendLabel = Wording.Inbox.sendTo(bot = bot), draft = draft, sendable = live,
                             incoming = into, files = files, pick = { pick.launch(arrayOf("image/*", "application/pdf")) }) { text ->
                             box.sentNow() // (a send of its own: its host's draft emptied, nothing from before it back)
+                            draft.value = "" // (now, not as the box is next drawn: one refused at once is put after what's there)
                             val sent = files.toList()
                             files.clear() // (taken off at once: a second tap doesn't send them again; back if refused)
                             Replies.send(host, id, text, sent, done = back) // (answered: closed as a button's)

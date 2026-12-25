@@ -514,12 +514,16 @@ impl Shell {
         }
     }
 
-    /// One stopped on its way to a chat's queue (stop_sending) taken out of it, however long its host takes to hear so.
+    /// One stopped on its way to a chat's queue (stop_sending) taken out of it, however long its host takes to hear so:
+    /// kept till it has (client_core::unsent), for the app to tell it as it next starts.
     pub(super) fn unqueue(&self, chat: HostItem, id: String) {
         self.network.queue_added(&chat.host, &chat.id, &id);
         let (network, away) = (self.network.clone(), self.network.client(&chat.host).is_none());
+        let left = Unanswered { id: id.clone(), to: SentTo::Chat(chat.clone()), text: String::new(), queued: true, chat: None, files: Vec::new(), named: String::new(), cancelled: true };
+        let kept = client_core::unsent::keep(&left).inspect_err(|e| eprintln!("baude: a message's cancel not kept: {e}")).ok();
         self.runtime.spawn(async move {
             if let Ok(queue) = dropped(&network, &chat, &id, away).await { network.queue_now(&chat.host, &chat.id, queue); }
+            if let Some(kept) = kept { kept.let_go(); }
         });
     }
 
@@ -798,7 +802,7 @@ impl Shell {
     pub(super) fn keep_unsent(&self, drafts: &mut client_core::restart::RestartDrafts) {
         let back = self.coming_back.iter().map(|b| &b.message);
         for m in back.chain(self.outbox.iter().filter(|m| !m.arrived())) {
-            if m.going() && let Some(to) = self.asked_again(m) {
+            if (m.going() || m.again) && let Some(to) = self.asked_again(m) {
                 drafts.unanswered.push(self.as_sent(m, to));
                 continue;
             }
@@ -826,15 +830,16 @@ impl Shell {
         let files = m.with.attachments.iter().map(|h| h.attachment().into()).collect();
         let (SentTo::Chat(HostItem { host, .. }) | SentTo::Ask(HostItem { host, .. })) = &to;
         let named = self.network.read(|app| app.hosts.remotes.get(host).filter(|r| r.info.is_some() || m.with.named.is_empty()).and_then(|r| r.label()).map(str::to_owned)).unwrap_or_else(|| m.with.named.clone());
-        Unanswered { id: m.id.clone(), to, text: m.text.clone(), queued: m.queued, chat, files, named }
+        Unanswered { id: m.id.clone(), to, text: m.text.clone(), queued: m.queued, chat, files, named, cancelled: false }
     }
 
     /// Where a message given to its host goes when it's sent again after a restart. None: it isn't (a new chat's, still
-    /// to be sent once that's there; Meta's; a queued one or a reply, of a host that would take it twice).
+    /// to be sent once that's there; Meta's; a queued one or a reply, of a host that would take it twice, which one from
+    /// before the app last started has yet to say: told as it's sent).
     fn asked_again(&self, m: &Message<Parts>) -> Option<SentTo> {
         match &m.to {
-            To::Chat(chat) => (!m.queued || self.takes_once(&chat.host)).then(|| SentTo::Chat(chat.clone())),
-            To::Ask(ask) => self.takes_once(&ask.host).then(|| SentTo::Ask(ask.clone())),
+            To::Chat(chat) => (!m.queued || m.again || self.takes_once(&chat.host)).then(|| SentTo::Chat(chat.clone())),
+            To::Ask(ask) => (m.again || self.takes_once(&ask.host)).then(|| SentTo::Ask(ask.clone())),
             To::New | To::Meta => None,
         }
     }
@@ -849,8 +854,9 @@ impl Shell {
 
     /// The messages the app restarted on, or quit on, their hosts never having said whether they have them, sent again.
     pub(super) fn resume_unanswered(&mut self, sent: Vec<Unanswered>, cx: &mut Context<Self>) {
-        for Unanswered { id, to, text, queued, chat, files, named } in sent {
+        for Unanswered { id, to, text, queued, chat, files, named, cancelled } in sent {
             let to = match to {
+                SentTo::Chat(chat) if cancelled => { self.unqueue(chat, id); continue; }
                 SentTo::Chat(chat) => To::Chat(chat),
                 SentTo::Ask(ask) => To::Ask(ask),
             };

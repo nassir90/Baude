@@ -157,11 +157,14 @@ object Replies {
         }
         val into = Inbox.incoming(r.host, r.ask)
         val now = into.value ?: Inbox.draft(r.host, r.ask).value
-        val text = Queue.merged(r.text, now)
+        val text = listOf(now, r.text).filter { it.isNotBlank() }.joinToString("\n\n") // (as a chat's box takes one)
         Inbox.draft(r.host, r.ask).value = text
         into.value = text
-        Inbox.files(r.host, r.ask).addAll(0, r.files)
+        Inbox.files(r.host, r.ask).addAll(r.files)
     }
+
+    /** A host taken off this phone: nothing more's sent there. */
+    fun forget(host: String) = going.filter { it.host == host }.forEach(::gone)
 
     fun cancel(r: Reply) {
         if (r.asking || r !in going) return

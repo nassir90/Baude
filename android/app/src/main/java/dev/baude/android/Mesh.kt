@@ -368,6 +368,7 @@ object Mesh {
         sessions.remove(host.id)
         keptStates.remove(host.id)
         LinkCache.forget(host.id)
+        Replies.forget(host.id)
         listedBy.remove(host.id)
         moved.values.removeAll { it == host.id }
         meshed()

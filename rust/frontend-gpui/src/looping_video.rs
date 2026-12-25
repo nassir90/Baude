@@ -437,11 +437,12 @@ pub(crate) fn h264_in_time(media: &Media, from: Duration, clock: &dyn Fn() -> Du
     // (a whole frame it couldn't go on from, not looked at again)
     let mut not = 0;
     let mut following = begin;
+    let most = (LATE * timescale) as i64;
     while following <= samples {
         let mut i = following;
         let now = ticks(clock());
-        let mut late = tables.shown(i) + (LATE * timescale) as i64 < now;
-        if late && let Some(n) = tables.whole_by(now + (LATE * timescale) as i64).next().filter(|n| *n > i && *n != not) {
+        let mut late = tables.shown(i) + most < now;
+        if late && let Some(n) = tables.whole_by(now + most).next().filter(|n| *n > i && *n != not) {
             if mp4.read_sample(id, n).map_err(|e| e.to_string())?.is_some_and(|s| anew(&nal_units(&s.bytes))) {
                 (i, late) = (n, false);
             } else {
@@ -454,7 +455,7 @@ pub(crate) fn h264_in_time(media: &Media, from: Duration, clock: &dyn Fn() -> Du
         if units.is_empty() || late && spare(&units) {
             continue;
         }
-        let shown = sample.start_time as i64 + i64::from(sample.rendering_offset) - zero;
+        let shown = sample.start_time as i64 + i64::from(sample.rendering_offset) - tables.zero;
         times.push(Reverse(shown));
         let mut nals = first.take().unwrap_or_default();
         nals.extend(annex_b(&units));
@@ -680,11 +681,11 @@ pub(crate) mod tests {
 
     #[test]
     fn a_film_thats_late_passes_over_frames_and_goes_on_from_the_next_whole_one() {
-        // (its frames, once three are given and it's being played at ms)
+        // (its frames, once one's given and it's being played at ms)
         let late = |ms| {
             let count = std::cell::Cell::new(0);
             let mut got = Vec::new();
-            h264_in_time(&b_frames("usual"), Duration::ZERO, &|| Duration::from_millis(if count.get() < 3 { 0 } else { ms }), &mut |at, yuv| {
+            h264_in_time(&b_frames("usual"), Duration::ZERO, &|| Duration::from_millis(if count.get() == 0 { 0 } else { ms }), &mut |at, yuv| {
                 got.push(((at.as_secs_f64() * 10.).round() as usize, picture(yuv).unwrap()[(80, 48)][0]));
                 count.set(got.len());
                 true
@@ -698,9 +699,9 @@ pub(crate) mod tests {
         let got = late(2200);
         assert!(right(&got) && got.ends_with(&all[20..]) && got.iter().all(|(n, _)| *n < 8 || *n >= 20), "{got:?}");
         // (no whole frame due: only those none are made from passed over, till it's caught up)
-        let got = late(900);
+        let got = late(740);
         let missing: Vec<usize> = (0..30).filter(|n| got.iter().all(|(given, _)| given != n)).collect();
-        assert!(right(&got) && !missing.is_empty() && missing.iter().all(|n| *n < 7 && n % 3 != 0), "{missing:?}");
+        assert!(right(&got) && !missing.is_empty() && missing.iter().all(|n| *n < 5 && n % 3 != 0), "{missing:?}");
         assert_eq!(late(100), all);
     }
 

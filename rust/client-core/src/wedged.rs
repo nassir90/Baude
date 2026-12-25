@@ -140,9 +140,7 @@ mod unix {
             .stderr(log)
             .process_group(0)
             .spawn()
-            .map(|mut child| {
-                std::thread::spawn(move || child.wait());
-            })
+            .map(baude_children::leave)
             .map_err(|_| none_started())
     }
 

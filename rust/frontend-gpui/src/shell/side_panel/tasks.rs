@@ -94,6 +94,13 @@ pub struct State {
     finished_folded: bool,
 }
 
+impl State {
+    /// One of the page's own dialogs is up (Run, Trigger, Rename…).
+    pub fn dialog_open(&self) -> bool {
+        self.dialog.is_some()
+    }
+}
+
 fn send(shell: &mut Shell, asks: Vec<Ask>, cx: &mut Context<Shell>) {
     for ask in asks {
         let client = shell.network.client(&ask.host);

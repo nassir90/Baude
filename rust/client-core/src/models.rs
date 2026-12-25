@@ -620,6 +620,12 @@ pub fn program(value: &str) -> &'static str {
     }
 }
 
+/// Whether a chat's agent is started again to go from one model to another: another program's, or one that runs
+/// elsewhere (a local model's program serves one model).
+pub fn starts_again(old: &str, new: &str) -> bool {
+    program(old) != program(new) || runs_on(old) != runs_on(new) || runs_on(new) == "pi"
+}
+
 /// The family icon key of value (named label): its program's, else the first family whose
 /// pattern finds a word of its name, else its value's last part; None: "Other", no icon.
 pub fn family(value: &str, label: &str) -> Option<&'static str> {

@@ -1,0 +1,15 @@
+{
+  "id": "2108-quiet-notes",
+  "rows": [
+    "B-133",
+    "P110-1",
+    "P192-1",
+    "P195-1",
+    "P241-1",
+    "P552-1"
+  ],
+  "feature": "Quiet notes in a chat: a setting changed, its agent started again and why, and a background command's ending on its own card",
+  "check": "Given a chat with something said in it, when its model, thinking effort, permission mode or fast mode is picked, then one small grey line says what it is now where the chat had got to (\"Model → Sonnet 5.5\", \"Thinking effort → High effort\", \"Permission mode → Plan\"); picking what it's already on says nothing. Pick another program's model for a Bot while it's replying: the header shows the pick, the reply goes on to its end, then the Bot moves and one line says \"Model → …: a new conversation\"; the first message there says nothing of resuming. Send a message to a chat whose agent isn't running: \"— Resumed —\" is over the message; end the agent's process first: \"— Resumed from claude binary error —\"; stop and start the host with the chat open and its agent running first: \"— Resumed from network error —\". With the agent still running, no line. Have the agent leave three commands running in the background: each call's card keeps a spinner after the turn. One completes: its card's Output is what the command wrote. One fails: its card is outlined in red, its Error what it wrote. End the agent: the third's card says interrupted. No line of its own is added for any of them; an ending whose card isn't in what's loaded is one small grey line instead.",
+  "gtk": "",
+  "gpui": "rust/scenes/scenes.sh SHOT=chat EXTRA=\"--scene wait:16000 --scene 'notes:model=sonnet|effort=high|mode=plan|send=SHELLS|idle'\" (frontend-gpui/src/shell/notes_scene.rs says the steps; fake-claude's SHELLS leaves the three commands; end the agent or host from SCENE_SETUP at a say= step). Rendered: fix-shots quiet-notes/"
+}

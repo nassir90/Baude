@@ -285,6 +285,7 @@ impl Remote {
         self.by_mesh = false;
         self.state.link = LinkState::Disconnected(reason);
         self.state.chats_listed = false;
+        self.state.lose_running();
         self.state.attached.clear();
         self.state.mode_requests = Default::default();
         for transcript in self.state.transcripts.values_mut() {

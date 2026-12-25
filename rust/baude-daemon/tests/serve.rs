@@ -320,6 +320,10 @@ mod permission_mode;
 #[path = "serve/themes_in_turn.rs"]
 mod themes_in_turn;
 
+#[cfg(unix)]
+#[path = "serve/subscribe_at_once.rs"]
+mod subscribe_at_once;
+
 /// One that subscribed with changes is sent all the chats once, then only the one renamed and the id of one deleted.
 #[cfg(unix)]
 #[test]

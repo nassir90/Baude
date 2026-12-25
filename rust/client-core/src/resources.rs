@@ -32,11 +32,15 @@ impl SortKey {
         match value {
             Value::Number(n) => n.as_f64().map_or(Self::Nothing, Self::Number),
             Value::Bool(b) => Self::Number(f64::from(u8::from(*b))),
-            Value::String(s) if s.is_empty() => Self::Nothing,
-            Value::String(s) => Self::Text(s.clone()),
+            Value::String(s) => Self::text(s),
             Value::Array(a) => Self::Numbers(a.iter().filter_map(Value::as_f64).collect()),
             _ => Self::Nothing,
         }
+    }
+
+    /// Text, or nothing when it's empty.
+    pub fn text(text: &str) -> Self {
+        if text.is_empty() { Self::Nothing } else { Self::Text(text.to_owned()) }
     }
 
     fn rank(&self) -> u8 {

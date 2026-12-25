@@ -633,3 +633,62 @@ fn a_slow_link_is_made_while_its_asked_for() {
     println!("a link 4 s in the making, asked for all the while: {:.1} s", took.as_secs_f64());
     assert!(took < RETRIED, "{took:?}\n{}", lab.logs());
 }
+
+/// Another host's restart, asked of it through the mesh: what waits and what runs there, as that host itself says it;
+/// one forced only by a member its rules let (none, unless set), and what's running left be otherwise.
+#[test]
+fn another_hosts_restart_is_told_and_forced_only_as_its_rules_let() {
+    let lab = Lab::new();
+    lab.host("a", false);
+    lab.host("b", false);
+    lab.link("a", "b");
+    let (a, b) = (lab.id("a"), lab.id("b"));
+    // (a terminal someone's at on b)
+    let mut terminal = UnixStream::connect(lab.socket("b")).unwrap();
+    terminal.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    writeln!(terminal, "{}", json!({"op": "terminal", "req": 1, "title": "Release build", "argv": ["/bin/sleep", "600"]})).unwrap();
+    let mut terminal = BufReader::new(terminal);
+    let mut line = String::new();
+    terminal.read_line(&mut line).unwrap();
+    assert!(line.contains("terminal_opened"), "{line}");
+
+    let status = |member: Option<&str>| {
+        let host = if member.is_some() { "a" } else { "b" };
+        lab.ask(host, member, &json!({"op": "restart_status", "req": 3})).unwrap()
+    };
+    let force = || lab.ask("a", Some(&b), &json!({"op": "restart", "do": "now", "req": 4}));
+    let rule = |capability: &str, rule: Value| {
+        let got = lab.ask("b", None, &json!({"op": "access_set", "capability": capability, "rule": rule, "req": 5})).unwrap();
+        assert_ne!(got["op"], "error", "{got}");
+    };
+
+    let quiet = status(Some(&b));
+    assert_eq!((&quiet["op"], &quiet["pending"]), (&json!("restart_status"), &json!(false)), "{quiet}");
+    let pended = lab.ask("b", None, &json!({"op": "restart", "do": "free", "req": 2})).unwrap();
+    assert_eq!(pended["op"], "restart_pending", "{pended}");
+    let (here, mut there) = (status(None), status(Some(&b)));
+    println!("b says itself: {here}\nb says to a:   {there}");
+    assert_eq!((&there["pending"], &there["blockers"][0]["name"]), (&json!(true), &json!("Release build")));
+    assert_eq!((&here["may_restart"], &there["may_restart"]), (&json!(true), &json!(false)));
+    there["may_restart"] = json!(true);
+    assert_eq!(here, there, "the same said to both, but whether it's theirs to restart");
+
+    // (a member who may not see its terminals is told there's one, not which)
+    rule("shell", json!({"who": "nobody"}));
+    assert_eq!(status(Some(&b))["blockers"], json!([{"kind": "terminal", "name": ""}]));
+    assert_eq!(status(None)["blockers"], here["blockers"]);
+
+    let refused = force().unwrap();
+    println!("forced by a, not let: {refused}");
+    assert_eq!((&refused["op"], &refused["code"]), (&json!("error"), &json!("access_denied")), "{refused}");
+    thread::sleep(Duration::from_secs(1));
+    assert_eq!(status(None)["blockers"], here["blockers"], "what was running still is");
+
+    rule("access_write", json!({"who": "chosen", "members": [a]}));
+    assert_eq!(status(Some(&b))["may_restart"], true);
+    let forced = force();
+    println!("forced by a, let: {forced:?}");
+    assert!(!matches!(&forced, Ok(got) if got["op"] == "error"), "{forced:?}");
+    let mut rest = String::new();
+    while terminal.read_line(&mut rest).expect("b went on running") > 0 {}
+}

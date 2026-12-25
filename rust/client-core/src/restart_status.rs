@@ -203,6 +203,12 @@ mod tests {
     }
 
     #[test]
+    fn a_version_without_a_commit_is_said_whole() {
+        let app = app(told(&WAITING.replace("7d71fac59", "version code 12")));
+        assert_eq!(mesh_lines(&app, HOST, "Studio")[0], "version code 12 is ready: it starts once 4 things running there are done");
+    }
+
+    #[test]
     fn a_host_that_refuses_a_restart_offers_none() {
         let app = app(told(&WAITING.replace("\"may_restart\": true", "\"may_restart\": false")));
         let d = dialog(&app, HOST);

@@ -497,7 +497,7 @@ mod tests {
     const MB: usize = 1024 * 1024;
 
     fn data(n: u8) -> Arc<Encoded> {
-        Arc::from(vec![n; 8])
+        Arc::new(vec![n; 8].into())
     }
 
     fn draw(held: &mut Held, window: WindowId, n: u8, mb: usize) {

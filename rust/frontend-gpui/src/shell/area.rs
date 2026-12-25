@@ -53,8 +53,8 @@ pub enum Overlay {
     Feedback,
     /// Mark Regions over a feedback note's capture (which, and the drag: area.feedback.marking).
     MarkRegions,
-    /// A host's restart (its key): what it waits for, Restart and Force Restart.
-    Restart(String),
+    /// A host's restart: what it waits for, Restart and Force Restart, the restart paused meanwhile.
+    Restart(client_core::restart_status::Shown),
     BotSettings {
         host: String,
         session: String,
@@ -190,6 +190,9 @@ pub struct Toast {
     pub at: Instant,
     pub secs: u64,
     pub button: Option<(String, ToastAction)>,
+    /// A host's restart paused for as long as it's up (after a restart dialog's See Thread): it stays till it's
+    /// dismissed, or the restart's no longer waiting.
+    pub pausing: Option<client_core::restart_status::Shown>,
 }
 
 /// A notice kept for the health light's Recent: when it was shown (seconds since 1970), its words, its button still
@@ -443,6 +446,7 @@ impl Shell {
             at: Instant::now(),
             secs,
             button,
+            pausing: None,
         });
         cx.spawn(async move |weak, cx| {
             cx.background_executor()
@@ -451,7 +455,7 @@ impl Shell {
             let _ = weak.update(cx, |this, cx| {
                 this.area
                     .toasts
-                    .retain(|t| t.at.elapsed() < Duration::from_secs(t.secs));
+                    .retain(|t| t.pausing.is_some() || t.at.elapsed() < Duration::from_secs(t.secs));
                 cx.notify();
             });
         })

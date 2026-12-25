@@ -1,5 +1,6 @@
 //! Native frame windows keep each pane alive independently of chat selection.
 #[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use super::{
     Shell,
@@ -688,6 +689,7 @@ impl Shell {
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()
@@ -743,6 +745,7 @@ impl Shell {
         div()
             .absolute()
             .inset_0()
+            .occlude()
             .flex()
             .items_center()
             .justify_center()

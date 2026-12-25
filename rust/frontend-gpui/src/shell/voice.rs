@@ -836,6 +836,15 @@ impl Shell {
         const DRAFT: &str = "Another chat's draft.";
         cx.spawn_in(window, async move |owner, cx| {
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
+            // (what a step waits for looked for at each draw, not given a time a busy machine may miss; what's checked after
+            // says what was there instead. Less than the slow recogniser's: a send waiting on that is a failure)
+            let till = async |cx: &mut gpui::AsyncWindowContext, seen: &dyn Fn(&Self, &mut Context<Self>) -> bool| {
+                let start = std::time::Instant::now();
+                while start.elapsed() < Duration::from_secs(12) && !owner.update(cx, |s, cx| seen(s, cx)).unwrap_or(true) {
+                    wait(cx, 16).await;
+                }
+            };
+            let heard = |s: &Self, _: &mut Context<Self>| s.voice.dictation.as_ref().is_some_and(|d| !d.rendered().is_empty());
             let (new, meta) = (case == "left", case == "meta");
             let mut calm = 0;
             while calm < 5 {
@@ -873,18 +882,19 @@ impl Shell {
             } else {
                 speaker.say(WORDS);
             }
-            wait(cx, 200).await;
+            till(cx, &heard).await;
             let send = |s: &mut Shell, window: &mut Window, cx: &mut Context<Shell>| if meta {
                 s.meta_send(window, cx)
             } else {
                 s.send_box(super::outgoing::How { now: false, dictated: true }, window, cx)
             };
             let _ = owner.update_in(cx, send);
-            wait(cx, 100).await;
+            let left = usize::from(case != "silent");
+            till(cx, &|s, cx| s.composer.read(cx).value().is_empty() && s.outbox.iter().count() == left).await;
             let going = |s: &Shell| s.outbox.iter().map(|m| m.text.clone()).collect::<Vec<_>>();
             let (chat, drafts) = owner.update_in(cx, |s, window, cx| {
                 assert_eq!(s.composer.read(cx).value().as_ref(), "");
-                assert_eq!(s.outbox.iter().count(), usize::from(case != "silent"), "{:?}", going(s));
+                assert_eq!(s.outbox.iter().count(), left, "{:?}", going(s));
                 let chat = s.view.selected_chat.clone();
                 match case.as_str() {
                     "left" => {
@@ -906,18 +916,29 @@ impl Shell {
                         return (chat, Some(drafts.finish(Vec::new()).drafts));
                     }
                     "quit" => s.send_unsent(),
-                    // (the next said and sent while the first is still going)
-                    "meta" => speaker.say("And a second one."),
                     _ => {}
                 }
                 (chat, None)
             }).unwrap();
             if meta {
-                wait(cx, 100).await;
-                let _ = owner.update_in(cx, send);
-                let _ = owner.update(cx, |s, _| assert_eq!(s.outbox.iter().count(), 2, "{:?}", going(s)));
+                // (the next said and sent while the first's last words are still being made out)
+                let _ = owner.update_in(cx, |s, window, cx| {
+                    speaker.say("And a second one.");
+                    send(s, window, cx);
+                    assert_eq!(s.outbox.iter().count(), 2, "{:?}", going(s));
+                });
             }
-            wait(cx, 5000).await;
+            let sent = |s: &Self| s.outbox.iter().next().is_none();
+            let to_meta = |s: &Self| s.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::User(_))).count();
+            match case.as_str() {
+                "left" => till(cx, &|s, _| sent(s) && chats(s).len() > before.len()).await,
+                // (nothing's to come of it: twice as long as its last words take)
+                "back" => wait(cx, 1500).await,
+                "restart" => {}
+                "quit" => till(cx, &|s, cx| s.scene_drawn(cx).iter().any(|t| !t.is_empty() && WORDS.starts_with(t.as_str()))).await,
+                "meta" => till(cx, &|s, _| to_meta(s) == 2).await,
+                _ => till(cx, &|s, cx| sent(s) && s.scene_drawn(cx).iter().any(|t| t == WORDS)).await,
+            }
             let _ = owner.update_in(cx, |s, window, cx| {
                 let (box_now, drawn) = (s.composer.read(cx).value().to_string(), s.scene_drawn(cx));
                 let times = drawn.iter().filter(|t| *t == WORDS).count();
@@ -947,7 +968,7 @@ impl Shell {
                 }
             });
             if case == "left" {
-                wait(cx, 1500).await;
+                till(cx, &|s, cx| s.scene_drawn(cx) == [WORDS]).await;
                 let _ = owner.update(cx, |s, cx| {
                     let (box_now, drawn) = (s.composer.read(cx).value().to_string(), s.scene_drawn(cx));
                     eprintln!("send-edge left, its own chat: box {box_now:?}, drawn {drawn:?}");

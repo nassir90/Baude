@@ -188,7 +188,7 @@ impl Launch {
                 }
                 "--scene" => result.scene.push(value("--scene")?),
                 "--open" => result.open = Some(value("--open")?),
-                "--snapshot" => result.snapshot = Some(value("--snapshot")?.into()),
+                "--snapshot" => result.snapshot = Some(frontend_gpui::snapshot::to(value("--snapshot")?)?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -825,8 +825,10 @@ struct Shell {
     draft_put: Option<String>,
     draft_putting: Option<String>,
     draft_sent: Option<String>,
-    /// The type:TEXT scene: the box filled as typing would, 3 s after the chat's box is its host's (\n a new line).
+    /// The type:TEXT scene: the box filled as typing would, 3 s after the chat's box is its host's (\n a new line);
+    /// say:TEXT: the same, then sent.
     scene_type: Option<String>,
+    scene_say: bool,
     /// ⌘↵ / Ctrl+↵ held in a busy chat's box: since when (or, in the jump-hold scene, how far it's filled); let go
     /// early, queued as ⌘↵ does; held past review::HOLD_MS (Accept's and GTK's), sent now (queue_jump).
     jump_hold: Option<JumpHold>,
@@ -1378,7 +1380,8 @@ impl Shell {
             draft_putting: None,
             draft_sent: None,
             scene_type_since: None,
-            scene_type: launch.scene.iter().find_map(|s| s.strip_prefix("type:")).map(|t| t.replace("\\n", "\n")),
+            scene_type: launch.scene.iter().find_map(|s| s.strip_prefix("type:").or_else(|| s.strip_prefix("say:"))).map(|t| t.replace("\\n", "\n")),
+            scene_say: launch.scene.iter().any(|s| s.starts_with("say:")),
             // (jump-hold:F: ⌘↵ held, filled F of the way, still)
             jump_hold: launch
                 .scene

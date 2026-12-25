@@ -344,7 +344,8 @@ impl Render for Shell {
                     composer.update(cx, |input, cx| input.focus(window, cx));
                     window.dispatch_action(Box::new(gpui_kit::input::IndentInline), cx);
                 } else {
-                    composer.update(cx, |input, cx| input.insert(ch.to_string(), window, cx));
+                    // (as a key pressed: the / list opens only on one)
+                    composer.update(cx, |input, cx| gpui::EntityInputHandler::replace_text_in_range(input, None, &ch.to_string(), window, cx));
                 }
                 window.request_animation_frame();
             } else {
@@ -465,7 +466,7 @@ impl Render for Shell {
             let paths = std::mem::take(&mut self.scene_attach);
             self.attach_paths(paths, cx);
         }
-        // (the type:TEXT scene: once the chat's box is its host's, filled as typing would fill it)
+        // (the type:TEXT scene: once the chat's box is its host's, filled as typing would fill it; say:TEXT, then sent)
         if self.host_draft_open()
             && self.scene_type.is_some()
             && self.scene_type_since.get_or_insert_with(std::time::Instant::now).elapsed() > std::time::Duration::from_secs(3)
@@ -473,6 +474,9 @@ impl Render for Shell {
         {
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value(text, window, cx));
+            if self.scene_say {
+                self.send(window, cx);
+            }
         } else if self.scene_type.is_some() {
             window.request_animation_frame();
         }
@@ -1361,9 +1365,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         };
         // (on a Mac clear of the window's own close, minimise and zoom buttons, at the bar's left (TitleBar's
         // traffic_light_position): under them, the sidebar's toggle sat on them; full screen, they're hidden)
-        // (the health light 12 from the sidebar's button (BaudeInternal#561))
+        // (the health light close to the sidebar's button: P951)
         let left = row()
-            .gap(px(12.))
+            .gap(px(2.))
             .pl(px(frontend_gpui::header::start_inset(fullscreen)))
             .child(wear(
                 "sidebar-toggle",
@@ -1408,30 +1412,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let right = row()
             .gap(px(4.))
             .pr(px(4.))
-            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
-                el.child(wear(
-                    "fast",
-                    &fast_look,
-                    false,
-                    icon_button("fast-button")
-                        .tooltip(say(if model_value.as_deref().is_some_and(|m| m.starts_with("codex/")) {
-                            "chat_header.codex_fast_tip"
-                        } else {
-                            "chat_header.fast_tip"
-                        }, &[]))
-                        .child(tinted(
-                            "baude/baude-fast-symbolic.svg",
-                            if fast {
-                                theme.warning
-                            } else {
-                                ink_of(&fast_look)
-                            },
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.setting(ChatSetting::Fast(!fast), cx)
-                        })),
-                ))
-            })
             .when_some(provider, |el, picker| {
                 let enabled = picker.choices.len() > 1;
                 let tip = if enabled { "chat_header.provider_tip" } else { "chat_header.provider_tip_only" };
@@ -1459,6 +1439,31 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     ),
                     menu_for(Menu::Account),
                 ))
+            })
+            // (close to the model it's for, after where that runs: P951)
+            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
+                el.child(div().mr(px(-2.)).child(wear(
+                    "fast",
+                    &fast_look,
+                    false,
+                    icon_button("fast-button")
+                        .tooltip(say(if model_value.as_deref().is_some_and(|m| m.starts_with("codex/")) {
+                            "chat_header.codex_fast_tip"
+                        } else {
+                            "chat_header.fast_tip"
+                        }, &[]))
+                        .child(tinted(
+                            "baude/baude-fast-symbolic.svg",
+                            if fast {
+                                theme.warning
+                            } else {
+                                ink_of(&fast_look)
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.setting(ChatSetting::Fast(!fast), cx)
+                        })),
+                )))
             })
             .child(hang(
                 wear(

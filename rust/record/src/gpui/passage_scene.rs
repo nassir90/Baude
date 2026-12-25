@@ -39,7 +39,9 @@ impl Record {
                 ("code", 30) => "```rust\nlet draft = outline;\n```".into(),
                 _ => format!("Day {i}   Review the outline and send a draft to the team. Check the revised milestones before publication."),
             };
-            records.items.push(Said::Start { text, id: Some(format!("day-{i}")) });
+            let id = Some(format!("day-{i}"));
+            // (prompt: one in the box of the message a chat was started with, under its heading)
+            records.items.push(if mode == "prompt" && i == 30 { Said::Start { text, id } } else { Said::Assistant { text, id } });
         }
         let chat = OpenChat { path: "studio-session.jsonl".into(), title: "Project journal".into(), cwd: String::new() };
         self.tabs.push(Tab::Chat(Chat { chat, records, summaries: Default::default(), unexplained: Default::default() }));
@@ -75,6 +77,7 @@ impl Record {
                 "list" => [(30, 26., 14., 118.), (30, 26., 38., 118.)],
                 "line" => [(30, 24., 12., 96.), (30, 170., 12., 99.)],
                 "table" => [(30, 33., 43., 109.), (32, 24., 10., 125.)],
+                "prompt" => [(30, 24., 40., 214.), (32, 24., 10., 214.)],
                 "code" => [(30, 34., 21., 109.), (32, 24., 10., 125.)],
                 _ => [(30, 24., 10., 214.), (32, 24., 10., 214.)],
             }.to_vec();

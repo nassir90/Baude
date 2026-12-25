@@ -2626,7 +2626,18 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             }
                         });
                         let ink = super::model_palette::Ink { fg: theme.popover_foreground, dim: theme.muted_foreground };
-                        let pick: super::model_palette::Pick = Rc::new(|this, value, _, cx| this.pick_header_model(value, cx));
+                        let pick: super::model_palette::Pick = {
+                            let now = picked.clone();
+                            Rc::new(move |this, value, _, cx| {
+                                // (the one it's on: nothing to move)
+                                if now.as_ref() == Some(&value) {
+                                    this.menu = None;
+                                    cx.notify();
+                                } else {
+                                    this.pick_header_model(value, cx);
+                                }
+                            })
+                        };
                         entries = entries.child(self.model_palette("header", &self.header_model_entries(), picked.as_deref(), ink, pick, cx).max(376.));
                     }
                     Menu::Effort => {

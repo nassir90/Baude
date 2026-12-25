@@ -46,6 +46,21 @@ fn order(a: &str, b: &str) -> Ordering {
     }
 }
 
+/// A group's name as it's compared: as order has it, so one group's contexts are always beside each other.
+fn folded(mut s: &str) -> String {
+    let mut out = String::new();
+    while let Some((part, rest)) = run(s) {
+        if part.starts_with(|c: char| c.is_ascii_digit()) {
+            out.push('#');
+            out.push_str(part.trim_start_matches('0'));
+        } else {
+            out.push_str(&part.to_lowercase());
+        }
+        s = rest;
+    }
+    out
+}
+
 /// names once each, in the list's order; many of them by the start of their names (up to the first - _ . : / or @),
 /// where two or more share it.
 pub fn listed<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Listed> {
@@ -55,17 +70,18 @@ pub fn listed<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<Listed> {
     let start = |name: &'a str| {
         name.split_once(['-', '_', '.', ':', '/', '@']).map(|(start, _)| start).filter(|s| !s.is_empty())
     };
-    let mut count: HashMap<&str, usize> = HashMap::new();
+    // (how many share it, and how the first of them spells it)
+    let mut groups: HashMap<String, (usize, &str)> = HashMap::new();
     if names.len() > SEARCHED {
         for s in names.iter().filter_map(|n| start(n)) {
-            *count.entry(s).or_default() += 1;
+            groups.entry(folded(s)).or_insert((0, s)).0 += 1;
         }
     }
     names
         .into_iter()
         .map(|n| Listed {
             name: n.to_owned(),
-            group: start(n).filter(|s| count.get(s).is_some_and(|c| *c > 1)).map(str::to_owned),
+            group: start(n).and_then(|s| groups.get(&folded(s))).filter(|(c, _)| *c > 1).map(|(_, s)| (*s).to_owned()),
         })
         .collect()
 }
@@ -94,5 +110,12 @@ mod tests {
         assert_eq!(group("slice-3"), Some("slice"));
         assert_eq!((group("prod.eu"), group("prod/us")), (Some("prod"), Some("prod")));
         assert_eq!((group("sandbox-1"), group("local")), (None, None));
+        // (spelled another way, still one group, its contexts together)
+        all.extend(["Prod-b".into(), "eu1-a".into(), "eu01-b".into(), "eu1-c".into()]);
+        let mut seen: Vec<Option<String>> = listed(all.iter().map(String::as_str)).into_iter().map(|c| c.group).collect();
+        seen.dedup();
+        let named: Vec<_> = seen.into_iter().flatten().collect();
+        assert_eq!(named.len(), named.iter().collect::<std::collections::BTreeSet<_>>().len());
+        assert_eq!(named.len(), 3);
     }
 }

@@ -510,11 +510,15 @@ pub trait ResCore: ResourcesHost {
             })
             .collect();
         let searched = rows.len() > kube_contexts::SEARCHED;
+        let now = picked.map(str::to_owned);
         let (host, closing) = (cx.entity().downgrade(), cx.entity().downgrade());
         let list = PickList::new(id, self.res_host_search(), rows, ink, say("kube.no_context_match", &[]), move |name, window, cx| {
             let _ = host.update(cx, |this, cx| {
                 this.res_context_list_closed(w, window, cx);
-                on_pick(this, name, cx);
+                // (the one it's on: nothing to read again)
+                if now.as_deref() != Some(name) {
+                    on_pick(this, name, cx);
+                }
             });
         })
         .searched(searched)

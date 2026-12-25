@@ -94,12 +94,30 @@ pub struct ModelChoice {
     pub default_effort: Option<String>,
     /// It has fast mode.
     pub fast: bool,
-    /// What it's picked by: its value, and where another model has its name, a short form of its digest after an @
-    /// (P194-1).
+    /// What it's picked by: its value, and where another model has its name, what tells it from that one after an @: a
+    /// short form of its digest, else its window and version (P194-1).
     pub key: String,
     pub digest: Option<String>,
     window: Option<i64>,
     version: Option<String>,
+}
+
+/// What a host says of a model that tells it from another of its name.
+struct Kind {
+    version: Option<String>,
+    digest: Option<String>,
+    window: Option<i64>,
+}
+
+impl Kind {
+    fn fits(&self, other: &Kind) -> bool {
+        fn differ<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+            matches!((a, b), (Some(a), Some(b)) if a != b)
+        }
+        !differ(&self.version, &other.version)
+            && !differ(&self.digest, &other.digest)
+            && !(self.digest.is_none() && other.digest.is_none() && differ(&self.window, &other.window))
+    }
 }
 
 impl ModelChoice {
@@ -139,13 +157,11 @@ impl ModelChoice {
     /// only one says isn't a difference). Their windows count where neither has a digest: a digest says what it is,
     /// and an Ollama model's window is only the one it's loaded with now.
     fn same_as(&self, other: &ModelChoice) -> bool {
-        fn differ<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
-            matches!((a, b), (Some(a), Some(b)) if a != b)
-        }
-        self.value.eq_ignore_ascii_case(&other.value)
-            && !differ(&self.version, &other.version)
-            && !differ(&self.digest, &other.digest)
-            && !(self.digest.is_none() && other.digest.is_none() && differ(&self.window, &other.window))
+        self.value.eq_ignore_ascii_case(&other.value) && self.kind().fits(&other.kind())
+    }
+
+    fn kind(&self) -> Kind {
+        Kind { version: self.version.clone(), digest: self.digest.clone(), window: self.window }
     }
 
     /// One the list doesn't have, named by its value.
@@ -233,6 +249,8 @@ impl ModelChoices {
         // Keep catalogue order in the vector. Only compare rows sharing a
         // name, then reuse those groups when labelling distinct digests.
         let mut names: HashMap<String, Vec<usize>> = HashMap::new();
+        // (each row's listings: another is the same model only if it is as every one of them, whichever came first)
+        let mut kinds: HashMap<usize, Vec<Kind>> = HashMap::new();
         // A preferred host comes first. Keep its actual runnable value and
         // capabilities regardless of which spelling another host uses.
         let mut aliases = HashMap::new();
@@ -261,13 +279,18 @@ impl ModelChoices {
                 }
             }
             let group = names.entry(name).or_default();
-            if let Some(&i) = group.iter().find(|&&i| choices.models[i].same_as(&choice)) {
+            let kind = choice.kind();
+            if let Some(&i) = group.iter().find(|i| kinds.get(i).is_some_and(|all| all.iter().all(|k| k.fits(&kind)))) {
                 let same = &mut choices.models[i];
-                // (the same model listed again: its digest learnt where the first didn't say it)
+                // (the same model listed again: what the first didn't say of it learnt)
                 if same.digest.is_none() {
                     same.digest = choice.digest;
                 }
+                same.version = same.version.take().or(choice.version);
+                same.window = same.window.or(choice.window);
+                kinds.entry(i).or_default().push(kind);
             } else {
+                kinds.insert(choices.models.len(), vec![kind]);
                 group.push(choices.models.len());
                 choices.models.push(choice);
             }
@@ -303,7 +326,7 @@ impl ModelChoices {
         Self::new(&listed)
     }
 
-    /// The hosts that offer the model picked by key (its value and, for one of several of its name, its digest),
+    /// The hosts that offer the model picked by key (its value and, for one of several of its name, what tells it apart),
     /// preferred first if it does: where a new session on it starts (P194-1: another host's other model of the same
     /// name isn't it).
     pub fn hosts_with_key(app: &AppState, key: &str, preferred: Option<&str>) -> Vec<String> {
@@ -327,7 +350,7 @@ impl ModelChoices {
         out
     }
 
-    /// The key of a host's own model of value among these (what's shown picked for a chat on it): its digest's where
+    /// The key of a host's own model of value among these (what's shown picked for a chat on it): the one it is where
     /// several of its name are told apart; the value where it's alone.
     pub fn key_on(&self, app: &AppState, host: &str, value: &str) -> String {
         let own = app
@@ -601,6 +624,14 @@ mod tests {
         // (a host that doesn't say is no other model)
         let one = ModelChoices::new(&[apple(Some("3"), Some(32768)), apple(Some("3"), Some(32768)), apple(None, None)]);
         assert_eq!((one.models.len(), one.models[0].label.as_str()), (1, "Apple Foundation Model"));
+        // (nor does it make one of two others, wherever it's listed)
+        for listed in [[None, Some("3"), Some("4")], [Some("3"), None, Some("4")], [Some("3"), Some("4"), None]] {
+            let all = ModelChoices::new(&listed.map(|v| apple(v, None)));
+            let said: Vec<_> = all.models.iter().map(|m| m.key.as_str()).collect();
+            assert_eq!(said, ["apple@v3", "apple@v4"]);
+        }
+        let near = ModelChoices::new(&[apple(None, Some(8192)), apple(None, Some(8200))]);
+        assert_eq!((near.models[0].key.as_str(), near.models[1].key.as_str()), ("apple@8192", "apple@8200"));
         let versions = ModelChoices::new(&[apple(Some("3"), Some(32768)), apple(Some("4"), Some(32768))]);
         let said: Vec<_> = versions.models.iter().map(|m| (m.label.as_str(), m.key.as_str())).collect();
         assert_eq!(said, [("Apple Foundation Model (v3)", "apple@v3"), ("Apple Foundation Model (v4)", "apple@v4")]);
@@ -756,7 +787,10 @@ fn told_apart(models: &mut [ModelChoice], at: &[usize]) {
     let differ = |f: &dyn Fn(&ModelChoice) -> Option<String>| {
         at.iter().map(|&i| f(&models[i])).collect::<BTreeSet<_>>().len() > 1
     };
-    let window = |m: &ModelChoice| m.window.map(|w| if w >= 1024 { format!("{}k", w / 1024) } else { w.to_string() });
+    // (whole, where two would be said as the same number of k)
+    let windows: BTreeSet<_> = at.iter().filter_map(|&i| models[i].window).collect();
+    let whole = windows.iter().map(|w| w / 1024).collect::<BTreeSet<_>>().len() < windows.len();
+    let window = |m: &ModelChoice| m.window.map(|w| if w >= 1024 && !whole { format!("{}k", w / 1024) } else { w.to_string() });
     let version = |m: &ModelChoice| m.version.as_ref().map(|v| format!("v{v}"));
     let (by_window, by_version) = (differ(&window), differ(&version));
     for &i in at {

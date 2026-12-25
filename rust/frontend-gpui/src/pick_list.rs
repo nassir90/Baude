@@ -5,7 +5,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Entity, FocusHandle, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
+    AnyElement, App, Entity, FocusHandle, Focusable, FontWeight, InteractiveElement, IntoElement, ParentElement, RenderOnce,
     ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
 };
 use gpui_kit::{
@@ -68,6 +68,10 @@ struct Lit {
     /// The search's hidden: what has the keys instead.
     keys: FocusHandle,
     scroll: ScrollHandle,
+    /// It's had rows to light one of.
+    had_rows: bool,
+    /// Whether the search was shown.
+    searched: bool,
     /// It's moved: scrolled into view as it's next drawn.
     reveal: bool,
 }
@@ -144,12 +148,16 @@ fn words(typed: &str) -> Vec<String> {
 }
 
 /// Which of the rows shown (key, can be picked) is lit: at if it's still there and nothing was typed since, else the
-/// one ticked (nothing searched), else the first that can be picked.
-fn lit_at<'a>(rows: &[(&'a str, bool)], at: Option<&str>, ticked: Option<&str>, typed: bool, searched: bool) -> Option<&'a str> {
+/// one ticked (nothing searched), else the first that can be picked. gone: what `at` was went from a list with something
+/// filled in for it: none is, till one's picked again.
+fn lit_at<'a>(rows: &[(&'a str, bool)], at: Option<&str>, ticked: Option<&str>, typed: bool, searched: bool, gone: bool) -> Option<&'a str> {
     let there = |key: Option<&str>| rows.iter().find(|(k, can)| *can && Some(*k) == key).map(|(k, _)| *k);
     let first = || rows.iter().find(|(_, can)| *can).map(|(k, _)| *k);
     if typed && searched {
         return first();
+    }
+    if gone && there(at).is_none() {
+        return None;
     }
     there(at).or_else(|| there(ticked)).or_else(first)
 }
@@ -181,19 +189,23 @@ impl RenderOnce for PickList {
         let mut opened = false;
         let state = window.use_keyed_state(SharedString::from(format!("{id}-lit")), cx, |_, cx| {
             opened = true;
-            Lit { at: None, typed: Vec::new(), keys: cx.focus_handle(), scroll: ScrollHandle::new(), reveal: true }
+            Lit { at: None, typed: Vec::new(), keys: cx.focus_handle(), scroll: ScrollHandle::new(), searched, had_rows: false, reveal: true }
         });
         let ticked = shown.iter().find(|r| r.ticked).map(|r| r.key.as_str());
-        let (lit, moved, handle, scroll) = state.update(cx, |s, _| {
+        let (lit, moved, handle, scroll, turned) = state.update(cx, |s, _| {
             let retyped = s.typed != typed;
-            let at = lit_at(&borrowed, s.at.as_deref(), ticked, retyped, !typed.is_empty()).map(str::to_owned);
+            let gone = click_lights && !opened && !retyped && s.had_rows;
+            s.had_rows |= !borrowed.is_empty();
+            let turned = std::mem::replace(&mut s.searched, searched) != searched;
+            let at = lit_at(&borrowed, s.at.as_deref(), ticked, retyped, !typed.is_empty(), gone).map(str::to_owned);
             let moved = std::mem::take(&mut s.reveal) || retyped || s.at != at;
             s.at.clone_from(&at);
             s.typed.clone_from(&typed);
-            (at, moved, s.keys.clone(), s.scroll.clone())
+            (at, moved, s.keys.clone(), s.scroll.clone(), turned)
         });
-        if opened && !searched {
-            let handle = handle.clone();
+        // (no search to have the keys, or it's come or gone while the list was open: to what has them now)
+        if turned || (opened && !searched) {
+            let handle = if searched { search.read(cx).focus_handle(cx) } else { handle.clone() };
             window.defer(cx, move |window, cx| window.focus(&handle, cx));
         }
 
@@ -230,6 +242,7 @@ impl RenderOnce for PickList {
                 group.clone_from(&r.group);
             }
             let on = lit.as_deref() == Some(r.key.as_str());
+            let ticked_here = r.ticked;
             if on && moved {
                 scroll.scroll_to_item(at);
             }
@@ -250,7 +263,8 @@ impl RenderOnce for PickList {
             });
             list = list.child(if r.barred {
                 // (still there to hover: its tip says why)
-                row.opacity(0.5).into_any_element()
+                // (one in use as it is, with nothing to pick instead, isn't greyed)
+                row.when(!ticked_here, |d| d.opacity(0.5)).into_any_element()
             } else {
                 let (key, pick, state) = (r.key, on_pick.clone(), state.clone());
                 row.cursor_pointer()
@@ -343,16 +357,20 @@ mod tests {
 
     #[test]
     fn it_opens_on_the_one_ticked_and_typing_lights_the_first_match() {
-        assert_eq!(lit_at(ROWS, None, Some("d"), false, false), Some("d"));
+        assert_eq!(lit_at(ROWS, None, Some("d"), false, false, false), Some("d"));
         // (none ticked, or one that can't be picked: the first that can)
-        assert_eq!(lit_at(ROWS, None, None, false, false), Some("b"));
-        assert_eq!(lit_at(ROWS, None, Some("a"), false, false), Some("b"));
-        assert_eq!(lit_at(ROWS, Some("e"), Some("d"), true, true), Some("b"));
+        assert_eq!(lit_at(ROWS, None, None, false, false, false), Some("b"));
+        assert_eq!(lit_at(ROWS, None, Some("a"), false, false, false), Some("b"));
+        assert_eq!(lit_at(ROWS, Some("e"), Some("d"), true, true, false), Some("b"));
         // (moved since: it stays, the search emptied too; gone: back to the one ticked)
-        assert_eq!(lit_at(ROWS, Some("e"), Some("d"), false, true), Some("e"));
-        assert_eq!(lit_at(ROWS, Some("e"), Some("d"), true, false), Some("e"));
-        assert_eq!(lit_at(ROWS, Some("gone"), Some("d"), false, false), Some("d"));
-        assert_eq!(lit_at(&[], Some("e"), None, false, false), None);
+        assert_eq!(lit_at(ROWS, Some("e"), Some("d"), false, true, false), Some("e"));
+        assert_eq!(lit_at(ROWS, Some("e"), Some("d"), true, false, false), Some("e"));
+        assert_eq!(lit_at(ROWS, Some("gone"), Some("d"), false, false, false), Some("d"));
+        assert_eq!(lit_at(&[], Some("e"), None, false, false, false), None);
+        // (what was lit went, with something filled in for it: none is, never another)
+        assert_eq!(lit_at(ROWS, Some("gone"), None, false, false, true), None);
+        assert_eq!(lit_at(ROWS, Some("e"), None, false, false, true), Some("e"));
+        assert_eq!(lit_at(ROWS, None, None, false, false, true), None);
     }
 
     #[test]
@@ -375,6 +393,7 @@ mod tests {
         search: Entity<InputState>,
         searched: bool,
         foot: bool,
+        gone: Option<&'static str>,
         picked: Rc<RefCell<Vec<String>>>,
         closed: Rc<RefCell<usize>>,
     }
@@ -395,6 +414,7 @@ mod tests {
                 row("qwen", Some("Qwen"), false, false),
                 row("own", None, false, false),
             ];
+            let rows = rows.into_iter().filter(|r| self.gone != Some(r.key.as_str())).collect();
             let (picked, closed) = (self.picked.clone(), self.closed.clone());
             let list = PickList::new("test", &self.search, rows, Ink { fg, dim: fg }, "none", move |key, _, _| {
                 picked.borrow_mut().push(key.to_owned());
@@ -417,7 +437,7 @@ mod tests {
             search.update(cx, |s, cx| s.focus(window, cx));
             let holder = cx.new(|cx: &mut Context<Holder>| {
                 cx.observe(&search, |_, _, cx| cx.notify()).detach();
-                Holder { search, searched, foot, picked: picked.clone(), closed: closed.clone() }
+                Holder { search, searched, foot, gone: None, picked: picked.clone(), closed: closed.clone() }
             });
             held = Some(holder.clone());
             gpui_kit::Root::new(holder, window, cx)
@@ -467,5 +487,35 @@ mod tests {
         cx.run_until_parked();
         cx.simulate_keystrokes("enter");
         assert_eq!(picked.borrow().as_slice(), ["opus"]);
+    }
+
+    #[gpui::test]
+    fn the_one_lit_over_a_foot_going_lights_no_other(cx: &mut TestAppContext) {
+        let (holder, picked, _, cx) = open(cx, true, true);
+        cx.simulate_keystrokes("down");
+        cx.run_until_parked();
+        holder.update(cx, |h, cx| {
+            h.gone = Some("qwen");
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+        assert!(picked.borrow().is_empty());
+        cx.simulate_keystrokes("down enter");
+        assert_eq!(picked.borrow().as_slice(), ["opus"]);
+    }
+
+    #[gpui::test]
+    fn a_search_coming_or_going_keeps_the_keys(cx: &mut TestAppContext) {
+        let (holder, picked, _, cx) = open(cx, false, false);
+        for searched in [true, false] {
+            holder.update(cx, |h, cx| {
+                h.searched = searched;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("enter");
+        }
+        assert_eq!(picked.borrow().as_slice(), ["sonnet", "sonnet"]);
     }
 }

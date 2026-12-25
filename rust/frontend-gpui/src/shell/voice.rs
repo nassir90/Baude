@@ -1628,8 +1628,12 @@ impl Shell {
         let ink = model_palette::Ink { fg, dim: theme.muted_foreground };
         let mut choices = std::collections::HashMap::new();
         let rows: Vec<PickRow> = rows.into_iter().map(|r| {
-            // (a group's names are its own: no two alike in one)
-            let key = format!("{}/{}", r.group, r.label);
+            // (two hosts, or two voices, can have one name)
+            let own = match &r.choice {
+                Some(Choice::Provider(id) | Choice::Account(id)) => id.as_str(),
+                _ => "",
+            };
+            let key = format!("{}/{}/{own}", r.group, r.label);
             let row = PickRow {
                 words: r.words(),
                 group: Some(r.group.to_owned()),

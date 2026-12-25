@@ -115,6 +115,7 @@ class Chat(hostId: String, sid: String) {
     val artifacts = mutableStateListOf<Artifact>() // (what it published, newest first: the Artifacts page)
     val agents = mutableStateListOf<Subagent>()    // (the subagents it started, newest first: the Subagents page)
     val btw = mutableStateListOf<SideQuestion>()   // (its side questions, newest first, while it's open)
+    val siteTitles = HashMap<String, String>()     // (the ChatGPT Sites it made: each one's slug, its title)
     val uses = HashMap<String, JSONObject>()       // (an Artifact or Agent call's id: the call, till its result's read)
     var rotated: Double? = null              // (when its Bot last rotated, as listed as it was first read: one since, and
     var rotatedKnown = false                 // it's read anew, whether the phone was connected then or not)
@@ -178,6 +179,7 @@ class Chat(hostId: String, sid: String) {
         stream.clear()
         agents.clear()
         artifacts.clear()
+        siteTitles.clear()
         senders.clear()
     }
 
@@ -676,6 +678,7 @@ object Mesh {
                             it.senders.clear()
                             it.again = it.reading
                         }
+                        Logins.follow(it)
                         senders(it) // (who its messages from others are from, if its host's store is newer)
                         read(it) // (its first read, or what it missed)
                         tellSeen(it)
@@ -1070,7 +1073,8 @@ object Mesh {
                 if (!isOpen(chat)) return@post
                 chat.asks.clear()
                 chat.asks.addAll(asks)
-                attached.login?.let { Logins.hostSaid(chat, it) } // (its sign-in, as its host has it: its card)
+                // (its sign-in, as its host has it: its card; none any more, if it was signed in to while its link was down)
+                if (attached.login != null || chat.chrome.keepsLogin) Logins.hostSaid(chat, attached.login)
             }
         }
     }
@@ -1501,7 +1505,12 @@ object Mesh {
             else mergeSubagent(existing, a.description, a.kind, a.prompt, a.agentId.value,
                 a.status.value.takeIf { existing.status.value == "running" && it != "running" })
         }
+        for ((slug, title) in part.siteTitles) if (slug !in chat.siteTitles) chat.siteTitles[slug] = title
         for (a in part.artifacts) if (chat.artifacts.none { it.url == a.url }) chat.artifacts.add(a)
+        // (one whose title's said only in what's before it)
+        for ((i, a) in chat.artifacts.toList().withIndex()) if (a.title == unnamedArtifact(a.url))
+            (part.artifacts.firstOrNull { it.url == a.url }?.title ?: siteTitle(chat.siteTitles, a.url))
+                ?.let { chat.artifacts[i] = a.copy(title = it) }
         val heard = part.chrome.taskOrder.filter { it !in chat.chrome.tasks } // (its background tasks, heard first)
         for (id in heard) chat.chrome.tasks[id] = part.chrome.tasks[id]!!
         chat.chrome.taskOrder.addAll(0, heard)
@@ -1532,6 +1541,7 @@ object Mesh {
             "use" -> {
                 val id = o.optString("id")
                 chat.uses[id] = o
+                siteMade(o)?.let { (slug, title) -> chat.siteTitles[slug] = title }
                 if (isAgent(o.optString("name"))) {
                     val input = o.optJSONObject("input") ?: JSONObject()
                     val desc = input.optString("description").ifBlank { Wording.SidePanel.subagent }
@@ -1565,7 +1575,7 @@ object Mesh {
                 o.optString("status").ifBlank { null }?.let { a.status.value = it }
             }
             "link" -> for (url in o.optJSONArray("urls").let { a -> (0 until (a?.length() ?: 0)).map { a!!.optString(it) } })
-                if (chat.artifacts.none { it.url == url }) chat.artifacts.add(0, Artifact(url, Wording.References.claudeArtifact))
+                if (chat.artifacts.none { it.url == url }) chat.artifacts.add(0, Artifact(url, siteTitle(chat.siteTitles, url) ?: unnamedArtifact(url)))
         }
     }
 
@@ -1601,13 +1611,15 @@ object Mesh {
         }
     }
 
-    /** An artifact added, or what's known of one updated in its place (a known title never made "Claude artifact"). */
-    private fun added(chat: Chat, a: Artifact) {
+    /** An artifact added, or what's known of one updated in its place (a known title never made "Claude artifact" or "ChatGPT Site"). */
+    private fun added(chat: Chat, said: Artifact) {
+        val unnamed = unnamedArtifact(said.url)
+        val a = if (said.title == unnamed) said.copy(title = siteTitle(chat.siteTitles, said.url) ?: unnamed) else said
         val i = chat.artifacts.indexOfFirst { it.url == a.url }
         if (i < 0) chat.artifacts.add(0, a)
         else {
             val was = chat.artifacts[i]
-            chat.artifacts[i] = Artifact(a.url, if (a.title == Wording.References.claudeArtifact) was.title else a.title,
+            chat.artifacts[i] = Artifact(a.url, if (a.title == unnamed) was.title else a.title,
                 a.version ?: was.version, a.icon ?: was.icon, a.description ?: was.description, a.path ?: was.path)
         }
     }
@@ -2078,7 +2090,7 @@ fun JSONArray?.list(): List<JSONObject> = if (this == null) emptyList() else (0 
 /** A transcript's lines (claude's JSONL) as a chat shows them, by Baude's rules: what you
  * wrote (reminders a client put before it left out), what the agent said and did, notes (the conversation
  * compacted, a background task ended, a turn stopped), and reverts' marks; and those the side pages note, not shown
- * (use: an Artifact or Agent call, result: a call's result, task: a background task's end, link: artifacts' links
+ * (use: an Artifact, Sites or Agent call, result: a call's result, task: a background task's end, link: artifacts' links
  * said). cutFirst: it starts partway into a line, which is left out. sidechain: a subagent's own (its records are). */
 fun parse(bytes: ByteArray, cutFirst: Boolean = false, sidechain: Boolean = false): List<Line> {
     val out = ArrayList<Line>()
@@ -2180,7 +2192,7 @@ private fun record(o: JSONObject, type: String, uuid: String?, out: MutableList<
                     val call = JSONObject().put("id", b.optString("id")).put("name", name)
                         .put("input", b.optJSONObject("input") ?: JSONObject())
                     out.add(Line("call", "", uuid, said = call))
-                    if (isAgent(name) || name.substringAfterLast("__") == "Artifact") out.add(Line("use", "", uuid, said = call))
+                    if (isAgent(name) || publishes(name)) out.add(Line("use", "", uuid, said = call))
                 }
                 "tool_result" -> {
                     if (type == "user") {

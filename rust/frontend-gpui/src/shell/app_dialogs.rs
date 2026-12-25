@@ -1290,7 +1290,15 @@ impl Shell {
                 self.show_aside(super::Aside::Meta, cx)
             }
             "changelog" => self.open_changelog(None, cx),
-            "mesh" => self.open_mesh(cx),
+            "mesh" => {
+                self.open_mesh(cx);
+                // (mesh:waits, a scene's: Update All pressed, every host's restart said to wait)
+                if arg.as_deref() == Some("waits") {
+                    for key in self.network.read(client_core::restart_status::askable) {
+                        frontend_gpui::app_dialogs_ui::update_waits(self, key, &frontend_gpui::app_dialogs_ui::RestartsShown::All, cx);
+                    }
+                }
+            }
             "feedback" => self.open_feedback(window, cx),
             // (☰ → Databases on this machine's host; databases:select, :rows, :find:TEXT once its cards are in)
             "databases" => {

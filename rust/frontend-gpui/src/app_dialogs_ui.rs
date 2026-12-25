@@ -60,6 +60,36 @@ pub struct Restarts {
     pictures: BTreeMap<(HostItem, String), Option<Arc<RenderImage>>>,
 }
 
+impl Restarts {
+    /// The host at key, asked to update while from was shown, says its restart waits, with shown up now: whether its
+    /// restart dialog opens now. Not over another host's, Update All's: it's next then; nor once what it was asked
+    /// from is closed (Mesh says it too).
+    fn waits(&mut self, key: &str, from: &RestartsShown, shown: &RestartsShown) -> bool {
+        match shown {
+            RestartsShown::Of(up) => {
+                if *from == RestartsShown::All && up != key && !self.next.iter().any(|k| k == key) {
+                    self.next.push_back(key.to_owned());
+                }
+                false
+            }
+            shown => shown == from,
+        }
+    }
+
+    /// The host whose restart dialog opens now, with shown up: the next waiting, once the last's is closed and Mesh is
+    /// back. None wait once Mesh is closed too.
+    fn next(&mut self, shown: &RestartsShown) -> Option<String> {
+        match shown {
+            RestartsShown::None => {
+                self.next.clear();
+                None
+            }
+            RestartsShown::All => self.next.pop_front(),
+            RestartsShown::Of(_) => None,
+        }
+    }
+}
+
 /// Whose restarts a window shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RestartsShown {
@@ -82,19 +112,13 @@ pub fn watch_restarts<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
                 if this.ad_restarts().watch != mine {
                     return false;
                 }
-                match this.ad_restarts_shown() {
-                    RestartsShown::None => this.ad_restarts().next.clear(),
-                    // (Update All's, one host at a time: the last one's closed, so the next's)
-                    RestartsShown::All => {
-                        if let Some(key) = this.ad_restarts().next.pop_front() {
-                            this.ad_restart_host(key, cx);
-                            return false;
-                        }
-                    }
-                    RestartsShown::Of(_) => {}
+                let shown = this.ad_restarts_shown();
+                if let Some(key) = this.ad_restarts().next(&shown) {
+                    this.ad_restart_host(key, cx);
+                    return false;
                 }
                 let network = this.res_network().clone();
-                let keys = match this.ad_restarts_shown() {
+                let keys = match shown {
                     RestartsShown::None => return false,
                     RestartsShown::Of(key) => vec![key],
                     RestartsShown::All => network.read(restart_status::askable),
@@ -368,20 +392,18 @@ pub fn update_host<H: AppDialogsHost>(this: &mut H, key: String, name: String, c
     this.res_call_host::<_, client_core::wire::types::Updating>(&key, mesh_versions::update_msg(), cx, move |this, reply, cx| {
         let (said, waits) = mesh_versions::update_said(&reply, &name);
         this.ad_toast(said, None, 6, cx);
-        // (not over another host's, Update All's: after it; nor once what it was pressed in is closed: Mesh says it too)
-        let shown = this.ad_restarts_shown();
-        match shown {
-            _ if !waits => {}
-            RestartsShown::Of(up) if from == RestartsShown::All => {
-                let next = &mut this.ad_restarts().next;
-                if up != k && !next.contains(&k) {
-                    next.push_back(k.clone());
-                }
-            }
-            shown if shown == from && !matches!(shown, RestartsShown::Of(_)) => this.ad_restart_host(k.clone(), cx),
-            _ => {}
+        if waits {
+            update_waits(this, k.clone(), &from, cx);
         }
     });
+}
+
+/// The host at key, asked to update while from was shown, says its restart waits: its restart dialog, now or in turn.
+pub fn update_waits<H: AppDialogsHost>(this: &mut H, key: String, from: &RestartsShown, cx: &mut Context<H>) {
+    let shown = this.ad_restarts_shown();
+    if this.ad_restarts().waits(&key, from, &shown) {
+        this.ad_restart_host(key, cx);
+    }
 }
 
 // ---- A host's restart
@@ -517,5 +539,31 @@ pub fn restart_daemon<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
     match this.res_network().read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) {
         Some(key) => restart_host(this, &key, false, cx),
         None => this.ad_toast(say("hosts.daemon_restarted", &[]), None, 3, cx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_alls_restarts_open_one_after_another() {
+        let (mut r, mesh) = (Restarts::default(), RestartsShown::All);
+        let of = |k: &str| RestartsShown::Of(k.into());
+        assert!(r.waits("a", &mesh, &mesh));
+        assert!(!r.waits("b", &mesh, &of("a")));
+        assert!(!r.waits("b", &mesh, &of("a")));
+        assert!(!r.waits("c", &mesh, &of("a")));
+        assert_eq!(r.next(&of("a")), None);
+        assert_eq!(r.next(&mesh).as_deref(), Some("b"));
+        assert_eq!(r.next(&mesh).as_deref(), Some("c"));
+        assert_eq!(r.next(&mesh), None);
+        // (Mesh closed: the rest are let go)
+        assert!(!r.waits("b", &mesh, &of("a")));
+        assert_eq!(r.next(&RestartsShown::None), None);
+        assert_eq!(r.next(&mesh), None);
+        // (asked from Mesh, closed by the time it's answered; one host's own Update pressed outside Mesh)
+        assert!(!r.waits("a", &mesh, &RestartsShown::None));
+        assert!(r.waits("a", &RestartsShown::None, &RestartsShown::None));
     }
 }

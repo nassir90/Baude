@@ -200,6 +200,11 @@ impl Flag {
         }
     }
 
+    /// What it is till someone switches it: code's long lines wrap, the rest are off.
+    pub fn unset(self) -> bool {
+        matches!(self, Self::CodeWrap)
+    }
+
     pub fn set(self, settings: &mut Settings, on: bool) {
         *self.slot(settings) = Some(on);
     }
@@ -312,7 +317,7 @@ impl GeneralSettings for Settings {
 
     /// A plain on/off setting (full-width text, code wrap), off unless set.
     fn flag(&self, flag: Flag) -> bool {
-        flag.get(self).unwrap_or(false)
+        flag.get(self).unwrap_or(flag.unset())
     }
 
     /// Notifications: on unless switched off.
@@ -632,6 +637,11 @@ mod tests {
         assert_eq!(settings.scale(Scale::Text), 1.0);
         assert!(settings.notify());
         assert!(settings.accent().is_none());
+        // (long lines wrap till that's switched off, and stay as they were switched)
+        assert!(settings.flag(Flag::CodeWrap) && !settings.flag(Flag::RestartOnRebuild));
+        let mut off = settings.clone();
+        Flag::CodeWrap.set(&mut off, false);
+        assert!(!off.flag(Flag::CodeWrap));
         let fonts = code_fonts("Hack", DEFAULT_CODE_FONT);
         assert_eq!(fonts.last().map(String::as_str), Some("Hack"));
     }

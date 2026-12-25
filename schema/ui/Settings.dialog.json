@@ -31,6 +31,7 @@
       ]
     },
     {"said": "(BaudeInternal#506, paraphrased) long commands, in code blocks especially, should wrap when shown in full: an ellipsized one-line summary is fine, but an expanded command should be seen whole; as an option in Settings", "rule": "Every app's Settings has Wrap long lines (beside Full-width text; Baude's View menu too): on, code in chats (a command, a file read, a reply's code block) wraps at the width it's shown in, clear of its corner, instead of scrolling sideways; a card's one-line summary stays ellipsized. Baude's is the Code page's setting too (code_wrap).", "decided": "2026-12-02", "source": [{"issue": "BaudeInternal#506"}]},
+    {"said": "Merge, wrapping by default", "rule": "The desktop apps' Wrap long lines is on until it's switched off; one switched off already stays off", "decided": "2026-12-25", "source": [{"issue": "BaudeInternal#588"}]},
     {"said": "I'm only realinsing how much space has been wasted as I never looked at the subtexts", "rule": "Every app's Settings rows carry no line that explains the row's title or how the feature works: only state the row can't show otherwise (why it's greyed, a pending restart, what's missing). An explanation the person might want goes in a tooltip on the desktop and nowhere on the phone.", "decided": "2026-12-05", "source": [{"session": "f26ac109-8d52-42f9-9b61-d79283e9898d", "message": "d6df6e15-7776-4a42-915a-4e6e5738822a"}]}
   ],
   "parts": [

@@ -6,5 +6,5 @@
   ],
   "feature": "Every icon the apps draw comes from schema/icons",
   "check": "Given any window with a tick, a chevron, a field's clear button, a send arrow or its own minimize, maximize and close buttons, when it is drawn, then each has its icon, and that icon is a file under schema/icons (none is drawn blank, and none comes from another folder). Given a model in a picker, then the desktop and the phone draw the same family's icon beside it, as models/families.json says.",
-  "gpui": "cargo test -p frontend-gpui every_component_icon_is_in_schema_icons"
+  "gpui": "cargo test -p frontend-gpui --lib --features gpui every_component_icon_is_in_schema_icons"
 }

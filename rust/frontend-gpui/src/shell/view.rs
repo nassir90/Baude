@@ -2245,13 +2245,21 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     line.pl(px(tree::start(depth)))
                         .when(sub_bot, |el| el.child(avatar(tree::SUB_AVATAR)))
                 };
-                let dot = match chat_row.dot {
-                    Dot::Working => Some((row_ink.unwrap_or(theme.foreground).opacity(0.55), say("common.working", &[]))),
-                    Dot::Waiting => Some((frontend_gpui::theme::token_or("status.waiting", theme.warning, cx), say("asks.waiting", &[]))),
-                    // (blue on a selected row's blue isn't seen: its words' colour there)
-                    Dot::Done => Some((row_ink.filter(|_| active).unwrap_or_else(|| frontend_gpui::theme::token_or("status.done", theme.primary, cx)), say("sidebar.finished", &[]))),
-                    Dot::Inactive => None,
+                let said = match chat_row.dot {
+                    Dot::Working => "common.working",
+                    Dot::Waiting => "asks.waiting",
+                    Dot::Done => "sidebar.finished",
+                    Dot::Inactive => "",
                 };
+                let dot = frontend_gpui::theme::dot_colour(chat_row.dot, cx).map(|colour| {
+                    let colour = match (chat_row.dot, row_ink) {
+                        (Dot::Working, Some(ink)) => ink.opacity(0.55),
+                        // (blue on a selected row's blue isn't seen: its words' colour there)
+                        (Dot::Done, Some(ink)) if active => ink,
+                        _ => colour,
+                    };
+                    (colour, say(said, &[]))
+                });
                 let line = line
                     .child(
                         // (cut where it's too long, faded out there, never "…")

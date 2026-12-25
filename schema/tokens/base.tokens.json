@@ -614,7 +614,7 @@
   },
   "status": {
     "$type": "color",
-    "$description": "A chat's dot in the lists (Sidebar: Status dot), on the desktop and the phone, light and dark alike. Working is the text's own colour, fainter.",
+    "$description": "A chat's dot in the lists (Sidebar: Status dot), in every app, light and dark alike. Working is the text's own colour, fainter.",
     "waiting": {"$description": "It waits for your answer.", "$value": {"colorSpace": "srgb", "components": [0.898, 0.6471, 0.0392], "hex": "#e5a50a"}},
     "done": {"$description": "Its turn ended, not seen yet.", "$value": {"colorSpace": "srgb", "components": [0.2078, 0.5176, 0.8941], "hex": "#3584e4"}}
   },

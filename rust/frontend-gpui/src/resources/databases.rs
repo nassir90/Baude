@@ -714,7 +714,7 @@ pub trait DatabasesOps: ResCore {
             pk: tok("schema.pk", theme.warning),
             fk: tok("schema.fk", theme.success),
             accent: theme.primary,
-            find: gpui::rgb(0xf5d42e).into(),
+            find: tok("find.match", theme.warning),
             dark: theme.mode.is_dark(),
         };
         let mini = self.db_mini(cx);

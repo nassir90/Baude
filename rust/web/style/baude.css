@@ -394,5 +394,5 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .md-table td { border: none; border-top: 1px solid var(--baude-rule); }
 .md-table thead td { border-top: none; }
 .md-table td + td { border-left: none; }
-.inbox-waiting { width: var(--gap-dot); height: var(--gap-dot); border-radius: 50%; background: var(--accent-yellow); }
+.inbox-waiting { width: var(--gap-dot); height: var(--gap-dot); border-radius: 50%; background: var(--status-waiting); }
 .ask-title .link-button { font-weight: 700; }

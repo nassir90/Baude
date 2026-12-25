@@ -495,16 +495,7 @@ impl Session {
 
     /// Where to look for its transcript, taken under the lock and looked for (find) off it.
     pub(crate) fn transcript_finder(&self, dir: &Path) -> TranscriptFinder {
-        if self.keeps_transcript() {
-            let path = dir
-                .join("transcripts")
-                .join(format!("{}.jsonl", self.session_id()));
-            return TranscriptFinder::Kept(path);
-        }
-        TranscriptFinder::Agent {
-            path: self.meta.path.as_ref().map(PathBuf::from),
-            cli_id: self.meta.agent_id().to_owned(),
-        }
+        TranscriptFinder::of(&self.meta, dir)
     }
 
     /// Its title as the listing gives it: its own, its transcript's, else its prompt's words.
@@ -962,6 +953,14 @@ pub(crate) enum TranscriptFinder {
 }
 
 impl TranscriptFinder {
+    pub(crate) fn of(chat: &crate::meta::SessionMeta, dir: &Path) -> Self {
+        // (one that runs on another program than Claude's: kept by the host itself)
+        if chat.model.as_deref().is_some_and(|model| model.contains('/')) {
+            return Self::Kept(dir.join("transcripts").join(format!("{}.jsonl", chat.id)));
+        }
+        Self::Agent { path: chat.path.as_ref().map(PathBuf::from), cli_id: chat.agent_id().to_owned() }
+    }
+
     pub(crate) fn find(self) -> Option<PathBuf> {
         match self {
             TranscriptFinder::Kept(path) => path.is_file().then_some(path),

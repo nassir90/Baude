@@ -6,11 +6,11 @@
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{Arc, Mutex, PoisonError, Weak, atomic::AtomicU64},
     time::{Duration, Instant},
 };
 
@@ -167,6 +167,19 @@ const LINE_GAP: f32 = 4.;
 const MAKING: usize = 3;
 /// Videos looked into there at a time, whatever asks (a chat's cards, Files).
 static LOOKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAKING);
+/// One look at a time at each video (File::key).
+fn turn(key: String) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: Mutex<BTreeMap<String, Weak<tokio::sync::Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    if let Some(turn) = turns.get(&key).and_then(Weak::upgrade) {
+        return turn;
+    }
+    let turn = Arc::default();
+    turns.insert(key, Arc::downgrade(&turn));
+    turn
+}
+
 /// A preview its host was away for is made again this long after, or as it's back.
 const ANEW: Duration = Duration::from_secs(30);
 
@@ -744,10 +757,6 @@ impl Shell {
     async fn made_preview(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> Option<Result<Preview, String>> {
         let tall = file.tall();
         if file.film_there() {
-            let of = file.clone();
-            if let Some(kept) = cx.background_spawn(async move { kept(&of) }).await {
-                return Some(Ok(kept));
-            }
             let (of, seen) = (file.clone(), visit.clone());
             let made = weak.update(cx, |this, _| {
                 let opened = this.stream(file, true)?;
@@ -758,12 +767,22 @@ impl Shell {
                             tokio::time::sleep(Duration::from_millis(250)).await;
                         }
                     };
+                    let turn = turn(of.key());
+                    let known = of.clone();
                     let opened = async {
+                        // (its card and Files both want it: one looks, the other has what's kept)
+                        let turn = turn.lock().await;
+                        if let Ok(Some(kept)) = tokio::task::spawn_blocking(move || kept(&known)).await {
+                            return Err(kept);
+                        }
                         let look = LOOKS.acquire().await;
-                        (tokio::time::timeout(OPENS, opened).await.unwrap_or(Err(Trouble::Away)), look)
+                        Ok((tokio::time::timeout(OPENS, opened).await.unwrap_or(Err(Trouble::Away)), look, turn))
                     };
-                    let (opened, _look) = tokio::select! {
-                        opened = opened => opened,
+                    let (opened, _look, _turn) = tokio::select! {
+                        opened = opened => match opened {
+                            Ok(opened) => opened,
+                            Err(kept) => return Ok(Some(Ok(kept))),
+                        },
                         () = hidden => return Ok(None),
                     };
                     Ok(match opened {
@@ -1460,6 +1479,15 @@ mod tests {
         let mut map: HashMap<u64, u64> = (0..9).map(|n| (n, n)).collect();
         trim(&mut map, 8, |n| *n);
         assert_eq!({ let mut left: Vec<u64> = map.into_keys().collect(); left.sort_unstable(); left }, [3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn one_look_at_a_time_at_each_video() {
+        let first = turn("a".into());
+        let looking = first.try_lock().unwrap();
+        assert!(turn("a".into()).try_lock().is_err() && turn("b".into()).try_lock().is_ok());
+        drop(looking);
+        assert!(turn("a".into()).try_lock().is_ok());
     }
 
     #[test]

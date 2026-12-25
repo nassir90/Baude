@@ -1724,7 +1724,7 @@ impl Shell {
         }
         shell.restored_drafts();
         shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
-        if let Some(kept) = launch.dictation.take() {
+        if let Some(kept) = launch.dictation.clone() {
             shell.resume_dictation(kept, window, cx);
         }
         // (what sender_face reads, from the start: Bots known before any picture's come)

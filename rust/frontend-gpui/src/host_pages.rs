@@ -35,6 +35,8 @@ use crate::{
 
 /// Settings' dialog's width where the window has it, and its pages' sides.
 const SETTINGS_W: f32 = 820.;
+/// How wide an account's form is: a sign-in's box, its hint whole, with Continue and Cancel beside it.
+const FORM_W: f32 = 500.;
 const PAGE_SIDE: f32 = 32.;
 
 /// Settings' pages, in order.
@@ -1041,7 +1043,7 @@ pub trait HostPagesOps: HostPagesHost {
                 say("sign_in.sign_in", &[]),
             ),
         };
-        let mut extra = kit::column().gap(px(8.)).w(px(360.));
+        let mut extra = kit::column().gap(px(8.)).w(px(FORM_W - 50.)).max_w_full();
         if form.kind == FormKind::Rename {
             // (Enter renames, as a GTK entry activating its dialog's default: BaudeInternal#692)
             extra = extra.child(
@@ -1137,7 +1139,7 @@ pub trait HostPagesOps: HostPagesHost {
             None,
             Some(extra.into_any_element()),
             responses,
-            420.,
+            FORM_W,
             look,
         )
         .into_any_element()

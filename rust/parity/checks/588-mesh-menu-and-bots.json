@@ -1,0 +1,11 @@
+{
+  "id": "588-mesh-menu-and-bots",
+  "rows": [
+    "P349-1",
+    "P700-1"
+  ],
+  "feature": "A host's ⋮ on ☰ → Mesh, and a Bot's picture beside what a restart waits for",
+  "check": "Given ☰ → Mesh with another machine listed, reached or not, then its heading ends in a ⋮ and this machine's has none; nothing else in the heading renames or removes. Click it: Rename and Remove. Rename asks for a name with the caret in the box; Enter names it so everywhere. Remove asks first, then it's gone from the list. Given a host whose restart waits for a chat of a Bot with a picture, a subchat of that Bot and an ordinary chat, when its restart dialog opens, then the Bot's row has its name and its picture, the subchat's its own name and the Bot's picture, and the ordinary chat's an icon; a Bot without a picture has its initials.",
+  "gtk": "",
+  "gpui": "rust/scenes/scenes.sh SHOT=mesh, SHOT=waiting-for:restart. Rendered: fix-shots mesh-menu/"
+}

@@ -1722,6 +1722,9 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
     fn ad_sees_chats(&self) -> bool {
         true
     }
+    fn ad_bot_picture(&self, bot: &client_core::state::HostItem, stamp: &str) -> Option<Arc<gpui::RenderImage>> {
+        self.bot_pictures.get(&(bot.host.clone(), bot.id.clone(), stamp.to_owned())).cloned()
+    }
     fn ad_see_chat(&mut self, chat: client_core::state::HostItem, window: &mut Window, cx: &mut Context<Self>) {
         self.area.overlays.clear();
         self.open_chat(chat, window, cx);

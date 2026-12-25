@@ -5125,6 +5125,9 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
+    fn ad_bot_picture(&self, bot: &client_core::state::HostItem, stamp: &str) -> Option<std::sync::Arc<gpui::RenderImage>> {
+        self.drawer.faces.get(&(bot.id.clone(), stamp.to_owned())).cloned()
+    }
     fn ad_restarts_watch(&mut self) -> &mut u64 {
         &mut self.restarts_watch
     }

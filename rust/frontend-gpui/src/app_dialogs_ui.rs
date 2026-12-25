@@ -3,11 +3,14 @@
 //! Remove), and Restart Daemon (this machine's host restarted once nothing runs, said in a toast). What frames them,
 //! and how a rename, a removal or a restart's details are asked, is the window's own (AppDialogsHost).
 
+use std::sync::Arc;
+
 use client_core::{copy::say, mesh_versions, prefs, restart, restart_status, state::HostItem};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, RenderImage, SharedString, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::menu::{DropdownMenu as _, PopupMenuItem};
 
 use crate::{
     prefs_kit::{self as kit, Look, Response},
@@ -36,6 +39,8 @@ pub trait AppDialogsHost: ResourcesHost {
     fn ad_sees_chats(&self) -> bool {
         false
     }
+    /// A Bot's picture, by its chat and its picture's stamp, once the window has it.
+    fn ad_bot_picture(&self, bot: &HostItem, stamp: &str) -> Option<Arc<RenderImage>>;
     fn ad_see_chat(&mut self, _chat: HostItem, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
@@ -196,18 +201,7 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
                     );
                 }
                 if let Some(key) = m.key.clone() {
-                    let (k1, k2) = (key.clone(), key.clone());
-                    let label = m.name.clone();
-                    suffix = suffix
-                        .child(
-                            kit::round_button(SharedString::from(format!("rename-{key}")), "✎")
-                                .on_click(cx.listener(move |this, _, window, cx| this.ad_rename_host(k1.clone(), window, cx))),
-                        )
-                        .child(
-                            kit::round_button(SharedString::from(format!("remove-{key}")), "🗑").on_click(cx.listener(
-                                move |this, _, window, cx| this.ad_remove_host(k2.clone(), label.clone(), window, cx),
-                            )),
-                        );
+                    suffix = suffix.child(host_menu(key, m.name.clone(), cx));
                 }
                 let rows: Vec<AnyElement> =
                     m.rows().into_iter().map(|(title, code)| version_row(&title, &code, &newest, look, cx)).collect();
@@ -247,6 +241,22 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
         .collect();
     let body = kit::column().id("mesh-body").overflow_y_scroll().px(px(32.)).py(px(24.)).gap(px(24.)).children(groups);
     (body.into_any_element(), end)
+}
+
+/// A host's ⋮: Rename, Remove (another machine's).
+fn host_menu<H: AppDialogsHost>(key: String, name: String, cx: &mut Context<H>) -> impl IntoElement + use<H> {
+    let owner = cx.entity().downgrade();
+    kit::icon_button(SharedString::from(format!("more-{key}")), "adwaita/view-more-symbolic.svg", say("chat_header.menu", &[]))
+        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+            let (rename, remove) = (owner.clone(), owner.clone());
+            let (k1, k2, name) = (key.clone(), key.clone(), name.clone());
+            menu.item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| {
+                let _ = rename.update(cx, |this, cx| this.ad_rename_host(k1.clone(), window, cx));
+            }))
+            .item(PopupMenuItem::new(say("common.remove", &[])).on_click(move |_, window, cx| {
+                let _ = remove.update(cx, |this, cx| this.ad_remove_host(k2.clone(), name.clone(), window, cx));
+            }))
+        })
 }
 
 /// One app's version on a machine: its name, its commit (a link to the Changelog there), and how it stands.
@@ -316,13 +326,12 @@ pub fn update_host<H: AppDialogsHost>(this: &mut H, key: String, name: String, c
 /// client_core::restart_status, as Mesh's lines are.
 pub fn restart_dialog<H: AppDialogsHost>(this: &mut H, key: &str, look: Look, cx: &mut Context<H>) -> AnyElement {
     let dialog = this.res_network().read(|app| restart_status::dialog(app, key));
-    let sees = this.ad_sees_chats();
     let list = dialog.rows.map(|rows| {
         let rows: Vec<AnyElement> = if rows.is_empty() {
             let nothing = say("hosts.restart_nothing", &[]);
             vec![div().py(px(12.)).flex().justify_center().text_color(look.dim).child(nothing).into_any_element()]
         } else {
-            rows.into_iter().enumerate().map(|(i, b)| blocker_row(i, b, key, sees, look, cx)).collect()
+            rows.into_iter().enumerate().map(|(i, b)| blocker_row(this, i, b, key, look, cx)).collect()
         };
         div().id("wait-list").max_h(px(320.)).overflow_y_scroll().child(kit::boxed(rows, look))
     });
@@ -355,14 +364,24 @@ pub fn restart_dialog<H: AppDialogsHost>(this: &mut H, key: &str, look: Look, cx
 }
 
 /// One thing that holds a restart: its icon or its Bot's picture, its name (what it runs in its tooltip).
-fn blocker_row<H: AppDialogsHost>(i: usize, b: restart_status::Blocker, key: &str, sees: bool, look: Look, cx: &mut Context<H>) -> AnyElement {
+fn blocker_row<H: AppDialogsHost>(
+    this: &H,
+    i: usize,
+    b: restart_status::Blocker,
+    key: &str,
+    look: Look,
+    cx: &mut Context<H>,
+) -> AnyElement {
     let prefix = match &b.bot {
-        Some((_, _, name)) => crate::side_pages::git::avatar(name, None, 20.),
+        Some(bot) => {
+            let picture = bot.picture.as_ref().and_then(|stamp| this.ad_bot_picture(&bot.chat, stamp));
+            crate::faces::bot_face(&bot.name, picture, 20.)
+        }
         None => kit::icon(kit::icon_path(b.icon), 16.)
             .text_color(if b.waiting { look.warning } else { look.fg })
             .into_any_element(),
     };
-    let see = b.session.filter(|_| sees).map(|id| {
+    let see = b.session.filter(|_| this.ad_sees_chats()).map(|id| {
         let chat = HostItem { host: b.host.unwrap_or_else(|| key.to_owned()), id };
         kit::text_button(SharedString::from(format!("see-{i}")), say("hosts.see_thread", &[]))
             .on_click(cx.listener(move |this, _, window, cx| this.ad_see_chat(chat.clone(), window, cx)))

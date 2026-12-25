@@ -104,6 +104,9 @@ impl Scrolled {
     fn show(&mut self, selected: usize, count: usize) -> bool {
         let key = (selected, count, f32::from(self.row.bounds().size.width).round() as i32);
         // (none open: none to show)
+        if selected >= count {
+            self.seen = None;
+        }
         if selected >= count || self.seen == Some(key) {
             return false;
         }

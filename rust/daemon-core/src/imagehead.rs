@@ -1,6 +1,11 @@
 //! A picture's kind and size from its first bytes, without decoding it: PNG, JPEG, GIF, WebP and
 //! an MP4's video.
 
+use std::io::{self, Read, Seek, SeekFrom};
+
+/// The most read of an MP4's index: an hour's is a few megabytes.
+const INDEX_MOST: u64 = 64 << 20;
+
 /// What data is, by its first bytes: image/png, image/jpeg, image/gif, image/webp, video/mp4, or None.
 pub(crate) fn mime_of(data: &[u8]) -> Option<&'static str> {
     const KINDS: &[(&[u8], &str)] = &[
@@ -106,6 +111,32 @@ fn boxes(data: &[u8], start: usize, end: usize) -> Vec<([u8; 4], usize, usize)> 
         i = (i as u64).saturating_add(size).min(usize::MAX as u64) as usize;
     }
     out
+}
+
+/// mp4_size of a file, of which only its boxes' heads and its index (moov, wherever it is) are read.
+pub(crate) fn mp4_shape(file: &mut (impl Read + Seek), size: u64) -> io::Result<Option<(u32, u32)>> {
+    let mut at = 0;
+    // (each box's head, up to its index)
+    while at + 8 <= size {
+        let mut head = [0; 16];
+        file.seek(SeekFrom::Start(at))?;
+        let had = if at + 16 <= size { 16 } else { 8 };
+        file.read_exact(&mut head[..had])?;
+        let long = match u32::from_be_bytes(head[..4].try_into().expect("4")) {
+            0 => size - at,
+            1 if had == 16 => u64::from_be_bytes(head[8..].try_into().expect("8")),
+            n => u64::from(n),
+        };
+        if long < 8 { break; }
+        if &head[4..8] == b"moov" {
+            let mut index = Vec::new();
+            file.seek(SeekFrom::Start(at))?;
+            file.take(long.min(INDEX_MOST)).read_to_end(&mut index)?;
+            return Ok(mp4_size(&index));
+        }
+        at = at.saturating_add(long);
+    }
+    Ok(None)
 }
 
 /// (width, height) an MP4's video is shown at: its first track with a size, turned a quarter as its matrix says.

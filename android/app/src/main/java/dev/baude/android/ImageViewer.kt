@@ -96,11 +96,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /** A picture the large view can show: its bytes (at once, or made when it's asked for), where it is on its host (a
- * file there), the web address it came from, and its name; video, an ask's MP4, played in its place. linked: a file of
+ * file there), the web address it came from, and its name; video, an ask's MP4, played in its place from file. linked: a file of
  * its host's, of its kind, read from there as it's shown; held: a picture a tool's result carried. */
 class ViewItem(
     val key: String, val data: ByteArray?, val hostId: String?, val path: String?, val name: String?, val url: String?,
-    val video: Boolean = false, val load: (suspend () -> ByteArray?)? = null, val linked: LinkedFile? = null, val held: HeldPicture? = null,
+    val video: Boolean = false, val file: java.io.File? = null, val load: (suspend () -> ByteArray?)? = null, val linked: LinkedFile? = null, val held: HeldPicture? = null,
 ) {
     val kind: MediaKind get() = linked?.kind ?: if (video) MediaKind.VIDEO else MediaKind.IMAGE
 
@@ -235,10 +235,10 @@ fun ImageMenu(item: ViewItem?, view: (() -> Unit)?, at: DpOffset, dismiss: () ->
 private val handing = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main)
 
 private suspend fun openItem(ctx: Context, item: ViewItem?) =
-    if (item?.linked != null) Handed.open(ctx, item.linked.file) else ImageFiles.open(ctx, item?.bytes())
+    if (item?.linked != null) Handed.open(ctx, item.linked.file) else ImageFiles.open(ctx, item?.bytes(), item?.file)
 
 private suspend fun shareItem(ctx: Context, item: ViewItem?) =
-    if (item?.linked != null) Handed.share(ctx, item.linked.file) else ImageFiles.share(ctx, item?.bytes())
+    if (item?.linked != null) Handed.share(ctx, item.linked.file) else ImageFiles.share(ctx, item?.bytes(), item?.file)
 
 /** The file an image is on its host, if it's known to be there. */
 @Composable
@@ -277,15 +277,22 @@ internal fun mediaFile(cacheDir: java.io.File, bytes: ByteArray): java.io.File {
     return target
 }
 
+/** Where an ask's video is kept under the cache, by its picture's key. */
+internal fun clipFile(cacheDir: java.io.File, key: String): java.io.File {
+    val hash = java.security.MessageDigest.getInstance("SHA-256").digest(key.toByteArray()).take(12).joinToString("") { "%02x".format(it) }
+    return java.io.File(java.io.File(cacheDir, "images").apply { mkdirs() }, "ask-$hash.mp4")
+}
+
 /** Copy and open of an image: its file (mediaFile) handed on by a FileProvider. */
 object ImageFiles {
-    private fun uri(ctx: Context, bytes: ByteArray): Pair<android.net.Uri, String> =
-        androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", mediaFile(ctx.cacheDir, bytes)) to
-            (mediaType(bytes)?.first ?: "image/png")
+    /** (file: a video's, handed on as it is) */
+    private fun uri(ctx: Context, bytes: ByteArray?, file: java.io.File? = null): Pair<android.net.Uri, String> =
+        androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.images", file ?: mediaFile(ctx.cacheDir, checkNotNull(bytes))) to
+            (if (file != null) "video/mp4" else mediaType(checkNotNull(bytes))?.first ?: "image/png")
 
     suspend fun copy(ctx: Context, bytes: ByteArray?) {
         try {
-            val (u, _) = withContext(Dispatchers.IO) { uri(ctx, bytes ?: throw IllegalStateException()) }
+            val (u, _) = withContext(Dispatchers.IO) { uri(ctx, bytes) }
             ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newUri(ctx.contentResolver, "image", u))
             toast(Wording.Images.copied)
         } catch (_: Exception) {
@@ -293,9 +300,9 @@ object ImageFiles {
         }
     }
 
-    suspend fun share(ctx: Context, bytes: ByteArray?) {
+    suspend fun share(ctx: Context, bytes: ByteArray?, file: java.io.File? = null) {
         try {
-            val (u, mime) = withContext(Dispatchers.IO) { uri(ctx, bytes ?: throw IllegalStateException()) }
+            val (u, mime) = withContext(Dispatchers.IO) { uri(ctx, bytes, file) }
             ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, u)
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {
@@ -303,9 +310,9 @@ object ImageFiles {
         }
     }
 
-    suspend fun open(ctx: Context, bytes: ByteArray?) {
+    suspend fun open(ctx: Context, bytes: ByteArray?, file: java.io.File? = null) {
         try {
-            val (u, mime) = withContext(Dispatchers.IO) { uri(ctx, bytes ?: throw IllegalStateException()) }
+            val (u, mime) = withContext(Dispatchers.IO) { uri(ctx, bytes, file) }
             ctx.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(u, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         } catch (_: Exception) {
@@ -317,12 +324,24 @@ object ImageFiles {
 // ----------------------------------------------------------------------------------------------------- the view --
 
 /** What the large view shows of an item: its picture decoded (no bitmap: a video, played as it's shown), its size. */
-private class Loaded(val bitmap: Bitmap?, val w: Int, val h: Int, val bytes: ByteArray) {
+private class Loaded(val bitmap: Bitmap?, val w: Int, val h: Int, val bytes: ByteArray, val file: java.io.File? = null) {
     val video: Boolean get() = bitmap == null
 }
 
-private fun decodeBig(bytes: ByteArray, video: Boolean = false): Loaded? {
-    if (video) return (mp4Size(bytes) ?: (1280 to 720)).let { (w, h) -> Loaded(null, w, h, bytes) }
+/** A video, its size as it's shown: turned as it says (a phone's portrait clip). */
+private fun videoBig(file: java.io.File): Loaded {
+    val r = android.media.MediaMetadataRetriever()
+    val (w, h) = try {
+        r.setDataSource(file.path)
+        fun said(key: Int) = r.extractMetadata(key)?.toIntOrNull()
+        val (w, h) = said(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) to said(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+        val turned = (said(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) ?: 0) % 180 != 0
+        if (w == null || h == null) 1280 to 720 else if (turned) h to w else w to h
+    } catch (_: Exception) { 1280 to 720 } finally { r.release() }
+    return Loaded(null, w, h, ByteArray(0), file)
+}
+
+private fun decodeBig(bytes: ByteArray): Loaded? {
     val (w, h) = pictureSize(bytes) ?: return null
     return decodeAt(bytes, 4096, ::maxOf)?.let { Loaded(it, w, h, bytes) }
 }
@@ -347,7 +366,7 @@ private fun loadedOf(item: ViewItem, got: (Loaded) -> Unit): Loaded? {
     val loaded by produceState<Loaded?>(null, item.key) {
         value = null
         if (item.kind != MediaKind.IMAGE && item.linked != null) return@produceState // (HostPage's)
-        val first = withContext(Dispatchers.Default) { item.bytes()?.let { decodeBig(it, item.video) } }
+        val first = withContext(Dispatchers.Default) { item.file?.let(::videoBig) ?: item.bytes()?.let(::decodeBig) }
         value = first
         first?.let(got)
         val path = item.path
@@ -569,9 +588,9 @@ private fun ViewerStage(st: ViewerState) {
                     return@HorizontalPager
                 }
                 val at = if (here) shown else placed(im, fitOf(im), 1f, Offset.Zero)
-                if (im != null && at != null && im.video) Box(Modifier.fillMaxSize().padding(top = bar).clipToBounds()) {
+                if (im?.file != null && at != null) Box(Modifier.fillMaxSize().padding(top = bar).clipToBounds()) {
                     // (a video played where its picture would be drawn: in place, zoomed and flown as one is)
-                    AskVideo(im.bytes, pic.name ?: Wording.Inbox.picture, Modifier.offset { IntOffset(at.left.toInt(), (at.top - barPx).toInt()) }
+                    AskVideo(im.file, pic.name ?: Wording.Inbox.picture, Modifier.offset { IntOffset(at.left.toInt(), (at.top - barPx).toInt()) }
                         .size(with(density) { at.width.toDp() }, with(density) { at.height.toDp() }))
                 } else if (im?.bitmap != null && at != null) Canvas(Modifier.fillMaxSize()) {
                     clipRect(0f, barPx, size.width, size.height) {
@@ -588,7 +607,7 @@ private fun ViewerStage(st: ViewerState) {
         val place = ChatPlace(item.hostId.orEmpty(), null, item.hostId?.let { Mesh.conn(it)?.info?.home }, emptyList())
         val title = item.path?.let { pth -> item.hostId?.let { PathCheck.find(place, pth)?.path?.substringAfterLast('/') } }
             ?: item.name ?: item.url ?: Wording.Images.untitled
-        val bytes = img?.bytes?.size ?: 0
+        val bytes = img?.file?.length() ?: img?.bytes?.size?.toLong() ?: 0L
         val info = listOfNotNull(
             img?.let { "${it.w}×${it.h} · ${formatBytes(bytes, ByteStyle.IMAGE)}" } ?: item.linked?.size?.let { formatBytes(it, ByteStyle.IMAGE) },
             if (n > 1) "${st.index + 1} / $n" else null,
@@ -606,8 +625,8 @@ private fun ViewerStage(st: ViewerState) {
                 if (!stacked) Text(info, style = Type.body, color = Color.White.copy(alpha = 0.7f), maxLines = 1)
                 val image = item.kind == MediaKind.IMAGE
                 fun copy() { scope.launch { ImageFiles.copy(ctx, img?.bytes ?: item.bytes()) } }
-                fun openIt() { handing.launch { if (item.linked != null) openItem(ctx, item) else ImageFiles.open(ctx, img?.bytes ?: item.bytes()) } }
-                fun share() { handing.launch { if (item.linked != null) shareItem(ctx, item) else ImageFiles.share(ctx, img?.bytes ?: item.bytes()) } }
+                fun openIt() { handing.launch { if (item.linked != null) openItem(ctx, item) else ImageFiles.open(ctx, img?.bytes ?: item.bytes(), item.file) } }
+                fun share() { handing.launch { if (item.linked != null) shareItem(ctx, item) else ImageFiles.share(ctx, img?.bytes ?: item.bytes(), item.file) } }
                 fun files() { FileLinks.open(Wanted(item.hostId!!, item.path!!, null, false, item.linked?.sid)); close() }
                 fun browser() { try { uri.openUri(item.url!!) } catch (_: Exception) {} }
                 if (stacked) { // (no room for them all by its title: the rest in a menu)

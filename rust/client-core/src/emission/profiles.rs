@@ -489,10 +489,14 @@ mod tests {
         let mut ours = None;
         AtHome::keep(&mut ours, &path, &tx).unwrap();
         assert!(ours.is_none());
-        // (killed, not closed: its socket file stays, its place doesn't)
+        // (killed, not closed: its socket file stays, its place doesn't. Its input's held till it's gone: wait closes
+        // it, and a kill that hasn't landed yet would find it closing as it does at its input's end)
+        let input = first.stdin.take();
         first.kill().unwrap();
         first.wait().unwrap();
-        assert!(!reached() && path.exists());
+        drop(input);
+        assert!(!reached(), "it's gone");
+        assert!(path.exists(), "its socket file stays");
         AtHome::keep(&mut ours, &path, &tx).unwrap();
         assert!(ours.is_some() && reached(), "taken the next time it's looked");
         let (third, has) = start();

@@ -15,6 +15,9 @@ const SETTLE_S: u64 = 6;
 /// macOS refuses. (On Linux scenes.sh gives a run a screen and a session bus of its own.)
 pub fn to(path: String) -> Result<PathBuf, String> {
     client_core::links::keep_in();
+    // (its pointer is the scene's, not the machine's)
+    gpui_kit::scene::begin();
+    stay_awake();
     #[cfg(target_os = "macos")]
     if !keep_in() {
         return Err("--snapshot: macOS wouldn't keep this run from opening links in other apps, so it wasn't started (it may be in another program's sandbox)".into());
@@ -24,6 +27,40 @@ pub fn to(path: String) -> Result<PathBuf, String> {
     #[cfg(all(target_os = "macos", feature = "snapshot"))]
     std::mem::forget(crate::emission::Awake::new("its window is being drawn to a file"));
     Ok(path.into())
+}
+
+/// The app kept from being slowed as one nobody's looking at, for as long as it runs: its window's never shown, and some
+/// 30 seconds on macOS all but stops such an app (App Nap), a scene's own waits with it.
+pub fn stay_awake() {
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};
+        let options = NSActivityOptions::UserInitiated | NSActivityOptions::LatencyCritical;
+        std::mem::forget(NSProcessInfo::processInfo().beginActivityWithOptions_reason(options, ns_string!("Measuring")));
+    }
+}
+
+static UNDONE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// A scene under way till it's dropped: Baude's shot, which ends the run, waits for it, whatever its wait:MS, so what
+/// it finds wrong late is said.
+pub struct Undone(());
+
+impl Undone {
+    pub fn new() -> Self {
+        UNDONE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Self(())
+    }
+
+    pub fn any() -> bool {
+        UNDONE.load(std::sync::atomic::Ordering::Relaxed) > 0
+    }
+}
+
+impl Drop for Undone {
+    fn drop(&mut self) {
+        UNDONE.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -107,6 +144,7 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
 
 /// BAUDE_POINTER: the mouse and keys used just before the shot, each step drawn: "left@X:Y" or "right@X:Y" (the button
 /// down there), "X:Y" (moved there, the button as it is), "up" (let go of there), "key=r", "key=cmd-f" or "key=shift-enter" (pressed),
+/// "wheel=300" (scrolled up by that many pixels where it is; -300: down),
 /// "type=Run+the+tests" (written, a + for each space), "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
 pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     use gpui::{Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
@@ -140,6 +178,9 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key.clone(), cx));
             // (let go of too: a button's pressed by Enter as it comes up)
             vec![PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key })]
+        } else if let Some(by) = step.strip_prefix("wheel=").and_then(|by| by.parse().ok()) {
+            let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(by)));
+            vec![PlatformInput::Scroll(gpui::ScrollEvent { position: at, delta, modifiers, ..Default::default() })]
         } else if let Some(words) = step.strip_prefix("type=") {
             for c in words.replace('+', " ").chars() {
                 let key = Keystroke { key: c.to_lowercase().to_string(), key_char: Some(c.to_string()), modifiers };

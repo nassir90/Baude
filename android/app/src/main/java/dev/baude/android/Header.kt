@@ -591,7 +591,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     androidx.compose.runtime.SideEffect { for (k in asked.keys.toList()) if (listed(k) == asked[k]) asked.remove(k) }
 }
 
-private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, choices: List<ModelChoice>,
+internal fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, choices: List<ModelChoice>,
                       asked: MutableMap<String, String>, said: (String) -> Unit, open: (String, String) -> Unit,
                       modelSet: (String) -> Unit) {
     val was = s.model?.ifBlank { null } ?: defaultModel(hostId)
@@ -620,14 +620,15 @@ private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, ch
         val msg = Msg.Start(prompt = "", cwd = s.cwd.orEmpty().ifBlank { "~" }, model = v, effort = effort,
             mode = if (program(v) == "codex") "default" else "auto", draft = true, group = s.group,
             spawnedBy = s.spawnedBy?.ifBlank { null }).json()
-        Mesh.ask(hostId, msg) { r ->
-            val id = Msg.Started.from(r).session?.id
-            if (r.optString("op") == Op.STARTED && id != null) open(hostId, id)
-            else said(Wording.NewSession.hostRefused(host = Mesh.label(hostId), why = Msg.Error.from(r).said.orEmpty()))
+        asked["model"] = v
+        Mesh.startInstead(hostId, sid, msg, open) { why ->
+            asked.remove("model")
+            if (why != null) said(Wording.NewSession.hostRefused(host = Mesh.label(hostId), why = why))
         }
         return
     }
     asked["model"] = v
+    Mesh.keepTo(hostId, sid)
     said(Wording.ChatHeader.modelNote(name = chosen(choices, v)?.name ?: v))
     control(hostId, sid, JSONObject().put("subtype", "set_model").put("model", v)) { e ->
         if (e != null) { asked.remove("model"); said("Couldn't change the model: $e") } else modelSet(v)

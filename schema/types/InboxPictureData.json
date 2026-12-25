@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A picture given with an ask (inbox_raise, inbox_revise): its bytes.",
+  "description": "A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes, or a file on the host itself to copy it from.",
   "properties": {
     "name": {
       "type": "string",
@@ -16,12 +16,15 @@
     },
     "data": {
       "type": "string",
-      "description": "Its bytes, base64."
+      "description": "Its bytes, base64 (none: path has it)."
+    },
+    "path": {
+      "type": "string",
+      "description": "The file on this host it's copied from, whatever its size (taken only from a program on the host itself, not from another host)."
     }
   },
   "required": [
-    "name",
-    "data"
+    "name"
   ],
   "additionalProperties": false
 }

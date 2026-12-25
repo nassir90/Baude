@@ -87,9 +87,12 @@ pub struct Installed {
     pub apps: Vec<String>,
 }
 
+/// The suite's apps: each one's name, and what app_list::suite_bin finds its program by.
+const SUITE: [(&str, &str); 4] = [("Baude", "baude"), ("Record", "record"), ("Emission", "emission"), ("Multiplex", "multiplex")];
+
 /// The suite's apps a package's programs' folder holds, by name (Baude, Record, Emission, Multiplex).
 pub fn suite_apps(dir: &Path, _app: App) -> Vec<String> {
-    [("Baude", "baude"), ("Record", "record"), ("Emission", "emission"), ("Multiplex", "multiplex")]
+    SUITE
         .into_iter()
         .filter(|(_, name)| crate::app_list::suite_bin(dir, name).is_some())
         .map(|(shown, _)| shown.to_owned())
@@ -561,6 +564,38 @@ fn installed_offer(app: App, this: &This, i: &Installed) -> Found {
 /// what this process can restart onto. Blocking (downloads, git): run off the main thread.
 /// asked: someone asked for it, so one that didn't come up here is offered again.
 pub fn look(app: App, asked: bool) -> Found {
+    // (one look at a time, other Baudes' too: a second would take away the version a first is having checked. Gone on
+    // without if there's no such file to be had: the look says what's wrong with the folder)
+    let _ = std::fs::create_dir_all(app.folder());
+    let turn = std::fs::File::create(app.folder().join("look.lock")).ok();
+    let _ = turn.as_ref().map(std::fs::File::lock);
+    let found = looked(app, asked);
+    if let Found::Ready(ready) = &found
+        && let Some(dir) = ready.program.parent()
+    {
+        // (one put in place in a run before this, or by another process)
+        first_starts(dir, app, ready.code);
+    }
+    found
+}
+
+/// The programs of a version, in dir, checked by the system, all at once: Baude restarts onto one, and so does Record
+/// (baude_children::checked). Each version once a run.
+fn first_starts(dir: &Path, app: App, code: u64) {
+    static CHECKED: std::sync::Mutex<Vec<(App, u64)>> = std::sync::Mutex::new(Vec::new());
+    let mut checked = CHECKED.lock().unwrap_or_else(|e| e.into_inner());
+    if checked.contains(&(app, code)) {
+        return;
+    }
+    std::thread::scope(|scope| {
+        for program in SUITE.iter().filter_map(|(_, name)| crate::app_list::suite_bin(dir, name)) {
+            scope.spawn(move || baude_children::checked(&program));
+        }
+    });
+    checked.push((app, code));
+}
+
+fn looked(app: App, asked: bool) -> Found {
     let built = build_info(app);
     let running = running_code(app);
     let this = built.this();
@@ -621,6 +656,10 @@ pub fn look(app: App, asked: bool) -> Found {
     };
     // (the suite's apps it holds, as they'll be in place: Baude's own always, its companions where they came)
     let apps = unpacked.parent().map(|dir| suite_apps(dir, app)).unwrap_or_default();
+    // (before it's in place, and so before a restart can go for it)
+    if let Some(dir) = unpacked.parent() {
+        first_starts(dir, app, package.code);
+    }
     // (put in place as a folder of its own, then named the installed one (written whole, then renamed over the last))
     let unwritable = || {
         baude_sitefeed::note(false);

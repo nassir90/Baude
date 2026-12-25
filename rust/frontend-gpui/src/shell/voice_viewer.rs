@@ -1,6 +1,5 @@
 //! The media viewer owns only the disclosure and its search field. Capture,
 //! destination and all card actions belong to the same voice session as the OS panel.
-use super::lightbox::{LargeView as _, LargeViewHost as _};
 use super::*;
 use crate::shell::voice_widget;
 

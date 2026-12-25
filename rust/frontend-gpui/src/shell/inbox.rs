@@ -4,7 +4,7 @@
 //! lines inside it (BaudeInternal#630), with a face slot, a dot slot and an actions slot of one width down the list
 //! (BaudeInternal#631).
 
-use super::lightbox::{LargeView as _, LargeViewHost as _};
+use super::lightbox::LargeView as _;
 use std::{collections::BTreeMap, future::Future};
 
 use client_core::{

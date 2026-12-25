@@ -7,7 +7,7 @@
 //! Browser, Open in Internal Browser (GTK's html_links). A folder opens on the Files page; a picture, a video, a sound or
 //! a PDF in the large view; a host's files are linked once it says they're there, and brought here to be opened.
 
-use super::lightbox::{LargeView as _, LargeViewHost as _};
+use super::lightbox::LargeView as _;
 use super::linked_media::InView as _;
 use std::{cell::RefCell, path::PathBuf};
 

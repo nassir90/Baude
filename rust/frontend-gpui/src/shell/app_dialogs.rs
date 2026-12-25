@@ -97,7 +97,10 @@ impl Shell {
                 let b = button.map(|(label, action)| {
                     kit::text_button(SharedString::from(format!("toast-{i}")), label)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.toast_action(action.clone(), window, cx)
+                            // (its button pressed, it's done with)
+                            this.area.toasts.retain(|t| t.at != at);
+                            this.toast_action(action.clone(), window, cx);
+                            cx.notify();
                         }))
                         .into_any_element()
                 });
@@ -1470,8 +1473,6 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_chat_access(&host, &id, &title, window, cx);
             }
-            // (as ☰ → Restart Daemon asks it, its toast up)
-            "restart-daemon" => frontend_gpui::app_dialogs_ui::restart_daemon(self, cx),
             "waiting-for" => {
                 // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →
                 // Restart Daemon does, then held (paused, as the dialog holds it), so the list is what it's waiting

@@ -16,6 +16,8 @@ use gtk3::{
 };
 use webkit2gtk::WebViewExt;
 
+use crate::browser_pane::typed;
+
 /// A page's context: the window's own shortcuts that would keep a key from it are off there (init).
 pub const CONTEXT: &str = "WebPage";
 
@@ -68,11 +70,12 @@ fn undoes(key: &gdk::EventKey) -> Option<&'static str> {
 pub fn focus(view: &WebView, has: bool) {
     let page = view.webview();
     let Some(top) = page.toplevel().and_then(|top| top.downcast::<gtk3::Window>().ok()) else { return };
+    // (hidden and shown again, it may have lost its place in the toplevel and not the toplevel's focus)
+    if has && !page.is_focus() {
+        page.grab_focus();
+    }
     if top.has_toplevel_focus() == has {
         return;
-    }
-    if has {
-        page.grab_focus();
     }
     let mut event = gdk::Event::new(gdk::EventType::FocusChange);
     if let Some(change) = event.downcast_mut::<gdk::EventFocus>() {
@@ -83,10 +86,11 @@ pub fn focus(view: &WebView, has: bool) {
     top.event(&event);
 }
 
-/// A key given to the page, as gpui heard it.
-pub fn key(view: &WebView, stroke: &Keystroke, down: bool) {
+/// A key given to the page, as gpui heard it; held: what is (gpui leaves Shift out of a key it names by what it types
+/// with it: Shift+7 is &).
+pub fn key(view: &WebView, stroke: &Keystroke, held: Modifiers, down: bool) {
     if let Some(key) = value(stroke) {
-        send(view, key, stroke.modifiers, down);
+        send(view, key, Modifiers { shift: held.shift || stroke.modifiers.shift, ..stroke.modifiers }, down);
     }
 }
 
@@ -152,12 +156,11 @@ fn value(stroke: &Keystroke) -> Option<Key> {
         "space" => "space",
         "menu" => "Menu",
         name => {
-            let mut typed = stroke.key_char.as_deref().unwrap_or(name).chars();
-            return match (typed.next(), typed.next()) {
-                // (a capital as the keyboard's, with Ctrl too, where gpui has no character)
-                (Some(c), None) if stroke.modifiers.shift => Some(Key::from_unicode(c.to_uppercase().next().unwrap_or(c))),
-                (Some(c), None) => Some(Key::from_unicode(c)),
-                _ if name.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()) => Some(Key::from_name(&name.to_uppercase())),
+            return match typed(stroke) {
+                // (Ctrl+Shift+Z, say: a capital as the keyboard's, where gpui has the key's name alone)
+                Some(c) if stroke.key_char.is_none() && stroke.modifiers.shift => Some(Key::from_unicode(c.to_uppercase().next().unwrap_or(c))),
+                Some(c) => Some(Key::from_unicode(c)),
+                None if name.strip_prefix('f').is_some_and(|n| n.parse::<u8>().is_ok()) => Some(Key::from_name(&name.to_uppercase())),
                 _ => None,
             };
         }
@@ -169,11 +172,25 @@ fn value(stroke: &Keystroke) -> Option<Key> {
 pub struct Written {
     pub view: std::rc::Rc<WebView>,
     pub bounds: Bounds<Pixels>,
+    /// Whether what's being composed is in the page's text so far, selected: what's written next takes its place.
+    pub marked: std::rc::Rc<std::cell::Cell<bool>>,
+}
+
+impl Written {
+    fn put(&self, text: &str) {
+        let page = self.view.webview();
+        if !text.is_empty() {
+            page.execute_editing_command_with_argument("InsertText", text);
+        } else if self.marked.get() {
+            page.execute_editing_command("DeleteBackward");
+        }
+        self.marked.set(false);
+    }
 }
 
 impl InputHandler for Written {
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, _: &mut App) {
-        self.view.webview().execute_editing_command_with_argument("InsertText", text);
+        self.put(text);
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut App) -> Option<UTF16Selection> {
@@ -186,16 +203,27 @@ impl InputHandler for Written {
     }
 
     fn marked_text_range(&mut self, _: &mut Window, _: &mut App) -> Option<Range<usize>> {
-        None
+        self.marked.get().then_some(0..1)
     }
 
     fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut App) -> Option<String> {
         None
     }
 
-    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, _: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut App) {}
+    // (WebKitGTK shows only its own input method's: shown as text, selected)
+    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, _: &mut Window, _: &mut App) {
+        self.put(text);
+        for _ in text.chars() {
+            self.view.webview().execute_editing_command("MoveBackwardAndModifySelection");
+        }
+        self.marked.set(!text.is_empty());
+    }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {}
+    fn unmark_text(&mut self, _: &mut Window, _: &mut App) {
+        if self.marked.replace(false) {
+            self.view.webview().execute_editing_command("MoveForward");
+        }
+    }
 
     fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut App) -> Option<usize> {
         None
@@ -219,10 +247,16 @@ mod tests {
             ("f5", None, Modifiers::none(), named::F5),
             ("q", Some("@"), Modifiers::none(), named::at),
             ("eacute", Some("é"), Modifiers::none(), named::eacute),
+            ("&", Some("&"), Modifiers::none(), named::ampersand),
+            // (Caps Lock on)
+            ("a", Some("a"), Modifiers::shift(), named::a),
         ] {
             let stroke = Keystroke { modifiers: held, key: key.into(), key_char: typed.map(str::to_string) };
             assert_eq!(value(&stroke), Some(wanted), "{key} {typed:?}");
         }
-        assert_eq!(value(&Keystroke { modifiers: Modifiers::none(), key: "audiomute".into(), key_char: None }), None);
+        // (a dead key, named by where it is on a US keyboard; a key that means nothing to a page)
+        for key in ["'", "audiomute"] {
+            assert_eq!(value(&Keystroke { modifiers: Modifiers::none(), key: key.into(), key_char: None }), None, "{key}");
+        }
     }
 }

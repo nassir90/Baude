@@ -1,7 +1,7 @@
 """Emission's own window used by hand (hand.m) on a Mac: python3 emission.py EMISSION HAND.DYLIB OUT CASE…
 On Linux (emission_x11.py): xvfb-run -a dbus-run-session -- python3 emission.py EMISSION - OUT CASE…
 Cases: keys (⌘C, ⌘X, ⌘V, ⌘A and ⌘Z typed in a page: Ctrl on Linux), tabs (⌘Z in one of two), aim (what's typed goes where
-the focus is, not the pointer), shut (⌘W with two tabs), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
+the focus is, not the pointer), shifted, dead (Linux), shut (⌘W with two tabs), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
 (a download's banner), over (a menu, then a dialog, over the page). Everything's in a home of its own; a local page;
 nothing's opened."""
 import contextlib
@@ -30,7 +30,10 @@ PAGE = b"""<!doctype html><title>Workshop</title><body style="margin:0;font:16px
 
 
 class Site(http.server.BaseHTTPRequestHandler):
+    opened = []
+
     def do_GET(self):
+        self.opened.append(self.path)
         file = self.path == "/notes.zip"
         self.send_response(200)
         self.send_header("Content-Type", "application/zip" if file else "text/html")
@@ -68,7 +71,7 @@ class App:
     SHOWS = True
 
     def __init__(self, root, binary, hand, url, name):
-        self.root, self.name = root, name
+        self.root, self.name, self.url = root, name, url
         self.env = dict(os.environ, BAUDE_UPDATE="0", BAUDE_MENU_BAR="0", BAUDE_SSH="false")
         for key in "HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME BAUDE_RUNTIME_DIR XDG_RUNTIME_DIR TMPDIR".split():
             (root / key).mkdir(mode=0o700, exist_ok=True)
@@ -257,13 +260,40 @@ def aim(app, out, check):
     print("   picture:", app.hand(f"shot {out}/aim-address.png"))
     app.click(60, 140)
     app.key("cmd+l")
-    app.hand("text yy")
+    app.point(300, 400)
+    app.hand(f"text {app.url}aimed")
+    app.key("enter")
+    until("the address typed from the page", lambda: "/aimed" in Site.opened, seconds=8)
+
+
+def shifted(app, out, check):
+    """A key's page hears Shift with it, and types what the keyboard does."""
+    app.click(60, 140)
+    app.js("(window.shifts=[],addEventListener('keydown',e=>shifts.push(e.key+(e.ctrlKey?' ctrl':'')+(e.shiftKey?' shift':''))),1)")
+    app.hand("text a&")
+    app.key("ctrl+shift+7")
     time.sleep(0.3)
-    check("the address asked for by its key, from the page", app.js("b.value"), "ab")
+    check("typed", app.js("b.value"), "a&")
+    check("heard", [k for k in app.js("shifts") if k[0] in "a&"], ["a", "& shift", "& ctrl shift"])
+
+
+def dead(app, out, check):
+    """Accents by dead keys, on Linux: a US keyboard with them."""
+    app.hand("layout us intl")
+    app.click(60, 140)
+    app.key("dead_acute")
+    time.sleep(0.5)
+    print("   composing:", app.js("b.value"), app.hand(f"shot {out}/dead.png"))
+    app.key("e")
+    app.key("dead_circumflex")
+    app.key("o")
+    app.key("x")
+    time.sleep(0.5)
+    check("composed", app.js("b.value"), "éôx")
 
 
 def shut(app, out, check):
-    """The tab in front closed by its key: the one before it is there, with the keys."""
+    """The tab in front closed by its key: the one before it is there, with the keys; and the last, Emission with it."""
     app.click(40, 308)
     time.sleep(3)
     check("another in front", [page["hidden"] for page in app.hand("views")["pages"]], [True, False])
@@ -271,10 +301,12 @@ def shut(app, out, check):
     time.sleep(1.5)
     check("Emission still there", app.proc.poll(), None)
     check("the first tab back", [page["hidden"] for page in app.hand("views")["pages"]], [False])
-    app.click(60, 140)
+    app.js("(b.focus(),1)")
     app.hand("text m")
     time.sleep(0.3)
-    check("typed in it", app.js("b.value"), "m")
+    check("typed in it, unclicked", app.js("b.value"), "m")
+    app.key("cmd+w")
+    check("the last closed, Emission is done", app.proc.wait(timeout=10), 0)
 
 
 def said(app, out, check):

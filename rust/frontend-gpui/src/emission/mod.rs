@@ -130,17 +130,40 @@ impl Model {
         true
     }
 
+    /// Whether something that floats is over the page, at bounds. (A toast or a tooltip isn't counted where there's no
+    /// picture of a page to put in its place (Windows): it'd go blank for each. Nor once the page is typed in under it.)
+    fn under(&self, bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App) -> bool {
+        use gpui_kit::{WindowExt, above::Over};
+        let mut over = gpui_kit::above::over(window, bounds);
+        if !window.notifications(cx).is_empty() {
+            over = over.max(Over::Passing);
+        }
+        #[cfg(target_os = "linux")]
+        if over != Over::Passing {
+            self.typed_under.set(false);
+        } else if self.typed_under.get() {
+            return false;
+        }
+        over == Over::Held || over == Over::Passing && !cfg!(target_os = "windows")
+    }
+
     /// Whether each page has the keys told to it as it's drawn: the one in front, while the window's focus is on it.
     #[cfg(target_os = "linux")]
     fn give_keys(&self, bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App) {
         let has = self.focus.is_focused(window) && window.is_window_active() && self.shows();
+        // (what was held when the keys went is let go of there, as the page hears no more of it)
+        let had = self.had_keys.replace(has);
+        let was = if has == had { self.held.get() } else { self.held.replace(if has { window.modifiers() } else { Default::default() }) };
         let front = self.selected.borrow().clone();
         for tab in self.tabs.borrow().iter() {
             let Some(view) = tab.web.view() else { continue };
             let mine = has && front.as_ref() == Some(&tab.id);
+            if had && !has && front.as_ref() == Some(&tab.id) {
+                typing::modifiers(&view, was, Default::default());
+            }
             typing::focus(&view, mine);
             if mine {
-                window.handle_input(&self.focus, typing::Written { view, bounds }, cx);
+                window.handle_input(&self.focus, typing::Written { view, bounds, marked: Rc::clone(&self.marked) }, cx);
             }
         }
     }
@@ -230,6 +253,14 @@ pub struct Model {
     /// What was held (Shift, Ctrl, …) when the page was last told.
     #[cfg(target_os = "linux")]
     held: Cell<gpui::Modifiers>,
+    #[cfg(target_os = "linux")]
+    had_keys: Cell<bool>,
+    /// Whether what an input method is composing is in the page (typing.rs).
+    #[cfg(target_os = "linux")]
+    marked: Rc<Cell<bool>>,
+    /// Typed in under a toast or a tooltip: the page is live till that's gone.
+    #[cfg(target_os = "linux")]
+    typed_under: Cell<bool>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     controller: RefCell<std::rc::Weak<Control<Model>>>,
@@ -708,6 +739,12 @@ impl Model {
             focus: cx.focus_handle(),
             #[cfg(target_os = "linux")]
             held: Cell::default(),
+            #[cfg(target_os = "linux")]
+            had_keys: Cell::default(),
+            #[cfg(target_os = "linux")]
+            marked: Rc::default(),
+            #[cfg(target_os = "linux")]
+            typed_under: Cell::default(),
             unseen: Cell::new(false),
             freezes: Cell::new(0),
             owed: Cell::new(false),
@@ -1052,8 +1089,11 @@ impl Model {
                         m.later(|m, window, cx| window.focus(&m.focus, cx));
                     }
                 });
-                // (a page just opened has the keys, as on a Mac; not a Bot's, nor one in another window's pane)
-                if let Some(m) = me.upgrade().filter(|m| !m.hosted && !m.agent) {
+                // (a page just opened has the keys, as on a Mac, unless they're in use: an address or a name being
+                // typed; not a Bot's, nor one in another window's pane)
+                if let Some(m) = me.upgrade().filter(|m| !m.hosted && !m.agent)
+                    && window.focused(_cx).is_none()
+                {
                     window.focus(&m.focus, _cx);
                 }
                 if let Some(manager) = v.webview().user_content_manager() {
@@ -2230,21 +2270,29 @@ impl Render for EmissionView {
 /// place, where the page v is drawn, giving it the window's keys while it has the focus.
 #[cfg(target_os = "linux")]
 fn typed(place: gpui::Div, model: &Rc<Model>, v: &Rc<wry::WebView>) -> gpui::Div {
-    let (down, up, held, model) = (Rc::clone(v), Rc::clone(v), Rc::clone(v), Rc::clone(model));
+    let (down, up, held) = (Rc::clone(v), Rc::clone(v), Rc::clone(v));
+    let (pressed, let_go, model) = (Rc::clone(model), Rc::clone(model), Rc::clone(model));
     place
         .key_context(typing::CONTEXT)
-        .on_key_down(move |ev, _, cx| {
-            typing::key(&down, &ev.keystroke, true);
+        .on_key_down(move |ev, window, cx| {
+            // (out of sight it takes no keys: a toast over it doesn't keep it from being typed in)
+            if pressed.covered.get() {
+                pressed.typed_under.set(true);
+                pressed.set_covered(false);
+                typing::focus(&down, true);
+                window.refresh();
+            }
+            typing::key(&down, &ev.keystroke, pressed.held.get(), true);
             cx.stop_propagation();
         })
-        .on_key_up(move |ev, _, _| typing::key(&up, &ev.keystroke, false))
+        .on_key_up(move |ev, _, _| typing::key(&up, &ev.keystroke, let_go.held.get(), false))
         .on_modifiers_changed(move |ev, _, _| typing::modifiers(&held, model.held.replace(ev.modifiers), ev.modifiers))
 }
 
 pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
     use gpui_kit::WindowExt;
     // (a question or a message gpui draws itself, where the system has none of its own: Linux)
-    window.has_active_dialog(cx) || window.has_active_sheet(cx) || window.has_active_prompt() || !window.notifications(cx).is_empty()
+    window.has_active_dialog(cx) || window.has_active_sheet(cx) || window.has_active_prompt()
 }
 
 pub struct Selected;
@@ -2311,7 +2359,7 @@ impl EmissionView {
                     },
                     // (as it's painted: what floats is laid out after it)
                     move |bounds, _, window, cx| {
-                        if painted.set_covered(over || gpui_kit::above::covers(window, bounds)) {
+                        if painted.set_covered(over || painted.under(bounds, window, cx)) {
                             // (drawn before it was known: its picture there or gone in the next)
                             window.defer(cx, |window, _| window.refresh());
                         }

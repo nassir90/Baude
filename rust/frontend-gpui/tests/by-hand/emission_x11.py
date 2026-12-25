@@ -43,7 +43,8 @@ class Site(emission.Site):
 class App(emission.App):
     MENU, NEW, COPY, SITE, DO = (682, 23), (710, 213), (710, 248), (321, 267), (651, 307)
     PIXELS, SHOWS = 1, False
-    KEYS = {"cmd": "Control_L", "shift": "Shift_L", "escape": "Escape", " ": "space", "!": "exclam"}
+    KEYS = {"cmd": "Control_L", "ctrl": "Control_L", "shift": "Shift_L", "escape": "Escape", "enter": "Return", " ": "space",
+            "!": "exclam", "&": "ampersand", ":": "colon", "/": "slash", ".": "period"}
 
     def __init__(self, root, binary, hand, url, name):
         assert os.environ.get("DISPLAY", ":0") != ":0" and "WAYLAND_DISPLAY" not in os.environ, "a display of its own is needed"
@@ -112,6 +113,12 @@ class App(emission.App):
     def do_text(self, words):
         for letter in words:
             self.press([letter])
+
+    def do_layout(self, layout):
+        XK.load_keysym_group("xkb")  # (the dead keys' names)
+        subprocess.run(["setxkbmap", *layout.split()], check=True)
+        self.x = display.Display()
+        time.sleep(1)
 
     def do_clip(self, words):
         xclip = ["xclip", "-selection", "clipboard"]

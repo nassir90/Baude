@@ -168,11 +168,11 @@ pub fn drop_row_by<H: SettingsHost>(
             .collect();
         deferred(
             anchored().snap_to_window_with_margin(px(8.)).child(
-                // (the panel's own to scroll: one round it would hear no wheel)
-                kit::drop_list(rows, look, 240.)
+                div()
                     .id(SharedString::from(format!("list-{id}")))
                     .max_h(px(360.))
-                    .overflow_y_scroll(),
+                    .overflow_y_scroll()
+                    .child(kit::drop_list(rows, look, 240.)),
             ),
         )
         .with_priority(2)

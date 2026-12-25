@@ -4,7 +4,7 @@
 //! - an exit it didn't shut down for (killed, out of memory, a crash outside Rust): a "crash" error as it next starts;
 //! - each wire op's handling: counted and timed (kind "op");
 //! - the server's lock: how long each place that takes it waited for it and held it (kind "function");
-//! - while line profiling's on (Unix): where this code spends its CPU, sampled, as profile rows every PROFILE_S.
+//! - while line profiling's on: where this code spends its CPU, sampled, as profile rows every PROFILE_S.
 //!
 //! A released build carries no line tables (macOS leaves them in the build's object files, Linux's are stripped), but
 //! its symbol table names every function: a frame there is its function alone (BaudeInternal#821).
@@ -25,10 +25,8 @@ use tokio::runtime::{EnterGuard, Handle};
 use crate::{server::Server, telemetry::Telemetry};
 
 /// How often what's sampled is kept as a profile row.
-#[cfg(unix)]
 const PROFILE_S: u64 = 30;
 /// Samples a second while profiling.
-#[cfg(unix)]
 const PROFILE_HZ: i32 = 99;
 const STACK_MAX: usize = 20;
 const LINES_MAX: usize = 200;
@@ -438,48 +436,106 @@ impl Drop for Held<'_> {
 
 // ---- profiling
 
+/// This process being sampled, until it's dropped: pprof on Unix (its timer's SIGPROF), winsample on Windows.
 #[cfg(unix)]
+struct Sampling(pprof::ProfilerGuard<'static>);
+#[cfg(all(windows, target_arch = "x86_64"))]
+struct Sampling(crate::winsample::Sampler);
+#[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
+struct Sampling;
+
+#[cfg(unix)]
+impl Sampling {
+    fn start() -> Option<Self> {
+        pprof::ProfilerGuardBuilder::default()
+            .frequency(PROFILE_HZ)
+            .blocklist(&[
+                // (not sampled inside the allocator, loader or threads: Linux's, then macOS's)
+                "libc",
+                "libgcc",
+                "pthread",
+                "vdso",
+                "libsystem_malloc",
+                "libsystem_pthread",
+                "libsystem_kernel",
+                "libdyld",
+                "dyld",
+            ])
+            .build()
+            .ok()
+            .map(Self)
+    }
+
+    /// The samples so far: each its frames of this code's, and how many were the same.
+    fn samples(&self) -> Vec<(Vec<Frame>, i64)> {
+        let Ok(report) = self.0.report().build() else { return vec![] };
+        let ours = |frames: &pprof::Frames| {
+            let symbols = frames.frames.iter().flatten();
+            symbols.filter_map(|sym| Frame::of(sym.filename.as_deref(), sym.lineno, &sym.name())).collect()
+        };
+        report.data.iter().map(|(frames, count)| (ours(frames), *count as i64)).collect()
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+impl Sampling {
+    fn start() -> Option<Self> {
+        crate::winsample::Sampler::start(PROFILE_HZ).map(Self)
+    }
+
+    /// The samples so far: each its frames of this code's, and how many were the same.
+    fn samples(&self) -> Vec<(Vec<Frame>, i64)> {
+        // (each address looked up once: most stacks share most of theirs)
+        let mut known: HashMap<usize, Vec<Frame>> = HashMap::new();
+        let mut ours = |at: usize| {
+            let look_up = || {
+                let mut found = vec![];
+                backtrace::resolve(at as *mut std::ffi::c_void, |sym| {
+                    let name = sym.name().map(|n| format!("{n:#}")).unwrap_or_default();
+                    found.extend(Frame::of(sym.filename(), sym.lineno(), &name));
+                });
+                found
+            };
+            known.entry(at).or_insert_with(look_up).clone()
+        };
+        self.0.samples().into_iter().map(|(stack, n)| (stack.into_iter().flat_map(&mut ours).collect(), n)).collect()
+    }
+}
+
+#[cfg(not(any(unix, all(windows, target_arch = "x86_64"))))]
+impl Sampling {
+    fn start() -> Option<Self> {
+        None
+    }
+
+    fn samples(&self) -> Vec<(Vec<Frame>, i64)> {
+        vec![]
+    }
+}
+
 type Profiler = (std::sync::mpsc::Sender<()>, std::thread::JoinHandle<()>);
-#[cfg(unix)]
 static PROFILER: Mutex<Option<Profiler>> = Mutex::new(None);
 
 /// While telemetry and line profiling are on, this process sampled and kept as a profile row every PROFILE_S; a
 /// thread of its own until the host stops (stop_profiling) or its telemetry's gone.
-#[cfg(unix)]
 pub(crate) fn profile(t: &Arc<Telemetry>) {
     let weak = Arc::downgrade(t);
     let (tx, rx) = std::sync::mpsc::channel::<()>();
     let thread = std::thread::Builder::new()
         .name("telemetry-profile".into())
         .spawn(move || {
-            let mut running: Option<(pprof::ProfilerGuard<'static>, f64)> = None;
+            let mut running: Option<(Sampling, f64)> = None;
             loop {
                 let Some(t) = weak.upgrade() else { return };
                 if !t.profiling_on() {
                     running = None;
                 } else {
-                    if let Some((guard, from)) = running.take()
-                        && let Some(row) = profile_row(&guard, from)
+                    if let Some((sampling, from)) = running.take()
+                        && let Some(row) = profile_row(sampling.samples(), from)
                     {
                         t.keep_profile(row);
                     }
-                    running = pprof::ProfilerGuardBuilder::default()
-                        .frequency(PROFILE_HZ)
-                        .blocklist(&[
-                            // (not sampled inside the allocator, loader or threads: Linux's, then macOS's)
-                            "libc",
-                            "libgcc",
-                            "pthread",
-                            "vdso",
-                            "libsystem_malloc",
-                            "libsystem_pthread",
-                            "libsystem_kernel",
-                            "libdyld",
-                            "dyld",
-                        ])
-                        .build()
-                        .ok()
-                        .map(|g| (g, crate::state::now()));
+                    running = Sampling::start().map(|s| (s, crate::state::now()));
                 }
                 drop(t);
                 // (told to stop, or no one left to: the guard dropped with the thread, its timer off)
@@ -503,9 +559,8 @@ pub(crate) fn profile(t: &Arc<Telemetry>) {
     }
 }
 
-/// The profiler stopped and its SIGPROF timer off, as the host stops: an interval timer outlives the exec a restart
+/// The profiler stopped and, on Unix, its SIGPROF timer off, as the host stops: an interval timer outlives the exec a restart
 /// or update makes, and SIGPROF's default action would kill the new process.
-#[cfg(unix)]
 pub(crate) fn stop_profiling() {
     let got = PROFILER
         .lock()
@@ -517,38 +572,14 @@ pub(crate) fn stop_profiling() {
     }
 }
 
-#[cfg(not(unix))]
-pub(crate) fn profile(_t: &Arc<Telemetry>) {}
-
-#[cfg(not(unix))]
-pub(crate) fn stop_profiling() {}
-
-/// The samples since from as a profile row.
-#[cfg(unix)]
-fn profile_row(guard: &pprof::ProfilerGuard<'_>, from: f64) -> Option<wire::TelemetryProfile> {
-    let report = guard.report().build().ok()?;
-    row_of(
-        report.data.iter().map(|(frames, count)| {
-            let ours = frames
-                .frames
-                .iter()
-                .flatten()
-                .filter_map(|sym| Frame::of(sym.filename.as_deref(), sym.lineno, &sym.name()));
-            (ours, *count as i64)
-        }),
-        from,
-    )
-}
-
 /// Samples (each its frames of this code's, and how many were the same) as a profile row: each line, or each function
 /// where the build says no lines, once a sample, with what it called; by how many samples it was in (hits) and their
 /// CPU time (seconds), the most time first.
-#[cfg(unix)]
-fn row_of<F: Iterator<Item = Frame>>(samples: impl Iterator<Item = (F, i64)>, from: f64) -> Option<wire::TelemetryProfile> {
+fn profile_row(samples: Vec<(Vec<Frame>, i64)>, from: f64) -> Option<wire::TelemetryProfile> {
     let per_sample = 1.0 / f64::from(PROFILE_HZ);
     let mut lines: HashMap<Frame, i64> = HashMap::new();
     for (frames, count) in samples {
-        for frame in frames.collect::<std::collections::HashSet<_>>() {
+        for frame in frames.into_iter().collect::<std::collections::HashSet<_>>() {
             *lines.entry(frame).or_default() += count;
         }
     }
@@ -670,23 +701,21 @@ mod tests {
         assert_eq!(lined.to_string(), "rust/daemon-core/src/git.rs:7 daemon_core::git::status");
     }
 
-    #[cfg(unix)]
     #[test]
     fn samples_without_lines_are_kept_by_function() {
         let f = |name: &str| Frame::of(None, None, name).unwrap();
         let (run, git, usage) = (f("daemon_core::run"), f("daemon_core::git::status"), f("daemon_core::usage::read"));
         // (one that calls itself is in its sample once)
-        let samples = [(vec![git.clone(), git, run.clone()], 6), (vec![usage, run], 3)];
-        let row = row_of(samples.into_iter().map(|(f, n)| (f.into_iter(), n)), 1.0).unwrap();
+        let samples = vec![(vec![git.clone(), git, run.clone()], 6), (vec![usage, run], 3)];
+        let row = profile_row(samples, 1.0).unwrap();
         let got: Vec<_> = row.lines.iter().map(|l| (l.file.as_str(), l.function.as_str(), l.hits.as_i64().unwrap())).collect();
         assert_eq!(got, [("", "daemon_core::run", 9), ("", "daemon_core::git::status", 6), ("", "daemon_core::usage::read", 3)]);
         assert!(row.lines.iter().all(|l| l.line.as_i64() == Some(0)));
-        assert!(row_of(std::iter::empty::<(std::vec::IntoIter<Frame>, i64)>(), 1.0).is_none());
+        assert!(profile_row(vec![], 1.0).is_none());
     }
 
     /// This process sampled as it works: its function's in the row, with its line if this build says lines, else by
     /// name. By itself (--ignored): the timer's signal is the whole process's, other tests' too.
-    #[cfg(unix)]
     #[test]
     #[ignore = "run alone: it samples the whole process"]
     fn a_busy_function_is_in_the_profile() {
@@ -698,9 +727,9 @@ mod tests {
             }
             n
         }
-        let guard = pprof::ProfilerGuardBuilder::default().frequency(PROFILE_HZ).build().unwrap();
+        let sampling = Sampling::start().unwrap();
         std::hint::black_box(busy_for_the_profile(Instant::now() + Duration::from_secs(2)));
-        let row = profile_row(&guard, 1.0).expect("a row");
+        let row = profile_row(sampling.samples(), 1.0).expect("a row");
         let line = row.lines.iter().find(|l| l.function.ends_with("busy_for_the_profile")).unwrap_or_else(|| panic!("{:?}", row.lines));
         println!("{}:{:?} {} {:?} hits", line.file, line.line, line.function, line.hits);
         assert!(line.hits.as_i64().unwrap() > 50, "{:?}", line.hits);

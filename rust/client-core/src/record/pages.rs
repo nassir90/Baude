@@ -11,9 +11,9 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{HOME, base_name};
 
-/// [[Page]] and [[Page|label]].
-pub static LINK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]").unwrap());
+/// [[Page]] and [[Page|label]]: in a table [[Page\|label]], a bar there being a column's end without its \.
+pub const LINK: &str = r"\[\[([^\]|\n]+?)(?:\\?\|([^\]\n]*))?\]\]";
+pub static LINK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(LINK).unwrap());
 /// A heading line: its #s and its words.
 pub static HEADING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(#{1,6})\s+(.+?)\s*$").unwrap());
@@ -110,7 +110,8 @@ pub fn relinked_pages(
                     new.clone()
                 };
                 match m.get(2) {
-                    Some(label) => format!("[[{written}|{}]]", label.as_str()),
+                    // (its bar as it was written: a table's keeps its \)
+                    Some(_) => format!("[[{written}{}", &m[0][m.get(1).unwrap().end() - m.get(0).unwrap().start()..]),
                     None => format!("[[{written}]]"),
                 }
             });
@@ -837,7 +838,7 @@ mod tests {
         let pages: BTreeMap<String, String> = [
             (
                 "Home".to_string(),
-                "see [[Ideas]] and [[Ideas:Later|soon]]".to_string(),
+                "see [[Ideas]] and [[Ideas:Later|soon]]\n| [[Ideas\\|a plan]] |".to_string(),
             ),
             ("Ideas".to_string(), "[[+Later]]".to_string()),
             ("Ideas:Later".to_string(), String::new()),
@@ -849,7 +850,7 @@ mod tests {
         ]
         .into();
         let out = relinked_pages(&pages, &moved);
-        assert_eq!(out["Home"], "see [[Plans]] and [[Plans:Later|soon]]");
+        assert_eq!(out["Home"], "see [[Plans]] and [[Plans:Later|soon]]\n| [[Plans\\|a plan]] |");
         assert_eq!(out["Plans"], "[[+Later]]");
         assert!(out.contains_key("Plans:Later"));
     }

@@ -299,6 +299,14 @@ pub(crate) struct Copies {
     written: SharedString,
 }
 
+impl Copies {
+    /// Words drawn without all that's written for them, copied as that.
+    pub(super) fn of(range: Range<usize>, written: &str) -> Self {
+        let written = SharedString::from(written.to_owned());
+        Self { range, words: None, copied: written.clone(), written }
+    }
+}
+
 thread_local! {
     static AS_WRITTEN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }

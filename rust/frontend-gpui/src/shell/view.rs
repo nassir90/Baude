@@ -4148,7 +4148,6 @@ pub(super) fn transcript_item_beside(
         .into_any_element()
 }
 
-/// What a compaction's summary's open state is kept by, and a folded note's.
 /// Something folded under its heading (Gtk.Expander's): a quiet line, its arrow › closed and ⌄ open; opened, its text
 /// as Markdown under it, indented (compact.indent), made only while it's open. key: its open state's in disclosed.
 #[allow(clippy::too_many_arguments)]

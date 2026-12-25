@@ -1111,7 +1111,9 @@ impl Record {
             .children(items);
         // (an open summary's heading kept in view while it's read; folded from there: its mark at the top)
         let weak = cx.entity().downgrade();
-        let conversation = chat_marks::pinned(conversation.into_any_element(), theme.background, f32::from(reading_size), move |open, _, cx| {
+        // (on what the panel's painted: side_pages::panel)
+        let ground = if self.skin.scened() && self.skin.look.glass.is_some() { theme.list } else { theme.background };
+        let conversation = chat_marks::pinned(conversation.into_any_element(), ground, f32::from(reading_size), move |open, _, cx| {
             let _ = weak.update(cx, |this, cx| {
                 this.meta.summaries.remove(&open.key);
                 this.meta.scroll.scroll_to_top_of_item(open.index);

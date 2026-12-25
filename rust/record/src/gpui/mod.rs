@@ -66,7 +66,9 @@ mod pending;
 #[cfg(feature = "snapshot")]
 mod passage_scene;
 #[cfg(feature = "snapshot")]
-mod reading_scene;
+mod late_host_scene;
+#[cfg(all(test, unix))]
+mod reading_tests;
 #[cfg(feature = "snapshot")]
 mod typed_over_scene;
 #[cfg(feature = "snapshot")]
@@ -88,6 +90,9 @@ pub fn run(launch: Launch) -> ExitCode {
     gpui_platform::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
+            if cfg!(windows) {
+                frontend_gpui::notices::identify(&frontend_gpui::notices::RECORD, cx);
+            }
             gpui_kit::init(cx);
             gpui_kit::motion::follow(cx);
             frontend_gpui::chat_find::bind_keys(cx);
@@ -129,6 +134,13 @@ pub fn run(launch: Launch) -> ExitCode {
                             let mut me = Record::new(launch.clone(), dress.clone(), &package, window, cx);
                             me.scale = scale;
                             me.apply_sizes();
+                            #[cfg(target_os = "macos")]
+                            if !launch.still() {
+                                let (weak, handle) = (cx.weak_entity(), window.window_handle());
+                                let open = move |_, cx: &mut App| Record::meta_open_told(&weak, handle, cx);
+                                // (its one window closed, it quits: a click then starts it again)
+                                frontend_gpui::notices::join(&frontend_gpui::notices::RECORD, handle, open, |_, _| {}, cx);
+                            }
                             me
                         });
                         cx.new(|cx| Root::new(view, window, cx))
@@ -200,11 +212,6 @@ struct Chat {
     /// The compactions' summaries opened (Said::id's; its place's, if it has none).
     summaries: std::collections::BTreeSet<String>,
     unexplained: unexplained::Marks,
-}
-
-enum SignalView {
-    Cluster(frontend_gpui::resources::kube::KubeScene),
-    Diagram(client_core::db_view::Target),
 }
 
 use client_core::record::meta::PageMark;
@@ -310,10 +317,8 @@ pub struct Record {
     at_list: Option<frontend_gpui::ref_list::AtList>,
     at_page: Option<String>,
     at_last: Option<(String, usize)>,
-    /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state, and a
-    /// view a name's link asked for, opened as the window's next drawn (it needs the window).
+    /// Signal for the chat read in the tab shown (frontend_gpui::signal_ui, Baude's: B-48): its page's state.
     signal: frontend_gpui::signal_ui::State,
-    signal_view: Option<SignalView>,
     /// #'s list's names: the folder of the chat read's GitHub issues and pull requests (its catalogue's), and the folder
     /// they're being asked for (asked once a # asks).
     issues: Option<(String, Vec<client_core::ref_search::RefItem>)>,
@@ -349,6 +354,8 @@ pub struct Record {
     host_search: Entity<gpui_kit::input::InputState>,
     feedback_shown: Option<frontend_gpui::feedback_ui::Shown>,
     handle: Option<gpui::AnyWindowHandle>,
+    /// Drawn for a picture: nothing said on the desktop.
+    still: bool,
     export_rows: Vec<(bool, String, Option<String>)>,
     /// The host picked's notebooks (client_core::record::hosted::Books): this machine's Bots' docs, or another host's
     /// notebooks and its Bots' docs, with what each host last had and the writes on their way.
@@ -533,7 +540,6 @@ impl Record {
             at_page: None,
             at_last: None,
             signal: Default::default(),
-            signal_view: None,
             issues: None,
             issues_asked: None,
             name_card: None,
@@ -564,6 +570,7 @@ impl Record {
             host_search: frontend_gpui::host_list::search(window, cx),
             feedback_shown: None,
             handle: Some(window.window_handle()),
+            still: launch.still(),
             export_rows: Vec::new(),
             hosted,
             parked,
@@ -794,7 +801,7 @@ impl Record {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             me.sample_changes();
         }
-        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-summary:"].iter().any(|p| s.starts_with(p))).cloned().collect();
+        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-summary:", "meta-behind:"].iter().any(|p| s.starts_with(p))).cloned().collect();
         if !steps.is_empty() {
             me.meta_scene(steps, window, cx);
         }
@@ -931,8 +938,6 @@ impl Record {
                     action if action.starts_with("page-check-") => this.page_check(action[11..].to_string(), window, cx),
                     #[cfg(feature = "snapshot")]
                     act if act.starts_with("unexplained") => this.unexplained_scene(act.strip_prefix("unexplained:").map(str::to_owned), cx),
-                    #[cfg(feature = "snapshot")]
-                    "reading-folders" => this.reading_scene(window,cx),
                     // (summary:PX: the chat's compaction's summary opened, the chat scrolled PX past its mark)
                     #[cfg(feature = "snapshot")]
                     act if act.starts_with("summary:") => {
@@ -3633,7 +3638,7 @@ impl Record {
     }
 
     fn load_project(&mut self, request: client_core::record::reading::Load, cx: &mut Context<Self>) {
-        let host = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()).unwrap_or_default());
+        let host = self.own_host().unwrap_or_default();
         let load = cx.background_executor().spawn(async move { request.run(&host) });
         cx.spawn(async move |weak, cx| {
             let (generation, result) = load.await;
@@ -3664,7 +3669,7 @@ impl Record {
             self.catalogue_loading = None;
             return;
         };
-        let connection = client_core::side_panel::signal::live::Host { key: host.clone(), client, runtime: self.res_runtime() };
+        let connection = client_core::side_panel::signal::live::Host { key: host.clone(), client: Some(client), runtime: self.res_runtime() };
         let generation = self.project.generation;
         if self.catalogue_loading.replace(generation).is_none() {
             frontend_gpui::ui::tick_dots_while(cx, |this: &Self| this.catalogue_loading.is_some());
@@ -3764,7 +3769,7 @@ impl Record {
         let Some(start) = self.meta.reading.take() else { return };
         if !self.right_open || self.right_page != 0 { return; }
         let Some(Tab::Chat(chat)) = self.tabs.get(self.selected) else { return };
-        let add = self.meta.adding && self.meta.source_chat == chat.chat.path
+        let add = self.meta.adding && self.meta.passages.chat.as_ref().is_some_and(|c| c.path == chat.chat.path)
             && self.meta.passages.page.is_none() && self.meta.marks.count() == self.meta.passages.picks.len();
         let live = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx)
             .filter(|(view, _)| (0..chat.records.items.len()).any(|i| said_view(view, chat, i)));
@@ -3773,9 +3778,8 @@ impl Record {
         if let Some((view, words)) = live.filter(|(_, t)| (start != ev.position || ev.click_count > 1) && t.trim().chars().count() > 2) {
             let Some(removed) = marks.replace_intersections(&view, add) else { return };
             if !add {
-                *quote = Default::default();
+                *quote = client_core::record::meta::Passages::of_chat(&chat.chat);
                 self.meta.restored = false;
-                self.meta.source_chat = chat.chat.path.clone();
             } else {
                 for index in removed { quote.remove(index); }
             }
@@ -3795,19 +3799,12 @@ impl Record {
         // scene's: its switches on, for a shot of them)
         frontend_gpui::signal_ui::enter(cx.entity_id());
         frontend_gpui::signal_ui::window(self, cx);
+        frontend_gpui::signal_ui::show_view(self, window, cx);
         if let Some(at) = self.scene.iter().position(|s| s == "signal-on")
             && matches!(self.tabs.get(self.selected), Some(Tab::Chat(_)))
         {
             self.scene.remove(at);
             frontend_gpui::signal_ui::set_signal(self, Some(true), Some(true), false, cx);
-        }
-        if let Some(view) = self.signal_view.take() {
-            use frontend_gpui::resources::{ResourcesHost, databases::DatabasesOps, kube::KubeOps};
-            let host = self.res_local();
-            match view {
-                SignalView::Cluster(scene) => self.open_kube(host, Some(scene), window, cx),
-                SignalView::Diagram(target) => self.open_diagram(host, false, Some(target), window, cx),
-            }
         }
         let theme = cx.theme().clone();
         let full = self.store.full_width;
@@ -3901,7 +3898,7 @@ impl Record {
                 let me = cx.entity().downgrade();
                 // (@'s list over the page as an @word's typed, Baude's own (frontend_gpui::ref_list): B-52)
                 self.at_follow(&text, &page, cx);
-                let at_pop = frontend_gpui::ref_list::view(self, &text, cx);
+                let at_pop = frontend_gpui::ref_list::view(self, &text, window, cx);
                 let body = page_editor::view("note-text", &text, self.body * self.reading_zoom(), true, move |to, window, cx| {
                     let _ = me.update(cx, |this, cx| this.follow(to, window, cx));
                 });
@@ -4269,7 +4266,6 @@ impl Render for Record {
             self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())).zip(folder),
         );
         frontend_gpui::fixes_ui::watch_notes(self, cx);
-        self.resume_meta_send(window, cx);
         if !self.project.loading && let Some(name) = self.project.pending.take() {
             self.resolve_ref(&name, window, cx);
         }
@@ -5857,22 +5853,6 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         } else {
             self.missing_reference(surface, self.project.folder.as_deref(), window, cx);
         }
-    }
-
-    fn signal_open_kubernetes(&mut self, context: &str, ns: Option<&str>, kind: Option<&str>, name: Option<&str>) -> bool {
-        let workload = kind.zip(name).map(|(kind, name)| (client_core::kube_view::resource_of(kind), name.to_owned()));
-        self.signal_view = Some(SignalView::Cluster(frontend_gpui::resources::kube::KubeScene::target(
-            Some(context.to_owned()), ns.map(str::to_owned), workload,
-        )));
-        true
-    }
-
-    fn signal_open_database(&mut self, container: &str, database: &str, schema: &str, table: Option<&str>, column: Option<&str>) -> bool {
-        self.signal_view = Some(SignalView::Diagram(client_core::db_view::Target {
-            container: container.to_owned(), database: database.to_owned(), schema: schema.to_owned(),
-            table: table.map(str::to_owned), column: column.map(str::to_owned),
-        }));
-        true
     }
 
     fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {

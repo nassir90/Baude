@@ -902,9 +902,11 @@ pub trait DatabasesOps: ResCore {
                 .child(div().id("db-rows-scroll").flex_1().min_h_0().overflow_scroll().when(d.rows_loading, |el| el.opacity(0.5)).child(grid))
         });
         let find = d.find.clone();
+        let focus = d.focus.clone();
         Some(
             div()
                 .id("databases-view")
+                .track_focus(&focus)
                 .absolute()
                 .inset_0()
                 .flex()

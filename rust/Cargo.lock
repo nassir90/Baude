@@ -1082,6 +1082,7 @@ dependencies = [
  "baude-mcp",
  "baude-providers",
  "baude-telemetry",
+ "client-core",
  "daemon-core",
  "serde_json",
  "tempfile",
@@ -10686,7 +10687,9 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "regex",
+ "rusqlite",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

@@ -277,6 +277,10 @@ impl Render for Shell {
         frontend_gpui::fixes_ui::watch_notes(self, cx);
         // (this window's own page state read while it's drawn: ⌘N's windows each their own)
         super::side_panel::signal::enter(cx.entity_id());
+        // (under a dialog it would take the keyboard from it: once that's closed)
+        if self.area.overlays.is_empty() {
+            super::side_panel::signal::show_view(self, window, cx);
+        }
         // (a Bot's browser hosted here: out of sight unless the Browser page draws it this frame)
         #[cfg(target_os = "macos")]
         frontend_gpui::emission::host::hide_in(window.window_handle().window_id(), cx);
@@ -846,7 +850,7 @@ impl Render for Shell {
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()
                 {
-                    this.press_main(cx);
+                    this.press_main(window, cx);
                 } else if ev.keystroke.key == "enter" && !ev.is_held && !ev.keystroke.modifiers.modified() {
                     this.press_default(window, cx);
                 }
@@ -3318,7 +3322,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(div().flex_1().min_w_0().child(self.voice_field(false, &corner, window, cx)))
             .child(corner.over(cx).children(picker));
         let attached = self.attach_strip(metrics.card, cx);
-        let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
+        let at_list = self.at_list_view(window, cx).or_else(|| self.slash_list_view(window, cx));
         let chip = |text: String| host_chip(text, metrics.caption * 0.85, &theme);
         let host = self
             .view
@@ -3431,7 +3435,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .child(div().flex_shrink_0().child(client_core::chat::cost_text(cost, model.as_deref())))
             .child(meter);
-        let empty = self.history.blocks.is_empty() && !saying;
+        // (a new chat's first message waiting in its queue is something in it: shown, not the greeting, BaudeInternal#787)
+        let empty = self.history.blocks.is_empty() && !saying && queued_alone.is_none();
         let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside

@@ -180,17 +180,27 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
 /// A table's cell's [[pages]] and @names, as they're drawn in the page's lines: no brackets, empty's links grey.
 pub fn cell_words(empty: EmptyLinks) -> impl Fn(&str, &App) -> Vec<CellWord> {
     move |text, cx| {
-        let Some(line) = page::line_looks(text, &|name| !empty.borrow().contains(name)).into_iter().next() else { return Vec::new() };
-        page::links(text)
-            .into_iter()
-            .filter(|(_, to)| !matches!(to, page::LinkTo::Uri(_)))
-            .filter_map(|(range, _)| {
-                let (shown, look) = line.spans.iter().find(|(r, look)| {
+        // (most cells have none, and every cell's asked of as it's drawn)
+        if !text.contains("[[") && !text.contains('@') {
+            return Vec::new();
+        }
+        let mut words = Vec::new();
+        let mut at = 0;
+        // (a cell's own lines, at its <br>s)
+        for said in text.split('\n') {
+            let looks = page::line_looks(said, &|name| !empty.borrow().contains(name)).into_iter().next();
+            for (range, _) in page::links(said).into_iter().filter(|(_, to)| !matches!(to, page::LinkTo::Uri(_))) {
+                let found = looks.iter().flat_map(|line| &line.spans).find(|(r, look)| {
                     range.start <= r.start && r.end <= range.end && matches!(look, Look::Link | Look::NewLink | Look::Ref)
-                })?;
-                Some(CellWord { range, shown: shown.clone(), look: style(*look, cx) })
-            })
-            .collect()
+                });
+                if let Some((shown, look)) = found {
+                    let moved = |r: &std::ops::Range<usize>| at + r.start..at + r.end;
+                    words.push(CellWord { range: moved(&range), shown: moved(shown), look: style(*look, cx) });
+                }
+            }
+            at += said.len() + 1;
+        }
+        words
     }
 }
 
@@ -250,6 +260,9 @@ mod cell_tests {
             assert_eq!(&text[words[1].range.clone()], "[[Work:Plans|plans]]");
             assert!(words[0].look == style(Look::Link, cx) && words[2].look == style(Look::NewLink, cx) && words[3].look == style(Look::Ref, cx));
             assert!(find("12 mm", cx).is_empty());
+            let text = "[[Maps]]\n[[Work]]";
+            let shown: Vec<String> = find(text, cx).iter().map(|w| text[w.shown.clone()].to_owned()).collect();
+            assert_eq!(shown, ["Maps", "Work"], "each of a cell's lines");
         });
     }
 }

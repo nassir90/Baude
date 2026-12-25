@@ -52,6 +52,8 @@ pub(super) struct Inline {
     cell: Option<super::CellAt>,
     /// What of its cell's words isn't in its text, in order.
     cuts: Vec<Range<usize>>,
+    /// Its links those are of, by what's copied for each.
+    copies: Vec<super::pills::Copies>,
     probes: Vec<PictureProbe>,
     id: ElementId,
     text: SharedString,
@@ -151,6 +153,7 @@ impl Inline {
             links: Rc::new(links),
             cell: None,
             cuts: Vec::new(),
+            copies: Vec::new(),
             ends: false,
             probes: Vec::new(),
             highlights,
@@ -174,8 +177,8 @@ impl Inline {
         self
     }
 
-    pub(super) fn cell_layout(mut self, cell: Option<super::CellAt>, cuts: Vec<Range<usize>>) -> Self {
-        (self.cell, self.cuts) = (cell, cuts);
+    pub(super) fn cell_layout(mut self, cell: Option<super::CellAt>, cuts: Vec<Range<usize>>, copies: Vec<super::pills::Copies>) -> Self {
+        (self.cell, self.cuts, self.copies) = (cell, cuts, copies);
         self
     }
 
@@ -266,7 +269,7 @@ impl Inline {
         }
         let mut state = self.state.lock().unwrap();
         state.set_text(self.text.clone());
-        state.pills = self.placed.iter().map(PlacedPill::copies).collect();
+        state.pills = self.placed.iter().map(PlacedPill::copies).chain(self.copies.iter().cloned()).collect();
     }
 
     /// (Baude) These ranges drawn in the code font (inline `code`: a highlight can't change the font).

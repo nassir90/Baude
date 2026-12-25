@@ -1006,7 +1006,7 @@ impl Paragraph {
             // (not in a table edited in place: a click there is found in its source by what's shown)
             let pills = if cell.is_none() { pills_in(&text, &links, &found, named, cx) } else { Vec::new() };
             // (a page's own links: their brackets not drawn, and what's marked kept to its words)
-            let mut cuts = Vec::new();
+            let (mut cuts, mut copies) = (Vec::new(), Vec::new());
             if let Some(find) = cell.as_ref().and_then(|c| c.words.as_ref()) {
                 let mut words = find(&text, cx);
                 let over = |r: &Range<usize>, t: &Range<usize>| t.start < r.end && r.start < t.end;
@@ -1019,13 +1019,14 @@ impl Paragraph {
                 links.iter_mut().for_each(|(r, _)| *r = moved(r));
                 monos.iter_mut().for_each(|r| *r = moved(r));
                 probes.iter_mut().for_each(|p| p.range = moved(&p.range));
+                copies = words.iter().filter(|w| w.range != w.shown).map(|w| super::pills::Copies::of(moved(&w.shown), &text[w.range.clone()])).collect();
                 for cut in cuts.iter().rev() {
                     text.replace_range(cut.clone(), "");
                 }
             }
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell, cuts).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).names(node_cx.names.clone()).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell, cuts, copies).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).names(node_cx.names.clone()).into_any_element());
         }
 
         let empty = child_nodes.is_empty() && !probes.is_empty();
@@ -1457,8 +1458,17 @@ impl Node {
                 // (one edited in place keeps its text)
                 let len = if let Some(click) = &click {
                     // (but its page links' brackets)
-                    let text: String = cell.children.children.iter().map(|node| node.text.as_ref()).collect();
-                    let cut = click.words.as_ref().map_or(0, |find| find(&text, cx).iter().map(|w| w.range.len() - w.shown.len()).sum());
+                    let mut text = String::new();
+                    let mut kept = Vec::new();
+                    for node in &cell.children.children {
+                        let at = text.len();
+                        kept.extend(node.marks.iter().filter(|(_, m)| m.code || m.link.is_some()).map(|(r, _)| at + r.start..at + r.end));
+                        text.push_str(&node.text);
+                    }
+                    let cut: usize = click.words.as_ref().map_or(0, |find| {
+                        let words = find(&text, cx).into_iter().filter(|w| !kept.iter().any(|k| k.start < w.range.end && w.range.start < k.end));
+                        words.map(|w| w.range.len() - w.shown.len()).sum()
+                    });
                     text.len().saturating_sub(cut)
                 } else { cell.children.drawn_len(node_cx, cx) };
                 cols[ix] = cols[ix].max(len.min(most));

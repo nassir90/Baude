@@ -2,7 +2,7 @@
 //! be stopped by one forced. The one source for the restart dialog and for ☰ → Mesh, of this machine's host and every
 //! other: asked of each host itself (look), kept on its Remote (HostState::restart), read from there.
 
-use baude_wire::types::{RestartStatus, RestartStatusOp, RestartStatusReply};
+use baude_wire::types::{RestartBlocker, RestartStatus, RestartStatusOp, RestartStatusReply};
 
 use crate::{connection::Client, copy::say, host_ask, network::Network, restart, state::AppState};
 
@@ -52,14 +52,45 @@ pub fn known<'a>(app: &'a AppState, key: &str) -> Option<&'a Known> {
     remote.restart.known.as_ref().filter(|(connection, _)| *connection == remote.connection).map(|(_, known)| known)
 }
 
-/// What holds a host's restart, or one forced would stop, as rows: a Bot's by its name and picture.
-pub fn rows(app: &AppState, key: &str) -> Vec<restart::Blocker> {
-    let Some(Known::Told(status)) = known(app, key) else { return vec![] };
-    restart::blockers(&status.blockers, |id| {
+/// What the host at key said, as status; one on code older than the question by what its info says of a restart
+/// waiting there, if it does.
+fn status(app: &AppState, key: &str) -> Option<RestartStatusReply> {
+    match known(app, key)? {
+        Known::Told(status) => Some(status.clone()),
+        Known::Older => {
+            let info = app.hosts.remotes.get(key)?.info.as_ref()?;
+            let restart = info.restart.clone().flatten()?;
+            Some(RestartStatusReply {
+                to: restart.to,
+                pending: true,
+                paused: restart.paused,
+                blockers: restart.blockers,
+                // (whether it lets this one is its own to say, as it's asked)
+                may_restart: true,
+                ..Default::default()
+            })
+        }
+        Known::Unanswered(_) => None,
+    }
+}
+
+/// These as rows: a Bot's by its name and picture; an agent run's by the host its chat is on (none known: no chat to
+/// see).
+fn rows(app: &AppState, key: &str, blockers: &[RestartBlocker]) -> Vec<restart::Blocker> {
+    let mut rows = restart::blockers(blockers, |id| {
         let chat = app.hosts.remotes.get(key)?.chats.iter().find(|c| c.id == id)?;
         let bot = chat.bot.as_ref().and_then(Option::as_ref)?;
         Some((key.to_owned(), id.to_owned(), bot.name.clone()))
-    })
+    });
+    for row in &mut rows {
+        if let Some(id) = row.host.take() {
+            row.host = app.hosts.remotes.values().find(|r| r.id() == Some(&id)).map(|r| r.key.clone());
+            if row.host.is_none() {
+                row.session = None;
+            }
+        }
+    }
+    rows
 }
 
 /// How many of what holds a restart ☰ → Mesh names.
@@ -67,16 +98,16 @@ const NAMED: usize = 3;
 
 /// ☰ → Mesh's lines under a host, dim: its update waiting and for what, by name; or that it can't say.
 pub fn mesh_lines(app: &AppState, key: &str, host: &str) -> Vec<String> {
-    let status = match known(app, key) {
-        None => return vec![],
-        Some(Known::Older) => return vec![say("hosts.restart_older", &[("host", host.into())])],
-        Some(Known::Unanswered(why)) => {
+    let status = match (known(app, key), status(app, key)) {
+        (None, _) => return vec![],
+        (_, Some(status)) => status,
+        (Some(Known::Unanswered(why)), None) => {
             return vec![say("hosts.restart_unanswered", &[("host", host.into()), ("why", why.as_str().into())])];
         }
-        Some(Known::Told(status)) => status,
+        (Some(_), None) => return vec![say("hosts.restart_older", &[("host", host.into())])],
     };
-    let Some(line) = waiting_line(status) else { return vec![] };
-    let names: Vec<String> = rows(app, key).into_iter().map(|r| r.title).collect();
+    let Some(line) = waiting_line(&status) else { return vec![] };
+    let names: Vec<String> = rows(app, key, &status.blockers).into_iter().map(|r| r.title).collect();
     let mut lines = vec![line];
     if !names.is_empty() {
         let named = names[..names.len().min(NAMED)].join(", ");
@@ -137,21 +168,31 @@ pub fn dialog(app: &AppState, key: &str) -> Dialog {
             rows: None,
             can: false,
         },
-        // (it takes a restart as it always has: whether it lets this one is its own to say)
-        Some(Known::Older) => Dialog { heading, lines: vec![on_host("hosts.restart_older")], rows: None, can: true },
-        Some(Known::Told(status)) => {
-            let mut lines: Vec<String> = waiting_line(status).into_iter().collect();
+        Some(known) => {
+            let older = *known == Known::Older;
+            let Some(status) = status(app, key) else {
+                // (it takes a restart as it always has: whether it lets this one is its own to say)
+                return Dialog { heading, lines: vec![on_host("hosts.restart_older")], rows: None, can: true };
+            };
+            let mut lines: Vec<String> = waiting_line(&status).into_iter().collect();
             if status.may_restart {
                 if !status.blockers.is_empty() {
                     lines.push(say("hosts.force_stops", &[]));
                 }
+                if !status.left.is_empty() {
+                    lines.push(say("hosts.restart_left", &[("n", status.left.len().into())]));
+                }
                 if let Some(cuts) = status.cuts.as_i64().filter(|n| *n > 0) {
                     lines.push(say("hosts.force_cuts", &[("n", cuts.into())]));
+                }
+                if older {
+                    lines.push(on_host("hosts.restart_older_lists"));
                 }
             } else {
                 lines.push(on_host("hosts.restart_refused"));
             }
-            Dialog { heading, lines, rows: Some(rows(app, key)), can: status.may_restart }
+            let listed = [status.blockers, status.left].concat();
+            Dialog { heading, lines, rows: Some(rows(app, key, &listed)), can: status.may_restart }
         }
     }
 }
@@ -181,7 +222,7 @@ mod tests {
     }
 
     const WAITING: &str = r#"{"op": "restart_status", "commit": "0a1b2c3d4", "to": "7d71fac59", "pending": true,
-        "paused": false, "cuts": 2, "may_restart": true, "blockers": [
+        "paused": false, "left": [], "cuts": 2, "may_restart": true, "blockers": [
         {"kind": "chat", "session": "b", "name": "its first message", "what": "cargo build"},
         {"kind": "terminal", "terminal": "t", "name": "Release build", "what": "make"},
         {"kind": "task", "session": "b", "name": "Nightly"}, {"kind": "chat", "name": ""}]}"#;
@@ -209,6 +250,41 @@ mod tests {
     }
 
     #[test]
+    fn terminals_nobody_has_open_are_listed_as_ended_too() {
+        let quiet = r#"{"op": "restart_status", "commit": "0a", "to": null, "pending": false, "paused": false,
+            "blockers": [], "left": [{"kind": "terminal", "name": "Index rebuild"}], "cuts": 0, "may_restart": true}"#;
+        let app = app(told(quiet));
+        let d = dialog(&app, HOST);
+        assert_eq!(d.lines, ["1 terminal nobody has open is listed too: any restart ends it"]);
+        assert_eq!(d.rows.unwrap()[0].title, "Index rebuild");
+        assert!(mesh_lines(&app, HOST, "Studio").is_empty(), "it holds nothing up");
+    }
+
+    #[test]
+    fn an_older_host_that_says_a_restart_waits_is_believed() {
+        let mut app = app(Some(Known::Older));
+        let info = r#"{"id": "s", "name": "studio", "restart": {"by": "update", "to": "7d71fac59", "paused": false,
+            "blockers": [{"kind": "terminal", "name": "Release build"}]}}"#;
+        app.hosts.remotes.get_mut(HOST).unwrap().info = Some(serde_json::from_str(info).unwrap());
+        let line = "7d71fac is ready: it starts once 1 thing running there is done";
+        assert_eq!(mesh_lines(&app, HOST, "Studio"), [line, "Release build"]);
+        let d = dialog(&app, HOST);
+        assert!(d.can && d.rows.unwrap().len() == 1);
+        assert!(d.lines.last().unwrap().starts_with("Studio runs an older version: it lists"), "{:?}", d.lines);
+    }
+
+    #[test]
+    fn an_agents_chat_is_seen_on_the_host_its_on() {
+        let agent = WAITING.replace(r#"{"kind": "chat", "session": "b", "name""#, r#"{"kind": "agent", "session": "b", "host": "HERE", "name""#);
+        let mut app = app(told(&agent));
+        let first = |app: &AppState| dialog(app, HOST).rows.unwrap().remove(0);
+        assert_eq!((first(&app).session, first(&app).host), (None, None), "a host not known here");
+        let key = app.hosts.add(crate::hosts::ssh_where("attic").unwrap(), true);
+        app.hosts.remotes.get_mut(&key).unwrap().info = Some(serde_json::from_str(r#"{"id": "HERE", "name": "attic"}"#).unwrap());
+        assert_eq!((first(&app).session, first(&app).host), (Some("b".into()), Some(key)));
+    }
+
+    #[test]
     fn a_host_that_refuses_a_restart_offers_none() {
         let app = app(told(&WAITING.replace("\"may_restart\": true", "\"may_restart\": false")));
         let d = dialog(&app, HOST);
@@ -218,7 +294,7 @@ mod tests {
     #[test]
     fn nothing_waiting_isnt_said_of_a_host_that_cant_say() {
         let quiet = r#"{"op": "restart_status", "commit": "0a", "to": null, "pending": false, "paused": false,
-            "blockers": [], "cuts": 0, "may_restart": true}"#;
+            "blockers": [], "left": [], "cuts": 0, "may_restart": true}"#;
         assert!(mesh_lines(&app(told(quiet)), HOST, "Studio").is_empty());
         assert_eq!(dialog(&app(told(quiet)), HOST).rows, Some(vec![]));
         for (known, says) in [

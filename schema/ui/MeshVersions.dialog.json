@@ -35,7 +35,7 @@
         },
         {
           "name": "Restart lines",
-          "shows": "Under the group's rows, dim, never a banner: the version that host has ready and what its restart onto it waits for (\"7d71fac is ready: it starts once 3 things running there are done\"), then the first three of them by name and how many more. Said of every host, this machine's and the others alike, each asked itself (the wire's restart_status) as the dialog opens and every 2 seconds after. Nothing while no restart is waiting; a host whose code is older than the question says that it can't say, and one that didn't answer says why, neither as nothing waiting.",
+          "shows": "Under the group's rows, dim, never a banner: the version that host has ready and what its restart onto it waits for (\"7d71fac is ready: it starts once 3 things running there are done\"), then the first three of them by name and how many more. Said of every host, this machine's and the others alike, each asked itself (the wire's restart_status) as the dialog opens and every 2 seconds after. Nothing while no restart is waiting; a host whose code is older than the question has the same lines where its info says a restart waits, and otherwise says that it can't say, and one that didn't answer says why, neither as nothing waiting.",
           "copy": ["mesh_versions.update_waiting", "mesh_versions.update_ready", "mesh_versions.update_held", "mesh_versions.holding_more", "hosts.restart_waiting", "hosts.restart_paused", "hosts.restart_older", "hosts.restart_unanswered"]
         },
         {

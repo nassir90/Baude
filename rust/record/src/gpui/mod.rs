@@ -274,6 +274,8 @@ pub struct Record {
     menu_shut: Option<std::time::Instant>,
     /// ☰'s Changelog or Mesh over the window (frontend_gpui::app_dialogs_ui's, Baude's own: C-780).
     app_dialog: Option<AppDialog>,
+    /// app_dialogs_ui::watch_restarts' number.
+    restarts_watch: u64,
     /// Maximise the Chat: the left bar and the right panel as they were before (None: not maximised).
     maximised: Option<(bool, bool)>,
     /// A page's title being typed: the page, and what's typed (its left bar row and tab show it till it's kept).
@@ -503,6 +505,7 @@ impl Record {
             menu_open: false,
             menu_shut: None,
             app_dialog: None,
+            restarts_watch: 0,
             maximised: None,
             title_live: None,
             menu_drop: None,
@@ -5032,7 +5035,7 @@ enum AppDialog {
 impl Record {
     fn open_mesh(&mut self, cx: &mut Context<Self>) {
         self.app_dialog = Some(AppDialog::Mesh);
-        frontend_gpui::app_dialogs_ui::watch_restarts(cx);
+        frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
 
@@ -5102,14 +5105,18 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         cx.notify();
     }
     fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
-        let mesh = matches!(self.app_dialog, Some(AppDialog::Mesh));
+        let mesh = matches!(self.app_dialog, Some(AppDialog::Mesh | AppDialog::Restart { mesh: true, .. }));
         self.app_dialog = Some(AppDialog::Restart { key, mesh });
-        frontend_gpui::app_dialogs_ui::watch_restarts(cx);
+        frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
     fn ad_restart_close(&mut self, cx: &mut Context<Self>) {
         self.app_dialog = matches!(self.app_dialog, Some(AppDialog::Restart { mesh: true, .. })).then_some(AppDialog::Mesh);
+        frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
+    }
+    fn ad_restarts_watch(&mut self) -> &mut u64 {
+        &mut self.restarts_watch
     }
     fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
         use frontend_gpui::app_dialogs_ui::RestartsShown;

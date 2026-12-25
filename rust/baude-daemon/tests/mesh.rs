@@ -678,6 +678,13 @@ fn another_hosts_restart_is_told_and_forced_only_as_its_rules_let() {
     assert_eq!(status(Some(&b))["blockers"], json!([{"kind": "terminal", "name": ""}]));
     assert_eq!(status(None)["blockers"], here["blockers"]);
 
+    // (one nobody's at any more: nothing waits for it, and it's said that a restart ends it)
+    let left = lab.ask("b", None, &json!({"op": "terminal", "req": 6, "title": "Index rebuild", "argv": ["/bin/sleep", "600"]})).unwrap();
+    assert_eq!(left["op"], "terminal_opened", "{left}");
+    lab.until(10, "left running", || status(None)["left"][0]["name"] == "Index rebuild");
+    assert_eq!(status(None)["blockers"], here["blockers"]);
+    assert_eq!(status(Some(&b))["left"], json!([{"kind": "terminal", "name": ""}]));
+
     let refused = force().unwrap();
     println!("forced by a, not let: {refused}");
     assert_eq!((&refused["op"], &refused["code"]), (&json!("error"), &json!("access_denied")), "{refused}");

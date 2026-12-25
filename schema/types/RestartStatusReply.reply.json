@@ -43,6 +43,13 @@
       },
       "description": "What a restart waits for, and one forced stops, pending or not. One of a chat or terminal the asker's access rules don't let it see has its kind only, its name empty."
     },
+    "left": {
+      "type": "array",
+      "items": {
+        "$ref": "RestartBlocker.json"
+      },
+      "description": "The terminals still running here that nobody's attached to: a restart doesn't wait for them, and any restart ends them. Named as blockers are."
+    },
     "cuts": {
       "type": "integer",
       "description": "How many chats are at a turn, or waiting on an answer: one forced cuts those turns short, whether or not they're running a command."
@@ -59,6 +66,7 @@
     "pending",
     "paused",
     "blockers",
+    "left",
     "cuts",
     "may_restart"
   ],

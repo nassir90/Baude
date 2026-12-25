@@ -219,6 +219,8 @@ pub struct Area {
     pub file: Option<SettingsFile>,
     pub settings: Settings,
     pub overlays: Vec<Overlay>,
+    /// app_dialogs_ui::watch_restarts' number.
+    pub restarts_watch: u64,
     pub toasts: Vec<Toast>,
     /// The notices shown lately, newest first, RECENT_MOST at most: the health light's Recent.
     pub recent: std::collections::VecDeque<Recent>,
@@ -248,6 +250,7 @@ impl Default for Area {
             file,
             settings,
             overlays: vec![],
+            restarts_watch: 0,
             toasts: vec![],
             recent: Default::default(),
             drop: None,

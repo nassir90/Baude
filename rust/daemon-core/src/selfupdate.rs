@@ -342,7 +342,7 @@ pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
 /// restart_status: where the restart stands, and what one forced would stop, as conn may see it.
 pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req) -> wire::RestartStatusReply {
     // (a chat's, a task's by its Bot's chat, and a terminal's name and command are theirs who may read them; that
-    // there's one is said to anybody told of the host, as its info's restart does)
+    // there's one is said to anybody reached)
     let sees = |b: &wire::RestartBlocker| match b.kind {
         wire::RestartBlockerKind::Terminal => server.allowed(conn, "shell", None),
         wire::RestartBlockerKind::Chat | wire::RestartBlockerKind::Task => {
@@ -350,11 +350,11 @@ pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req
         }
         wire::RestartBlockerKind::Agent => server.allowed(conn, "manage_read", None),
     };
-    let blockers = server
-        .restart_blockers()
-        .into_iter()
-        .map(|b| if sees(&b) { b } else { wire::RestartBlocker { kind: b.kind, name: String::new(), ..Default::default() } })
-        .collect();
+    let shown = |all: Vec<wire::RestartBlocker>| -> Vec<wire::RestartBlocker> {
+        all.into_iter()
+            .map(|b| if sees(&b) { b } else { wire::RestartBlocker { kind: b.kind, name: String::new(), ..Default::default() } })
+            .collect()
+    };
     let cuts = server
         .sessions
         .values()
@@ -366,7 +366,8 @@ pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req
         to: server.restart_requested().then(|| server.setup.restart_to.clone()).flatten(),
         pending: server.restart_requested(),
         paused: server.restart_paused(),
-        blockers,
+        blockers: shown(server.restart_blockers()),
+        left: shown(crate::terminal::left(server)),
         cuts: (cuts as i64).into(),
         may_restart: server.allowed(conn, "access_write", None),
         ..Default::default()

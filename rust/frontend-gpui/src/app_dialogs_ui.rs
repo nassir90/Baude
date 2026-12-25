@@ -30,6 +30,8 @@ pub trait AppDialogsHost: ResourcesHost {
     fn ad_restart_close(&mut self, cx: &mut Context<Self>);
     /// What's shown of hosts' restarts now, which are asked where they stand while it is (watch_restarts).
     fn ad_restarts_shown(&self) -> RestartsShown;
+    /// The watch_restarts going on now: one at a time, each opened taking the last's place.
+    fn ad_restarts_watch(&mut self) -> &mut u64;
     /// Whether the window opens chats: See Thread on the dialog's rows.
     fn ad_sees_chats(&self) -> bool {
         false
@@ -48,11 +50,17 @@ pub enum RestartsShown {
 }
 
 /// The hosts whose restarts are shown asked where they stand (client_core::restart_status), now and every
-/// mesh_versions::LOOK_S till none is. Started as Mesh or a restart dialog opens.
-pub fn watch_restarts<H: AppDialogsHost>(cx: &mut Context<H>) {
+/// mesh_versions::LOOK_S till none is. Started as Mesh or a restart dialog opens or comes back to the front.
+pub fn watch_restarts<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
+    let watch = this.ad_restarts_watch();
+    *watch += 1;
+    let mine = *watch;
     cx.spawn(async move |weak, cx| {
         loop {
             let shown = weak.update(cx, |this, cx| {
+                if *this.ad_restarts_watch() != mine {
+                    return false;
+                }
                 let network = this.res_network().clone();
                 let keys = match this.ad_restarts_shown() {
                     RestartsShown::None => return false,
@@ -289,10 +297,13 @@ pub fn mesh_update<H: AppDialogsHost>(this: &mut H, m: &mesh_versions::Machine, 
 /// The host at key, called name, asked to update.
 pub fn update_host<H: AppDialogsHost>(this: &mut H, key: String, name: String, cx: &mut Context<H>) {
     let k = key.clone();
+    let from = this.ad_restarts_shown();
     this.res_call_host::<_, client_core::wire::types::Updating>(&key, mesh_versions::update_msg(), cx, move |this, reply, cx| {
         let (said, waits) = mesh_versions::update_said(&reply, &name);
         this.ad_toast(said, None, 6, cx);
-        if waits {
+        // (not over another host's, Update All's, nor once what it was pressed in is closed: Mesh says it too)
+        let shown = this.ad_restarts_shown();
+        if waits && shown == from && !matches!(shown, RestartsShown::Of(_)) {
             this.ad_restart_host(k.clone(), cx);
         }
     });
@@ -352,7 +363,7 @@ fn blocker_row<H: AppDialogsHost>(i: usize, b: restart::Blocker, key: &str, sees
             .into_any_element(),
     };
     let see = b.session.filter(|_| sees).map(|id| {
-        let chat = HostItem { host: key.to_owned(), id };
+        let chat = HostItem { host: b.host.unwrap_or_else(|| key.to_owned()), id };
         kit::text_button(SharedString::from(format!("see-{i}")), say("hosts.see_thread", &[]))
             .on_click(cx.listener(move |this, _, window, cx| this.ad_see_chat(chat.clone(), window, cx)))
             .into_any_element()
@@ -367,92 +378,57 @@ fn blocker_row<H: AppDialogsHost>(i: usize, b: restart::Blocker, key: &str, sees
         .into_any_element()
 }
 
-/// The host at key asked to restart, now or once nothing's running: said in a toast, or why it won't.
-fn restart_host<H: AppDialogsHost>(this: &mut H, key: &str, now: bool, cx: &mut Context<H>) {
-    let client = this.res_network().client(key);
-    let host = this.res_network().read(|app| app.hosts.remotes.get(key).and_then(|r| r.label()).unwrap_or(key).to_owned());
-    let asked = this.res_runtime().spawn(async move { restart::ask(client, now).await });
+/// The host at key asked to restart, now or once nothing's running: what it does said in a toast (what it waits for,
+/// with its Details), or why it won't. A busy one on older code, which keeps no restart, is asked again till it's idle.
+pub fn restart_host<H: AppDialogsHost>(this: &mut H, key: &str, now: bool, cx: &mut Context<H>) {
+    // (named where there's more than one)
+    let host = this.res_network().read(|app| {
+        let remotes = &app.hosts.remotes;
+        (remotes.len() > 1).then(|| remotes.get(key).and_then(|r| r.label()).unwrap_or(key).to_owned())
+    });
+    let key = key.to_owned();
     cx.spawn(async move |weak, cx| {
-        let answer = asked.await.unwrap_or_else(|e| Err(e.to_string()));
-        let _ = weak.update(cx, |this, cx| {
-            let said = match answer {
-                Ok(()) if now => say("host_status.restarting", &[("host", host.into())]),
-                // (its toast says what it waits for: its info's restart)
-                Ok(()) => return,
-                Err(why) => say("hosts.restart_on", &[("host", host.into()), ("said", say("hosts.restart_failed", &[("why", why.into())]).into())]),
+        let mut said = false;
+        loop {
+            let Ok(asked) = weak.update(cx, |this, _| {
+                let client = this.res_network().client(&key);
+                this.res_runtime().spawn(async move { restart::ask(client, now).await })
+            }) else {
+                return;
             };
-            this.ad_toast(said, None, 6, cx);
-            cx.notify();
-        });
+            let took = asked.await.unwrap_or_else(|e| Err(e.to_string()));
+            let again = matches!(took, Ok(restart::Took::AskAgain(_)));
+            if !(again && said) {
+                said = true;
+                let _ = weak.update(cx, |this, cx| {
+                    let (text, waits) = match &took {
+                        Ok(took) => (took.said(host.as_deref()), matches!(took, restart::Took::Kept(_)).then(|| key.clone())),
+                        Err(why) => {
+                            let failed = say("hosts.restart_failed", &[("why", why.as_str().into())]);
+                            let failed = match &host {
+                                Some(host) => say("hosts.restart_on", &[("host", host.as_str().into()), ("said", failed.into())]),
+                                None => failed,
+                            };
+                            (failed, None)
+                        }
+                    };
+                    this.ad_toast(text, waits, 10, cx);
+                    cx.notify();
+                });
+            }
+            if !again {
+                return;
+            }
+            cx.background_executor().timer(restart::OLDER_AGAIN).await;
+        }
     })
     .detach();
 }
 
-// ---- Restart Daemon
-
-/// ☰ → Restart Daemon: this machine's host restarted once nothing runs (an older one asked to quit then), what it's
-/// waiting for said in a toast with its Details; what went wrong said.
+/// ☰ → Restart Daemon: this machine's host restarted once nothing runs.
 pub fn restart_daemon<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
-    let Some(key) = this.res_network().read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) else {
-        this.ad_toast(say("hosts.daemon_restarted", &[]), None, 3, cx);
-        return;
-    };
-    let k = key.clone();
-    let client = this.res_network().client(&key);
-    let task = this.res_runtime().spawn(async move { restart::send_restart(client, &restart::restart_msg(false)).await });
-    cx.spawn(async move |weak, cx| {
-        let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
-        let _ = weak.update(cx, |this, cx| {
-            match reply {
-                Ok(Ok(_)) => {}
-                Ok(Err(err)) if err.code == Some(restart::UNSUPPORTED) => {
-                    cx.spawn(async move |weak, cx| {
-                        let mut restart = restart::OlderRestart::default();
-                        loop {
-                            let Ok(task) = weak.update(cx, |this, _| {
-                                let client = this.res_network().client(&k);
-                                this.res_runtime().spawn(async move {
-                                    restart::send_quit(client, &restart::older_msg(false)).await
-                                })
-                            }) else { break };
-                            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
-                            let next = restart.reply(reply, |n| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.ad_toast(say("hosts.restart_waiting", &[("n", n.into())]), None, 3, cx);
-                                });
-                            });
-                            match next {
-                                Ok(Some(delay)) => cx.background_executor().timer(delay).await,
-                                Ok(None) => break,
-                                Err(why) => {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.ad_toast(say("hosts.restart_failed", &[("why", why.into())]), None, 3, cx);
-                                    });
-                                    break;
-                                }
-                            }
-                        }
-                    })
-                    .detach();
-                    return;
-                }
-                Ok(Err(err)) => {
-                    this.ad_toast(say("hosts.restart_failed", &[("why", err.error.into())]), None, 3, cx);
-                    return;
-                }
-                Err(why) => {
-                    this.ad_toast(say("hosts.restart_failed", &[("why", why.into())]), None, 3, cx);
-                    return;
-                }
-            }
-            let state = this.res_network().read(|app| {
-                app.hosts.remotes.get(&k).and_then(|r| r.info.as_ref()).and_then(|i| i.restart.clone().flatten())
-            });
-            if let Some(said) = state.as_ref().and_then(|s| restart::said(s, None)) {
-                this.ad_toast(said, Some(k.clone()), 10, cx);
-            }
-            cx.notify();
-        });
-    })
-    .detach();
+    match this.res_network().read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) {
+        Some(key) => restart_host(this, &key, false, cx),
+        None => this.ad_toast(say("hosts.daemon_restarted", &[]), None, 3, cx),
+    }
 }

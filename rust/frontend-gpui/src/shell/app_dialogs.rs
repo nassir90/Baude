@@ -247,7 +247,7 @@ impl Shell {
         client_core::counters::add(client_core::wire::types::TelemetryCountKind::Screen, "MeshVersions.dialog", None);
         self.area.overlays.push(Overlay::Mesh);
         self.tick_area(cx);
-        frontend_gpui::app_dialogs_ui::watch_restarts(cx);
+        frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
 
@@ -1691,25 +1691,25 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
     }
     fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
         self.area.overlays.push(Overlay::Restart(key));
-        frontend_gpui::app_dialogs_ui::watch_restarts(cx);
+        frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
     fn ad_restart_close(&mut self, cx: &mut Context<Self>) {
         self.close_overlay(cx);
+        frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
+    }
+    fn ad_restarts_watch(&mut self) -> &mut u64 {
+        &mut self.area.restarts_watch
     }
     fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
         use frontend_gpui::app_dialogs_ui::RestartsShown;
-        let overlays = &self.area.overlays;
-        if overlays.iter().any(|o| matches!(o, Overlay::Mesh)) {
-            return RestartsShown::All;
-        }
-        overlays
-            .iter()
-            .find_map(|o| match o {
-                Overlay::Restart(key) => Some(RestartsShown::Of(key.clone())),
-                _ => None,
-            })
-            .unwrap_or(RestartsShown::None)
+        // (the topmost of them: a restart dialog over Mesh is the one looked at)
+        let shown = self.area.overlays.iter().rev().find_map(|o| match o {
+            Overlay::Mesh => Some(RestartsShown::All),
+            Overlay::Restart(key) => Some(RestartsShown::Of(key.clone())),
+            _ => None,
+        });
+        shown.unwrap_or(RestartsShown::None)
     }
     fn ad_sees_chats(&self) -> bool {
         true

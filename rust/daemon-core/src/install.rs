@@ -355,6 +355,8 @@ fn install_unix(args: &[String]) -> io::Result<String> {
         let to = dir.join("baude-daemon");
         if exe != to {
             put(&exe, &to)?;
+            // (while the one it replaces still runs)
+            baude_children::checked(&to);
             said.push(format!("copied {} to {}", exe.display(), to.display()));
             // (local models' chats run in pi-claude, found beside the daemon (models::pi_exe): a link to the daemon,
             // which runs as pi-claude when started by that name, so updating the daemon updates it too)

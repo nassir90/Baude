@@ -57,6 +57,9 @@ pub fn default_home() -> std::io::Result<PathBuf> {
     Ok(strategy.data_dir().join("baude/network"))
 }
 
+/// A host something waits on is tried again this often.
+const WANTED_AGAIN: Duration = Duration::from_secs(1);
+
 /// A host's subscription, and what has it tried again at once.
 struct Running {
     news: Arc<Notify>,
@@ -264,6 +267,21 @@ impl Network {
     /// The connection to a host, for requests.
     pub fn client(&self, key: &str) -> Option<Client> {
         self.read(|state| state.hosts.known(key)?.client.clone())
+    }
+
+    /// The connection to a host for what waits on it: one that's out of reach is tried now, not at its next retry (nor
+    /// again for WANTED_AGAIN), and this machine's host process hurries its links to it as it's asked.
+    pub fn wanted(&self, key: &str) -> Option<Client> {
+        let mut inner = self.shared.lock();
+        let Inner { state, running, .. } = &mut *inner;
+        let remote = state.hosts.remotes.get_mut(key)?;
+        if remote.client.is_none() && !remote.deactivated && remote.tried.is_none_or(|at| at.elapsed() >= WANTED_AGAIN) {
+            remote.tried = Some(Instant::now());
+            if let Some(running) = running.get(&remote.slot) {
+                running.news.notify_one();
+            }
+        }
+        remote.client.clone()
     }
 
     /// A host's client, and which connection it's of (Remote's connection).

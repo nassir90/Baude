@@ -7,7 +7,7 @@ import time
 rate, count = float(sys.argv[1]), sys.argv[2]
 sent, free, kept = 0, time.monotonic(), 0.0
 while data := os.read(0, 16384):
-    while os.path.exists(count + ".cut"):
+    while os.path.exists(count + ".cut") or os.path.exists(count + ".away"):
         time.sleep(0.05)
     # (a sleep that ran over is made up for)
     free = max(free, time.monotonic() - 0.1) + len(data) / rate

@@ -16,6 +16,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -73,54 +74,70 @@ class BrowserActivity : ComponentActivity() {
     private var routes by mutableStateOf(emptyMap<String, String>())
     private var routeId by mutableStateOf("")
     private var choosingRoute by mutableStateOf(false)
+    private var choosingProfile by mutableStateOf(false)
+    private var filling by mutableStateOf<Filling?>(null)
 
     // (the app's one toast; not kept for the Health Light's Recent, which is another process's)
     private fun toast(msg: String) = toast(msg, long = true, log = false, ctx = this)
 
     private val pickPasswords = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) thread(name = "emission-import") {
-            val result = runCatching { passwords.importCsv(uri) }
-                .getOrDefault("Could not import. Choose a Chrome or Firefox CSV under 16 MiB.")
+            val result = said { passwords.importCsv(uri) }.fold({ it }, { it.message.orEmpty() })
             main.post { toast(result) }
         }
     }
 
+    /** What the vault answers, or in its own words why not (Refused); anything else that fails is the vault not opening. */
+    private fun <T> said(read: () -> T): Result<T> = runCatching(read)
+        .recoverCatching { throw it as? BrowserPasswords.Refused ?: BrowserPasswords.Refused(Wording.Browser.passwordsLocked) }
+
+    /** A site's saved passwords, asked which to fill in the tab it's in (its dialog: FillDialog). */
+    private class Filling(val tab: Tab, val site: String, val saved: Map<String, String>)
+
     private fun fillPassword() {
         val tab = browser.current ?: return
-        val site = BrowserPasswords.origin(tab.web.url) ?: return toast("Open an HTTPS login page first")
+        val url = tab.web.url
         thread(name = "emission-unlock") {
-            val saved = runCatching { passwords.accounts(site) }.getOrNull()
+            val got = said { passwords.choices(url) }
             main.post {
                 if (isFinishing || isDestroyed || browser.current !== tab) return@post
-                if (saved == null) return@post toast("Cannot unlock this profile’s passwords")
-                if (saved.isEmpty()) return@post toast("No password saved for this site")
-                val users = saved.keys.toList()
-                android.app.AlertDialog.Builder(this).setTitle("Fill on $site? The page and its bot can read filled passwords.")
-                    .setItems(users.map { it.ifEmpty { "Password only" } }.toTypedArray()) { _, i ->
-                        if (tab === browser.current && BrowserPasswords.origin(tab.web.url) == site) {
-                            tab.web.evaluateJavascript(passwords.script(site, users[i], saved.getValue(users[i]))) {
-                                if (it != "true") toast("No matching login form")
-                            }
-                        }
-                    }.setNegativeButton("Cancel", null).show()
+                got.fold({ (site, saved) -> filling = Filling(tab, site, saved) }, { toast(it.message.orEmpty()) })
             }
         }
     }
 
-    private fun profileMenu() {
-        android.app.AlertDialog.Builder(this).setTitle(browser.profile)
-            .setItems(arrayOf("Import Chrome or Firefox passwords…", "Fill saved password…")) { _, i ->
-                when (i) {
-                    0 -> pickPasswords.launch(arrayOf("text/*", "application/csv", "application/octet-stream", "application/vnd.ms-excel"))
-                    1 -> fillPassword()
+    @androidx.compose.runtime.Composable
+    private fun FillDialog() {
+        val f = filling ?: return
+        AlertDialog({ filling = null }, confirmButton = { Button(Wording.Common.cancel) { filling = null } },
+            title = { Text(Wording.Browser.fillOn(site = f.site)) }, text = {
+                Column(verticalArrangement = Arrangement.spacedBy(Popups.gap)) {
+                    Text(Wording.Browser.fillWarning)
+                    for ((user, password) in f.saved) Button(if (user.isEmpty()) Wording.Browser.fillPasswordOnly
+                        else Wording.Browser.fillUser(user = user), modifier = Modifier.fillMaxWidth()) {
+                        filling = null
+                        if (f.tab === browser.current && BrowserPasswords.origin(f.tab.web.url) == f.site)
+                            f.tab.web.evaluateJavascript(passwords.script(f.site, user, password)) {
+                                if (it != "true") toast(Wording.Browser.fillNoForm)
+                            }
+                    }
                 }
-            }.show()
+            })
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun ProfileMenu() = Popover(choosingProfile, { choosingProfile = false }) {
+        MenuChoice(Wording.Browser.fillPassword, false) { choosingProfile = false; fillPassword() }
+        MenuChoice(Wording.Browser.importPasswords, false) {
+            choosingProfile = false
+            pickPasswords.launch(arrayOf("text/*", "application/csv", "application/octet-stream", "application/vnd.ms-excel"))
+        }
     }
 
     private fun showRoutes(list: JSONArray) {
         if (isFinishing || isDestroyed) return
         routes = buildMap {
-            put("", "This device")
+            put("", Wording.Browser.thisDevice)
             for (i in 0 until list.length()) {
                 val host = list.getJSONObject(i)
                 put(host.getString("id"), host.getString("name"))
@@ -132,12 +149,12 @@ class BrowserActivity : ComponentActivity() {
     @androidx.compose.runtime.Composable
     private fun ExitNode() {
         Box {
-            IconButton(Adwaita.NetworkServer, "Exit Node · " + routeLabel.ifBlank { "This device" }, enabled = !routing) {
+            IconButton(Adwaita.NetworkServer, if (routeLabel.isBlank()) Wording.Browser.exitNode else Wording.Browser.exitNodeOn(name = routeLabel), enabled = !routing) {
                 if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PROXY_OVERRIDE))
-                    send(JSONObject().put("op", "routes")) else toast("Browser routing is unavailable")
+                    send(JSONObject().put("op", "routes")) else toast(Wording.Browser.exitUnavailable)
             }
             Popover(choosingRoute, { choosingRoute = false }) {
-                Text("Exit Node", style = Type.bold, modifier = Modifier.padding(10.dp))
+                Text(Wording.Browser.exitNode, style = Type.bold, modifier = Modifier.padding(10.dp))
                 val choices = routes.map { (id, name) ->
                     HostItem(id, name, if (id.isEmpty()) Adwaita.Phone else Adwaita.NetworkServer)
                 }
@@ -153,7 +170,7 @@ class BrowserActivity : ComponentActivity() {
     private fun setRoute(id: String, port: Int) {
         if (id.isNotEmpty() && port == 0) {
             routing = false
-            return toast("Host is unavailable")
+            return toast(Wording.Browser.exitFailed(name = routes[id] ?: id))
         }
         val done = Runnable {
             routing = false
@@ -169,7 +186,7 @@ class BrowserActivity : ComponentActivity() {
                 .addProxyRule("socks://127.0.0.1:$port").removeImplicitRules().build(), executor, done)
         } catch (_: Exception) {
             routing = false
-            toast("WebView rejected this route")
+            toast(Wording.Browser.exitFailed(name = routes[id] ?: id))
         }
     }
 
@@ -232,8 +249,9 @@ class BrowserActivity : ComponentActivity() {
         setContent {
             BaudeTheme {
                 val c = LocalBaude.current
+                FillDialog()
                 Column(Modifier.fillMaxSize().background(c.frame).navigationBarsPadding().imePadding()) {
-                    EmissionBar(browser, name, ::profileMenu, exitNode = { ExitNode() }, go = { text -> browser.current?.let { t ->
+                    EmissionBar(browser, name, { choosingProfile = true }, { ProfileMenu() }, exitNode = { ExitNode() }, go = { text -> browser.current?.let { t ->
                         val url = Control.address(text)
                         hand += "went to $url in ${t.id}"
                         t.web.loadUrl(url)

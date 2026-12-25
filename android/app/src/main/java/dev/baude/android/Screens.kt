@@ -993,7 +993,7 @@ fun EndStrip(list: androidx.compose.foundation.lazy.LazyListState, end: androidx
         }
             .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(Wording.ChatTurns.end, style = Type.caption, color = c.fg, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-            androidx.compose.material3.Icon(Adwaita.GoBottom, null, Modifier.padding(start = 2.dp).size(16.dp), tint = c.fg)
+            androidx.compose.material3.Icon(Adwaita.GoBottom, null, Modifier.padding(start = 2.dp).size(16.dp.icon), tint = c.fg)
         }
     }
 }

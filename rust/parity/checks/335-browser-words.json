@@ -1,0 +1,11 @@
+{
+  "id": "335-browser-words",
+  "rows": [
+    "P335-1"
+  ],
+  "feature": "The phone's browser says what Emission says of its passwords and its Exit Node",
+  "check": "Given a browser profile, when Fill saved password… is picked on a page that isn't HTTPS, with nothing imported, with none saved for the site, and on a site with one, then it says Open an HTTPS login page first, No imported passwords in this profile, No password saved for this site, and asks \"Fill on <site>?\" with what can read a filled password and a button \"Fill <user>\" (Password only where there's no user name). When Import password CSV… is given a file that isn't one, one with no HTTPS passwords and a good one, then it says which columns it needs, that none were found in this export, and how many were imported and skipped. The words are schema/copy/browser.json's, in Emission and on the phone.",
+  "gtk": "",
+  "gpui": "client_core::emission::passwords::{choices, import}; emission::Emission::fill_password",
+  "android": "BrowserPasswords.choices, BrowserPasswords.parse; BrowserActivity.FillDialog, ProfileMenu; BrowserPasswordsTest"
+}

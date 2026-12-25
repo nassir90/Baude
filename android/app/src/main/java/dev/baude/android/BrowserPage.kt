@@ -363,14 +363,14 @@ private class Calls(val hostId: String, val bot: Msg.BotRef?, val went: (String)
                 if (nodes != null) {
                     exits = (0 until nodes.length()).mapNotNull { i ->
                         val entry = nodes.optJSONArray(i) ?: return@mapNotNull null
-                        HostItem(entry.optString(0), if (i == 0) "Profile host" else entry.optString(1), Adwaita.NetworkServer)
+                        HostItem(entry.optString(0), if (i == 0) Wording.Browser.profileHost else entry.optString(1), Adwaita.NetworkServer)
                     }
                     chosen = result.optString("exit_node")
                 } else if (op == "exit_nodes") exits = emptyList()
             }
-            if (error != null && op != "exit_nodes") failed(if (error in setOf("the server isn't there", "the server's gone", "not connected"))
-                Wording.BotBrowser.cantConnect else c.optString("op").let {
-                    if (it == "resize") "Couldn't resize the page." else Wording.BotBrowser.couldntDo(op = it) })
+            // (a page not fitted to the screen isn't said, as Baude's browser pane doesn't)
+            if (error != null && op != "exit_nodes" && op != "resize") failed(if (error in setOf("the server isn't there", "the server's gone", "not connected"))
+                Wording.BotBrowser.cantConnect else Wording.BotBrowser.couldntDo(op = op))
             else if (error == null) went(op)
             next()
         }
@@ -461,15 +461,15 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
                 Modifier.weight(1f), enabled = on || idle)
             Box {
                 var open by remember { mutableStateOf(false) }
-                IconButton(Adwaita.WebBrowser, "Profile · " + Mesh.label(hostId)) { open = true }
+                IconButton(Adwaita.WebBrowser, Wording.Browser.profileOn(host = Mesh.label(hostId))) { open = true }
                 Popover(open, { open = false }) {
                     val nodes = Mesh.reached("emission_watch")
                     val items = nodes.flatMap { (id, label) ->
                         listOf(HostItem("chat/$id", "$chatName · $label", Adwaita.NetworkServer),
-                            HostItem("default/$id", "Default · $label", Adwaita.NetworkServer))
+                            HostItem("default/$id", "${Wording.MetaSettings.effortDefault} · $label", Adwaita.NetworkServer))
                     }
                     val picked = if (bot == null) "default/$hostId" else "chat/$hostId"
-                    Text("Profile", style = Type.bold, modifier = Modifier.padding(10.dp))
+                    Text(Wording.Browser.profile, style = Type.bold, modifier = Modifier.padding(10.dp))
                     HostList(items, setOf(picked), several = false) { key, _ ->
                         open = false
                         select(key.substringAfter('/'), key.startsWith("default/"))
@@ -478,10 +478,10 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
             }
             if (calls.exits.isNotEmpty()) Box {
                 var open by remember { mutableStateOf(false) }
-                val selected = calls.exits.find { it.key == calls.chosen }?.name.orEmpty()
-                IconButton(Adwaita.NetworkServer, "Exit Node · $selected", enabled = on) { open = true }
+                val selected = calls.exits.find { it.key == calls.chosen }?.name
+                IconButton(Adwaita.NetworkServer, selected?.let { Wording.Browser.exitNodeOn(name = it) } ?: Wording.Browser.exitNode, enabled = on) { open = true }
                 Popover(open, { open = false }) {
-                    Text("Exit Node", style = Type.bold, modifier = Modifier.padding(10.dp))
+                    Text(Wording.Browser.exitNode, style = Type.bold, modifier = Modifier.padding(10.dp))
                     HostList(calls.exits, setOf(calls.chosen), several = false) { key, _ ->
                         open = false
                         calls.call(JSONObject().put("op", "exit_node").put("node", key))

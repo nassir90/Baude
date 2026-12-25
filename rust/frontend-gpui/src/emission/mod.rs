@@ -669,7 +669,7 @@ impl Model {
                         Ok(())
                     }
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                    Err("Routing unavailable on this platform".into())
+                    Err(say("browser.exit_unavailable", &[]))
         })?;
 
         if let Some(t) = self.current() { t.web.reload(); }
@@ -1624,8 +1624,8 @@ impl EmissionView {
             let Ok(i) = cx
                 .prompt(
                     gpui::PromptLevel::Warning,
-                    &format!("Fill on {}?", choices.site),
-                    Some(passwords::WARNING),
+                    &say("browser.fill_on", &[("site", choices.site.as_str().into())]),
+                    Some(&say("browser.fill_warning", &[])),
                     &buttons,
                 )
                 .await
@@ -1644,7 +1644,7 @@ impl EmissionView {
             }
             if tab.web.run_js(js, false).await.as_deref() != Ok("true") {
                 let _ = this.update(cx, |this, cx| {
-                    this.told = Some(("No matching login form".into(), None));
+                    this.told = Some((say("browser.fill_no_form", &[]), None));
                     cx.notify()
                 });
             }
@@ -1788,7 +1788,7 @@ impl Render for EmissionView {
         let owner = Rc::downgrade(&self.model);
         let pick = cx.entity().downgrade();
         let standalone = !self.model.hosted && !self.model.agent;
-        let route = self.model.routing.borrow().title("Exit Node");
+        let route = self.model.routing.borrow().title(&say("browser.exit_node", &[]));
         // (not drawn yet: as if there's room)
         let bar_width = match self.bar_width.get() {
             0. => f32::INFINITY,
@@ -1847,8 +1847,8 @@ impl Render for EmissionView {
                 menu.item(PopupMenuItem::new("Import Credentials").on_click(move |_,window,cx| {
                     if let Some(me)=import.upgrade(){let model=me.read(cx).model.clone();credentials::open(model,window,cx);}
                 }))
-                .item(PopupMenuItem::new(passwords::FILL).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
-                .item(PopupMenuItem::new("Import password CSV…").on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
+                .item(PopupMenuItem::new(say("browser.fill_password", &[])).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
+                .item(PopupMenuItem::new(say("browser.import_passwords", &[])).on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
                 .separator()
                 .item(PopupMenuItem::new("Clear history…").on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
                 .item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_,window,cx|{if let Some(me)=pdf.upgrade(){me.update(cx,|this,cx|this.ask_pdf(window,cx));}}))

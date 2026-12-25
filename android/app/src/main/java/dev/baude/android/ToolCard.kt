@@ -52,11 +52,11 @@ import org.json.JSONObject
 
 private fun JSONObject.said(key: String): String = (opt(key) as? String).orEmpty()
 
-/** A 16dp ring with an arc going round it, in the text's colour. */
+/** A ring an icon's size with an arc going round it, in the text's colour. */
 @Composable
 fun Spinner() {
     val c = LocalBaude.current
-    CircularProgressIndicator(Modifier.size(16.dp), color = c.fg, trackColor = c.fg.copy(alpha = 0.15f), strokeWidth = 2.dp)
+    CircularProgressIndicator(Modifier.size(16.dp.icon), color = c.fg, trackColor = c.fg.copy(alpha = 0.15f), strokeWidth = 2.dp)
 }
 
 /** A tool call running: the skin's working picture (skin.json's working), turning or breathing as it says, else

@@ -47,7 +47,6 @@ pub const RETRY_S: u64 = 3;
 pub const MOVE_OUT: &str = "Move to Its Own Window";
 pub const PUT_BACK: &str = "Put Back in the Side Panel";
 pub const DISEMBODIED: &str = "Currently disembodied";
-pub const HOST: &str = "Profile";
 
 /// The settings key read-only is kept under, for each browser's id.
 
@@ -497,7 +496,7 @@ impl Pane {
         self.stop(false);
         self.generation += 1;
         self.chat = None;
-        self.whose = Some(Whose { id: String::new(), name: "Default".into(), default: true });
+        self.whose = Some(Whose { id: String::new(), name: say("meta_settings.effort_default", &[]), default: true });
         self.remote = Some(host);
         self.woken = true;
         self.phoned = false;
@@ -537,8 +536,8 @@ impl Pane {
             .and_then(|r| self.hosts.iter().find(|(k, _)| k == r))
             .map(|(_, n)| n.clone());
         match name {
-            Some(name) => format!("{HOST}: {name}"),
-            None => HOST.into(),
+            Some(name) => say("browser.profile_on", &[("host", name.into())]),
+            None => say("browser.profile", &[]),
         }
     }
 
@@ -1215,8 +1214,8 @@ impl Pane {
 
     pub fn exit_label(&self) -> String {
         match self.exit_nodes.iter().find(|(id,_)| id == &self.exit_node) {
-            Some((_,name)) => format!("Exit Node · {name}"),
-            None => "Exit Node".into(),
+            Some((_,name)) => say("browser.exit_node_on", &[("name", name.as_str().into())]),
+            None => say("browser.exit_node", &[]),
         }
     }
 
@@ -1225,7 +1224,7 @@ impl Pane {
             if let Ok(reply) = &got {
                 self.exit_nodes = reply.exit_nodes.clone().unwrap_or_default();
                 if let Some((_,name)) = self.exit_nodes.first_mut() {
-                    *name = "Profile host".into();
+                    *name = say("browser.profile_host", &[]);
                 }
                 self.exit_node = reply.exit_node.clone().unwrap_or_default();
             } else if op == "exit_nodes" {

@@ -160,7 +160,7 @@ fun SideQuestionsPage(chat: Chat) {
             Column(Modifier.weight(1f).padding(top = 6.dp).inside(c)) {
                 LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(q.thread.drop(1)) { Said(it) }
-                    if (q.status.value == "running") item { Text("Working…", style = Type.caption, color = c.dim) }
+                    if (q.status.value == "running") item { Text(Wording.Common.working, style = Type.caption, color = c.dim) }
                 }
                 AskBox("Ask after it", enabled = q.sid.isNotEmpty() && q.status.value != "running" && q.status.value != "interrupted", compact = true) { askAfter(chat, q, it) }
             }

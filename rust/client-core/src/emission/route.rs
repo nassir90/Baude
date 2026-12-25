@@ -98,7 +98,7 @@ impl Route {
             let _ = send.send(out.read_exact(&mut b).is_ok() && b == [b'R']);
         });
         if recv.recv_timeout(Duration::from_secs(15)) != Ok(true) {
-            return Err(format!("Could not open the SSH route to {}", route.name));
+            return Err(crate::copy::say("browser.exit_failed", &[("name", route.name.as_str().into())]));
         }
         Ok(Some(route))
     }

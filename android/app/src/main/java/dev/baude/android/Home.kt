@@ -846,7 +846,7 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
 fun ModelTag(value: String, name: String) {
     val c = LocalBaude.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp)) }
+        modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp.icon)) }
         Text(name, style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 90.dp))  // (the title keeps most of a phone's row)
     }

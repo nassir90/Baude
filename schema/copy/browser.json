@@ -1,5 +1,5 @@
 {
-  "description": "A browser's words, in Emission's window and Baude's browser pane: the toolbar, a tab with nothing in it yet, and a site's sign-in.",
+  "description": "A browser's words, in Emission's window and Baude's browser pane: and in the Android app's: the toolbar, a tab with nothing in it yet, a site's sign-in, the passwords imported to a profile, and the network its pages go through.",
   "messages": {
     "back": "Back",
     "forward": "Forward",
@@ -14,6 +14,31 @@
     "sign_in_realm": "{$host} asks to sign in (“{$realm}”)",
     "a_site": "A site",
     "save_pdf": "Save as PDF…",
-    "couldnt_save_pdf": "Couldn't save {$name}: {$why}"
+    "couldnt_save_pdf": "Couldn't save {$name}: {$why}",
+    "import_passwords": "Import password CSV…",
+    "fill_password": "Fill saved password…",
+    "fill_on": "Fill on {$site}?",
+    "fill_warning": "The page and any bot controlling it can read filled passwords. Only fill on a site you trust.",
+    "fill_user": "Fill {$user}",
+    "fill_password_only": "Password only",
+    "fill_needs_https": "Open an HTTPS login page first",
+    "fill_no_form": "No matching login form",
+    "passwords_none": "No imported passwords in this profile",
+    "passwords_none_here": "No password saved for this site",
+    "passwords_locked": "Could not unlock this profile’s password vault",
+    "passwords_unsaved": "Cannot save passwords",
+    "passwords_imported": "Imported {$count :number} passwords · {$skipped :number} skipped. Delete the plaintext CSV when done.",
+    "csv_format": "Choose a Chrome or Firefox CSV with url, username and password columns",
+    "csv_unread": "Cannot read the selected file",
+    "csv_too_big": "Choose an export smaller than 16 MiB",
+    "csv_empty": "No HTTPS passwords found in this export",
+    "profile": "Profile",
+    "profile_on": "Profile: {$host}",
+    "profile_host": "Profile host",
+    "exit_node": "Exit Node",
+    "exit_node_on": "Exit Node · {$name}",
+    "exit_failed": "Could not open the SSH route to {$name}",
+    "exit_unavailable": "Routing unavailable on this platform",
+    "this_device": "This device"
   }
 }

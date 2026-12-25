@@ -264,8 +264,9 @@ private fun stopStuck(chat: Chat, ran: Boolean) {
 }
 
 /** A new chat on the host of one it no longer has (new_session_on): its folder the last used there, its model the
- * chat's if claude runs it, under the agent it's under; opened once the host has started it. */
-fun newChatOn(chat: Chat, open: (String, String) -> Unit, cwd: String? = null) {
+ * chat's if claude runs it, under the agent it's under; opened once the host has started it, with what's written and
+ * attached in it if it's in its place (carry). */
+fun newChatOn(chat: Chat, open: (String, String) -> Unit, cwd: String? = null, carry: Boolean = false) {
     val at = chat.hostId
     val s = Mesh.session(at, chat.sid)
     val model = s?.model?.ifBlank { null }?.takeIf { program(it) == "claude" }
@@ -274,7 +275,8 @@ fun newChatOn(chat: Chat, open: (String, String) -> Unit, cwd: String? = null) {
         group = s?.group, spawnedBy = s?.spawnedBy?.ifBlank { null }).json()
     Mesh.ask(at, msg) { r ->
         val id = Msg.Started.from(r).session?.id
-        if (r.optString("op") == Op.STARTED && id != null) open(at, id)
-        else chat.said.value = Wording.NewSession.hostRefused(host = Mesh.label(at), why = Msg.Error.from(r).said.orEmpty())
+        if (r.optString("op") == Op.STARTED && id != null) {
+            if (carry) openInstead(at, chat.sid, id, open) else open(at, id)
+        } else chat.said.value = Wording.NewSession.hostRefused(host = Mesh.label(at), why = Msg.Error.from(r).said.orEmpty())
     }
 }

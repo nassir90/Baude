@@ -91,7 +91,7 @@ class Chat(hostId: String, sid: String) {
     val lines = mutableStateListOf<Line>()
     val files = mutableStateListOf<Picked>() // (picked to send: kept as the phone's turned)
     val draft = mutableStateOf<String?>(null) // (text for the box: shared from another app, or kept as the app went)
-    val preparing = mutableStateOf(0)         // (picked, still being read)
+    val taking = mutableStateListOf<Taking>() // (picked, still being read)
     val ends = HashMap<String, Int>()         // (a record's uuid: how many lines were shown up to its end)
     val busy = mutableStateOf(false)
     val thinking = mutableStateOf(false)     // (at a turn, where its host doesn't list it: Meta's)
@@ -963,6 +963,31 @@ object Mesh {
         read(chat)
         NotificationManagerCompat.from(app).cancel(turnTag(hostId, sid), TURN_NOTE)
         return chat
+    }
+
+    /** What's written and attached in a chat, not sent, made another's: the one opened in its place (on another program's
+     * model, say), after what's in its own box; a file still being read goes there too (BaudeInternal#815). The one it's
+     * from may have been left by now: what was kept of it. Not a message being edited: that's of the chat it's in. */
+    fun carryBox(hostId: String, from: String, to: String) {
+        val old = openChat(hostId, from, hold = false)
+        val new = openChat(hostId, to, hold = false)
+        if (new !== old && old.reverting == null) {
+            val text = Queue.merged(old.draft.value.orEmpty(), old.boxText.value ?: old.typed)
+            if (text.isNotBlank()) new.draft.value = listOfNotNull(new.draft.value, text).joinToString("\n")
+            new.files.addAll(old.files)
+            for (t in old.taking) t.chat = new
+            new.taking.addAll(old.taking)
+            Queue.save(new) // (first: the files kept on disk are never without a draft that has them)
+            old.taking.clear()
+            old.files.clear()
+            old.draft.value = null
+            old.boxText.value = null
+            old.typed = ""
+            old.clearBox.value = true
+            boxSent(old) // (its host's draft of it emptied, as a send empties it)
+            Queue.save(old)
+        }
+        if (old.holds == 0) release(old)
     }
 
     /** Every chat let go of, however many screens held it (the tests' scenes, between one and the next). */

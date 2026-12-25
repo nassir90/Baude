@@ -591,7 +591,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
     androidx.compose.runtime.SideEffect { for (k in asked.keys.toList()) if (listed(k) == asked[k]) asked.remove(k) }
 }
 
-private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, choices: List<ModelChoice>,
+internal fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, choices: List<ModelChoice>,
                       asked: MutableMap<String, String>, said: (String) -> Unit, open: (String, String) -> Unit,
                       modelSet: (String) -> Unit) {
     val was = s.model?.ifBlank { null } ?: defaultModel(hostId)
@@ -620,9 +620,12 @@ private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, ch
         val msg = Msg.Start(prompt = "", cwd = s.cwd.orEmpty().ifBlank { "~" }, model = v, effort = effort,
             mode = if (program(v) == "codex") "default" else "auto", draft = true, group = s.group,
             spawnedBy = s.spawnedBy?.ifBlank { null }).json()
+        asked["model"] = v
         Mesh.ask(hostId, msg) { r ->
+            if (asked["model"] != v) return@ask // (another picked since: that one's)
+            asked.remove("model")
             val id = Msg.Started.from(r).session?.id
-            if (r.optString("op") == Op.STARTED && id != null) open(hostId, id)
+            if (r.optString("op") == Op.STARTED && id != null) openInstead(hostId, sid, id, open)
             else said(Wording.NewSession.hostRefused(host = Mesh.label(hostId), why = Msg.Error.from(r).said.orEmpty()))
         }
         return
@@ -632,6 +635,15 @@ private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, ch
     control(hostId, sid, JSONObject().put("subtype", "set_model").put("model", v)) { e ->
         if (e != null) { asked.remove("model"); said("Couldn't change the model: $e") } else modelSet(v)
     }
+}
+
+/** A chat opened in the place of another on its host, with what's written and attached there; one shared to from
+ * another app still goes back to it. */
+internal fun openInstead(hostId: String, from: String, to: String, open: (String, String) -> Unit) {
+    val returns = Shares.returns
+    Mesh.carryBox(hostId, from, to)
+    open(hostId, to)
+    Shares.returns = returns
 }
 
 /** A label cut in the middle with … past 24 characters (the provider picker's). */

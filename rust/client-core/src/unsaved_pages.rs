@@ -3,7 +3,7 @@
 //! keeps its own file, and holds a lock beside it, so another started meanwhile leaves it be.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
@@ -107,15 +107,9 @@ impl Shelf {
     }
 }
 
-/// The lock beside a file, or None: the app it's of is running (or only just isn't: a program it was starting right
-/// then has the lock too, till that's started, so None is asked again).
+/// The lock beside a file, or None: the app it's of is running.
 fn lock(path: &Path) -> io::Result<Option<File>> {
-    let file = OpenOptions::new().write(true).create(true).truncate(false).open(path.with_extension("lock"))?;
-    match file.try_lock() {
-        Err(TryLockError::WouldBlock) => Ok(None),
-        // (or a disk with no locks)
-        _ => Ok(Some(file)),
-    }
+    baude_pipe::lock(&path.with_extension("lock"))
 }
 
 static SHELF: LazyLock<Option<Mutex<Shelf>>> = LazyLock::new(|| {

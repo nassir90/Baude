@@ -6,8 +6,7 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
@@ -21,20 +20,14 @@ use client_core::{
 use serde_json::{Value, json};
 use tokio::sync::mpsc::UnboundedReceiver;
 
+mod common;
+use common::host;
+
 const BOT: &str = "1234567890abcdef1234567890abcdef";
 /// The first page's colour, what it's clicked to, and the second's.
 const GREEN: [u8; 3] = [0, 160, 80];
 const RED: [u8; 3] = [200, 30, 30];
 const BLUE: [u8; 3] = [30, 60, 200];
-
-struct Running(Child);
-
-impl Drop for Running {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 fn css([r, g, b]: [u8; 3]) -> String {
     format!("rgb({r},{g},{b})")
@@ -75,37 +68,6 @@ fn site() -> (String, Arc<Mutex<Vec<String>>>) {
         }
     });
     (address, asked)
-}
-
-/// A program that keeps what it has in home.
-fn at_home(program: &Path, home: &Path) -> Command {
-    let mut command = Command::new(program);
-    command
-        .env("HOME", home)
-        .env("XDG_DATA_HOME", home.join("data"))
-        .env("XDG_STATE_HOME", home.join("state-home"))
-        .env("XDG_CONFIG_HOME", home.join("config"))
-        .env("XDG_CACHE_HOME", home.join("cache"))
-        .env("BAUDE_RUNTIME_DIR", home.join("run"))
-        .env_remove("CLAUDE_CONFIG_DIR");
-    command
-}
-
-fn host(home: &Path, socket: &Path, emission: &Path) -> Running {
-    let mut child = at_home(Path::new(env!("CARGO_BIN_EXE_baude-daemon")), home)
-        .args(["serve", "--name", "test", "--group", "test", "--state"])
-        .arg(home.join("state"))
-        .arg("--socket")
-        .arg(socket)
-        .env("BAUDE_EMISSION_BIN", emission)
-        .env("BAUDE_SSH", "false")
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut banner = String::new();
-    BufReader::new(child.stdout.take().unwrap()).read_line(&mut banner).unwrap();
-    assert!(banner.contains("\"test\""), "{banner}");
-    Running(child)
 }
 
 /// A Bot's tool's call, as its host passes it on.
@@ -180,9 +142,9 @@ fn gone(pid: &str) {
 /// Emission open on a profile, started again on it: the address goes to the one that's open, and the second's done.
 /// (Its window's on the screen: on GitHub's machine only)
 #[cfg(windows)]
-fn a_second_launch_goes_to_the_first(home: &Path, emission: &Path, site: &str, asked: &Mutex<Vec<String>>) {
+fn a_second_launch_goes_to_the_first(home: &std::path::Path, emission: &std::path::Path, site: &str, asked: &Mutex<Vec<String>>) {
     let launch = |path: &str| {
-        let mut command = at_home(emission, home);
+        let mut command = common::at_home(emission, home);
         command.args(["--profile", "Example", "--no-theme"]).arg(format!("{site}{path}"));
         command
     };
@@ -193,7 +155,7 @@ fn a_second_launch_goes_to_the_first(home: &Path, emission: &Path, site: &str, a
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    let mut first = Running(launch("/one").spawn().unwrap());
+    let mut first = common::Running(launch("/one").spawn().unwrap());
     opened("/one");
     let second = launch("/two").output().unwrap();
     println!("a second launch: {:?} {}", second.status, String::from_utf8_lossy(&second.stdout).trim());
@@ -228,7 +190,9 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
         std::env::set_var("XDG_DATA_HOME", home.join("data"));
     }
     let socket = home.join("run/host.sock");
-    let _host = host(home, &socket, &emission);
+    let _host = host(home, &socket, |host| {
+        host.env("BAUDE_EMISSION_BIN", &emission);
+    });
     let (site, _asked) = site();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

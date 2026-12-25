@@ -116,12 +116,19 @@ fn main() -> ExitCode {
         (None, Some(notebook)) => client_core::record_launch::Open::Notebook { host: launch.host.as_deref().unwrap_or_default(), notebook },
         (None, None) => client_core::record_launch::Open::Nothing,
     };
-    if launch.snapshot.is_some() && client_core::record_launch::running() {
+    if launch.snapshot.is_some()
+        && (client_core::record_launch::running() || matches!(client_core::record::listen::take_place(), Ok(false)))
+    {
         eprintln!("--snapshot: Record is open here: close it first, or give this run a home of its own.");
         return ExitCode::FAILURE;
     }
-    if client_core::record_launch::hand_over(open).is_some() {
-        return ExitCode::SUCCESS;
+    match client_core::record_launch::place_or_hand_over(open, client_core::record_launch::ANSWERS_WITHIN) {
+        client_core::record_launch::Start::Here => {}
+        client_core::record_launch::Start::Handed => return ExitCode::SUCCESS,
+        client_core::record_launch::Start::NoAnswer => {
+            eprintln!("Another Record is running here and didn't answer: close it first.");
+            return ExitCode::FAILURE;
+        }
     }
     // (GPUI is the one frontend; --frontend gpui still taken, as launchers that name it pass it)
     let frontend = launch.frontend.clone().unwrap_or_else(|| "gpui".into());

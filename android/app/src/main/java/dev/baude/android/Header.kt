@@ -464,8 +464,9 @@ fun controlAnswer(hostId: String, sid: String, request: JSONObject, then: (JSONO
 @Composable
 fun ControlsRow(inBar: Boolean, content: @Composable () -> Unit) {
     val c = LocalBaude.current
-    Row(if (inBar) Modifier.horizontalScroll(rememberScrollState()) else Modifier.fillMaxWidth().background(c.frame)
-        .horizontalScroll(rememberScrollState()).padding(start = 6.dp, end = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
+    val scroll = rememberScrollState()
+    Row(if (inBar) Modifier.keepsSwipes(scroll).horizontalScroll(scroll) else Modifier.fillMaxWidth().background(c.frame)
+        .keepsSwipes(scroll).horizontalScroll(scroll).padding(start = 6.dp, end = 6.dp, bottom = 4.dp), horizontalArrangement = Arrangement.spacedBy(2.dp),
         verticalAlignment = Alignment.CenterVertically) { content() }
 }
 

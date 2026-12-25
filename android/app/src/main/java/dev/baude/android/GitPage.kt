@@ -337,12 +337,15 @@ fun GitPage(hostId: String, sid: String, here: Boolean, openPage: (String) -> Un
         }
         Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 8.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            // (the repository, said only when it isn't the chat's own folder: the status line says that one)
-            val top = if (repo) page!!.top else null
-            Text(if (state.reading) Wording.Git.readingHistory
-                else if (top != null && top.trimEnd('/') == cwd.orEmpty().trimEnd('/')) ""
-                else shortPath(hostId, top ?: cwd.orEmpty()),
-                style = Type.body, color = c.dim, maxLines = 1, overflow = TextOverflow.StartEllipsis, modifier = Modifier.weight(1f))
+            Box(Modifier.weight(1f)) {
+                if (page == null) Text(if (state.reading) Wording.Git.readingHistory else "", style = Type.body, color = c.dim, maxLines = 1)
+                else if (repo) BranchPicker(state, page) { revs ->
+                    state.follow = false
+                    state.every = false
+                    state.revs = revs
+                    cwd?.let { state.load(it, lines) }
+                }
+            }
             IconButton(Adwaita.ViewListBullet, Wording.Git.showEveryBranch,
                 background = if (state.every) c.fg.copy(alpha = 0.10f) else null) {
                 state.every = !state.every
@@ -358,49 +361,10 @@ fun GitPage(hostId: String, sid: String, here: Boolean, openPage: (String) -> Un
             Text(page.error, style = Type.body, color = c.fg, modifier = Modifier.padding(start = 12.dp, end = 10.dp))
             return@Column
         }
-        // branch picker
-        val branches = page.branches.orEmpty()
-        val picked = page.picked.orEmpty()
-        val chosen = remember(state.listOpen, picked) { mutableStateListOf<String>().also { it.addAll(picked) } }
-        fun pick() {
-            state.listOpen = false
-            if (chosen.isNotEmpty() && chosen.toList() != picked) {
-                state.follow = false
-                state.revs = chosen.toList()
-                cwd?.let { state.load(it, lines) }
-            }
-        }
-        val names = picked.mapNotNull { r -> branches.firstOrNull { it.rev == r } }
-        var pillWidth by remember { mutableStateOf(0.dp) }
-        val density = androidx.compose.ui.platform.LocalDensity.current
-        Box(Modifier.padding(horizontal = 10.dp)) {
-            Row(Modifier.fillMaxWidth().onSizeChanged { pillWidth = with(density) { it.width.toDp() } }.clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.10f))
-                .clickable { state.listOpen = true }.heightIn(min = Gap.barButton).padding(horizontal = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                val first = names.firstOrNull()
-                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(first?.let { it.name ?: it.label }.orEmpty(), style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.MiddleEllipsis,
-                        modifier = Modifier.weight(1f, fill = false))
-                    if (picked.size > 1) Text(Wording.Git.moreBranches(n = picked.size - 1), style = Type.body, color = c.dim, maxLines = 1)
-                }
-                Icon(Adwaita.PanDown, Wording.Git.branchesTip + if (picked.size > 1) "\n" + names.joinToString("\n") { it.name ?: it.label.orEmpty() } else "",
-                    tint = c.fg, modifier = Modifier.size(16.dp.icon))
-            }
-            Popover(state.listOpen, ::pick, ticks = Ticks.END, width = pillWidth) {
-                Column(Modifier.heightIn(max = Tokens.Git.branchesHeight).verticalScroll(rememberScrollState())) {
-                    val firstUntouched = branches.indexOfFirst { it.touched != true }
-                    branches.forEachIndexed { i, b ->
-                        if (i == firstUntouched && i > 0) MenuDivider()
-                        val on = b.rev in chosen
-                        MenuChoice(if (b.rev == page.mine) Wording.Git.thisChatBranch(branch = b.label.orEmpty()) else b.label.orEmpty(), on,
-                            onLongClick = { if (on) chosen.remove(b.rev) else b.rev?.let { chosen.add(it) } }) {
-                            chosen.clear()
-                            b.rev?.let { chosen.add(it) }
-                        }
-                    }
-                }
-            }
-        }
+        // (the repository, said only when it isn't the chat's own folder: the status line says that one)
+        val top = page.top.orEmpty()
+        if (top.trimEnd('/') != cwd.orEmpty().trimEnd('/')) Text(shortPath(hostId, top.ifEmpty { cwd.orEmpty() }), style = Type.body,
+            color = c.dim, maxLines = 1, overflow = TextOverflow.StartEllipsis, modifier = Modifier.padding(start = 12.dp, end = 10.dp))
         // info
         val info = buildInfo(page, state.pr.takeIf { state.signedIn })
         if (info != null) Text(marked(info.first, info.second, c.accent), style = Type.body, color = c.fg,
@@ -449,6 +413,49 @@ fun GitPage(hostId: String, sid: String, here: Boolean, openPage: (String) -> Un
     }
 }
 
+/** The branches shown, by the chat's own's name (else the first's) and how many more; pressed, its list: a press picks
+ * that one alone, a long press adds it or takes it out, as the desktop's Shift+click. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun BranchPicker(state: GitState, page: Msg.GitReply, pick: (List<String>) -> Unit) {
+    val c = LocalBaude.current
+    val branches = page.branches.orEmpty()
+    val picked = if (page.every == true) emptyList() else page.picked.orEmpty() // (none of them alone, while every one's shown)
+    val chosen = remember(state.listOpen, picked) { mutableStateListOf<String>().also { it.addAll(picked) } }
+    val names = picked.sortedByDescending { it == page.mine }.mapNotNull { r -> branches.firstOrNull { it.rev == r } }
+    var width by remember { mutableStateOf(0.dp) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    Row(Modifier.fillMaxWidth().onSizeChanged { width = with(density) { it.width.toDp() } }.clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.10f))
+        .clickable { state.listOpen = true }.heightIn(min = Gap.barButton).padding(horizontal = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        val first = names.firstOrNull()
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(if (page.every == true) Wording.Git.every else first?.let { it.name ?: it.label }.orEmpty(), style = Type.body,
+                color = c.fg, maxLines = 1, overflow = TextOverflow.MiddleEllipsis, modifier = Modifier.weight(1f, fill = false))
+            if (picked.size > 1) Text(Wording.Git.moreBranches(n = picked.size - 1), style = Type.body, color = c.dim, maxLines = 1)
+        }
+        Icon(Adwaita.PanDown, Wording.Git.branchesTip + if (picked.size > 1) "\n" + names.joinToString("\n") { it.name ?: it.label.orEmpty() } else "",
+            tint = c.fg, modifier = Modifier.size(16.dp.icon))
+    }
+    Popover(state.listOpen, {
+        state.listOpen = false
+        if (chosen.isNotEmpty() && chosen.toList() != picked) pick(chosen.toList())
+    }, ticks = Ticks.END, width = width) {
+        Column(Modifier.heightIn(max = Tokens.Git.branchesHeight).verticalScroll(rememberScrollState())) {
+            val firstUntouched = branches.indexOfFirst { it.touched != true }
+            branches.forEachIndexed { i, b ->
+                if (i == firstUntouched && i > 0) MenuDivider()
+                val on = b.rev in chosen
+                MenuChoice(b.label.orEmpty(), on, mine = b.rev == page.mine,
+                    onLongClick = { if (on) chosen.remove(b.rev) else b.rev?.let { chosen.add(it) } }) {
+                    chosen.clear()
+                    b.rev?.let { chosen.add(it) }
+                }
+            }
+        }
+    }
+}
+
 /** The Auto-fix toggle (on the chat's host): switched, it's turned on or off there, as it
  * answers; on: as the host lists it. */
 @Composable
@@ -475,7 +482,6 @@ private fun AutofixRow(hostId: String, sid: String, on: Boolean) {
 private fun buildInfo(page: Msg.GitReply, pr: Msg.PullInfo?): Pair<String, String?>? {
     val lines = ArrayList<String>()
     var url: String? = null
-    if (page.every == true) lines.add(Wording.Git.everyBranch)
     page.branch?.takeIf { !it.upstream.isNullOrBlank() }?.let { b ->
         val track = if (b.gone == true) Wording.Git.goneFromRemote
         else aheadBehind(b.ahead, b.behind).ifEmpty { Wording.Git.upToDate }

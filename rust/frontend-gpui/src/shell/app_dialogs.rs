@@ -454,6 +454,7 @@ impl Shell {
     fn restart_part(&self, kept: Kept, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
         let typed = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
         self.keep_unsent(drafts);
+        drafts.attached.extend(self.attachments.iter().flat_map(|(chat, held)| held.iter().map(|h| (chat.clone(), h.attached().into()))));
         drafts.window(
             self.view.selected_chat.clone(), typed, self.pending_restart(),
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
@@ -515,13 +516,16 @@ impl Shell {
         self.toast(error.to_string(), cx);
     }
 
-    /// A restart's drafts put back.
+    /// A restart's drafts put back, and what was attached with them.
     pub(super) fn restored_drafts(&mut self) {
         let session = self.view.selected_chat.as_ref().map(|chat| chat.id.as_str());
-        RESTORED.with_borrow(|state| {
+        RESTORED.with_borrow_mut(|state| {
             if let Some(state) = state {
                 for (chat, text) in restart::window_drafts(state, session) {
                     self.drafts.insert(chat.clone(), text.to_owned().into());
+                }
+                for (chat, file) in state.take_attached(session) {
+                    self.attachments.entry(chat).or_default().extend(file.attached().map(super::attachments::Held::of));
                 }
             }
         });

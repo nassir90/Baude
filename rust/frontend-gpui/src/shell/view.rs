@@ -2870,7 +2870,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let seen_now: Vec<(String, String)> = held
             .iter()
             .map(|h| (h.id.clone(), h.said.clone()))
-            .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_ref().map_or("", |u| &u.why)))))
+            .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}\n{}", m.text, m.files.len(), m.unanswered.as_ref().map_or("", |u| &u.why)))))
             .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, unanswered_at(&t.id).map(|u| u.why).unwrap_or_default()))))
             .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
@@ -2909,8 +2909,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         tail = tail.child(transcript_item(&skin, block, n.saturating_sub(1), SAID_KEYS + i, &disclosed, &asks, &entity, item_metrics, dark, window, cx));
                         i += 1;
                     }
-                    if let Some(why) = &m.unanswered {
-                        tail = tail.child(unanswered_row(why, &entity, item_metrics.chat_h, chat_max, cx));
+                    if let Some(under) = super::outgoing::going_under(&m.files, m.unanswered.as_ref(), &entity, cx) {
+                        tail = tail.child(under_row(under, item_metrics.chat_h, chat_max));
                     }
                 }
                 if let Some(chat) = waiting {
@@ -4207,10 +4207,9 @@ fn fold(
 
 
 
-/// What's said under a message its host hasn't confirmed it has, in the chat's column.
-fn unanswered_row(why: &super::outgoing::Unconfirmed, shell: &gpui::WeakEntity<Shell>, chat_h: f32, chat_max: f32, cx: &App) -> gpui::Div {
-    div().w_full().flex().justify_center().px(px(chat_h))
-        .child(div().w_full().max_w(px(chat_max)).child(super::outgoing::unanswered_line(why, shell, cx)))
+/// What's under a message on its way (going_under), in the chat's column.
+fn under_row(under: gpui::Div, chat_h: f32, chat_max: f32) -> gpui::Div {
+    div().w_full().flex().justify_center().px(px(chat_h)).child(div().w_full().max_w(px(chat_max)).child(under))
 }
 
 /// The messages queued while the agent works (GTK's chat::queued_turn): under the conversation,
@@ -4373,7 +4372,7 @@ fn queued_turns(
             div().w_full().flex().justify_center().px(px(m.chat_h)).py(px(m.message / 2.)).child(div().w_full().max_w(px(chat_max)).child(line_row)),
         );
         if let Some(why) = unanswered.get(&turn.id) {
-            col = col.child(unanswered_row(why, entity, m.chat_h, chat_max, cx));
+            col = col.children(super::outgoing::going_under(&[], Some(why), entity, cx).map(|under| under_row(under, m.chat_h, chat_max)));
         }
     }
     col.into_any_element()

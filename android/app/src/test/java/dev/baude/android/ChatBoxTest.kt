@@ -266,7 +266,9 @@ class ChatBoxTest {
         Mesh.take(chat, listOf(Line("stopped", "")))
         listed(chat.calls, chat.lines, working = true)
         assertEquals("and one that was stopped", "interrupted", state("stopped"))
+        call("cut") // (its host ended in it, and its chat was at work again before it was ever listed idle)
         you("Watch it")
+        assertEquals("one with no result as you write again", "interrupted", state("cut"))
         call("behind")
         chat.calls.byId["behind"]!!.state = "background"
         settle(chat.calls, "stopped")

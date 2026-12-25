@@ -1431,7 +1431,7 @@ object Mesh {
                 }
                 else -> {
                     if (line.kind == "you") {
-                        overtaken(chat.calls)
+                        overtaken(chat.calls, chat.lines)
                         for (f in line.files) f.picture?.away()
                         chat.sent.removeAll { it.id == line.uuid }
                         if (line.uuid != null) chat.queued.removeAll { it.tried && it.uuid == line.uuid } // (taken
@@ -1529,6 +1529,7 @@ object Mesh {
         }
         chat.rewound.addAll(part.rewound) // (what's still waiting, settled by the parts before it)
         chat.orphans.addAll(part.orphans)
+        if (chat.lines.any { it.kind == "you" }) overtaken(part.calls, part.lines)
         settle(part.calls, session(chat.hostId, chat.sid)?.state)
         val before = itemIndex(chat, chat.lines.size - 1) + 1
         val n = part.lines.size

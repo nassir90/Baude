@@ -915,7 +915,7 @@ impl Render for BrowserPane {
         let body: AnyElement = if let Some(view) = native {
             // (out of sight while something's dragged (the panel's edge, say): a native page takes the pointer's moves
             // over it from the window, so a drag across it would stop there)
-            column().size_full().when(!(cx.has_active_drag() && window.is_window_active()), |el| el.children(EmissionView::frame_page(&view, window, cx))).into_any_element()
+            column().size_full().when(!(cx.has_active_drag() && window.is_window_active()), |el| el.children(crate::emission::EmissionView::frame_page(&view, window, cx))).into_any_element()
         } else { match &self.pane.body {
             Body::Status { title, text } => column()
                 .size_full()

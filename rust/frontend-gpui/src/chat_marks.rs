@@ -60,6 +60,8 @@ pub fn compact_mark(
     column()
         .id(("compact", index))
         .w_full()
+        // (as tall as its open summary, in a column that scrolls)
+        .flex_shrink_0()
         .gap(px(2.))
         .py(px(6.))
         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))

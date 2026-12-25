@@ -1286,6 +1286,10 @@ impl ChatHistory {
         match row.subtype.as_deref() {
             Some("compact_boundary") if system => {
                 if row.uuid.as_deref().is_some_and(|id| !self.seen.insert(id.to_owned())) {
+                    // (read from the transcript before the word that it had begun came: that's over too)
+                    if running(&mut self.blocks).is_some() {
+                        self.blocks.pop();
+                    }
                     return true;
                 }
                 let meta = row.compact_metadata.clone().unwrap_or_default();
@@ -2893,6 +2897,24 @@ mod turn_tests {
         assert_eq!(c.tools, ["Bash", "Read"]);
         assert_eq!(c.summary.as_deref(), Some("This session is being continued.\n\nSummary: did things"));
         assert_eq!(c.line(), "Conversation compacted automatically · 167k tokens of context → 18k · 41s");
+    }
+
+    #[test]
+    fn a_compaction_read_before_its_told_live_is_not_left_running() {
+        let mut transcript = Transcript::default();
+        let mark = r#"{"type":"system","subtype":"compact_boundary","uuid":"b1","compactMetadata":{"trigger":"auto"}}"#;
+        let summary = r#"{"type":"user","uuid":"s1","isCompactSummary":true,"message":{"content":"Did things"}}"#;
+        let reply = r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"On"}]}}"#;
+        let begun = r#"{"type":"system","subtype":"status","status":"compacting"}"#;
+        let ended = r#"{"type":"system","subtype":"status","status":null,"compact_result":"success"}"#;
+        for row in [mark, summary, reply, begun, ended, mark, summary] {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+        }
+        let history = ChatHistory::read(&transcript);
+        assert!(
+            matches!(&history.blocks[..], [ChatBlock::Compaction(c), ChatBlock::Reply(_)] if c.state == CompactState::Done && c.summary.is_some()),
+            "{:?}", history.blocks
+        );
     }
 
     #[test]

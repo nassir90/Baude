@@ -578,8 +578,7 @@ impl Fake {
         self.result(&done);
     }
 
-    /// "SHELLS": three commands left running in the background (run_in_background) as the turn ends, each writing to a
-    /// file; then one completes and one fails, as claude tells it, live and in the transcript.
+    /// "COMPACT": the conversation compacted, as claude tells it, live and in the transcript.
     fn compact(&mut self, n: u64) {
         let s = self.session.clone();
         let long = env::var("FAKE_COMPACT_S").ok().and_then(|v| v.parse().ok()).unwrap_or(1.);
@@ -593,11 +592,13 @@ impl Fake {
             ("compactMetadata", json!({"trigger": "auto", "preTokens": 167_000, "postTokens": 18_000, "durationMs": 41_000}))]);
         let steps: Vec<String> = (1..=12).map(|i| format!("{i}. Went over part {i} of the notes, and wrote down what it settled.")).collect();
         let summary = format!("The notes were read from the start.\n\n## What was done\n\n{}\n\n## What's left\n\n- The open questions at the end\n<system-reminder><tools-used-before-summary>Read, Grep</tools-used-before-summary></system-reminder>", steps.join("\n"));
-        self.out(json!({"type": "user", "isSynthetic": true, "session_id": s, "message": {"role": "user", "content": summary}}));
+        self.out(json!({"type": "user", "isSynthetic": true, "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s, "message": {"role": "user", "content": summary}}));
         self.say("Carrying on from the notes.", &format!("compact{n}"));
         self.result("compacted");
     }
 
+    /// "SHELLS": three commands left running in the background (run_in_background) as the turn ends, each writing to a
+    /// file; then one completes and one fails, as claude tells it, live and in the transcript.
     fn shells(&mut self, n: u64) {
         let s = self.session.clone();
         let folder = env::temp_dir().join(format!("fake-claude-{}", std::process::id()));

@@ -553,10 +553,10 @@ impl Fake {
             ("Build the site", "npm run build", "vite v7.1.0 building for production...\nerror: Could not resolve \"./tokens.css\" from \"src/main.ts\"\n", Some("failed")),
             ("Watch the log", "tail -f server.log", "GET /health 200 2ms\n", None),
         ];
-        self.say("I'll run these in the background.", &format!("shells{n}"));
         for (i, (about, command, output, _)) in commands.iter().enumerate() {
             let (call, task, file) = (format!("shell{n}_{i}"), format!("b{n}{i}"), folder.join(format!("b{n}{i}.output")));
             let _ = fs::write(&file, output);
+            self.say(&format!("{about}, in the background."), &format!("shells{n}_{i}"));
             self.out(json!({"type": "assistant", "parent_tool_use_id": null, "session_id": s, "message": {"id": format!("{call}m"),
                 "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": call, "name": "Bash",
                 "input": {"command": command, "description": about, "run_in_background": true}}]}}));
@@ -566,7 +566,7 @@ impl Fake {
                 "tool_use_id": call, "is_error": false, "content": format!(
                     "Command running in background with ID: {task}. Output is being written to: {}. You will be notified when it completes.", file.display())}]}}));
         }
-        self.say("They're running. I'll say how they went.", &format!("shells{n}e"));
+        self.say("All three are running.", &format!("shells{n}e"));
         self.result("running");
         std::thread::sleep(Duration::from_secs(1));
         for (i, (about, _, _, end)) in commands.iter().enumerate() {

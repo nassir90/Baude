@@ -315,7 +315,7 @@ impl HostState {
     pub fn resumes(&self, session: &str) -> Option<String> {
         use crate::copy::say;
         let chat = self.chats.iter().find(|c| c.id == session)?;
-        if chat.draft == Some(true) {
+        if chat.draft == Some(true) || self.transcripts.get(session).is_some_and(Transcript::unsaid) {
             return None;
         }
         let reason = match self.gone.get(session) {
@@ -679,6 +679,13 @@ mod settle_tests {
         host.lose_running();
         host.apply(chat("stopped"), true).unwrap();
         assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from network error —"));
+
+        let moved = host.transcripts.entry("c1".into()).or_default();
+        moved.push_live(note_frame("Model → Sample: a new conversation", None, true));
+        assert_eq!(host.resumes("c1"), None, "a conversation just started");
+        let moved = host.transcripts.get_mut("c1").unwrap();
+        moved.push_live(serde_json::json!({"type": "assistant", "message": {"id": "m1", "content": []}}));
+        assert!(host.resumes("c1").is_some());
     }
 
     #[test]
@@ -775,6 +782,11 @@ impl Transcript {
             self.revision = Default::default();
         }
         self.settled = 0;
+    }
+
+    /// Nothing said in it yet: a conversation just started.
+    fn unsaid(&self) -> bool {
+        self.size == 0 && !self.live.iter().any(|m| matches!(m.kind, LiveKind::Said | LiveKind::Delta | LiveKind::Other))
     }
 
     /// Only the note its conversation was started with kept, the rest another conversation's: whether there's one.

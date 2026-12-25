@@ -17,6 +17,24 @@ pub trait MaybeSend {}
 #[cfg(target_arch = "wasm32")]
 impl<T: ?Sized> MaybeSend for T {}
 
+/// The runtime what makes it runs in, for work started later from threads outside it (a window's).
+pub struct Home(#[cfg(not(target_arch = "wasm32"))] tokio::runtime::Handle);
+
+impl Home {
+    pub fn here() -> Self {
+        Self(#[cfg(not(target_arch = "wasm32"))] tokio::runtime::Handle::current())
+    }
+
+    /// What's spawned runs in it till what this returns is dropped.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn enter(&self) -> tokio::runtime::EnterGuard<'_> {
+        self.0.enter()
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn enter(&self) {}
+}
+
 /// A running task, stopped when this is dropped.
 pub struct Task(AbortHandle);
 

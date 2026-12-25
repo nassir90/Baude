@@ -63,13 +63,15 @@ for (const [n, words] of [[0, "ada"], [1, "opensesame"]]) {
 }
 await click(`document.querySelector("form button[type=submit]")`);
 const row = (title) => `[...document.querySelectorAll("button, a, [role=button], [role=option], li")].filter((b) => b.textContent.includes("${title}")).at(-1)`;
-if (name === "ask") {
+const asks = name === "ask" || name.startsWith("old-");
+const openAsk = async () => {
     await till("the Inbox", `!!${row("Inbox")}`);
     await click(row("Inbox"));
     await till("an ask", `!!document.querySelector(".ask-title .link-button")`);
     await click(`document.querySelector(".ask-title .link-button")`);
     await till("its box", `!!document.querySelector(".ask-page .composer textarea")`);
-} else {
+};
+if (asks) await openAsk(); else {
     await till("the chat", `!!${row("Login bug")}`);
     await click(row("Login bug"));
     await till("what's in it", `document.querySelectorAll(".user-bubble").length > 0`);
@@ -77,6 +79,39 @@ if (name === "ask") {
 await wait(500);
 await write(WORDS);
 const sent = Date.now();
+if (name.startsWith("old-")) {
+    // (another tab opened on the same ask while this one's reply waits for its answer; old-gone: this one shut then)
+    const first = socket;
+    const { id } = (await (await fetch(`http://${devtools}/json`)).json()).find((t) => t.type === "page");
+    socket = await tab(await (await fetch(`http://${devtools}/json/new?http://127.0.0.1:${port}/`, { method: "PUT" })).json());
+    await call("Runtime.enable");
+    await call("Page.enable");
+    // (opened on the ask, as the first one left it)
+    await till("the ask in the other tab", `!!document.querySelector(".ask-page .composer textarea")`);
+    console.log(`${Date.now() - sent} ms: the other tab's there`);
+    if (name === "old-gone") await fetch(`http://${devtools}/json/close/${id}`);
+    // (what came back is in the ask's box, or, the ask answered by now, its chat's)
+    let last = "", held = "", why = null;
+    const see = async () => {
+        const now = await look();
+        if (now !== last) console.log(`${Date.now() - sent} ms: the other tab: ${last = now}`);
+        const { box, error } = JSON.parse(now);
+        if (box && !held) { held = box; why = error; await wait(300); await shot("back"); }
+    };
+    for (const end = sent + 9000; Date.now() < end; await wait(50)) await see();
+    await click(row("Release notes"));
+    await till("its chat", `!!document.querySelector(".composer textarea") && !document.querySelector(".ask-page")`);
+    for (const end = Date.now() + 1500; Date.now() < end; await wait(50)) await see();
+    await shot("after");
+    const unsent = await run(`Object.keys(localStorage).filter((k) => k.startsWith("baude.unsent.")).length`);
+    let firstBox = "";
+    if (name === "old-tabs") { socket = first; firstBox = JSON.parse(await look()).box ?? ""; }
+    const got = [held, !!why, firstBox, unsent];
+    const wanted = [name === "old-gone" ? WORDS : "", name === "old-gone", "", 0];
+    console.log(`web ${name} ${JSON.stringify(got) === JSON.stringify(wanted) ? "passed" : `FAILED: ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`}`);
+    browser.kill();
+    process.exit(0);
+}
 let last = "", away = false, others = null;
 while (Date.now() - sent < 14000) {
     const now = await look();

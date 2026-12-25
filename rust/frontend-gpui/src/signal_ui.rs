@@ -23,7 +23,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div,
     prelude::FluentBuilder, px, svg,
 };
-use gpui_kit::text::{HtmlTag, TextMark};
+use gpui_kit::text::{TextMark, html_tag, looks_between};
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable, Theme,
@@ -674,14 +674,15 @@ pub fn reply<H: SignalHost>(
         usize,
     )> = None;
     let mut styles: Vec<Style> = Vec::new();
-    // (HTML's own tags open in the line, <b>: ended by name, apart from Markdown's)
-    let mut tags: Vec<(String, Style)> = Vec::new();
-    let addresses = std::cell::RefCell::new(Vec::new());
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut raw_from: Option<(usize, u32)> = None;
     let mut n = 0usize;
-    let parser = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
-        .into_offset_iter();
+    let events: Vec<_> = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
+        .into_offset_iter()
+        .collect();
+    let mut urls = Vec::new();
+    let tags = tag_looks(&events, &mut urls);
+    let addresses = RefCell::new(urls);
     let flush = |block: &mut Option<(
         String,
         Vec<(Range<usize>, Style)>,
@@ -717,7 +718,7 @@ pub fn reply<H: SignalHost>(
         }
     };
     let mut raws = 0usize;
-    for (event, range) in parser {
+    for (at_event, (event, range)) in events.into_iter().enumerate() {
         if let Some((start, depth)) = raw_from {
             // (a code block, a table or a block of HTML: by the markdown view, as written)
             match &event {
@@ -741,9 +742,6 @@ pub fn reply<H: SignalHost>(
                 _ => {}
             }
             continue;
-        }
-        if matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item)) {
-            tags.clear();
         }
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
@@ -825,11 +823,11 @@ pub fn reply<H: SignalHost>(
                 let at = b.0.len();
                 b.0.push_str(&t);
                 let span = at..b.0.len();
-                b.1.extend(looks(&styles, &tags).map(|s| (span.clone(), s)));
+                b.1.extend(looks(&styles, &tags, at_event).map(|s| (span.clone(), s)));
                 if code {
                     b.1.push((span.clone(), Style::Code));
                 }
-                if looks(&styles, &tags).any(|s| matches!(s, Style::Link(_))) {
+                if looks(&styles, &tags, at_event).any(|s| matches!(s, Style::Link(_))) {
                     continue;
                 }
                 // (the Signal links in this stretch of the source, where they land in the plain text)
@@ -855,25 +853,13 @@ pub fn reply<H: SignalHost>(
             }
             // (<module>, Vec<String>: seen as they are in the chat's Markdown; <b>, till its </b>: bold)
             Event::InlineHtml(t) => {
-                match gpui_kit::text::html_tag(&t) {
-                    Some(HtmlTag::Open(name, mark)) if ends(&text[range.end..], &name) => {
-                        let mut urls = addresses.borrow_mut();
-                        tags.push((name, tag_style(mark, &mut urls)));
-                    }
-                    Some(HtmlTag::Close(name)) => {
-                        if let Some(at) = tags.iter().rposition(|(n, _)| *n == name) {
-                            tags.truncate(at);
-                        }
-                    }
-                    _ => {}
-                }
                 let words = between_brackets(&t);
                 if !words.is_empty() {
                     let b = block.get_or_insert_with(|| (String::new(), Vec::new(), Vec::new(), 0, 0));
                     let at = b.0.len();
                     b.0.push_str(words);
                     let span = at..b.0.len();
-                    b.1.extend(looks(&styles, &tags).map(|s| (span.clone(), s)));
+                    b.1.extend(looks(&styles, &tags, at_event).map(|s| (span.clone(), s)));
                 }
             }
             _ => {}
@@ -883,15 +869,29 @@ pub fn reply<H: SignalHost>(
     Some(out.into_any_element())
 }
 
-/// The looks on now: Markdown's, and those of the tags open.
-fn looks<'a>(styles: &'a [Style], tags: &'a [(String, Style)]) -> impl Iterator<Item = Style> + 'a {
-    styles.iter().copied().chain(tags.iter().map(|(_, s)| *s))
+/// The looks of the words at an event: Markdown's, and those of the tags round it.
+fn looks<'a>(styles: &'a [Style], tags: &'a [(Range<usize>, Style)], at: usize) -> impl Iterator<Item = Style> + 'a {
+    styles.iter().copied().chain(tags.iter().filter(move |(over, _)| over.contains(&at)).map(|(_, s)| *s))
 }
 
-/// Whether a tag just opened is ended in the paragraph it's in: one that isn't says nothing.
-fn ends(rest: &str, name: &str) -> bool {
-    let paragraph = rest.split("\n\n").next().unwrap_or(rest).to_ascii_lowercase();
-    paragraph.contains(&format!("</{name}>"))
+/// The looks HTML's own tags in a line give, each over the events between it and its end: paired only with one in the same
+/// words (the paragraph, or the bold inside it), as the chat's Markdown pairs them.
+fn tag_looks(events: &[(Event, Range<usize>)], addresses: &mut Vec<String>) -> Vec<(Range<usize>, Style)> {
+    let mut looks = Vec::new();
+    let mut within = vec![Vec::new()];
+    for (at, (event, _)) in events.iter().enumerate() {
+        match event {
+            Event::Start(_) => within.push(Vec::new()),
+            Event::End(_) => looks.extend(looks_between(within.pop().unwrap_or_default())),
+            Event::InlineHtml(raw) => {
+                if let (Some(tags), Some(tag)) = (within.last_mut(), html_tag(raw)) {
+                    tags.push((at, tag));
+                }
+            }
+            _ => {}
+        }
+    }
+    looks.into_iter().map(|(range, mark)| (range, tag_style(mark, addresses))).collect()
 }
 
 /// A tag's look as this view draws it; a link's address kept with the others.
@@ -925,6 +925,37 @@ fn between_brackets(raw: &str) -> &str {
 
 #[cfg(test)]
 mod bracket_tests {
+    /// What each stretch of words in md is drawn as, by the tags round it.
+    fn drawn(md: &str) -> String {
+        let events: Vec<_> = super::Parser::new_ext(md, super::Options::ENABLE_STRIKETHROUGH).into_offset_iter().collect();
+        let tags = super::tag_looks(&events, &mut Vec::new());
+        let words = events.iter().enumerate().filter_map(|(at, (event, _))| match event {
+            super::Event::Text(t) | super::Event::Code(t) => {
+                let looks = super::looks(&[], &tags, at).map(|s| match s {
+                    super::Style::Bold => 'b',
+                    super::Style::Italic => 'i',
+                    super::Style::Strike => 's',
+                    super::Style::Code => 'c',
+                    _ => 'l',
+                });
+                Some(format!("{t}:{}", looks.collect::<String>()))
+            }
+            _ => None,
+        });
+        words.collect::<Vec<_>>().join("|")
+    }
+
+    #[test]
+    fn a_tag_looks_only_as_far_as_its_end() {
+        assert_eq!(drawn("a <b><i>both</i></b> z"), "a :|both:bi| z:");
+        assert_eq!(drawn("<b>a <i>b</b> c</i> <B>d</B >"), "a :b|b:bi| c:i| :|d:b");
+        // (one never ended: not by the next item's end, nor by one that's code)
+        assert_eq!(drawn("- <b>one\n- <b>two</b>"), "one:|two:b");
+        assert_eq!(drawn("<b>one `</b>`"), "one :|</b>:");
+        assert_eq!(drawn("<b>use <code> here</b> now"), "use :b| here:b| now:");
+        assert_eq!(drawn("**<a href=\"https://x.org\">x</a>**"), "x:l");
+    }
+
     #[test]
     fn only_tags_of_htmls_go_unseen() {
         let shown = ["<T>", "<module>", "<path/to>", "<br>", "<br />", "<br class=\"x\">", "<sub>", "</sub>", "<!-- note -->"].map(super::between_brackets);

@@ -13,7 +13,7 @@ mod utils;
 
 use gpui::App;
 pub use corner::CodeCorner;
-pub use format::html::{HtmlTag, tag as html_tag};
+pub use format::html::{HtmlTag, looks_between, tag as html_tag};
 pub use format::markdown::is_html;
 pub use style::*;
 pub use text_view::*;

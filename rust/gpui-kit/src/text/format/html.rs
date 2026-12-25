@@ -284,6 +284,26 @@ pub fn tag(raw: &str) -> Option<HtmlTag> {
     find(&dom.document, &name).map(|mark| HtmlTag::Open(name, mark))
 }
 
+/// The looks tags give what's between them, outermost first. tags: those found side by side, each with its place among its
+/// neighbours. One is ended by the next end of its name that isn't another's; one never ended, or never begun, gives none.
+pub fn looks_between(tags: impl IntoIterator<Item = (usize, HtmlTag)>) -> Vec<(Range<usize>, TextMark)> {
+    let mut open: Vec<(usize, String, TextMark)> = Vec::new();
+    let mut looks = Vec::new();
+    for (at, tag) in tags {
+        match tag {
+            HtmlTag::Open(name, mark) => open.push((at, name, mark)),
+            HtmlTag::Close(name) => {
+                if let Some(ix) = open.iter().rposition(|(_, n, _)| *n == name) {
+                    let (start, _, mark) = open.remove(ix);
+                    looks.push((start..at, mark));
+                }
+            }
+        }
+    }
+    looks.sort_by_key(|(range, _)| range.start);
+    looks
+}
+
 fn parse_paragraph(paragraph: &mut Paragraph, node: &Rc<Node>) {
     match &node.data {
         NodeData::Text { contents } => paragraph.push_str(&contents.borrow()),
@@ -318,10 +338,10 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &Rc<Node>) {
             for child in node.children.borrow().iter() {
                 parse_paragraph(&mut inner, child);
             }
-            match mark {
-                Some(mark) => paragraph.push_marked(inner, &mark),
-                None => paragraph.merge(inner),
+            if let Some(mark) = mark {
+                inner.mark(&mark);
             }
+            paragraph.merge(inner);
         }
     }
 }

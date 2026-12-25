@@ -11,7 +11,6 @@ use crate::{
             self, CodeBlock, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Span, Table,
             TableRow, TextMark,
         },
-        format::html::HtmlTag,
         TextViewStyle,
     },
 };
@@ -79,33 +78,35 @@ pub fn is_html(raw: &str) -> bool {
 fn styled(paragraph: &mut Paragraph, children: &[mdast::Node], mark: TextMark, cx: &mut NodeContext) -> String {
     let mut inner = Paragraph::default();
     let text = parse_children(&mut inner, children, cx);
-    paragraph.push_marked(inner, &mark);
+    inner.mark(&mark);
+    paragraph.merge(inner);
     text
 }
 
 /// A line's parts one after another, those between an HTML tag and its end (<b>, </b>) with that tag's look. Their text.
 fn parse_children(paragraph: &mut Paragraph, children: &[mdast::Node], cx: &mut NodeContext) -> String {
     let mut text = String::new();
-    // (the tags open now, and what's come since each)
-    let mut open: Vec<(String, TextMark, Paragraph)> = Vec::new();
-    for child in children {
-        match child {
-            Node::Html(html) if let Some(tag) = super::html::tag(&html.value) => match tag {
-                HtmlTag::Open(name, mark) => open.push((name, mark, Paragraph::default())),
-                HtmlTag::Close(name) => {
-                    let Some(at) = open.iter().rposition(|(n, ..)| *n == name) else { continue };
-                    while open.len() > at {
-                        let (_, mark, inner) = open.pop().unwrap();
-                        open.last_mut().map_or(&mut *paragraph, |(.., p)| p).push_marked(inner, &mark);
-                    }
-                }
-            },
-            _ => text.push_str(&parse_paragraph(open.last_mut().map_or(&mut *paragraph, |(.., p)| p), child, cx)),
+    let tags: Vec<_> = children.iter().map(|child| match child {
+        Node::Html(html) => super::html::tag(&html.value),
+        _ => None,
+    }).collect();
+    let is_tag: Vec<bool> = tags.iter().map(Option::is_some).collect();
+    let looks = super::html::looks_between(tags.into_iter().enumerate().filter_map(|(at, tag)| Some((at, tag?))));
+    for (at, child) in children.iter().enumerate() {
+        // (known by its last part, a tag too: a line all inside one is still told from the next)
+        if let Some(pos) = child.position() {
+            paragraph.set_span(Span { start: pos.start.offset, end: pos.end.offset });
         }
-    }
-    // (one never ended says nothing: its words as they are)
-    for (.., inner) in open {
-        paragraph.merge(inner);
+        if is_tag[at] {
+            continue;
+        }
+        let mut part = Paragraph::default();
+        text.push_str(&parse_paragraph(&mut part, child, cx));
+        // (the innermost first, as Markdown's own are)
+        for (_, mark) in looks.iter().rev().filter(|(range, _)| range.contains(&at)) {
+            part.mark(mark);
+        }
+        paragraph.merge(part);
     }
     text
 }
@@ -432,6 +433,19 @@ mod written_tests {
     }
 
     #[test]
+    fn a_links_picture_and_the_addresses_in_it_open_the_link() {
+        let mut cx = NodeContext::default();
+        let md = "[![CI](https://x.org/a.png)][ci]\n\n<a href=\"https://x.org\">see https://y.org</a>\n\n[ci]: https://ci.org";
+        let node::Node::Root { children } = parse(md, &TextViewStyle::default(), &mut cx, &HighlightTheme::default_light()).unwrap() else { panic!() };
+        let node::Node::Paragraph(picture) = &children[0] else { panic!() };
+        let link = picture.children[0].image.as_ref().unwrap().link.as_ref().unwrap();
+        assert_eq!(link.found(&cx).url, "https://ci.org");
+        let node::Node::Paragraph(address) = &children[1] else { panic!() };
+        let opened: Vec<_> = address.children.iter().flat_map(|c| &c.marks).filter_map(|(_, m)| Some(m.link.as_ref()?.url.as_str())).collect();
+        assert_eq!(opened, ["https://x.org"; 2]);
+    }
+
+    #[test]
     fn looks_inside_looks() {
         let read = |md: &str| {
             let mut cx = NodeContext::default();
@@ -457,8 +471,9 @@ mod written_tests {
         assert_eq!(read("**bold <i>both</i>** <s>gone <CODE>c</CODE></s>"), "bold :b|both:bi| :|gone :s|c:sc");
         assert_eq!(read("<a href=\"https://x.org\">a <strong>b</strong></a>, <a name=\"x\">c</a>"), "a :l|b:bl|, :|c:");
         // (closed the wrong way round: each to its own end; never closed, or never opened: only words)
-        assert_eq!(read("x <b>a <i>b</b> c</i>"), "x :|a :b|b:bi| c:");
+        assert_eq!(read("x <b>a <i>b</b> c</i>"), "x :|a :b|b:bi| c:i");
         assert_eq!(read("a <b>b *c*</i> d"), "a :|b :|c:i| d:");
+        assert_eq!(read("<b>use <code> here</b> now"), "use :b| here:b| now:");
         // (a block of them)
         assert_eq!(read("<p><b><i>both</i></b> and <i>it <code>c</code></i></p>"), "both:bi| and :|it :i|c:ic");
     }

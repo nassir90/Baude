@@ -7,7 +7,7 @@ bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${CHAT_PICTURES_CASE:-}"; then
-    test $# -gt 0 || set -- light dark menu fitted zoomed zoomed-dark narrow record record-dark record-large record-large-dark record-next record-closed record-menu record-gone
+    test $# -gt 0 || set -- light dark menu fitted zoomed zoomed-dark narrow record record-dark record-large record-large-dark record-next record-closed record-tabbed record-menu record-view record-gone
     printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_PICTURES_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -89,6 +89,9 @@ case $case in
             record-large*) export BAUDE_POINTER="$open" ;;
             record-next) export BAUDE_POINTER="$open key=right wait=1500" ;;
             record-menu) export BAUDE_POINTER="right@400:400 up wait=500" ;;
+            # (Tab, then Esc: still the picture's)
+            record-tabbed) export BAUDE_POINTER="$open key=tab key=tab wait=300 key=escape wait=500" ;;
+            record-view) export BAUDE_POINTER="right@400:400 up wait=500 left@424:420 up wait=1500" ;;
             # (its file deleted since it was drawn)
             record-gone) (sleep 9; mv "$trail/charts/river.png" "$trail/charts/away.png") & export BAUDE_POINTER="wait=8000 $open" ;;
             record-closed) export BAUDE_POINTER="$open key=escape wait=500" ;;

@@ -115,7 +115,11 @@ impl Shown {
         if client_core::links::web_image_ok(src) {
             return Some(Self { name: named(src).unwrap_or_else(untitled), url: Some(src.to_owned()), ..Self::default() });
         }
-        let path = client_core::linked_media::whole_path(src)?;
+        // (as Markdown finds it: only a file:// address is escaped)
+        let path = if src.starts_with("file://") { client_core::linked_media::whole_path(src)? } else { PathBuf::from(src) };
+        if !path.is_absolute() {
+            return None;
+        }
         let name = path.file_name().map_or_else(untitled, |n| n.to_string_lossy().into_owned());
         Some(Self { name, path: Some(path.to_string_lossy().into_owned()), ..Self::default() })
     }
@@ -151,6 +155,25 @@ impl Shown {
             _ => (1280., 720.),
         }
     }
+}
+
+/// The pictures a Markdown text shows, in order, each source as Markdown reads it.
+pub fn sources(text: &str) -> Vec<String> {
+    use pulldown_cmark::{Event, Options, Parser, Tag};
+    let parser = Parser::new_ext(text, Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
+    parser.filter_map(|e| if let Event::Start(Tag::Image { dest_url, .. }) = e { Some(dest_url.into_string()) } else { None }).collect()
+}
+
+/// A picture's file read: only a file (never a device or a pipe a text names), and only a picture.
+fn read_picture(path: &str) -> Result<Vec<u8>, String> {
+    let name = || path.rsplit('/').next().unwrap_or(path).to_owned();
+    let not_fetched = |why: String| media::not_fetched(&name(), &why);
+    let cant = || say("linked_media.not_a_pdf", &[("name", name().as_str().into())]);
+    if !std::fs::metadata(path).map_err(|e| not_fetched(e.to_string()))?.is_file() {
+        return Err(cant());
+    }
+    let data = std::fs::read(path).map_err(|e| not_fetched(e.to_string()))?;
+    if crate::picture::is_picture(&data) { Ok(data) } else { Err(cant()) }
 }
 
 /// What a linked file is in the view.
@@ -255,9 +278,8 @@ pub struct Lightbox<P = ()> {
     full: Option<Bytes>,
 }
 
-#[cfg(feature = "snapshot")]
 impl<P> Lightbox<P> {
-    /// Whether it's drawn over the window's dialogs (the voice:web-picture scene).
+    /// Whether it's drawn over the window's dialogs.
     pub fn over_dialog(&self) -> bool {
         self.over_dialog
     }
@@ -635,7 +657,7 @@ pub trait LargeView: LargeViewHost {
                 return self.sharpen(cx);
             }
             // (a picture known by where it is only: read, or fetched from the web, as it's shown)
-            let (path, url) = (shown.path.clone(), shown.url.clone());
+            let (path, url, name) = (shown.path.clone(), shown.url.clone(), shown.name.clone());
             if path.is_none() && url.is_none() {
                 return;
             }
@@ -644,12 +666,11 @@ pub trait LargeView: LargeViewHost {
             cx.spawn(async move |weak, cx| {
                 let result = cx.background_spawn(async move {
                     match (path, url) {
-                        (Some(path), _) => std::fs::read(path).map_err(|e| e.to_string()),
+                        (Some(path), _) => read_picture(&path),
                         (None, url) => {
                             let url = url.unwrap_or_default();
-                            client_core::links::fetch_web_image(&url).and_then(|data| {
-                                crate::picture::is_picture(&data).then_some(data).ok_or_else(|| say("images.not_a_picture", &[("url", url.as_str().into())]))
-                            })
+                            let data = client_core::links::fetch_web_image(&url).map_err(|why| media::not_fetched(&name, &why))?;
+                            if crate::picture::is_picture(&data) { Ok(data) } else { Err(say("images.not_a_picture", &[("url", url.as_str().into())])) }
                         }
                     }
                 }).await;
@@ -658,10 +679,9 @@ pub trait LargeView: LargeViewHost {
                         return;
                     };
                     let bytes = match result {
-                        Ok(bytes) if !bytes.is_empty() => bytes,
-                        got => {
-                            let why = got.err().unwrap_or_else(|| client_core::size::said(Some(0.), client_core::size::Bytes::Image));
-                            l.stage = Some(Stage::Failed(media::not_fetched(&l.items[at].name, &why)));
+                        Ok(bytes) => bytes,
+                        Err(why) => {
+                            l.stage = Some(Stage::Failed(why));
                             cx.notify();
                             return;
                         }
@@ -892,7 +912,10 @@ pub trait LargeView: LargeViewHost {
         let whole = matches!(l.stage, None | Some(Stage::Picture));
         let info = if kind == Kind::Image && whole { format!("{}×{} · {}", iw as u32, ih as u32, size_said(bytes)) } else { size_said(bytes) };
         let title = shown.media.as_ref().filter(|f| f.from.is_some()).map_or(title, |f| f.path.to_string_lossy().into_owned());
-        let here = shown.here();
+        // (nothing of it yet, or ever: nothing to copy; opened only if its file's there)
+        let had = shown.media.is_some() || !shown.data.is_empty();
+        let opens = had || shown.file().is_some_and(std::path::Path::is_file);
+        let here = shown.here() && opens;
         let shell = cx.entity().downgrade();
         let focus = l.focus.clone();
         let zoomed = l.zoom > 1.;
@@ -914,17 +937,17 @@ pub trait LargeView: LargeViewHost {
             .opacity(e)
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::BOLD).child(title))
             .when(bytes > 0, |bar| bar.child(div().text_color(gpui::white().opacity(0.7)).child(info)))
-            .when(kind == Kind::Image && whole, |bar| bar.child(button("lightbox-copy", say("common.copy", &[]), say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&s1, &to_copy, cx))))
+            .when(kind == Kind::Image && whole && had, |bar| bar.child(button("lightbox-copy", say("common.copy", &[]), say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&s1, &to_copy, cx))))
             .when(here, |bar| {
                 bar.child(
                     button("lightbox-folder", say("images.show_in_folder", &[]), say("images.open_its_folder", &[]))
                         .on_click(move |_, _, cx| launch(&s2, true, cx)),
                 )
             })
-            .child(
+            .when(opens, |bar| bar.child(
                 button("lightbox-open", say("common.open", &[]), say("images.open_with_the_default_app", &[]))
                     .on_click(move |_, _, cx| open_outside(&s3, &shell, cx)),
-            )
+            ))
             // (one fetched from the web: Open in Browser, its original there)
             .when_some(shown.url.clone(), |bar, url| {
                 bar.child(
@@ -1313,3 +1336,32 @@ fn clamp<P>(l: &mut Lightbox<P>, stage: Bounds<Pixels>) {
     l.pan.y = l.pan.y.clamp(-ry, ry);
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_pictures_a_text_shows() {
+        let text = "One ![a](/g/a%20b.png) and [a link](/g/no.png).\n\n```\n![c](/g/code.png)\n```\n\n- ![w [1]](https://trail.invalid/w_(b).png?a=1&amp;b=2 \"W\")\n- `![q](/g/quoted.png)`\n- ![s](</g/a space.png>) ![r][ref]\n\n[ref]: /g/ref.png";
+        assert_eq!(sources(text), ["/g/a%20b.png", "https://trail.invalid/w_(b).png?a=1&b=2", "/g/a space.png", "/g/ref.png"]);
+    }
+
+    #[test]
+    fn a_source_names_the_file_markdown_draws() {
+        let path = |src: &str| Shown::at(src).and_then(|s| s.path);
+        assert_eq!(path("/g/50%20off.png").as_deref(), Some("/g/50%20off.png"));
+        assert_eq!(path("file:///g/50%20off.png").as_deref(), Some("/g/50 off.png"));
+        assert_eq!(path("charts/a.png"), None);
+    }
+
+    #[test]
+    fn only_a_picture_in_a_file_is_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let words = dir.path().join("words.png");
+        std::fs::write(&words, "no picture").unwrap();
+        for path in ["/dev/zero", dir.path().to_str().unwrap(), words.to_str().unwrap(), "/not/there.png"] {
+            assert!(read_picture(path).is_err(), "{path}");
+        }
+    }
+}

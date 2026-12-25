@@ -220,18 +220,6 @@ fn embeds(block: &str) -> Vec<(Range<usize>, Embed)> {
         .collect()
 }
 
-/// The pictures a text shows (![alt](src)), in order, each source as it was written.
-pub fn picture_sources(text: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for block in blocks(text).into_iter().filter(|(_, code)| !code).map(|(range, _)| &text[range]) {
-        out.extend(embeds(block).into_iter().filter_map(|(at, _)| {
-            let c = LINK.captures(&block[at])?;
-            Some(c.get(3).or(c.get(4))?.as_str().to_owned())
-        }));
-    }
-    out
-}
-
 /// The file on this machine a Markdown picture's source names by its whole path (/a/b.png, file:///a%20b.png).
 pub fn whole_path(src: &str) -> Option<PathBuf> {
     let path = src.strip_prefix("file://").map_or(src, |p| p.strip_prefix("localhost").unwrap_or(p));
@@ -396,12 +384,6 @@ mod tests {
             [("- `a.jpg`\n\n  more of it\n- no file\n- `b.jpg`", vec!["/g/a.jpg".into(), "/g/b.jpg".into()]),
              ("After `c.jpg`.\nStill it.", vec!["/g/c.jpg".into()])]
         );
-    }
-
-    #[test]
-    fn the_pictures_a_text_shows() {
-        let text = "One ![a](/g/a%20b.png) and [a link](/g/no.png).\n\n```\n![c](/g/code.png)\n```\n\n- ![w](https://trail.invalid/w.png \"W\")\n- `![q](/g/quoted.png)`\n- ![s](</g/a space.png>)";
-        assert_eq!(picture_sources(text), ["/g/a%20b.png", "https://trail.invalid/w.png", "/g/a space.png"]);
     }
 
     #[test]

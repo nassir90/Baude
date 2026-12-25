@@ -5338,6 +5338,16 @@ impl Record {
     /// The focus kept on something the window draws (what had it closed, a menu's row pressed): the dialog, else the
     /// window. A dialog of gpui-kit's, drawn over them, has its own.
     fn focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // (a picture open large keeps the keys, whatever Tab went on to behind it)
+        let view = frontend_gpui::large_view::LargeView::lightbox_focus(self, window).cloned();
+        if let Some(view) = view
+            && (self.large.as_ref().is_some_and(|l| l.over_dialog()) || !gpui_kit::WindowExt::has_active_dialog(window, cx))
+        {
+            if !view.contains_focused(window, cx) {
+                window.focus(&view, cx);
+            }
+            return;
+        }
         if gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx) {
             return;
         }
@@ -6002,7 +6012,7 @@ impl frontend_gpui::large_view::LargeViewHost for Record {
             Said::Compact { compaction, .. } if c.summaries.contains(&summary_key(it, i)) => compaction.summary.as_deref(),
             Said::Compact { .. } | Said::Note { .. } => None,
         });
-        shown.flat_map(client_core::linked_media::picture_sources).filter_map(|src| frontend_gpui::large_view::Shown::at(&src)).collect()
+        shown.flat_map(frontend_gpui::large_view::sources).filter_map(|src| frontend_gpui::large_view::Shown::at(&src)).collect()
     }
 }
 
@@ -6011,7 +6021,8 @@ impl Record {
     /// View). false: not one that can be.
     fn open_large(&mut self, src: &str, at: Option<gpui::Point<gpui::Pixels>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use frontend_gpui::large_view::{self, LargeView as _, LargeViewHost as _, Shown};
-        let Some(me) = Shown::at(src) else { return false };
+        // (one in a dialog of ☰'s, the update's notes: it would open under it)
+        let Some(me) = Shown::at(src).filter(|_| self.app_dialog.is_none()) else { return false };
         let all = self.pictures();
         let found = all.iter().find(|s| s.path == me.path && s.url == me.url).cloned();
         let (me, all) = found.map_or_else(|| (me.clone(), vec![me.clone()]), |found| (found, all));

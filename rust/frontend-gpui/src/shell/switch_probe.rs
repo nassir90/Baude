@@ -102,7 +102,7 @@ impl Shell {
             say("starting up", &watch.held);
             let Ok(chats) = weak.update(cx, |this, _| {
                 let rows = this.frame.groups.iter().flat_map(|g| g.rows.iter());
-                let named = rows.filter_map(|r| Some((r.item(), r.chat.title.clone()?)));
+                let named = rows.filter_map(|r| Some((r.item(), r.chat.title.clone().flatten()?)));
                 named.filter(|(_, title)| title.starts_with("Long")).collect::<Vec<(HostItem, String)>>()
             }) else { return };
             eprintln!("switch-chats: {} chats", chats.len());

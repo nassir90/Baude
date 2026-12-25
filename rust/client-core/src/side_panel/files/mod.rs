@@ -98,9 +98,46 @@ pub fn git_out(folder: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim_end().to_owned())
 }
 
+/// The checkout a folder's in: its top folder, and the .git its worktrees share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    pub top: PathBuf,
+    pub common: PathBuf,
+}
+
+/// The checkout folder's in, or None: as git rev-parse says (--show-toplevel, --git-common-dir), but read from its .git.
+/// It's asked on the window's thread as a chat's opened, and starting git there held the window up for as long as git
+/// took (BaudeInternal#582).
+pub fn checkout(folder: &str) -> Option<Checkout> {
+    let folder = std::fs::canonicalize(folder).ok()?;
+    // (in a .git itself there's no checkout)
+    if folder.components().any(|c| c.as_os_str() == ".git") {
+        return None;
+    }
+    // (the path a file of git's own names, from the folder it's relative to)
+    let named = |file: &Path, from: &Path| {
+        let text = std::fs::read_to_string(file).ok()?;
+        let path = text.strip_prefix("gitdir:").unwrap_or(&text).trim();
+        Some(from.join(path))
+    };
+    for top in folder.ancestors() {
+        let dot = top.join(".git");
+        // (a worktree's or a submodule's is a file that says where it is: gone from there, it's in no checkout)
+        let linked = dot.is_file();
+        let dir = if linked { named(&dot, top)? } else { dot };
+        if dir.join("HEAD").exists() {
+            let common = named(&dir.join("commondir"), &dir).unwrap_or(dir);
+            return Some(Checkout { top: top.to_owned(), common: std::fs::canonicalize(&common).unwrap_or(common) });
+        } else if linked {
+            return None;
+        }
+    }
+    None
+}
+
 /// The repository's top folder a path's in, or None.
 pub fn repo_top(folder: &str) -> Option<String> {
-    git_out(folder, &["rev-parse", "--show-toplevel"]).filter(|t| !t.is_empty())
+    checkout(folder).map(|c| c.top.to_string_lossy().into_owned())
 }
 
 /// What the page opens on, the first time: the repository's top if the chat's folder is in one, else the folder
@@ -549,6 +586,41 @@ pub fn join(folder: &str, name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Which checkout a folder's in is read as git itself says: a repository, a folder in one, a worktree, a submodule,
+    /// through a link, in none, in a .git, in one whose .git isn't whole.
+    #[test]
+    fn a_folders_checkout_is_as_git_says() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |p: &str| dir.path().join(p).to_string_lossy().into_owned();
+        let run = |folder: &str, args: &[&str]| {
+            let who = ["-c", "user.name=a", "-c", "user.email=a@b", "-c", "protocol.file.allow=always"];
+            let out = std::process::Command::new("git").arg("-C").arg(folder).args(who).args(args).output().unwrap();
+            assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        for folder in ["one/src/deep", "two", "none/in", "one/broken/.git", "one/broken/in"] {
+            std::fs::create_dir_all(at(folder)).unwrap();
+        }
+        for repo in ["one", "two"] {
+            run(&at(repo), &["init", "-q"]);
+            run(&at(repo), &["commit", "-q", "--allow-empty", "-m", "first"]);
+        }
+        run(&at("one"), &["worktree", "add", "-q", &at("tree")]);
+        run(&at("one"), &["submodule", "add", "-q", &at("two"), "sub"]);
+        run(&at("one"), &["worktree", "add", "-q", &at("gone")]);
+        std::fs::remove_dir_all(at("one/.git/worktrees/gone")).unwrap();
+        std::fs::create_dir_all(at("tree/in")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(at("one/src"), at("link")).unwrap();
+        for folder in ["one", "one/src/deep", "tree", "tree/in", "one/sub", "link", "none/in", "one/.git", "one/.git/refs", "one/broken/in", "gone", "missing"] {
+            let folder = at(folder);
+            let git = git_out(&folder, &["rev-parse", "--show-toplevel"]).filter(|t| !t.is_empty()).map(|top| {
+                let common = git_out(&folder, &["rev-parse", "--git-common-dir"]).unwrap();
+                Checkout { top: top.into(), common: std::fs::canonicalize(Path::new(&folder).join(common)).unwrap() }
+            });
+            assert_eq!(checkout(&folder), git, "{folder}");
+        }
+    }
 
     fn e(name: &str, dir: bool) -> Entry {
         Entry {

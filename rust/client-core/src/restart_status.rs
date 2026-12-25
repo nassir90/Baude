@@ -146,8 +146,8 @@ pub fn blockers(
 
 /// These as rows: a Bot's by its name and picture; an agent run's by the host its chat is on (none known: no chat to
 /// see).
-fn rows(app: &AppState, key: &str, blockers: &[RestartBlocker]) -> Vec<Blocker> {
-    let mut rows = blockers(blockers, |id| {
+fn rows(app: &AppState, key: &str, these: &[RestartBlocker]) -> Vec<Blocker> {
+    let mut rows = blockers(these, |id| {
         let chat = app.hosts.remotes.get(key)?.chats.iter().find(|c| c.id == id)?;
         let bot = chat.bot.as_ref().and_then(Option::as_ref)?;
         Some((key.to_owned(), id.to_owned(), bot.name.clone()))

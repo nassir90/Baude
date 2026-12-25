@@ -110,7 +110,7 @@ impl Shell {
             }
             said("a while in", began, had);
             shoot("3-playing", cx);
-            let Ok(Some((_, _, _, length, track))) = owner.update(cx, look) else { return };
+            let Ok(Some((.., track))) = owner.update(cx, look) else { return };
             let (moved, had) = (Instant::now(), sent());
             let mut again = false;
             let position = point(track.left() + px(f32::from(track.size.width) * 0.8), track.center().y);
@@ -125,6 +125,8 @@ impl Shell {
                     window.draw(cx).clear(cx);
                 });
             }
+            // (it's there from the click on: playing once it's gone on past it)
+            let Ok(Some((_, _, to, ..))) = owner.update(cx, look) else { return };
             let mut shot = false;
             loop {
                 wait(cx, 10).await;
@@ -150,7 +152,7 @@ impl Shell {
                     shot = true;
                     shoot("4-seeking", cx);
                 }
-                if at > length.mul_f32(0.8) + Duration::from_millis(300) {
+                if at > to + Duration::from_millis(300) {
                     said("playing at 80%", moved, had);
                     break;
                 }

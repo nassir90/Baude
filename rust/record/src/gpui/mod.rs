@@ -248,7 +248,7 @@ pub struct Record {
     zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
-    chat_place: ReadingPlace,
+    chat_place: frontend_gpui::reading_place::ReadingPlace,
     /// Find in the chat read, while its bar's open: over the chat it was opened in.
     chat_find: Option<(String, Entity<frontend_gpui::chat_find::ChatFind>)>,
     cited: Option<(String, String)>,
@@ -493,7 +493,7 @@ impl Record {
             note_scroll: gpui::ScrollHandle::new(),
             zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
-            chat_place: ReadingPlace::default(),
+            chat_place: Default::default(),
             chat_find: None,
             cited: None,
             project: Reading::default(),
@@ -4172,17 +4172,7 @@ impl Record {
                         self.chat_scroll.scroll_to_top_of_item(ix);
                     }
                 }
-                let wide = f32::from(window.viewport_size().width) - if self.side { SIDE_WIDTH } else { 0. } - self.right.drawn(self.right_open, std::time::Instant::now());
-                if self.chat_place.drawn(&c.chat.path, wide, &self.chat_scroll) {
-                    let me = cx.entity().downgrade();
-                    // (once this frame's laid it out)
-                    window.on_next_frame(move |_, cx| {
-                        let _ = me.update(cx, |this, cx| {
-                            this.chat_place.put(&this.chat_scroll);
-                            cx.notify();
-                        });
-                    });
-                }
+                let place = self.chat_place.clone();
                 let chat = div()
                     .id("chat")
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
@@ -4206,13 +4196,14 @@ impl Record {
                     .gap(px(14.))
                     .children(items.into_iter().map(|item| {
                         let row = width(div(), 760.).relative().pr(px(20.)).child(item);
-                        let Some(marks) = marks.clone() else { return row.pl(px(20.)) };
-                        row.pl(px(40.)).child(gpui::canvas(
+                        let Some(marks) = marks.clone() else { return place.row(row.pl(px(20.))) };
+                        place.row(row.pl(px(40.)).child(gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
-                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
-                    }))
-                    .into_any_element();
+                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full()))
+                    }));
+                // (its place kept as a bar beside it slides, is dragged, opens or shuts)
+                let chat = self.chat_place.around(&c.chat.path, &self.chat_scroll, chat).into_any_element();
                 // (folded from there: its mark at the top)
                 let chat = chat_marks::pinned(chat, theme.list, metrics.body, move |open, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
@@ -4999,57 +4990,6 @@ fn unused(_: ClickEvent, _: PathBuf) {}
 fn said_view(view: &str, chat: &Chat, index: usize) -> bool {
     let key = said_id(chat, index).to_string();
     view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
-}
-
-/// Where a chat's being read, kept as its width changes: the message at the view's top and how far through it, not
-/// pixels, which are another part of it once its lines are longer or shorter.
-#[derive(Default)]
-struct ReadingPlace {
-    /// The chat, and how wide it was as it was last laid out.
-    laid: Option<(String, f32)>,
-    /// The message, how far through it, and the scroll that put it there (scrolled since: another place).
-    held: Option<(usize, f32, gpui::Pixels)>,
-}
-
-impl ReadingPlace {
-    /// The chat's drawn wide: true if that isn't how it was laid out, its place then held to be put back (put).
-    fn drawn(&mut self, path: &str, wide: f32, scroll: &gpui::ScrollHandle) -> bool {
-        let was = self.laid.replace((path.to_owned(), wide));
-        if !was.as_ref().is_some_and(|(p, w)| p == path && *w != wide) {
-            if was.is_none_or(|(p, _)| p != path) {
-                self.held = None;
-            }
-            return false;
-        }
-        let at = scroll.offset().y;
-        if self.held.is_some_and(|(_, _, put)| (put - at).abs() < px(1.)) {
-            return true;
-        }
-        let top = scroll.bounds().top();
-        self.held = (0..scroll.children_count()).find_map(|ix| {
-            let item = scroll.bounds_for_item(ix)?;
-            // (its bottom under the view's top; the bounds are as if nothing were scrolled)
-            (item.bottom() + at > top).then(|| {
-                let through = (top - item.top() - at) / item.size.height.max(px(1.));
-                (ix, through, at)
-            })
-        });
-        // (at its very top or its end: there still)
-        if at >= px(0.) {
-            self.held = None;
-        }
-        self.held.is_some()
-    }
-
-    /// Laid out as wide as it's drawn now: scrolled back to the place held.
-    fn put(&mut self, scroll: &gpui::ScrollHandle) {
-        let Some((ix, through, _)) = self.held else { return };
-        let Some(item) = scroll.bounds_for_item(ix) else { return };
-        let mut offset = scroll.offset();
-        offset.y = (scroll.bounds().top() - item.top() - item.size.height * through).clamp(-scroll.max_offset().y, px(0.));
-        scroll.set_offset(offset);
-        self.held = Some((ix, through, offset.y));
-    }
 }
 
 /// What a compaction's summary is kept open by (Chat::summaries).

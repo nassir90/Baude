@@ -73,17 +73,23 @@ impl Shell {
     /// The left bar's width as it's drawn now: sliding, where the slide's got to; shut, 0.
     pub(super) fn sidebar_drawn(&self) -> f32 {
         match self.sidebar_slide {
-            Some(slide) => slide.at(client_core::rt::Instant::now()) as f32,
-            None if self.sidebar => self.sidebar_width,
+            Some(slide) => (slide.at(client_core::rt::Instant::now()) as f32).min(self.sidebar_room.max(SIDEBAR_LEAST)),
+            None if self.sidebar => self.sidebar_wide(),
             None => 0.,
         }
     }
 
-    /// The widest the sidebar can be in a window this wide: its share of it, and no more than leaves the chat its least
-    /// beside the side panel at its own.
-    pub(super) fn sidebar_most(&self, window: f32) -> f32 {
+    /// As wide as the left bar is open: what it was dragged to, or what the window has room for if that's less now (the
+    /// side panel opened, the window narrowed), till it has it again.
+    fn sidebar_wide(&self) -> f32 {
+        self.sidebar_width.min(self.sidebar_room).max(SIDEBAR_LEAST)
+    }
+
+    /// What a window this wide has for the left bar: the chat at its least, beside the side panel at its own while
+    /// that's open.
+    fn room_for_sidebar(&self, window: f32) -> f32 {
         let panel = if self.view.side_panel_open { client_core::side_panel::width::LEAST as f32 } else { 0. };
-        (window * SIDEBAR_MOST).min(window - 8. - panel - frontend_gpui::side_pages::CHAT_LEAST).max(SIDEBAR_LEAST)
+        window - 8. - panel - frontend_gpui::side_pages::CHAT_LEAST
     }
 
     /// The left bar slid open or shut, from wherever it's got to, as the side panel is.
@@ -93,7 +99,7 @@ impl Shell {
         }
         let from = self.sidebar_drawn();
         self.sidebar = show;
-        let to = if show { self.sidebar_width } else { 0. };
+        let to = if show { self.sidebar_wide() } else { 0. };
         self.sidebar_slide = Some(client_core::side_panel::slide::Slide::new(from.into(), to.into()));
         cx.notify();
     }
@@ -119,7 +125,8 @@ impl Shell {
     /// it for when it's next opened.
     pub(super) fn sidebar_dragged(&mut self, event: &gpui::DragMoveEvent<SidebarDrag>, window: &Window, cx: &mut Context<Self>) {
         let Some((x, from)) = self.sidebar_drag else { return };
-        let most = self.sidebar_most(f32::from(window.viewport_size().width));
+        let whole = f32::from(window.viewport_size().width);
+        let most = (whole * SIDEBAR_MOST).min(self.room_for_sidebar(whole)).max(SIDEBAR_LEAST);
         let want = from + f32::from(event.event.position.x) - x;
         if want <= client_core::side_panel::width::SHUT as f32 {
             if self.sidebar {
@@ -562,10 +569,7 @@ impl Render for Shell {
             let calls = std::mem::take(&mut self.tool_scenes);
             self.meta_tools_run(calls, cx);
         }
-        // (the left bar narrower where the window has no room for it, the panel at its least and the chat at its)
-        if self.sidebar {
-            self.sidebar_width = self.sidebar_width.min(self.sidebar_most(f32::from(window.viewport_size().width)));
-        }
+        self.sidebar_room = self.room_for_sidebar(f32::from(window.viewport_size().width));
         // (before the header, which has the bar's start in it once none of the left bar's drawn)
         let sidebar_shown = self.sidebar_moves(window);
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
@@ -2436,13 +2440,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
-                    this.sidebar_drag = Some((f32::from(event.position.x), this.sidebar_width));
+                    this.sidebar_drag = Some((f32::from(event.position.x), this.sidebar_wide()));
                 }),
             )
             .on_drag(SidebarDrag, |_, _, _, cx: &mut App| gpui::AppContext::new(cx, |_| SidebarDragGhost));
         // (its ground: the theme's sidebar colour; a package's own CSS for it, GTK's .baude-sidebar/.session-sidebar (XP's
         // task pane: a blue gradient), over that, laid down before what's in it)
-        let ground = column().relative().w(px(self.sidebar_width)).flex_shrink_0().when(self.sidebar_full(skin), |el| el.h_full());
+        let ground = column().relative().w(px(self.sidebar_wide())).flex_shrink_0().when(self.sidebar_full(skin), |el| el.h_full());
         let ground = if skin.scened() {
             ground
         } else {

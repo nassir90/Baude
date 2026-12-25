@@ -100,6 +100,22 @@ impl Scrolled {
         self.glide.is_some()
     }
 
+    /// The tab in front brought into view, once per tab, number of them and width; whether that's still to do.
+    fn show(&mut self, selected: usize, count: usize) -> bool {
+        let key = (selected, count, f32::from(self.row.bounds().size.width).round() as i32);
+        // (none open: none to show)
+        if selected >= count || self.seen == Some(key) {
+            return false;
+        }
+        // (as it's laid out with this many: a tab just opened, from the next frame)
+        let shown = self.row.children_count() == count && super::side_pages::bring_in_view(&self.row, selected);
+        if shown {
+            self.glide = None;
+            self.seen = Some(key);
+        }
+        !shown
+    }
+
     /// A wheel's click, by pixels: on from where the one before it was going, never past either end.
     fn click(&mut self, by: f32, now: Instant) {
         let at = -f32::from(self.row.offset().x);
@@ -123,18 +139,9 @@ impl RenderOnce for Strip {
         let scrolled = window.use_keyed_state(id.clone(), cx, |_, _| Scrolled::default());
         let count = tabs.len();
         let (row, more) = scrolled.update(cx, |this, _| {
-            let mut more = this.step(Instant::now());
-            let key = (selected, count, f32::from(this.row.bounds().size.width).round() as i32);
-            if this.seen != Some(key) {
-                // (as it's laid out with this many: a tab just opened, from the next frame)
-                if this.row.children_count() == count && super::side_pages::bring_in_view(&this.row, selected) {
-                    this.glide = None;
-                    this.seen = Some(key);
-                } else {
-                    more = true;
-                }
-            }
-            (this.row.clone(), more)
+            let gliding = this.step(Instant::now());
+            let unseen = this.show(selected, count);
+            (this.row.clone(), gliding || unseen)
         });
         #[cfg(test)]
         tests::ROW.set(Some(row.clone()));
@@ -151,12 +158,21 @@ impl RenderOnce for Strip {
             // (a wheel's clicks taken before the row jumps by them)
             .child(
                 canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| {
-                        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
+                    {
+                        let scrolled = scrolled.clone();
+                        move |bounds, window, cx| {
+                            // (another width than the tab in front was brought into view at)
+                            if scrolled.read(cx).seen.is_some_and(|(_, _, wide)| wide != f32::from(bounds.size.width).round() as i32) {
+                                window.request_animation_frame();
+                            }
+                            window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
+                        }
+                    },
+                    move |_, hitbox, window, _| {
+                        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
                             let ScrollDelta::Lines(lines) = event.delta else { return };
                             let by = if lines.x == 0. { lines.y } else { lines.x };
-                            if phase != gpui::DispatchPhase::Capture || by == 0. || !bounds.contains(&event.position) {
+                            if phase != gpui::DispatchPhase::Capture || by == 0. || !hitbox.should_handle_scroll(window) {
                                 return;
                             }
                             if scrolled.read(cx).row.max_offset().x <= px(0.) {
@@ -275,7 +291,36 @@ mod tests {
     }
 
     #[test]
-    fn a_wheels_click_is_eased_and_the_next_goes_on_from_it() {
+    fn a_bar_with_no_tabs_asks_for_no_frames() {
+        assert!(!Scrolled::default().show(0, 0));
+        assert!(Scrolled::default().show(0, 1));
+    }
+
+    #[gpui::test]
+    fn a_wheels_clicks_add_up(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_kit::init);
+        let (bar, cx) = cx.add_window_view(|_, _| Bar(12, 0));
+        let draw = |cx: &mut gpui::VisualTestContext| {
+            for _ in 0..3 {
+                bar.update(cx, |_, cx| cx.notify());
+                cx.run_until_parked();
+            }
+            ROW.with_borrow(|row| row.as_ref().unwrap().offset().x)
+        };
+        assert_eq!(draw(cx), px(0.));
+        for _ in 0..2 {
+            cx.simulate_event(ScrollWheelEvent { position: point(px(300.), px(10.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
+        }
+        std::thread::sleep(EASE + Duration::from_millis(20));
+        assert_eq!(draw(cx), px(-6. * CLICK));
+        // (under the bar: not its)
+        cx.simulate_event(ScrollWheelEvent { position: point(px(300.), px(60.)), delta: ScrollDelta::Lines(point(0., -3.)), ..Default::default() });
+        std::thread::sleep(EASE + Duration::from_millis(20));
+        assert_eq!(draw(cx), px(-6. * CLICK));
+    }
+
+    #[test]
+    fn a_wheels_click_is_eased() {
         let mut bar = Scrolled::default();
         let start = Instant::now();
         // (nothing to scroll: it stays)

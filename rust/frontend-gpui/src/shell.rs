@@ -743,6 +743,8 @@ struct Shell {
     drawing_well: client_core::wells::WellId,
     /// The sidebar's width (dragged at its right edge), and where a drag of it started (the pointer's x, the width).
     sidebar_width: f32,
+    /// What the window has room for of it, as last drawn (Shell::room_for_sidebar).
+    sidebar_room: f32,
     /// The left bar sliding open or shut: the width drawn meanwhile.
     sidebar_slide: Option<client_core::side_panel::slide::Slide>,
     sidebar_drag: Option<(f32, f32)>,
@@ -1331,6 +1333,7 @@ impl Shell {
             pane_picker: None,
             drawing_well: wells::MAIN,
             sidebar_width: view::SIDEBAR_WIDTH,
+            sidebar_room: f32::INFINITY,
             sidebar_slide: None,
             sidebar_drag: None,
             put_in_box: Vec::new(),
@@ -2896,7 +2899,7 @@ impl Shell {
             .network
             .read(|app| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?.held())
             .map_or(0, |(first, _)| first);
-        self.reading_pages.is_some() || (first > 0 && self.fetching_older.contains(&(item.clone(), first)))
+        first > 0 && (self.reading_pages.is_some() || self.fetching_older.contains(&(item.clone(), first)))
     }
 
     /// The open chat's page before what's held of it, asked of its host (read_chat_before), once per place; a read that
@@ -2940,20 +2943,17 @@ impl Shell {
                 if let Some(why) = failed {
                     this.older_failed = Some(std::time::Instant::now());
                     let key = (item.clone(), first);
-                    let kept = this.with_chat_well(&item, |this| {
-                        this.fetching_older.remove(&key);
+                    // (let go of wherever it's held: the well that asked mayn't be the one that's told, the chat in two)
+                    this.fetching_older.remove(&key);
+                    for well in this.wells.iter_mut() {
+                        well.forget_older(&key);
+                    }
+                    this.with_chat_well(&item, |this| {
                         this.failure = Some(why);
                         if let Some(find) = this.find.clone() {
                             find.update(cx, |find, cx| find.not_read(cx));
                         }
                     });
-                    // (no well shows it any more: let go of wherever it's held)
-                    if kept.is_none() {
-                        this.fetching_older.remove(&key);
-                        for well in this.wells.iter_mut() {
-                            well.forget_older(&key);
-                        }
-                    }
                     return cx.notify();
                 }
                 this.older_failed = None;

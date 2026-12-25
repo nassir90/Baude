@@ -231,6 +231,24 @@ pub fn append(reply: &mut DepsReply) {
     }
 }
 
+/// Linux often has no shasum: the installer's files are checked with sha256sum there.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_installer_checks_files_without_shasum() {
+    let root = env::temp_dir().join(format!("baude-voice-sums-{}", std::process::id()));
+    fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink("/usr/bin/sha256sum", root.join("sha256sum")).unwrap();
+    fs::write(root.join("model"), "words").unwrap();
+    let sums = include_str!("../models.sh").lines().find(|l| l.starts_with("sums()")).unwrap();
+    let checked = |hash: &str| {
+        let script = format!("{sums}\necho '{hash}  model' | sums");
+        Command::new("/usr/bin/env").args(["-i", &format!("PATH={}", root.display()), "/bin/bash", "-c", &script]).current_dir(&root).output().unwrap().status.success()
+    };
+    assert!(checked("dba36bffa5cab0f922d087a3aeb179f9d4e745df40b323e1b1471402848c8a3e"));
+    assert!(!checked(&"0".repeat(64)));
+    fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn desktop_dependency_rows() {
     let mut reply = DepsReply::default();

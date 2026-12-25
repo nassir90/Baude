@@ -305,15 +305,10 @@ pub fn spin(id: &str, value: f64, look: Look) -> (Div, ElementId, ElementId) {
     (face, down, up)
 }
 
-/// A small flat button showing an icon (never a character in its place, drawn by whichever font has it), what's beside
-/// it saying what it does.
-pub fn bare_icon_button(id: impl Into<ElementId>, icon: &str) -> Button {
-    Button::new(id).icon(gpui_kit::Icon::empty().path(SharedString::from(icon.to_owned()))).small().ghost()
-}
-
-/// A small flat button showing an icon, its tip what it does.
+/// A small flat button showing an icon (never a character in its place, drawn by whichever font has it), its tip what
+/// it does.
 pub fn icon_button(id: impl Into<ElementId>, icon: &str, tip: String) -> Button {
-    bare_icon_button(id, icon).tooltip(tip)
+    Button::new(id).icon(gpui_kit::Icon::empty().path(SharedString::from(icon.to_owned()))).small().ghost().tooltip(tip)
 }
 
 /// A dialog's own close, at its header's end.

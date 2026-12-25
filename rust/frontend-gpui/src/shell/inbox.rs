@@ -1163,9 +1163,9 @@ impl Shell {
         }
         if let Some((head, why)) = inboxask::proposal_said(ask) {
             let status = inboxask::proposal(ask).map(|p| p.status);
-            // (the model's own icon before its name, which these lines begin with)
-            let head = div().flex().items_center().gap(px(6.))
-                .children(inboxask::proposal(ask).and_then(|p| frontend_gpui::model_palette::icon(&p.model, &p.name, 16.)).map(|i| i.text_color(theme.foreground)))
+            // (the model's own icon before its name, which these lines begin with, beside the first line of a long one)
+            let head = div().flex().gap(px(6.))
+                .children(inboxask::proposal(ask).and_then(|p| frontend_gpui::model_palette::icon(&p.model, &p.name, 16.)).map(|i| i.mt(px(2.)).text_color(theme.foreground)))
                 .child(div().min_w_0().child(head));
             let mut said = div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).rounded(px(10.)).bg(theme.primary.opacity(0.1));
             if status == Some(InboxProposalStatus::Answering) {

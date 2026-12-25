@@ -215,11 +215,11 @@ fn spin_row<H: SettingsHost>(
     cx: &mut Context<H>,
 ) -> AnyElement {
     let (face, down, up) = kit::spin(id, value, look);
-    let minus = kit::bare_icon_button(down, "adwaita/list-remove-symbolic.svg").on_click(cx.listener(move |this, _, _, cx| {
+    let minus = kit::icon_button(down, "adwaita/list-remove-symbolic.svg", say("phone_settings.smaller", &[])).on_click(cx.listener(move |this, _, _, cx| {
         this.save_settings(|s| key.step(s, false));
         cx.notify();
     }));
-    let plus = kit::bare_icon_button(up, "adwaita/list-add-symbolic.svg").on_click(cx.listener(move |this, _, _, cx| {
+    let plus = kit::icon_button(up, "adwaita/list-add-symbolic.svg", say("phone_settings.larger", &[])).on_click(cx.listener(move |this, _, _, cx| {
         this.save_settings(|s| key.step(s, true));
         cx.notify();
     }));

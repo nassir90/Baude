@@ -63,6 +63,7 @@ mod proofing;
 mod unexplained;
 mod meta_panel;
 mod pending;
+mod comes_back;
 #[cfg(feature = "snapshot")]
 mod passage_scene;
 #[cfg(feature = "snapshot")]
@@ -112,13 +113,16 @@ pub fn run(launch: Launch) -> ExitCode {
             }
             let dress = frontend_gpui::scene::dress(&package, theme_path.as_deref(), cx);
             let bounds = frontend_gpui::app_window::place(launch.size, (1320., 860.), cx);
+            let place = launch.kept.as_ref().map_or(gpui::WindowBounds::Windowed(bounds), |kept| {
+                frontend_gpui::app_window::restored(&kept.place, bounds, cx)
+            });
             let launch = launch.clone();
             let snapshot = launch.snapshot.clone();
             let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
             // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
             cx.spawn(async move |cx| {
                 let opened = cx.open_window(
-                    WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
+                    WindowOptions { window_bounds: Some(place), show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
                         #[cfg(feature = "snapshot")]
                         if launch.snapshot.is_some() && std::env::var("RECORD_ACT").as_deref()==Ok("page-check-wrap") {
@@ -384,6 +388,10 @@ pub struct Record {
     reading: bool,
     open_first: bool,
     pending_notebook: Option<String>,
+    /// What a restart kept of the window, till its notebook's shown.
+    coming_back: Option<client_core::record::kept_window::KeptWindow>,
+    /// How far down the page and the chat it shows were scrolled, till they're laid out, and until when.
+    scroll_back: Option<(f32, f32, std::time::Instant)>,
     want_first: bool,
     /// Why the Bots' docs couldn't be read, if they couldn't.
     hosted_error: Option<String>,
@@ -600,6 +608,8 @@ impl Record {
             reading: false,
             open_first: false,
             pending_notebook: None,
+            coming_back: None,
+            scroll_back: None,
             want_first: false,
             hosted_error: None,
             save_failed: Default::default(),
@@ -906,6 +916,9 @@ impl Record {
         }
         if let Some(chat) = launch.chat.clone() {
             me.open_chat(&chat, true, cx);
+        }
+        if let Some(kept) = launch.kept.clone() {
+            me.come_back(kept, window, cx);
         }
         me.remember_reading(cx);
         // (the Record running here: later starts' requests, other hosts' changes: record.sock, client-core listen)
@@ -1520,7 +1533,10 @@ impl Record {
                     .open
                     .clone()
                     .filter(|id| self.store.find(id).is_some());
-                self.show(open.as_deref(), window, cx);
+                // (a notebook asked for and still being read is the one to show)
+                if self.pending_notebook.is_none() {
+                    self.show(open.as_deref(), window, cx);
+                }
                 cx.notify();
                 let _ = taken.send(ok);
             }
@@ -1686,7 +1702,9 @@ impl Record {
             self.edits.clear();
             self.show_conflicts();
             self.review_at = None;
-            if self.meta.passages.page.is_some() {
+            // (a page's quote a restart kept is this notebook's)
+            let its = self.coming_back.as_ref().is_some_and(|kept| kept.notebook.as_deref() == id);
+            if self.meta.passages.page.is_some() && !its {
                 self.meta.passages = Default::default();
             }
         }
@@ -2579,9 +2597,9 @@ impl Record {
         }
     }
 
-    /// What's written saved and the open tabs kept, then this process replaced by Record started again as it was (its
-    /// arguments), on program if given (a newer version's), else the code built now, which opens the same notebook and
-    /// tabs; why not, said.
+    /// What's written saved and the window kept, then this process replaced by Record started again as it was (its
+    /// arguments), on program if given (a newer version's), else the code built now, which puts the window back
+    /// (comes_back.rs); why not, said.
     fn restart_onto(&mut self, program: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
         let Some(program) = program.or_else(client_core::restart::program_path) else {
@@ -2595,7 +2613,12 @@ impl Record {
         if let Err(e) = self.flush_saves() {
             return self.toast(e.to_string(), window, cx);
         }
-        let error = client_core::restart::exec_command(&mut command);
+        // (one that couldn't be kept isn't lost for it: no restart then)
+        let error = match client_core::restart::keep(&self.kept_window(window, cx)) {
+            Ok(()) => client_core::restart::exec_command(&mut command),
+            Err(error) => error,
+        };
+        client_core::restart::forget();
         self.flushed = false;
         self.toast(error.to_string(), window, cx);
     }
@@ -3637,7 +3660,8 @@ impl Record {
     // A note uses the last chat selected, including an already-open tab.
     fn remember_reading(&mut self, cx: &mut Context<Self>) {
         let visible = match self.tabs.get(self.selected) {
-            Some(Tab::Chat(c)) => Some(&c.chat),
+            // (not the first of those there while the notebook a restart kept, and which tab was shown, is still to come)
+            Some(Tab::Chat(c)) if self.coming_back.is_none() => Some(&c.chat),
             _ => None,
         };
         if !self.project.select(visible, &mut self.store.reading) { return; }
@@ -4462,6 +4486,10 @@ impl Render for Record {
             };
             self.show(first.as_deref(), window, cx);
         }
+        if ready {
+            self.tabs_back(false, window, cx);
+        }
+        self.scrolled_back(window);
         self.focus_drawn(window, cx);
         let theme = cx.theme().clone();
         let viewport = window.viewport_size();

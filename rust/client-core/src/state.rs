@@ -17,8 +17,8 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{
     Message,
     types::{
-        AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, InboxAsk, InboxChanged,
-        InboxReply, Info, LoginState, QueueChanged, Session, Sessions, ShowChat, Stopping, TaskRunReply, TasksReply,
+        AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, Exited, InboxAsk, InboxChanged,
+        InboxReply, Info, LoginState, QueueChanged, Session, SessionState, Sessions, ShowChat, Stopping, TaskRunReply, TasksReply,
         TranscriptReply, TurnEnded,
     },
 };
@@ -70,6 +70,20 @@ pub struct HostState {
     pub stopping: Option<Stopping>,
     pub update: Option<AppsUpdate>,
     pub turn_ended: BTreeMap<String, TurnEnded>,
+    /// Chats whose agent went without being told to, since they were last written in: why, for the message that
+    /// starts it again to say.
+    pub gone: BTreeMap<String, Gone>,
+    /// The chats open here with their agent running as the host's connection was lost.
+    pub running_as_lost: BTreeSet<String>,
+}
+
+/// Why a chat's agent isn't running, where it wasn't told to stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gone {
+    /// It exited by itself.
+    Exited,
+    /// It went while its host couldn't be reached.
+    Lost,
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -104,6 +118,7 @@ pub enum DesktopUpdate {
     /// A chat picked in the host's menu bar item: for a window, not the state.
     ShowChat(Box<ShowChat>),
     TurnEnded(Box<TurnEnded>),
+    Exited(Box<Exited>),
     /// A chat's sign-in changed on its host: kept with its attach's answer, whose login it updates.
     LoginState(Box<LoginState>),
     /// A line of a head's own tools (app_tools: Meta's), relayed by the host: for the app, not the state.
@@ -182,6 +197,7 @@ impl DesktopUpdate {
                 | AppsUpdate::OP
                 | ShowChat::OP
                 | TurnEnded::OP
+                | Exited::OP
                 | LoginState::OP
         )
     }
@@ -202,6 +218,7 @@ impl DesktopUpdate {
             Self::AppsUpdate(_) => AppsUpdate::OP,
             Self::ShowChat(_) => ShowChat::OP,
             Self::TurnEnded(_) => TurnEnded::OP,
+            Self::Exited(_) => Exited::OP,
             Self::LoginState(_) => LoginState::OP,
             Self::AppTool(_) => "mcp",
         }
@@ -252,6 +269,7 @@ impl DesktopUpdate {
             AppsUpdate::OP => Some(Self::AppsUpdate(Box::new(frame.decode()?))),
             ShowChat::OP => Some(Self::ShowChat(Box::new(frame.decode()?))),
             TurnEnded::OP => Some(Self::TurnEnded(Box::new(frame.decode()?))),
+            Exited::OP => Some(Self::Exited(Box::new(frame.decode()?))),
             LoginState::OP => Some(Self::LoginState(Box::new(frame.decode()?))),
             "mcp_open" | "mcp" | "mcp_close" | "mcp_late" => {
                 let mut event: AppToolEvent = frame.decode_as()?;
@@ -292,6 +310,32 @@ impl HostState {
         true
     }
 
+    /// What the chat says as a message starts its stopped agent again, and why it had stopped: nothing where it's
+    /// running, or nothing's been said in it.
+    pub fn resumes(&self, session: &str) -> Option<String> {
+        use crate::copy::say;
+        let chat = self.chats.iter().find(|c| c.id == session)?;
+        if chat.draft == Some(true) || self.transcripts.get(session).is_some_and(Transcript::unsaid) {
+            return None;
+        }
+        if chat.state != Some(SessionState::Stopped) {
+            return None;
+        }
+        let reason = match self.gone.get(session) {
+            Some(Gone::Exited) => "chat_notes.exited",
+            Some(Gone::Lost) => "chat_notes.lost",
+            None => return Some(say("chat_notes.resumed", &[])),
+        };
+        Some(say("chat_notes.resumed_from", &[("reason", say(reason, &[]).into())]))
+    }
+
+    /// Its connection lost: the chats open here with their agent running, looked at again as it's back.
+    pub(crate) fn lose_running(&mut self) {
+        let running = |c: &&Session| self.attached.contains_key(&c.id) && !matches!(c.state, None | Some(SessionState::Stopped));
+        let lost: Vec<_> = self.chats.iter().filter(running).map(|c| c.id.clone()).collect();
+        self.running_as_lost.extend(lost);
+    }
+
     /// Apply a typed desktop update in wire order.
     /// own_daemon: the main local host (its chats listed only are kept as any host's are).
     pub fn apply(&mut self, update: DesktopUpdate, own_daemon: bool) -> Result<(), Error> {
@@ -326,11 +370,26 @@ impl HostState {
                         if old.get(&chat.id).copied().flatten()
                             != chat.rotated.as_ref().and_then(Option::as_ref)
                         {
-                            self.transcripts.remove(&chat.id);
+                            // (its conversation another one now: only what was said of that stays)
+                            if let Some(mut transcript) = self.transcripts.remove(&chat.id)
+                                && transcript.keep_new()
+                            {
+                                self.transcripts.insert(chat.id.clone(), transcript);
+                            }
                             self.turn_ended.remove(&chat.id);
                             self.attached.remove(&chat.id);
+                            self.gone.remove(&chat.id);
                         }
                     }
+                    for id in std::mem::take(&mut self.running_as_lost) {
+                        if chats.iter().any(|c| c.id == id && c.state == Some(SessionState::Stopped)) {
+                            self.gone.entry(id).or_insert(Gone::Lost);
+                        }
+                    }
+                    // (started again since, by this window or another: why it had stopped is over)
+                    let stopped = |c: &Session| c.state == Some(SessionState::Stopped);
+                    let was_stopped: BTreeSet<_> = self.chats.iter().filter(|c| stopped(c)).map(|c| c.id.clone()).collect();
+                    self.gone.retain(|id, _| chats.iter().any(|c| &c.id == id && (stopped(c) || !was_stopped.contains(id))));
                     self.chats = chats;
                     self.chats_listed = true;
                 }
@@ -345,6 +404,14 @@ impl HostState {
                 }
                 self.inbox = frame.asks;
                 self.inbox_listed = true;
+            }
+            DesktopUpdate::Exited(frame) => {
+                let clean = frame.code.flatten().and_then(|c| c.as_i64()) == Some(0);
+                if frame.stopped == Some(true) || clean {
+                    self.gone.remove(&frame.session);
+                } else {
+                    self.gone.insert(frame.session, Gone::Exited);
+                }
             }
             DesktopUpdate::InboxDropped { id } => {
                 self.ask_drafts.remove(&id);
@@ -455,6 +522,8 @@ pub enum LiveKind {
     Spent,
     /// A message this window sent (`_said`).
     Said,
+    /// A quiet line this window put in the chat (`_note`, note_frame).
+    Note,
     /// A piece of a message as it streams (`stream_event`).
     Delta,
     /// The agent's answer to a control request (`control_response`).
@@ -475,6 +544,7 @@ impl From<&Value> for LiveMessage {
     fn from(frame: &Value) -> Self {
         let kind = match frame.get("type").and_then(Value::as_str) {
             Some("_said") => LiveKind::Said,
+            Some("_note") => LiveKind::Note,
             Some("stream_event") => LiveKind::Delta,
             Some("control_response") => LiveKind::Answer,
             Some("system") => LiveKind::System,
@@ -484,7 +554,22 @@ impl From<&Value> for LiveMessage {
     }
 }
 
+/// A quiet line for a chat, in order with what's said in it. of: the message it goes with, gone if that's queued
+/// instead. new: it starts a conversation.
+pub fn note_frame(text: &str, of: Option<&str>, new: bool) -> Value {
+    serde_json::json!({"type": "_note", "uuid": of.unwrap_or_default(), "text": text, "new": new})
+}
+
 impl LiveMessage {
+    fn starts_new(&self) -> bool {
+        #[derive(Deserialize)]
+        struct Noted {
+            #[serde(default)]
+            new: bool,
+        }
+        self.kind == LiveKind::Note && self.read::<Noted>().is_some_and(|n| n.new)
+    }
+
     /// What it says, as a T; None: nothing's left of it, or it isn't one.
     pub fn read<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
         (self.kind != LiveKind::Spent).then(|| serde_json::from_str(&self.json).ok())?
@@ -576,6 +661,68 @@ mod settle_tests {
     }
 
     #[test]
+    fn a_chat_says_its_resumed_only_where_its_agent_is_started_again() {
+        let chat = |state: &str| -> DesktopUpdate {
+            let frame = serde_json::json!({"op": "sessions", "sessions": [{"id": "c1", "state": state}, {"id": "new", "state": "stopped", "draft": true}]});
+            DesktopUpdate::Sessions(Box::new(serde_json::from_value(frame).unwrap()))
+        };
+        let exited = |code: i64, stopped: bool| {
+            let frame = serde_json::json!({"op": "exited", "session": "c1", "code": code, "stopped": stopped});
+            DesktopUpdate::Exited(Box::new(serde_json::from_value(frame).unwrap()))
+        };
+        let mut host = HostState::default();
+        host.apply(chat("idle"), true).unwrap();
+        assert_eq!(host.resumes("c1"), None, "attached to, not resumed");
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"));
+        assert_eq!(host.resumes("new"), None, "nothing said in it");
+        host.apply(exited(-15, true), true).unwrap();
+        host.apply(exited(0, false), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"), "told to stop, or done");
+        host.apply(exited(1, false), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from claude binary error —"));
+        host.apply(chat("idle"), true).unwrap();
+        assert_eq!(host.resumes("c1"), None, "started again by another window");
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed —"), "why it had stopped before is over");
+        // (its end told before the listing that says it's stopped)
+        host.apply(chat("idle"), true).unwrap();
+        host.apply(exited(1, false), true).unwrap();
+        host.apply(chat("idle"), true).unwrap();
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from claude binary error —"));
+
+        host.gone.clear();
+        host.apply(chat("working"), true).unwrap();
+        host.attached.insert("c1".into(), Attached::default());
+        host.lose_running();
+        host.apply(chat("stopped"), true).unwrap();
+        assert_eq!(host.resumes("c1").as_deref(), Some("— Resumed from network error —"));
+
+        let moved = host.transcripts.entry("c1".into()).or_default();
+        moved.push_live(note_frame("Model → Sample: a new conversation", None, true));
+        assert_eq!(host.resumes("c1"), None, "a conversation just started");
+        let moved = host.transcripts.get_mut("c1").unwrap();
+        moved.push_live(serde_json::json!({"type": "assistant", "message": {"id": "m1", "content": []}}));
+        assert!(host.resumes("c1").is_some());
+    }
+
+    #[test]
+    fn a_note_goes_with_what_came_before_it_unless_it_starts_the_conversation() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(note_frame("Model → Opus", None, false));
+        transcript.push_live(note_frame("Model → Sample: a new conversation", None, true));
+        transcript.clear_live();
+        assert_eq!(transcript.live.len(), 1);
+        assert!(transcript.keep_new());
+        assert_eq!(transcript.live[0].read::<Value>().unwrap()["text"], "Model → Sample: a new conversation");
+        transcript.push_live(note_frame("— Resumed —", Some("m1"), false));
+        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "m1"}));
+        transcript.unsay(&["m1".into()]);
+        assert_eq!(transcript.live.len(), 1, "queued instead: nothing resumed");
+    }
+
+    #[test]
     fn a_message_said_stays_through_an_attach_again() {
         let mut transcript = Transcript::default();
         transcript.push_live(serde_json::json!({"type": "stream_event"}));
@@ -619,7 +766,7 @@ impl Transcript {
             uuid: String,
         }
         let held = |f: &LiveMessage| {
-            f.kind == LiveKind::Said && f.read::<Sent>().is_some_and(|sent| queued.contains(&sent.uuid))
+            matches!(f.kind, LiveKind::Said | LiveKind::Note) && f.read::<Sent>().is_some_and(|sent| queued.contains(&sent.uuid))
         };
         if !self.live.iter().any(held) {
             return;
@@ -647,11 +794,29 @@ impl Transcript {
     /// transcript's copy is left out as it comes (ChatHistory's said), so none is shown twice.
     pub fn clear_live(&mut self) {
         let before = self.live.len();
-        self.live.retain(|f| f.kind == LiveKind::Said);
+        // (a note's place is after what came live before it: gone with that, but for one that starts a conversation)
+        let nothing_read = self.chunks.is_empty();
+        self.live.retain(|f| f.kind == LiveKind::Said || nothing_read && f.starts_new());
         if self.live.len() != before {
             self.revision = Default::default();
         }
         self.settled = 0;
+    }
+
+    /// Nothing said in it yet: a conversation just started.
+    fn unsaid(&self) -> bool {
+        self.size == 0 && !self.live.iter().any(|m| matches!(m.kind, LiveKind::Said | LiveKind::Delta | LiveKind::Other))
+    }
+
+    /// Only the note its conversation was started with kept, the rest another conversation's: whether there's one
+    /// (the last of what's here: one with something said after it started the conversation that's over).
+    fn keep_new(&mut self) -> bool {
+        let said = |m: &LiveMessage| matches!(m.kind, LiveKind::Said | LiveKind::Delta | LiveKind::Spent | LiveKind::Other);
+        let live = std::mem::take(&mut self.live);
+        let since = live.iter().rposition(said).map_or(0, |at| at + 1);
+        let live: Vec<_> = live.into_iter().skip(since).filter(LiveMessage::starts_new).last().into_iter().collect();
+        *self = Self { live, ..Self::default() };
+        !self.live.is_empty()
     }
 
     /// A message come whole: the deltas streamed before it, its text as it came, let go (left empty, so where

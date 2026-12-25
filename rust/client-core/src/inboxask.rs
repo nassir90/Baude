@@ -264,6 +264,11 @@ pub struct ForwardBot {
 }
 
 impl ForwardBot {
+    /// What it's picked by: no other Bot's, on any host.
+    pub fn key(&self) -> String {
+        format!("{}/{}", self.host, self.session)
+    }
+
     /// What a search matches: its name and its host.
     pub fn words(&self) -> String {
         format!("{} {}", self.name, self.host_label).to_lowercase()

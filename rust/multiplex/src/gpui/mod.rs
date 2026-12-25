@@ -175,7 +175,7 @@ impl Multiplex {
             match snapshot {
                 Some(path) => frontend_gpui::snapshot::once_settled(window.into(), path, "multiplex", cx),
                 None => {
-                    let _ = cx.update(|cx| frontend_gpui::app_window::to_front(window, cx));
+                    let _ = cx.update(|cx| frontend_gpui::app_window::among_ours(window, cx));
                 }
             }
             Some(())
@@ -220,7 +220,7 @@ impl Multiplex {
         let run = Run::Local { argv: argv.unwrap_or_default(), cwd };
         let term = self.pane.update(cx, |p, cx| p.add(run, title, cx));
         if let Some(window) = window.filter(|_| show) {
-            frontend_gpui::app_window::to_front(window, cx);
+            frontend_gpui::app_window::among_ours(window, cx);
         }
         cx.notify();
         term

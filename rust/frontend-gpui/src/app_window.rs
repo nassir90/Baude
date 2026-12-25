@@ -26,7 +26,14 @@ pub fn to_front(window: impl Into<AnyWindowHandle>, cx: &mut App) {
         return;
     }
     activate(cx);
-    let _ = window.into().update(cx, |_, window, _| window.activate_window());
+    among_ours(window, cx);
+}
+
+/// This window brought in front of the app's others, the app left where it is. Never a test's.
+pub fn among_ours(window: impl Into<AnyWindowHandle>, cx: &mut App) {
+    if !client_core::dock::kept_off() {
+        let _ = window.into().update(cx, |_, window, _| window.activate_window());
+    }
 }
 
 /// Where a window opens: at the size asked for on the command line, in the corner; else at its usual size, in the middle.
@@ -102,7 +109,7 @@ fn every_app_is_made_here() {
     }
     let rust = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let mut files = vec![];
-    for app in ["frontend-gpui", "record", "multiplex"] {
+    for app in ["frontend-gpui", "record", "multiplex", "emission"] {
         sources(&rust.join(app).join("src"), &mut files);
     }
     let made = concat!("gpui_platform::", "application()");

@@ -702,9 +702,7 @@ pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
     {
         use std::os::unix::process::CommandExt;
         // (a test's restarts into a test's)
-        if crate::dock::kept_off() {
-            command.env(crate::dock::NO_DOCK, "1");
-        }
+        crate::dock::hand_on(command);
         let _off = crate::dock::OffDock::take(command.get_program().as_ref());
         command.exec()
     }

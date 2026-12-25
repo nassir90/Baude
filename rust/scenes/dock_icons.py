@@ -28,8 +28,11 @@ def follow(command, each):
 
 
 def marked(pid, mark):
-    """Whether pid, or what started it, has the mark (a script may start its app with an environment of its own)."""
+    """Whether pid is the command's: it or what started it has the mark, or was started by this (a script may start its
+    app with an environment of its own, and macOS shows none of its own programs')."""
     for _ in range(12):
+        if pid == os.getpid():
+            return True
         said = subprocess.run(["ps", "eww", "-o", "ppid=,command=", "-p", str(pid)], capture_output=True, text=True, errors="replace").stdout
         if f"{MARK}={mark}" in said:
             return True
@@ -44,7 +47,7 @@ def main():
     if sys.platform != "darwin" or len(sys.argv) < 2:
         sys.exit(__doc__)
     mark = uuid.uuid4().hex
-    ours, icons, front, handling = {}, [], [], [None]
+    ours, icons, shown, front, told_of, handling = {}, [], [], [], set(), [None]
 
     def app(line):
         about = re.search(r'affectedASN=(?:"[^"]*" )?ASN:0x0-0x([0-9a-f]+)', line)
@@ -52,9 +55,13 @@ def main():
             return
         asn = about[1]
         if "ApplicationBirth " in line:
+            if '"ApplicationType"="Foreground"' in line:
+                shown.append(asn)
             pid, program = re.search(r'"pid"=(\d+)', line), re.search(r'"CFBundleExecutablePath"="([^"]*)"', line)
             if pid and marked(pid[1], mark):
                 ours[asn] = os.path.basename(program[1]) if program else pid[1]
+        elif "ApplicationTypeChanged " in line and '"ApplicationType"="Foreground"' in line:
+            shown.append(asn)
         elif "BecameFrontmost" in line or "FrontmostApplication" in line:
             front.append(asn)
 
@@ -62,6 +69,7 @@ def main():
         # (an icon's put up while the Dock's handling what it was told of the app)
         if told := re.search(r"Handling LSNotificationCode: \S+ for asn: 0x0 0x([0-9a-f]+)", line):
             handling[0] = told[1]
+            told_of.add(told[1])
         elif "Inserting tile" in line and handling[0]:
             icons.append(handling[0])
 
@@ -74,13 +82,15 @@ def main():
         time.sleep(2)
         code = subprocess.run(sys.argv[1:], env=dict(os.environ, **{MARK: mark})).returncode
         time.sleep(3)
+        stopped = [process.args[0] for process, _ in following if process.poll() is not None]
     finally:
         for process, _ in following:
             process.terminate()
         for process, thread in following:
             process.wait()
             thread.join(5)
-    put = [ours[asn] for asn in icons if asn in ours]
+    # (one that found an icon of its program's there already used that: none's put up, but it's on the Dock)
+    put = [ours[asn] for asn in icons + [asn for asn in set(shown) if asn not in icons] if asn in ours]
     came = [ours[asn] for asn in front if asn in ours]
     print(f"dock_icons: {len(ours)} apps started, {len(put)} icons put on the Dock, {len(came)} times in front")
     for what, names in [("on the Dock", put), ("in front", came)]:
@@ -88,7 +98,10 @@ def main():
             print(f"  {what}: {name}, {names.count(name)}")
     if not ours:
         print("  (no app was started: nothing's shown by this)")
-    sys.exit(code or (1 if put or came or not ours else 0))
+    blind = bool(stopped) or bool(ours) and not told_of & set(ours)
+    if blind:
+        print("  (the Dock's log couldn't be read" + (f": {', '.join(stopped)} ended early" if stopped else "") + ": nothing's shown by this)")
+    sys.exit(code or (1 if put or came or blind or not ours else 0))
 
 
 if __name__ == "__main__":

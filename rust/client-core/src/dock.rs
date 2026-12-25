@@ -24,6 +24,13 @@ pub fn kept_off() -> bool {
         || std::env::var_os(NO_DOCK).is_some()
 }
 
+/// What this run starts in its own place is a test's if it is.
+pub fn hand_on(command: &mut std::process::Command) {
+    if kept_off() {
+        command.env(NO_DOCK, "1");
+    }
+}
+
 /// Whether the Dock would keep a tile for this process (own, its program) once it's been replaced by program: it goes by
 /// the program's file, so for one at another path it adds a second tile, and at the end takes only one of the two away.
 /// The other stays, for an app that's gone, till it's clicked. (An app in a bundle's kept to one, wherever the next is.)
@@ -35,7 +42,8 @@ fn leaves_a_tile(own: &std::path::Path, program: &std::path::Path) -> bool {
 
 /// This process about to be replaced by program (a restart, an update): its tile taken off the Dock first where the Dock
 /// would keep it (leaves_a_tile). What's started puts up its own. Dropped (it couldn't be replaced), the tile's put back.
-pub struct OffDock(#[cfg(target_os = "macos")] Option<objc2::rc::Retained<objc2_app_kit::NSApplication>>);
+/// (With whether it was the app in front: it's put back there too.)
+pub struct OffDock(#[cfg(target_os = "macos")] Option<(objc2::rc::Retained<objc2_app_kit::NSApplication>, bool)>);
 
 impl OffDock {
     #[cfg(target_os = "macos")]
@@ -56,7 +64,8 @@ impl OffDock {
         }
         // SAFETY: not null, and it lives as long as the process.
         let app = unsafe { objc2::rc::Retained::retain(NSApp.cast_mut()) };
-        Self(app.filter(|app| app.activationPolicy() == Policy::Regular && app.setActivationPolicy(Policy::Accessory)))
+        let front = app.as_ref().is_some_and(|app| app.isActive());
+        Self(app.filter(|app| app.activationPolicy() == Policy::Regular && app.setActivationPolicy(Policy::Accessory)).map(|app| (app, front)))
     }
 
     #[cfg(not(target_os = "macos"))]
@@ -68,8 +77,11 @@ impl OffDock {
 #[cfg(target_os = "macos")]
 impl Drop for OffDock {
     fn drop(&mut self) {
-        if let Some(app) = &self.0 {
+        if let Some((app, front)) = &self.0 {
             app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+            if *front {
+                bring_to_front();
+            }
         }
     }
 }

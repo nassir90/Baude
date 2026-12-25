@@ -109,6 +109,7 @@ mod session_list;
 mod cycle_probe;
 mod bar_probe;
 mod switch_probe;
+mod freeze_scene;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
 mod disclosure_probe;
@@ -245,6 +246,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
     });
+    // (a window that stands still tells of itself: Settings → Telemetry)
+    client_core::freezes::install("baude");
     // (before the window: a chat shown at once waits for as little of it as may be)
     client_core::warm::ahead();
     // (text drawn as GTK's is: not thickened)
@@ -1846,6 +1849,9 @@ impl Shell {
         }
         Self::panels_scene(&launch.scene, window.window_handle(), cx);
         shell.side.scene_running = panels_scene::running(&launch.scene);
+        if let Some(each) = freeze_scene::each(&launch.scene) {
+            Self::freeze_scene(each, cx);
+        }
         if let Some(rounds) = switch_probe::rounds(&launch.scene) {
             Self::switch_chats(rounds, &launch.scene, window.window_handle(), cx);
         }

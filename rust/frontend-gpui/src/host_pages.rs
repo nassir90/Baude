@@ -2276,6 +2276,25 @@ pub trait HostPagesOps: HostPagesHost {
                 self.telemetry_read(msg, cx);
             }
         }
+        self.freezes_read(cx);
+    }
+
+    /// This app's own freezes, on the page of the machine it's on: no other's are known here.
+    fn freezes_read(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.hp().telemetry_host.clone() else { return };
+        let here = self.res_network().read(|app| app.hosts.remotes.get(&host.remote).is_some_and(|r| r.mine()));
+        let Some(path) = client_core::freezes::path("baude").filter(|_| here && cfg!(target_os = "macos")) else { return };
+        let task = self.res_runtime().spawn_blocking(move || client_core::freezes::read(&path));
+        cx.spawn(async move |weak, cx| {
+            let Ok(freezes) = task.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                if this.hp().telemetry_host.as_ref() == Some(&host) {
+                    this.hp_mut().telemetry.took_freezes(&freezes);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn telemetry_tick(&mut self, cx: &mut Context<Self>) {
@@ -2283,6 +2302,7 @@ pub trait HostPagesOps: HostPagesHost {
         for msg in reads {
             self.telemetry_read(msg, cx);
         }
+        self.freezes_read(cx);
     }
 
     /// A Telemetry switch turned: its row greyed till this change (not any other read) is answered, or fails.

@@ -2,7 +2,7 @@
  "id": "791-blind-tab",
  "rows": [],
  "feature": "A browser's bar and tabs work while the page in front gives no picture",
- "check": "Given a chat's browser watched with two tabs open, its host reachable, when the tab in front stops giving a picture and is tried again after longer and longer waits, up to a minute, then back, reload, the address, a new tab and both tabs can still be used. When the other tab is picked, or the page read again, then its picture is asked for at once, not once the wait is over. When the host can't be reached, the phone's are off.",
+ "check": "Given a chat's browser watched with two tabs open, its host reachable, when the tab in front stops giving a picture and is tried again after longer and longer waits, up to a minute, then back (where there's a page to go back to), reload, the address, a new tab and both tabs can still be used. When the other tab is picked, or the page read again, then its picture is asked for at once, or as soon as a try already under way has failed, not once the wait is over. When the host can't be reached, the phone's are off.",
  "gtk": "",
  "gpui": "by hand; client-core's side_panel::browser",
  "tests": "BrowserBlindTest; capture_retries_preserve_the_reason_until_a_frame_resets_the_delay"

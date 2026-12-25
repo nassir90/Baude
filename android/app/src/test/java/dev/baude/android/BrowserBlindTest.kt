@@ -45,6 +45,9 @@ class BrowserBlindTest {
     private val broken = mutableSetOf<String>()
     private val asked = ArrayList<String>() // (the browser's calls, as they came)
     private var watches = 0
+    private var going = false // (a watch the host has: it takes one a connection)
+    private var slow = false
+    private var agent = false
     private lateinit var link: Connection
     private lateinit var heard: (Connection, JSONObject) -> Unit
     private lateinit var changed: (Connection) -> Unit
@@ -72,7 +75,7 @@ class BrowserBlindTest {
         Mesh.sessions.clear()
     }
 
-    private fun state() = JSONObject().put("selected", front).put("agent", false).put("tabs", JSONArray(pages.map { (id, title) ->
+    private fun state() = JSONObject().put("selected", front).put("agent", agent).put("tabs", JSONArray(pages.map { (id, title) ->
         JSONObject().put("tab", id).put("title", title).put("url", "https://$id.example/").put("loading", false) }))
         .put("now", JSONObject().put("url", "https://$front.example/").put("title", pages[front]).put("back", true).put("forward", false)
             .put("loading", false)).put("view", JSONArray(listOf(411, 700)))
@@ -88,12 +91,27 @@ class BrowserBlindTest {
         return Base64.getEncoder().encodeToString(ByteArrayOutputStream().also { b.compress(Bitmap.CompressFormat.JPEG, 90, it) }.toByteArray())
     }
 
-    /** The host's word on the watch just asked for: its tabs, then the page's picture, or that it gives none. */
+    private fun said(op: String) = JSONObject().put("op", op).put("req", Watch.REQ)
+    private fun frame() = said(Op.EMISSION_FRAME)
+
+    /** The page in front's no picture, said by its host: why, then that the watch is over. */
+    private fun fails(ends: Boolean = true) {
+        heard(link, frame().put("error", "The page didn't draw in time."))
+        if (ends) ends()
+    }
+
+    private fun ends() {
+        going = false
+        heard(link, said(Op.EMISSION_WATCH_END))
+    }
+
+    /** The host's word on the watch just asked for: its tabs, then the page's picture, or that it gives none (at once,
+     * where a real one takes three seconds, unless slow). */
     private fun answer() {
-        fun frame() = JSONObject().put("op", "emission_frame").put("req", Watch.REQ)
+        heard(link, said(Op.EMISSION_WATCHING))
         heard(link, frame().put("state", state()))
-        heard(link, if (front in broken) frame().put("error", "The page didn't draw in time.")
-            else frame().put("frame", watches).put("w", 822).put("h", 1400).put("jpeg", jpeg()))
+        if (front !in broken) heard(link, frame().put("frame", watches).put("w", 822).put("h", 1400).put("jpeg", jpeg()))
+        else if (!slow) fails()
     }
 
     private fun pass(ms: Long) {
@@ -107,10 +125,22 @@ class BrowserBlindTest {
         }
     }
 
+    /** The page's size told, as it is once it's stood still for 0.3 s (a coroutine's wait: the real clock's). */
+    private fun settled() {
+        pass(16)
+        Thread.sleep(500)
+        pass(16)
+    }
+
     private fun open() {
         link = object : Connection(activity, Place.Phone, { _, _ -> }, { null }, { _, _ -> }, false, {}) {
             override fun send(msg: JSONObject): Boolean {
-                if (msg.optString("op") == Op.EMISSION_WATCH) { watches++; answer() }
+                if (msg.optString("op") == Op.EMISSION_WATCH) {
+                    assertFalse("a second watch on the connection", going)
+                    going = true
+                    watches++
+                    answer()
+                }
                 return true
             }
         }
@@ -145,11 +175,11 @@ class BrowserBlindTest {
     @Test fun aTabWithNoPictureLeavesTheBarAndTheOtherTabs() {
         open()
         assertFalse(off(Wording.Browser.reload))
-        // (the tab in front stops giving a picture; the waits since grow to a minute)
+        // (the tab in front stops giving a picture, tried again after longer and longer waits)
         broken += "t1"
         tap("Seed catalogue")
         assertEquals("select_tab t1", asked.last())
-        answer()
+        fails()
         pass(3_000 + 6_000 + 12_000 + 24_000 + 1_000)
         picture("791-retrying")
         val before = watches
@@ -164,9 +194,63 @@ class BrowserBlindTest {
         picture("791-other-tab")
         assertEquals("select_tab t2", asked.last())
         assertEquals(before + 2, watches)
-        assertTrue(nodes().any { "Weather for the garden" in it.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() } })
+        assertTrue(shown("Weather for the garden"))
         pass(60_000)
         assertEquals(before + 2, watches)
+    }
+
+    private fun shown(title: String) = nodes().any { title in it.config.getOrElse(SemanticsProperties.ContentDescription) { emptyList() } }
+
+    /** The host's word that a watch failed, then that it's over: another tab picked between them. */
+    @Test fun aTabPickedJustBeforeTheFailedWatchsEndIsSeen() {
+        open()
+        broken += "t1"
+        tap("Seed catalogue")
+        fails(ends = false)
+        pass(16)
+        val before = watches
+        tap("Weather for the garden")
+        assertEquals(before, watches)
+        ends()
+        pass(16)
+        assertEquals(before + 1, watches)
+        assertTrue(shown("Weather for the garden"))
+        pass(60_000)
+        assertEquals(before + 1, watches)
+    }
+
+    @Test fun aTabPickedWhileThePageIsTriedAgainIsSeenOnceThatsFailed() {
+        open()
+        broken += "t1"
+        tap("Seed catalogue")
+        fails()
+        slow = true
+        pass(3_000)
+        val before = watches
+        tap("Weather for the garden")
+        assertEquals(before, watches)
+        fails()
+        pass(16)
+        assertEquals(before + 1, watches)
+        assertTrue(shown("Weather for the garden"))
+    }
+
+    /** A page that gives no picture may not answer either: nothing's asked of it by itself, for a tab picked to wait on. */
+    @Test fun aPageThatGivesNoPictureIsntResized() {
+        agent = true
+        open()
+        settled()
+        assertEquals(listOf("resize"), asked.distinct())
+        broken += "t1"
+        tap("Seed catalogue")
+        fails()
+        asked.clear()
+        pass(3_000 + 6_000 + 12_000 + 1_000)
+        settled()
+        assertEquals(emptyList<String>(), asked)
+        tap("Weather for the garden")
+        settled()
+        assertEquals(listOf("select_tab t2", "resize"), asked)
     }
 
     @Test fun aHostThatsGoneTurnsTheBarOff() {
@@ -174,6 +258,7 @@ class BrowserBlindTest {
         open()
         assertFalse(off(Wording.Browser.reload))
         link.state = "down"
+        going = false
         changed(link)
         pass(16)
         assertTrue(off(Wording.Browser.reload))

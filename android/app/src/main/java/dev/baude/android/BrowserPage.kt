@@ -136,6 +136,9 @@ class Watch(
     // The writer queue exists before hello completes. Only the up callback
     // starts a watch on a new connection, even if a retry timer fires first.
     private var ready: Long? = null
+    // A failed watch's host says why, then that it's ended: that end is still to come, and isn't the next watch's.
+    private var endDue = false
+    private var wanted = false // (looked at again as soon as the watch that's failing is over)
     private fun ready(c: Connection) = conn === c && c.state == "up" && ready == c.handshake
     private val retryWatch = Runnable {
         if (retry.pending) conn?.let {
@@ -149,6 +152,7 @@ class Watch(
         if (reason == null) return false
         retry.failed(reason)?.let { later.postDelayed(retryWatch, it) }
         blind.value = conn?.let(::ready) == true
+        if (wanted) again()
         return true
     }
 
@@ -156,9 +160,12 @@ class Watch(
      * wait since the last failure is over. */
     fun again() {
         val c = conn?.takeIf(::ready) ?: return
-        if (!retry.pending) return
+        if (retry.reason == null) return
+        // (its host takes one watch a connection: the one going on, or not said to be over yet, first)
+        if (!retry.pending || endDue) { wanted = true; return }
         later.removeCallbacks(retryWatch)
         retry.resume()
+        wanted = false
         ask(c)
     }
 
@@ -166,6 +173,8 @@ class Watch(
         later.removeCallbacks(retryWatch)
         retry.clear()
         blind.value = false
+        endDue = false
+        wanted = false
     }
 
     /** The watch asked for: lazily (not started if it'd be a blank page: its host says idle) till it's woken. */
@@ -199,6 +208,8 @@ class Watch(
                 retry.resume()
                 if (retry.reason == null) status.value = "connecting"
                 blind.value = retry.reason != null
+                endDue = false
+                wanted = false
                 ask(c)
             } else {
                 ready = null
@@ -230,6 +241,7 @@ class Watch(
         if (msg.optInt("req", -1) != REQ) return
         when (msg.optString("op")) {
             Op.EMISSION_WATCHING -> Mesh.post {
+                if (conn === c) endDue = false
                 if (conn === c && retry.reason == null) { status.value = "watching"; why.value = null }
             }
             Op.ERROR -> if (!woken && !lazyRefused && Msg.Error.from(msg).said.orEmpty().contains("lazy")) {
@@ -251,6 +263,11 @@ class Watch(
                 val current = ready
                 later.postDelayed({ if (ready(c) && ready == current && status.value == "idle" && !woken) ask(c) }, IDLE_MS)
             } else Mesh.post {
+                if (conn === c && endDue) {
+                    endDue = false
+                    if (wanted) again()
+                    return@post
+                }
                 if (conn === c && !retryCapture() && status.value != "failed") status.value = "stopped"
             }
             Op.EMISSION_FRAME -> {
@@ -268,6 +285,7 @@ class Watch(
                     Mesh.post {
                         if (conn === c) {
                             status.value = "failed"
+                            endDue = true
                             retryCapture(e)
                             why.value = retry.reason
                             shape.value = null
@@ -407,8 +425,9 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
     val tab = state?.selected?.ifBlank { null }
     val now = state?.now
     val agent = state?.agent == true
-    LaunchedEffect(agent, readOnly, picture, watch.round.intValue) { // (the page made the picture's size, while the
-        if (!agent || picture.width == 0) return@LaunchedEffect          // Bot's own browser's watched: each watch's own)
+    val blind = watch.blind.value // (a page that gives no picture may not answer either: what's asked next would wait on it)
+    LaunchedEffect(agent, readOnly, picture, watch.round.intValue, blind) { // (the page made the picture's size, while the
+        if (!agent || picture.width == 0 || blind) return@LaunchedEffect // Bot's own browser's watched: each watch's own)
         delay(300)
         if (readOnly) calls.call(JSONObject().put("op", "resize").put("restore", true))
         else calls.call(JSONObject().put("op", "resize").put("width", (picture.width / density.density).roundToInt()
@@ -422,7 +441,7 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
         calls.call(o)
     }
     val acting = s?.acting == true && s.state == "working"
-    val on = !readOnly && !phoned && (watch.status.value == "watching" || watch.blind.value)
+    val on = !readOnly && !phoned && (watch.status.value == "watching" || blind)
     LaunchedEffect(on, watch.round.intValue) {
         if (on && bot == null) calls.call(JSONObject().put("op", "exit_nodes"))
     }

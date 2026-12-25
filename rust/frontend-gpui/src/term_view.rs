@@ -267,7 +267,7 @@ fn heading(pane: &Entity<Pane>, cx: &App) -> AnyElement {
 fn pane_body(pane: &Entity<Pane>, cx: &App, embedded: bool) -> AnyElement {
     let theme = cx.theme();
     let (strip, current) =
-        term_pane::view(pane, term_pane::StripLook { ink: theme.foreground, font: None, size: theme.font_size }, cx);
+        term_pane::view(pane, term_pane::StripLook { ink: theme.foreground, font: None, size: theme.font_size, art: None }, cx);
     div()
         .flex_1()
         .min_h_0()

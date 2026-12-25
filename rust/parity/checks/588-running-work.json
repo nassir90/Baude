@@ -1,0 +1,7 @@
+{
+ "id": "588-running-work",
+ "rows": ["P358-1"],
+ "feature": "What a chat's agent has running is the same on every page of it, however the chat was opened",
+ "check": "Given a chat whose agent runs two subagents and a command in the background, one of the subagents having started one of its own, when the chat is opened anew, then the status bar counts all that its host says are running; the Subagents page lists each under the one that started it, further in, a line from the starter's mark down to it; and each has a spinner on its row and its card. When the host's agent goes, then none of them has a spinner any more and the count is gone, those that never said they ended marked interrupted. When a card was read before its host listed the agent as up, then it shows its command running once the host lists it. When one was started this moment and its host's last listing is from before, then it isn't marked interrupted. When the host lists one that started before the part of the chat that's been read, then it's on its page and counted too. When a subagent has finished and one it started hasn't, then both stay in the list; five minutes after the last of them finished they go into Finished together.",
+ "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*RunningWorkTest'"
+}

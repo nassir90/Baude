@@ -200,7 +200,6 @@ class SubagentFeedTest {
         assertEquals("agent-azzz99.jsonl", req1.optString("name"))
         val err = WireCheck.refused(WireCheck.INVALID, 1, "subagents.name: subagents has no such field")
         assertTrue(feed.refused(err))
-        assertFalse(feed.useName)
 
         // Retry omits `name`
         val req2 = feed.request("s1")

@@ -130,7 +130,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         kotlinx.coroutines.delay(400)
         Queue.save(chat)
     }
-    LaunchedEffect(chat, chat.draft.value) { // (shared from another app: after what's written)
+    LaunchedEffect(chat, chat.draft.value, chat.boxText.value) { // (shared from another app: after what's written)
+        if (chat.boxText.value != null) return@LaunchedEffect // (its host's draft goes in first)
         val shared = chat.draft.value ?: return@LaunchedEffect
         val now = if (chat.draftRestoring) shared // (what was kept here: the whole box, not added to what's in it, #415)
             else if (text.isBlank()) shared else text.trimEnd() + "\n" + shared
@@ -1014,7 +1015,7 @@ fun EndStrip(list: androidx.compose.foundation.lazy.LazyListState, end: androidx
         }
             .padding(horizontal = 8.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
             Text(Wording.ChatTurns.end, style = Type.caption, color = c.fg, fontWeight = androidx.compose.ui.text.font.FontWeight.SemiBold)
-            androidx.compose.material3.Icon(Adwaita.GoBottom, null, Modifier.padding(start = 2.dp).size(16.dp), tint = c.fg)
+            androidx.compose.material3.Icon(Adwaita.GoBottom, null, Modifier.padding(start = 2.dp).size(16.dp.icon), tint = c.fg)
         }
     }
 }

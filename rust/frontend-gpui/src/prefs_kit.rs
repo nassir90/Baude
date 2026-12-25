@@ -197,10 +197,11 @@ pub fn greyed(el: Div, on: bool) -> Div {
 
 /// A switch, as libadwaita draws one.
 pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
+    // (white, but on an accent all but white, as Claude's dark theme has it: in what's read on that)
     let knob = div()
         .size(px(20.))
         .rounded_full()
-        .bg(gpui::white())
+        .bg(if on && look.accent.l > 0.85 { look.accent_fg } else { gpui::white() })
         .shadow_sm();
     div()
         .id(id)

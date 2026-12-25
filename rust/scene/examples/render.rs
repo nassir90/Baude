@@ -5,6 +5,7 @@
 //! --size WxH (1250x760), --time SECONDS (4), --shot home|inbox|chat (home), --stage X,Y,W,H (the part of the area
 //! the shot's framed in, as the desktop window frames it beside its sidebar), --items "a;b;c" (the chats under the
 //! tree; some made-up ones by default), --frames N (frames drawn before the one saved, a 30th of a second apart),
+//! --hop X,Y,N (then the pointer comes to the present there, which hops, and N frames more are drawn),
 //! --glass X,Y,W,H (a glass pane over the scene, blurred inside: the chat's, say).
 
 use std::{path::PathBuf, process::ExitCode, time::Instant};
@@ -34,6 +35,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         ((1250, 760), 4.0, Shot::Home, None, 1);
     let mut glass = Vec::new();
     let mut picks = Vec::new();
+    let mut hop = None;
     let mut items = "Login bug;Refactor settings;Check every module;List the files;Recipe box web app;Install uv and node"
         .to_owned();
     while let Some(flag) = args.next() {
@@ -62,6 +64,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "--pick" => {
                 let (x, y) = value.split_once(',').ok_or("--pick is X,Y")?;
                 picks.push((x.parse::<f32>()?, y.parse::<f32>()?));
+            }
+            "--hop" => {
+                let v: Vec<f32> = value.split(',').map(str::parse).collect::<Result<_, _>>()?;
+                let [x, y, n] = v[..] else {
+                    return Err("--hop is X,Y,FRAMES".into());
+                };
+                hop = Some((x, y, n as u32));
             }
             _ => return Err(format!("unknown option {flag}").into()),
         }
@@ -93,6 +102,13 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             "frame in {:.0} ms",
             started.elapsed().as_secs_f64() * 1000.0
         );
+    }
+    if let Some((x, y, n)) = hop {
+        let key = scene.present_at(x, y).ok_or("no present there to hop")?;
+        println!("{key} hops: {}", scene.hop(&key));
+        for k in 1..=n {
+            image = Some(scene.render(size.0, size.1, time + f64::from(k) / 30.0, shot)?);
+        }
     }
     // (the present under each point asked, as a click there picks it: SceneRenderer::present_at)
     for (x, y) in picks {

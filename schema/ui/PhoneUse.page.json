@@ -38,7 +38,7 @@
     },
     {
       "name": "Bar",
-      "shows": "At the top: back, forward, reload (a stop while a page loads), the address entry, new tab, and the Bot's name with a down arrow (the profile, shown, not changed).",
+      "shows": "At the top: back, forward, reload (a stop while a page loads), the address entry, new tab, Exit Node (a server icon) and the Bot's name with a down arrow (its profile: the menu its saved passwords are in).",
       "copy": [
         "browser.back",
         "browser.forward",
@@ -56,6 +56,47 @@
           "by": "tap back, forward, reload, stop, new tab",
           "does": "does that in the page"
         }
+      ]
+    },
+    {
+      "name": "Profile's menu",
+      "shows": "Dropped from the Bot's name in the bar, in Emission's words: Fill saved password… and Import password CSV…. Filling asks which of the site's saved passwords in a dialog, \"Fill on <site>?\", with what a filled password can be read by, a button for each user name and Cancel. What stops it (not an HTTPS page, nothing imported, none for this site, no login form, a file that isn't a password CSV) is said as Emission says it.",
+      "copy": [
+        "emission.fill_menu",
+        "emission.import_csv",
+        "emission.fill_ask",
+        "emission.fill_warning",
+        "emission.fill",
+        "emission.password_only",
+        "emission.fill_https_first",
+        "emission.no_login_form",
+        "emission.no_imported",
+        "emission.fill_none",
+        "emission.vault_locked",
+        "emission.vault_unsaved",
+        "emission.csv_imported",
+        "emission.csv_format",
+        "emission.file_unread",
+        "emission.file_too_big",
+        "emission.file_no_passwords",
+        "common.cancel"
+      ],
+      "actions": [
+        {
+          "by": "tap a user name",
+          "does": "fills that password in the page's login form; the passwords are kept on the phone, encrypted, for this Bot only"
+        }
+      ]
+    },
+    {
+      "name": "Exit Node",
+      "shows": "The network the browser's pages go through: this device, or one of the mesh's hosts, picked from the app's one host list.",
+      "copy": [
+        "emission.exit_node",
+        "emission.exit_node_named",
+        "emission.route_unopened",
+        "emission.no_routing",
+        "emission.this_device"
       ]
     },
     {

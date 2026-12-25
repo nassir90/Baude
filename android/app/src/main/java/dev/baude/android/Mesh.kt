@@ -250,6 +250,8 @@ object Mesh {
     // all, till it lists them: what a queue left at a turn is sent by, Queue.sendLeft)
     private val listingFrom = HashMap<String, List<Msg.Session>?>() // (hosts whose listing's coming in parts: what they
     // listed before it, what the whole of it is measured against)
+    private val endedEarly = HashMap<String, ArrayList<JSONObject>>() // (a host whose listing's coming: turns that ended in
+    // chats it hasn't come to yet, said once it has)
     private val catchUp = HashSet<String>() // (hosts back after a drop: Bots' turns that ended meanwhile, notified)
     private var started = false
 
@@ -378,6 +380,7 @@ object Mesh {
         sessions.remove(host.id)
         keptStates.remove(host.id)
         listingFrom.remove(host.id)
+        endedEarly.remove(host.id)
         LinkCache.forget(host.id)
         Replies.forget(host.id)
         listedBy.remove(host.id)
@@ -523,6 +526,7 @@ object Mesh {
         states.remove(c.id)
         sessions.remove(c.id)
         listingFrom.remove(c.id)
+        endedEarly.remove(c.id)
         members.remove(c.id.removePrefix("mesh:"))
         tick.value++
         Shares.look()
@@ -597,6 +601,10 @@ object Mesh {
         main.postDelayed(block, ms)
     }
 
+    /** The hosts whose sessions are all known: as they list them now, or listed them before. (Not one whose first
+     * listing is still coming in parts.) */
+    val listed: Set<String> get() = sessions.keys.filterTo(HashSet()) { it !in listingFrom || listingFrom[it] != null }
+
     /** A session as its host lists it, or null. */
     fun session(hostId: String, sid: String): Msg.Session? = sessions[hostId]?.firstOrNull { it.id == sid }
 
@@ -654,7 +662,9 @@ object Mesh {
                         val left = keptStates.remove(c.id) ?: before
                         live.add(c.id)
                         heardHere.add(c.id)
-                        if (c.place is Place.Direct) LinkCache.keepSessions(hosts.mapNotNull { h -> sessions[h.id]?.let { h.id to it } }.toMap())
+                        if (c.place is Place.Direct) LinkCache.keepSessions(hosts.mapNotNull { h -> // (one half listed: as it was)
+                            (if (h.id in listingFrom) listingFrom[h.id] else sessions[h.id])?.let { h.id to it }
+                        }.toMap())
                         Queue.sendLeft(c.id, left, now) // (and the queues of chats left at a turn that's ended)
                         resend(c, now) // (permission answers whose connection went: sent again, if still asked)
                         Shares.look() // (its Bots, in the share sheet)
@@ -672,6 +682,7 @@ object Mesh {
                     }
                     if (coming == null) {
                         if (catchUp.remove(c.id) && before != null) missed(c, before, now)
+                        endedEarly.remove(c.id)?.forEach { ended(c, it) }
                         asked(c, before, now)
                         Inbox.listed(c) // (its asks of a person, once each link: then kept as inbox_changed says)
                         withdrawSeen(c.id, now)
@@ -679,20 +690,7 @@ object Mesh {
                     }
                     for (it in opened(c.id).filter { coming?.says(it.sid) != false }) {
                         val listed = now.firstOrNull { s -> s.id == it.sid }
-                        val rotated = listed?.rotated?.toDouble()
-                        if (listed == null) Unit // (not listed now: nothing to go by)
-                        else if (!it.rotatedKnown) {
-                            it.rotated = rotated
-                            it.rotatedKnown = true
-                        } else if (rotated != it.rotated) { // (a Bot rotated, since it was first read: its new
-                            it.rotated = rotated            // conversation, read from nothing)
-                            restart(it)
-                            it.sent.clear()
-                            it.asks.clear()
-                            it.sendersRev = -1
-                            it.senders.clear()
-                            it.again = it.reading
-                        }
+                        if (listed != null) rotated(it, listed) // (not listed now: nothing to go by)
                         Logins.follow(it)
                         senders(it) // (who its messages from others are from, if its host's store is newer)
                         read(it) // (its first read, or what it missed)
@@ -1068,6 +1066,23 @@ object Mesh {
         opened.forEach { attach(it) }
     }
 
+    /** A Bot rotated, since its chat was first read: its new conversation, read from nothing. */
+    private fun rotated(chat: Chat, now: Msg.Session) {
+        val rotated = now.rotated?.toDouble()
+        if (!chat.rotatedKnown) {
+            chat.rotated = rotated
+            chat.rotatedKnown = true
+        } else if (rotated != chat.rotated) {
+            chat.rotated = rotated
+            restart(chat)
+            chat.sent.clear()
+            chat.asks.clear()
+            chat.sendersRev = -1
+            chat.senders.clear()
+            chat.again = chat.reading
+        }
+    }
+
     /** The chat attached to live, as one that answers what it asks while the app's on screen (its asks, as they are,
      * shown to answer). */
     private fun attach(chat: Chat) {
@@ -1086,6 +1101,8 @@ object Mesh {
             val asks = attached.asks.orEmpty().mapNotNull(Ask::of)
             main.post {
                 if (!isOpen(chat)) return@post
+                // (ahead of the part of the list it's in: rotated since, what's asked now isn't let go of as that comes)
+                if (chat.hostId in listingFrom) attached.session?.let { rotated(chat, it) }
                 chat.asks.clear()
                 chat.asks.addAll(asks)
                 // (its sign-in, as its host has it: its card; none any more, if it was signed in to while its link was down)
@@ -1905,7 +1922,9 @@ object Mesh {
         val here = opened.filter { it.hostId == c.id && it.sid == sid }
         here.forEach { read(it) }
         if (here.isNotEmpty() && shown) return // (on screen in a pane: no notification)
-        val contact = contact(c.id, sid) ?: return
+        val contact = contact(c.id, sid)
+        if (contact == null && c.id in listingFrom && session(c.id, sid) == null) endedEarly.getOrPut(c.id) { ArrayList() }.add(msg)
+        contact ?: return
         val result = turn.result.orEmpty().trim()
         val end = turn.size?.let { Msg.TurnEnd(uuid = turn.uuid, size = it) }
         when {

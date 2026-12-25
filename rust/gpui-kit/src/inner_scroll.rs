@@ -320,6 +320,8 @@ mod code_tests {
         assert_eq!(b.offset().x, px(-20.));
         // (its bar dragged: it alone moves)
         cx.simulate_mouse_down(point(px(20.), foot - px(4.)), gpui::MouseButton::Left, Modifiers::default());
+        // (a drag moves it so many times a second)
+        std::thread::sleep(std::time::Duration::from_millis(20));
         cx.simulate_mouse_move(point(px(90.), foot - px(4.)), gpui::MouseButton::Left, Modifiers::default());
         cx.simulate_mouse_up(point(px(90.), foot - px(4.)), gpui::MouseButton::Left, Modifiers::default());
         cx.run_until_parked();
@@ -381,11 +383,9 @@ mod code_tests {
             v.0 = "```\none two three four five six seven eight nine ten eleven twelve thirteen\n```\n\nand more";
             cx.notify();
         });
-        for _ in 0..40 {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            cx.run_until_parked();
-            if boxes(cx).len() == 1 { break }
-        }
+        cx.run_until_parked();
+        cx.executor().advance_clock(std::time::Duration::from_millis(250));
+        cx.run_until_parked();
         let left = boxes(cx);
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].offset().x, px(-50.));

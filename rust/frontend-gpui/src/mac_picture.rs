@@ -18,6 +18,16 @@ pub fn rgba(image: &CGImage) -> Option<image::RgbaImage> {
     Some(pixels)
 }
 
+/// Pixels (sRGB, any see-through part premultiplied) as a picture macOS draws; None if it won't make one.
+pub fn image(mut pixels: image::RgbaImage) -> Option<objc2_core_foundation::CFRetained<CGImage>> {
+    let (w, h) = (pixels.width() as usize, pixels.height() as usize);
+    let space = CGColorSpace::with_name(Some(unsafe { kCGColorSpaceSRGB }))?;
+    let layout = CGImageAlphaInfo::PremultipliedLast.0 | CGImageByteOrderInfo::Order32Big.0;
+    // (the picture's its own copy: the context and its buffer are let go of here)
+    let context = unsafe { CGBitmapContextCreate(pixels.as_mut_ptr().cast(), w, h, 8, w * 4, Some(&space), layout) }?;
+    objc2_core_graphics::CGBitmapContextCreateImage(Some(&context))
+}
+
 #[cfg(test)]
 mod tests {
     use objc2::AllocAnyThread as _;
@@ -34,5 +44,6 @@ mod tests {
         assert_eq!(got.dimensions(), (7, 5));
         // (top row first, red first; a step either way for the colour match)
         assert!(got.pixels().zip(made.pixels()).all(|(a, b)| a.0.iter().zip(b.0).all(|(a, b)| a.abs_diff(b) <= 1)), "{got:?}");
+        assert_eq!(super::rgba(&super::image(made.clone()).unwrap()).unwrap(), made);
     }
 }

@@ -110,21 +110,9 @@ pub trait Web {
     /// is): what it returned, as JSON text, or why it failed.
     fn run_js(&self, code: String, page: bool) -> Fut<Result<String, String>>;
 
-    /// All engines dispatch evaluation immediately. The effect owns its own
-    /// fade and must never hold up a tool waiting for a script result.
-    fn show_activity(&self) {
-        static SCRIPT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-        let script = SCRIPT.get_or_init(|| {
-            let v = crate::glow::GlowTokens::default();
-            let stops = (0..=v.reach.ceil() as usize)
-                .map(|d| format!("rgba(55,155,255,{:.4}) {d}px", crate::glow::glow_at(&v, d as f64)))
-                .collect::<Vec<_>>().join(",");
-            let tokens = serde_json::json!({"stops":stops,
-                "fadeIn":v.fade_in*1000., "hold":v.hold*1000., "fadeOut":v.fade_out*1000.});
-            include_str!("activity.js").replace("__VIGNETTE__", &tokens.to_string())
-        });
-        drop(self.run_js(script.clone(), false));
-    }
+    /// A tool's at it: the glow round its edges, for whoever's watching the window. Drawn over the page by the app,
+    /// never in it: snapshot and pdf are the page's own (BaudeInternal#820). Nothing waits on it.
+    fn show_activity(&self);
     /// code run in a frame from another site, by its path from the top: engines that can.
     fn run_js_in_frame(
         &self,
@@ -802,7 +790,7 @@ impl<B: Browser + 'static> Control<B> {
                 self.win.sleep(Duration::from_millis(100)).await;
             }
         }
-        // Navigation replaces the document that received the initial pulse.
+        // (the page come: the glow held on from here)
         if !msg.from_pane && t.alive() {
             self.kept.borrow_mut().acted = Some(id.to_owned());
             t.show_activity();
@@ -1785,6 +1773,7 @@ mod tests {
                 }
                 Box::pin(ready(Ok(Picture { width: 1, height: 1, rgba: vec![1, 2, 3, 255] })))
             }
+            fn show_activity(&self) {}
             fn alive(&self) -> bool { true }
             fn state(&self) -> PageState { unreachable!() }
             fn load(&self, _: &str) { unreachable!() }

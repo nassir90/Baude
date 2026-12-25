@@ -1901,7 +1901,6 @@ fn row_button(id: SharedString, path: &'static str, tip: String, on: bool, theme
 pub fn popup(content: impl IntoElement, theme: &gpui_kit::Theme, width: f32) -> gpui::Stateful<gpui::Div> {
     div()
         .id("res-popup")
-        .occlude()
         .w(px(width))
         .max_h(px(420.))
         .overflow_y_scroll()

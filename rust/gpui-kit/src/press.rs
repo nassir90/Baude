@@ -161,7 +161,8 @@ fn closes_outside<E: InteractiveElement>(el: E, mine: impl Fn(&Press) -> bool + 
 
 /// A menu's panel.
 pub trait PicksOnRelease: InteractiveElement + Sized {
-    /// The item the press that opened this menu is let go of over is picked (clicked).
+    /// The item the press that opened this menu is let go of over is picked (clicked). What's under the panel hears
+    /// nothing of the pointer while it's over it: a click on an item is the item's alone.
     fn picks_on_release(self) -> Self {
         let pick = |ev: &MouseUpEvent, window: &mut Window, cx: &mut App| {
             let Some(press) = let_go(ev, window, cx) else { return };
@@ -181,7 +182,7 @@ pub trait PicksOnRelease: InteractiveElement + Sized {
                 window.dispatch_event(PlatformInput::MouseUp(up), cx);
             });
         };
-        self.on_mouse_up(MouseButton::Left, pick).on_mouse_up(MouseButton::Right, pick)
+        self.occlude().on_mouse_up(MouseButton::Left, pick).on_mouse_up(MouseButton::Right, pick)
     }
 
     /// This menu closed by close when the press that opened it is let go of outside it.

@@ -635,8 +635,8 @@ mod tests {
         assert!(stream.lost().is_some() && stream.came_back().is_none() && stream.was_away());
         // (tried seldom now: as long after as it's been away)
         tokio::time::sleep(2 * AGAIN).await;
-        away.store(false, Ordering::Relaxed);
         let since = Instant::now();
+        away.store(false, Ordering::Relaxed);
         stream.again();
         assert_eq!(stream.lost(), None);
         assert_eq!(far.await.unwrap().unwrap(), told(180 * PART, 5));

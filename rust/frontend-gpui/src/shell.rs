@@ -939,6 +939,8 @@ struct Shell {
     scene_row_menu: Option<usize>,
     host_press: Option<gpui::Task<()>>,
     host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
+    /// What the left bar's lists, as the frame has them, were made of.
+    listed_by: Option<desktop::ListedBy>,
     scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox<voice::ViewerCard>>,
@@ -1508,6 +1510,7 @@ impl Shell {
             row_menu_open: None,
             host_press: None,
             host_button_bounds: Default::default(),
+            listed_by: None,
             scene_host_hold: launch.scene.iter().any(|s| s == "host-hold"),
             scene_row_menu: launch.scene.iter().find_map(|s| {
                 (s == "row-menu").then_some(usize::MAX).or_else(|| s.strip_prefix("row-menu:")?.parse().ok())
@@ -2018,6 +2021,12 @@ impl Shell {
         let here = self.cwd.clone();
         let picked_new = self.picked_new_host();
         let scene_health = self.scene_health;
+        let (meta, meta_chats) = (self.meta.chat(), self.area.settings.meta_chats.clone().unwrap_or_default());
+        // (the left bar's lists as they were, if nothing they're made of has changed: most of what comes is an agent's
+        // words. Not while a New session's row is put among them, below)
+        let mut kept = self.listed_by.take().filter(|_| self.pending_parent.is_none() && !scene_health)
+            .map(|by| (by, std::mem::take(&mut self.frame.groups), std::mem::take(&mut self.frame.row_tips)));
+        let mut listed_by = None;
         let frame = self.network.read(|state| {
             let local = state
                 .hosts
@@ -2149,12 +2158,21 @@ impl Shell {
                 .map(|chat| chat.host.as_str())
                 .or(picked_new.as_deref())
                 .or(local.as_deref());
-            let groups = desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]);
+            let by = desktop::ListedBy::of(state, &self.view, here_item.as_ref(), meta.as_ref(), &meta_chats);
+            let (groups, row_tips) = match kept.take() {
+                Some((was, groups, tips)) if was == by => (groups, tips),
+                _ => {
+                    let groups = desktop::sidebar_groups(state, &self.view, here_item.as_ref(), &[]);
+                    let tips = desktop::row_tips(state, &self.view, &groups);
+                    (groups, tips)
+                }
+            };
+            listed_by = Some(by);
             if scene_health {
                 local_health = Some(("Studio".into(), desktop::health_scene()));
             }
             let frame = Frame {
-                row_tips: desktop::row_tips(state, &self.view, &groups),
+                row_tips,
                 groups,
                 hosts: host_filter::host_list(state, host_filter::Listed::WithChats),
                 new_hosts: host_filter::host_list(state, host_filter::Listed::Reached),
@@ -2205,8 +2223,9 @@ impl Shell {
         self.agent_panes_read(cx);
         self.outgoing_seen();
         // (Meta's own conversations: its page's, not the left bar's)
-        let kept = self.area.settings.meta_chats.clone().unwrap_or_default();
-        desktop::hide_meta_chats(&mut self.frame.groups, self.meta.chat().as_ref(), &kept);
+        let meta_now = self.meta.chat();
+        desktop::hide_meta_chats(&mut self.frame.groups, meta_now.as_ref(), &meta_chats);
+        self.listed_by = listed_by.filter(|_| self.pending_parent.is_none() && meta_now == meta);
         self.read_mesh_lines();
         // (a right-click → New session being written: grey where it'll be, titled as its first words will title it,
         // till it's sent and its host lists it: desktop::place_pending, as GTK's)

@@ -77,9 +77,10 @@ impl Frames {
     fn said(&mut self, what: &str) {
         let most = |all: &[Duration]| ms(all.iter().max().copied().unwrap_or_default());
         self.drawn.sort();
+        let middle = self.drawn.get(self.drawn.len() / 2).copied().unwrap_or_default();
         eprintln!(
             "meta-open: {what}: {} frames, middle {:.1} ms, most {:.1} ms; most at a time between them {:.1} ms",
-            self.drawn.len(), ms(self.drawn[self.drawn.len() / 2]), most(&self.drawn), most(&self.between),
+            self.drawn.len(), ms(middle), most(&self.drawn), most(&self.between),
         );
         (self.drawn, self.between) = Default::default();
     }
@@ -92,7 +93,8 @@ pub async fn measure(window: AnyWindowHandle, look: impl Fn(&mut AsyncApp) -> Sh
     let mut frames = Frames::new(window);
     while !look(cx).newest {
         if since.elapsed() > Duration::from_secs(60) || frames.next(cx).await.is_none() {
-            return eprintln!("meta-open: it never came");
+            eprintln!("meta-open: its newest answer not there after {:.0} ms, {} rows", ms(since.elapsed()), look(cx).rows);
+            return frames.said("opening");
         }
     }
     let there = since.elapsed();

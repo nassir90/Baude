@@ -82,6 +82,9 @@ mod names_scene;
 mod stream_scene;
 #[cfg(feature = "snapshot")]
 mod dictation_restart_scene;
+mod unfinished;
+#[cfg(feature = "snapshot")]
+mod unfinished_scene;
 #[cfg(feature = "snapshot")]
 mod update_start_scene;
 #[cfg(feature = "snapshot")]
@@ -164,6 +167,8 @@ struct Launch {
     inbox: Option<client_core::restart::InboxState>,
     /// A restart's dictation, begun again once its chat's box is back (voice_restart.rs).
     dictation: Option<client_core::restart::DictationState>,
+    /// What a restart found written or picked in it and not sent (unfinished.rs).
+    unfinished: client_core::restart::Unfinished,
     /// What was written in its new session as it restarted.
     new_session: Option<String>,
 }
@@ -209,6 +214,23 @@ impl Launch {
         }
         Ok(result)
     }
+}
+
+/// The app quitting: once it's done all it does as it goes, its process ends there, its libraries not taken down first.
+/// The speech recogniser's threads may still be at work or letting go of their models (a dictation going, or just
+/// over), and crash once its library's own statics are gone (BaudeInternal#796). Asked for only now, as what's asked
+/// for last goes first, before those statics.
+fn leave_at_exit() {
+    // SAFETY: the C library's, on every system.
+    unsafe extern "C" {
+        fn atexit(run: extern "C" fn()) -> std::ffi::c_int;
+        safe fn _exit(status: std::ffi::c_int) -> !;
+    }
+    extern "C" fn leave() {
+        _exit(0)
+    }
+    // SAFETY: a function that's there as long as the process.
+    unsafe { atexit(leave) };
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
@@ -257,6 +279,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             gpui_kit::init(cx);
             gpui_kit::motion::follow(cx);
             frontend_gpui::picture::init(cx);
+            cx.on_app_quit(|_| {
+                leave_at_exit();
+                async {}
+            })
+            .detach();
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(frontend_gpui::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
@@ -306,6 +333,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 launch.layout = first.layout();
                 launch.inbox = first.inbox;
                 launch.dictation = first.dictation;
+                launch.unfinished = first.unfinished;
                 launch.new_session = first.new_session;
             }
             let theme_path = launch.theme.clone();
@@ -332,6 +360,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     layout: other.layout(),
                     inbox: other.inbox.clone(),
                     dictation: other.dictation.clone(),
+                    unfinished: other.unfinished.clone(),
                     new_session: other.new_session.clone(),
                     ..Launch::default()
                 };
@@ -414,7 +443,7 @@ fn snapshot_once_settled(
         eprintln!("baude: settled");
         // (wait:MS longer, drawn meanwhile, for what comes after the window's settled (another head's draft))
         let until = std::time::Instant::now() + Duration::from_millis(wait);
-        while std::time::Instant::now() < until {
+        while std::time::Instant::now() < until || frontend_gpui::snapshot::Undone::any() {
             draw(cx);
             cx.background_executor().timer(Duration::from_millis(250)).await;
         }
@@ -518,15 +547,16 @@ fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gp
     if kept.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
 }
 
-/// A Baude window: its shell over the network every window of the app shares.
-/// Whether this process is a scene's that restarts (dictation_restart_scene.rs, update_start_scene.rs).
+/// Whether this process is a scene's that restarts (dictation_restart_scene.rs, unfinished_scene.rs,
+/// update_start_scene.rs).
 fn scene_restarts() -> bool {
     #[cfg(feature = "snapshot")]
-    return dictation_restart_scene::going() || update_start_scene::going();
+    return dictation_restart_scene::going() || unfinished_scene::going() || update_start_scene::going();
     #[cfg(not(feature = "snapshot"))]
     false
 }
 
+/// A Baude window: its shell over the network every window of the app shares.
 fn open_shell(
     launch: Launch,
     package: Theme,
@@ -903,6 +933,8 @@ struct Shell {
     scene_asks: Vec<client_core::wire::types::Ask>,
     /// Claude's questions' forms, by their ask's request (make_question_forms): kept while they're asked.
     questions: std::collections::HashMap<String, Rc<tool_cards::QuestionForm>>,
+    /// What a restart kept that isn't back in its place yet: the questions of chats not opened since.
+    unfinished: client_core::restart::Unfinished,
     /// Folders a note's Trust This Folder asked Claude to trust, on the open chat's host: true once it has.
     trusted: std::collections::BTreeMap<String, bool>,
     /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
@@ -1063,7 +1095,7 @@ impl DraftTo {
 
 impl Shell {
     fn new(
-        launch: Launch,
+        mut launch: Launch,
         package: Theme,
         runtime: Arc<tokio::runtime::Runtime>,
         network: Network,
@@ -1488,6 +1520,7 @@ impl Shell {
                 asks
             },
             questions: Default::default(),
+            unfinished: Default::default(),
             trusted: Default::default(),
             picks: Default::default(),
             sidebar_dirs: Default::default(),
@@ -1621,6 +1654,8 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         shell.scene_dictation_restart(window, cx);
         #[cfg(feature = "snapshot")]
+        shell.scene_unfinished(window, cx);
+        #[cfg(feature = "snapshot")]
         shell.scene_update_start(window, cx);
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
@@ -1629,6 +1664,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("send-file:")) {
             shell.scene_attach_file(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if launch.scene.iter().any(|s| s == "ask-file:shown") {
+            shell.scene_ask_file(window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("stream:")) {
@@ -1806,6 +1845,7 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts(launch.new_session.clone(), window, cx);
+        shell.put_unfinished(std::mem::take(&mut launch.unfinished), window, cx);
         shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
         if let Some(kept) = launch.dictation.clone() {
             shell.resume_dictation(kept, window, cx);
@@ -3102,7 +3142,7 @@ impl Shell {
         } else {
             self.scene_asks.clone()
         };
-        let mut wanted: Vec<(String, usize)> = Vec::new();
+        let mut wanted: Vec<(String, Vec<String>)> = Vec::new();
         for block in self.shown.iter() {
             let calls: Vec<&client_core::history::ToolCall> = match block.as_ref() {
                 client_core::history::ChatBlock::Tool(t) => vec![t],
@@ -3111,7 +3151,7 @@ impl Shell {
             };
             for t in calls {
                 if let Some(ask) = client_core::tool_view::question_ask_for(t, &asks) {
-                    wanted.push((ask.request_id.clone(), tool_cards::questions(&t.input).count()));
+                    wanted.push((ask.request_id.clone(), tool_cards::questions(&t.input).map(|q| q.0).collect()));
                 }
             }
         }
@@ -3123,23 +3163,27 @@ impl Shell {
         self.questions.retain(|id, _| {
             wanted.iter().any(|(w, _)| w == id) && !here.as_ref().is_some_and(|c| answered.contains(&(c.clone(), id.clone())))
         });
-        for (id, n) in wanted {
+        for (id, asked) in wanted {
             if self.questions.contains_key(&id) {
                 continue;
             }
-            let own: Vec<_> = (0..n)
+            // (as it was before the app restarted, if it was begun then)
+            let mut kept = here.as_ref().and_then(|c| self.unfinished.take_answers(c, &id, &asked)).unwrap_or_default().into_iter();
+            let (picks, own): (Vec<_>, Vec<_>) = asked
+                .iter()
                 .map(|_| {
-                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("asks.own_answer", &[])));
+                    let (picks, own) = kept.next().map(|a| ((a.picked, a.other), a.own)).unwrap_or_default();
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("asks.own_answer", &[])).default_value(own));
                     cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change) {
                             cx.notify();
                         }
                     })
                     .detach();
-                    input
+                    (picks, input)
                 })
-                .collect();
-            self.questions.insert(id, Rc::new(tool_cards::QuestionForm { picks: std::cell::RefCell::new(vec![Default::default(); n]), own }));
+                .unzip();
+            self.questions.insert(id, Rc::new(tool_cards::QuestionForm { asked, chat: here.clone(), picks: std::cell::RefCell::new(picks), own }));
         }
     }
 

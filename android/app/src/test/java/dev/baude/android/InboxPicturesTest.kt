@@ -46,7 +46,12 @@ class InboxPicturesTest {
 
     private fun get(name: String): AskPicture? {
         Inbox.fetch("h1", "a", 1, name)
-        shadowOf(android.os.Looper.getMainLooper()).idle()
+        // (decoded off the main thread)
+        val until = System.currentTimeMillis() + 10_000
+        while ("h1/a/1/$name" !in Inbox.pictures && System.currentTimeMillis() < until) {
+            shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(2)
+        }
         return Inbox.pictures["h1/a/1/$name"]
     }
 
@@ -73,6 +78,35 @@ class InboxPicturesTest {
         assertFalse("h1/a/1/x" in Inbox.pictures)
         assertNotNull(get("x"))
         assertEquals(2, asked)
+    }
+
+    /** A video comes a part at a time into a file, none of it kept in memory; one cut short goes on from what's there. */
+    @Test fun aVideosWrittenAsItComes() {
+        val clip = ByteArray(6_500_000) { (it * 31 % 251).toByte() }.also { "\u0000\u0000\u0000\u0018ftypmp42".toByteArray(Charsets.ISO_8859_1).copyInto(it) }
+        val offsets = ArrayList<Long>()
+        FixtureConnection.down()
+        FixtureConnection.up(Mesh.app, Mesh.hosts.first()) { msg ->
+            if (msg.optString("op") != Op.INBOX_PICTURE) null else {
+                val at = msg.getLong("offset")
+                offsets.add(at)
+                if (offsets.size % 2 == 0) JSONObject() // (gone each time one part has come: more often than it is tried in vain)
+                   .put("op", "error").put("req", msg.opt("req")).put("error", "gone")
+                else JSONObject().put("op", Op.INBOX_PICTURE_DATA).put("req", msg.opt("req")).put("mime", "video/mp4").put("size", clip.size)
+                    .put("data", java.util.Base64.getEncoder().encodeToString(clip.copyOfRange(at.toInt(), minOf(clip.size, at.toInt() + msg.getInt("limit")))))
+            }
+        }
+        var got: AskPicture? = null
+        val until = System.currentTimeMillis() + 20_000
+        while (got == null && System.currentTimeMillis() < until) {
+            Inbox.fetch("h1", "a", 1, "room.mp4")
+            got = Inbox.pictures["h1/a/1/room.mp4"]
+            shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(100))
+            Thread.sleep(5)
+        }
+        assertEquals(listOf(0L) + (1L..6L).flatMap { listOf(it shl 20, it shl 20) }, offsets)
+        assertTrue(clip.contentEquals(got!!.file!!.readBytes()))
+        assertEquals(0, got.bytes.size)
+        assertFalse(java.io.File(got.file!!.path + ".part").exists())
     }
 
     @Test fun theLeastLatelySeenGoesFirst() {

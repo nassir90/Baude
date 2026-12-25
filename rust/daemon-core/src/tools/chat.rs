@@ -1,13 +1,10 @@
 //! A chat's own tools: every chat's agent has them, for what's the chat's alone: Auto-fix for
 //! its pull request, the Inbox's asks it raises itself (ask_user, revise_ask, reply_ask, withdraw_ask, read_ask), and
 //! the Shared docs. Each call is a request of the chat's host process, which does the work; an ask's pictures given as
-//! files are read here, on the chat's host, as its agent would. Each is called as mcp__chat__<tool>.
+//! files are copied by it from where they are, whatever their size. Each is called as mcp__chat__<tool>.
 
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
-use std::{io::Read, path::PathBuf};
+use std::path::PathBuf;
 
-use base64::{Engine, engine::general_purpose::STANDARD};
 use baude_wire::{Integer, types as wire};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -17,11 +14,10 @@ use super::{
     client::Where,
     mesh::{Mesh, Told, serve_tools, tag},
 };
-use crate::state::{expand, number};
+use crate::{state::{expand, number}, wording::say_with};
 
 const NAME: &str = "chat";
 pub(crate) const WAIT_MAX_S: i64 = 600;
-const PICTURE_MAX: usize = 20_000_000;
 const TOOLS: &str = super::lists::CHAT;
 const SHARED: &str = "shared";
 
@@ -123,6 +119,11 @@ fn pictures<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Picture
             "pictures is a list: each {name, path} or {name, data}",
         )),
     }
+}
+
+/// How long an ask's raising is waited for, in seconds: a file its host copies takes as long as it takes.
+fn patience(pictures: Option<&[wire::InboxPictureData]>) -> f64 {
+    if pictures.into_iter().flatten().any(|p| p.path.is_some()) { 3600.0 } else { 60.0 }
 }
 
 /// An ask's fields as raise and revise send them.
@@ -362,6 +363,7 @@ impl Chat {
         let me = self.mine()?.to_owned();
         let wait_s = a.wait_s;
         let f = self.ask_fields(a)?;
+        let patience = patience(f.pictures.as_deref());
         let got: wire::InboxRaised = self.mesh.request_as(
             &self.mesh.local,
             wire::InboxRaise {
@@ -373,7 +375,7 @@ impl Chat {
                 pictures: f.pictures.map(Some),
                 ..Default::default()
             },
-            60.0,
+            patience,
         )?;
         let raised = AskSaid {
             version: Some(Some(got.version)),
@@ -390,6 +392,7 @@ impl Chat {
         self.mine()?;
         let ask = a.ask.clone().ok_or_else(|| Error::key("ask"))?;
         let f = self.ask_fields(a)?;
+        let patience = patience(f.pictures.as_deref());
         let got: wire::InboxRaised = self.mesh.request_as(
             &self.mesh.local,
             wire::InboxRevise {
@@ -401,7 +404,7 @@ impl Chat {
                 pictures: f.pictures.map(Some),
                 ..Default::default()
             },
-            60.0,
+            patience,
         )?;
         Ok(AskSaid {
             version: Some(Some(got.version)),
@@ -469,7 +472,7 @@ impl Chat {
     }
 }
 
-/// A picture as the tools give it ({name, path} or {name, data}) as the host takes it ({name, data}).
+/// A picture as the tools give it ({name, path} or {name, data}) as the host takes it (a path whole).
 fn picture(p: PictureArg, base: &mut dyn FnMut() -> String) -> R<wire::InboxPictureData> {
     let p = match p {
         PictureArg::Path(path) => PictureGiven {
@@ -491,7 +494,7 @@ fn picture(p: PictureArg, base: &mut dyn FnMut() -> String) -> R<wire::InboxPict
         };
         return Ok(wire::InboxPictureData {
             name,
-            data: data.split_whitespace().collect::<String>(),
+            data: Some(data.split_whitespace().collect()),
             ..Default::default()
         });
     }
@@ -505,38 +508,13 @@ fn picture(p: PictureArg, base: &mut dyn FnMut() -> String) -> R<wire::InboxPict
     } else {
         PathBuf::from(base()).join(path)
     };
-    let read = || -> std::io::Result<Result<Vec<u8>, String>> {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)]
-        opts.custom_flags(libc::O_NONBLOCK);
-        let mut f = opts.open(&path)?;
-        if !f.metadata()?.is_file() {
-            return Ok(Err(format!("{name}: not a regular file")));
+    // (the host copies it: a video's never read here, however big)
+    match std::fs::metadata(&path) {
+        Ok(there) if there.is_file() => {
+            Ok(wire::InboxPictureData { name, path: Some(path.to_string_lossy().into_owned()), ..Default::default() })
         }
-        let mut data = Vec::new();
-        (&mut f)
-            .take(PICTURE_MAX as u64 + 1)
-            .read_to_end(&mut data)?;
-        if data.len() > PICTURE_MAX {
-            return Ok(Err(format!("{name}: larger than {PICTURE_MAX} bytes")));
-        }
-        Ok(Ok(data))
-    };
-    match read() {
-        Ok(Ok(data)) => Ok(wire::InboxPictureData {
-            name,
-            data: STANDARD.encode(data),
-            ..Default::default()
-        }),
-        Ok(Err(why)) => Err(Error::value(why)),
-        Err(e) => {
-            let said = e.to_string();
-            Err(Error::value(format!(
-                "{name}: {}",
-                said.split(" (os error ").next().unwrap_or_default()
-            )))
-        }
+        Ok(_) => Err(Error::value(say_with("inbox.not_a_file", &[("name", name.into())]))),
+        Err(e) => Err(Error::value(format!("{name}: {}", crate::state::os_text(&e, None)))),
     }
 }
 

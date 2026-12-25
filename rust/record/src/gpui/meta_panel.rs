@@ -340,7 +340,7 @@ impl Record {
     }
 
     fn resource_open(&self) -> bool {
-        use frontend_gpui::resources::{ResourcesHost as _, ResourcesOps as _, Which};
+        use frontend_gpui::resources::{ResourcesHost as _, ResCore as _, Which};
         self.res_is_open(Which::Kube) || self.res_is_open(Which::Docker) || self.views().databases.is_some()
     }
 

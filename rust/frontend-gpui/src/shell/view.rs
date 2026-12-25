@@ -1154,7 +1154,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .or_else(|| model_value.as_deref().map(|value| self.frame.models.name(value)))
             .unwrap_or_default();
         // (what it's called where it runs, only on its button's hover)
-        let model_slug = selected.map(|m| m.slug().to_owned()).or_else(|| model_value.clone()).filter(|slug| !slug.is_empty());
+        let model_slug = selected.map(|m| m.slug().to_owned()).or_else(|| model_value.as_deref().map(|v| client_core::models::slug(v).to_owned())).filter(|slug| !slug.is_empty());
         // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
         let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
             .map(|i| super::prefs_kit::icon_path(&i))

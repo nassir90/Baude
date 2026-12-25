@@ -276,7 +276,7 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
             .map(|m| model_palette::Entry {
                 value: m.value.clone(),
                 label: m.label.clone(),
-                slug: m.value.clone(),
+                slug: client_core::models::slug(&m.value).to_owned(),
                 not_here: None,
             })
             .collect();

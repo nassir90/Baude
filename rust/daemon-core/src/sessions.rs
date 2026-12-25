@@ -2379,7 +2379,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         "error":format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]))}}));
                 } else if request.tool_name.as_deref().is_some_and(|tool| {
                     let input = request.input.as_ref().and_then(Option::as_ref).unwrap_or(&Value::Null);
-                    session.allowed.contains(tool) || crate::agenttools::runs_unasked(&session, tool, input)
+                    session.allowed.contains(tool) || crate::agenttools::runs_unasked(&session.meta, tool, input)
                 }) {
                     proc.send(control(rid, json!({"behavior":"allow","updatedInput":match &request.input {
                         None => json!({}),

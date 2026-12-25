@@ -293,7 +293,7 @@ impl Agent {
         let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or_else(|| session.session_id());
         command.args(["--resume", sid]);
         // (Meta's: its prompt in place of the program's own, its tools and what it reads files with)
-        let meta = session.local_meta();
+        let meta = session.meta.local_meta();
         if let Some(system) = &session.meta.options.system {
             command.args(["--system-prompt", system]);
         }

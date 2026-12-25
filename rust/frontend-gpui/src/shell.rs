@@ -671,6 +671,8 @@ struct Shell {
     scene_chat_line: Option<chat_line::Scene>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
+    /// A model the pick-model:KEY scene picks in the header, once it's offered and the chat's open.
+    scene_pick_model: Option<String>,
     scene_provider: bool,
     provider_moves: BTreeMap<HostItem, (String, String)>,
     /// Only the latest mode choice in a chat can report back to its picker.
@@ -1267,6 +1269,7 @@ impl Shell {
             scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
             provider_moves: Default::default(),
             mode_changes: Default::default(),
+            scene_pick_model: launch.scene.iter().find_map(|s| s.strip_prefix("pick-model:")).map(str::to_owned),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
@@ -2076,6 +2079,11 @@ impl Shell {
         }
         self.follow_pick(cx);
         self.finish_provider_moves(cx);
+        if let Some(key) = self.scene_pick_model.take_if(|key| {
+            self.view.selected_chat.is_some() && self.frame.current.is_some() && self.frame.models.models.iter().any(|m| m.key == *key)
+        }) {
+            self.pick_header_model(key, cx);
+        }
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
         // (and the subagents it lists, kept for the cards' View; a card that loses its Output measured again)

@@ -95,7 +95,7 @@ pub(crate) fn start(
         .map(|(n, s)| (n.clone(), s.clone()))
         .collect();
     // (Meta only reads there too)
-    let reads = session.local_meta().then(|| crate::agenttools::READS.map(str::to_owned));
+    let reads = session.meta.local_meta().then(|| crate::agenttools::READS.map(str::to_owned));
     let host_tools = crate::tools::host::wanted(reads.as_ref().map(|r| r.as_slice()));
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("baude-daemon"));
     servers.insert(

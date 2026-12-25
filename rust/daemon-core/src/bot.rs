@@ -595,7 +595,7 @@ pub(crate) fn told(
     session: &Session,
 ) -> (Option<String>, Option<std::path::PathBuf>) {
     // (Meta on a local model: its own prompt says it all, and its window's small)
-    if session.local_meta() {
+    if session.meta.local_meta() {
         return (None, None);
     }
     let program = crate::sessions::program(session.meta.model.as_deref());

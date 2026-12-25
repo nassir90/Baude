@@ -105,15 +105,19 @@ pub fn unlisted_name(value: &str) -> String {
         "antigravity/default" => return crate::copy::say("programs.antigravity", &[]),
         _ => {}
     }
-    if let Some(name) = id_name(value) {
-        return name;
-    }
-    let served = ["ollama/", "codex/", "antigravity/"]
+    let id = slug(value);
+    id_name(value).or_else(|| id_name(id)).unwrap_or_else(|| id.to_owned())
+}
+
+/// What a model's called by what serves it: its value less where it runs ("qwen3:4b" of "ollama/qwen3:4b").
+pub fn slug(value: &str) -> &str {
+    let value = elsewhere(value).unwrap_or(value);
+    ["ollama/", "codex/", "antigravity/"]
         .iter()
         .find_map(|p| value.strip_prefix(p))
         .or_else(|| value.strip_prefix("openai/")?.split_once('/').map(|(_, id)| id))
-        .filter(|id| !id.is_empty());
-    served.map_or_else(|| value.to_owned(), |id| id_name(id).unwrap_or_else(|| id.to_owned()))
+        .filter(|id| !id.is_empty())
+        .unwrap_or(value)
 }
 
 /// A model's name as listed has it (by its value, else by what it resolves to), else as its id reads.
@@ -229,7 +233,7 @@ impl ModelChoice {
 
     /// What its server or claude calls it: shown only where its name's hovered.
     pub fn slug(&self) -> &str {
-        self.resolved.as_deref().unwrap_or(&self.value)
+        self.resolved.as_deref().unwrap_or_else(|| slug(&self.value))
     }
 
     /// The icon drawn beside it.
@@ -811,6 +815,24 @@ mod tests {
         ] {
             assert_eq!(unlisted_name(value), name, "{value}");
         }
+        assert_eq!(slug("agent/studio/ollama/qwen3:4b"), "qwen3:4b");
+        assert_eq!(slug("claude-opus-4-7"), "claude-opus-4-7");
+    }
+
+    #[test]
+    fn models_the_chats_host_reaches_are_offered_whether_or_not_the_app_is_connected_there() {
+        let info: baude_wire::types::Info = serde_json::from_value(serde_json::json!({
+            "id": "here", "providers": [{"id": "ollama", "models": [{"value": "ollama/both", "digest": "a"}]}],
+            "mesh": {"members": [{"id": "studio", "providers": [{"id": "ollama", "http": true, "models": [
+                {"id": "both", "value": "ollama/both", "digest": "a"}, {"id": "big", "value": "ollama/big"}
+            ]}]}]}
+        })).unwrap();
+        let mut remote = crate::hosts::Remote::new(0, "here".into(), Default::default(), crate::hosts::FoundBy::Local);
+        remote.info = Some(info);
+        let mut app = AppState::default();
+        app.hosts.remotes.insert("here".into(), remote);
+        let values = |c: &ModelChoices| c.models.iter().map(|m| m.key.clone()).collect::<Vec<_>>();
+        assert_eq!(values(&ModelChoices::offered(&app, Some("here"))), ["ollama/both", "ollama/big"]);
     }
 
     #[test]

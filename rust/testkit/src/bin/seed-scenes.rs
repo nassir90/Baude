@@ -132,6 +132,9 @@ fn seed(socket: &str, fixture_path: &str) {
         let mut start = json!({"op": "start", "cwd": folder.display().to_string(), "title": chat["title"],
                                "prompt": prompts.first().cloned().unwrap_or_default(), "attach": true,
                                "answers": true, "mode": "default"});
+        if let Some(model) = chat["model"].as_str() {
+            start["model"] = json!(model);
+        }
         let started = host.request(start);
         let sid = started["session"]["id"]
             .as_str()

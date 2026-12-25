@@ -1136,7 +1136,7 @@ impl Shell {
         .filter(|m| !m.value.is_empty())
         .map(|m| {
             let label = client_core::models::RawModel::from(&m).name();
-            super::model_palette::Entry { slug: m.resolved_model.unwrap_or_else(|| m.value.clone()), value: m.value, label, not_here: None }
+            super::model_palette::Entry { slug: m.resolved_model.unwrap_or_else(|| client_core::models::slug(&m.value).to_owned()), value: m.value, label, not_here: None }
         })
         .collect();
         let ink = super::model_palette::Ink { fg: look.fg, dim: look.dim };

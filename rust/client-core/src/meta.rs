@@ -1513,6 +1513,22 @@ mod tests {
     }
 
     #[test]
+    fn a_local_model_runs_meta_with_its_tools_and_no_commands() {
+        let on = |model: &str| Settings { meta_model: Some(model.into()), ..Default::default() };
+        for model in ["apple", "ollama/qwen3:4b", "openai/desk/qwen3:4b", "mlx-qwen", "agent/studio/mlx-qwen", "agent/studio/apple"] {
+            let settings = on(model);
+            let chat = start(&settings, &AppState::default(), "/", "hello").unwrap();
+            assert_eq!(chat.model.flatten().as_deref(), Some(model));
+            assert_eq!(chat.app_tools, Some(vec![SERVER.to_owned()]), "{model}");
+            assert_eq!(chat.system, Some(system_prompt("Baude", false)), "{model}");
+            assert_eq!((chat.mode.flatten().as_deref(), chat.disallowed_tools), (Some("default"), None), "{model}");
+            assert!(crate::record::meta::start(&settings, "/", "hello".into()).is_ok(), "{model}");
+        }
+        let refused = start(&on("antigravity/default"), &AppState::default(), "/", "hello").unwrap_err();
+        assert!(refused.contains("Antigravity") && !refused.contains("antigravity/"), "{refused}");
+    }
+
+    #[test]
     fn its_prompt_and_index_read() {
         let p = system_prompt("Baude", true);
         assert!(p.contains("Baude") && p.contains("Commands:"));

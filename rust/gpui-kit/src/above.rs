@@ -39,13 +39,6 @@ pub fn above(el: impl IntoElement) -> Above {
 
 pub struct Above(AnyElement);
 
-impl IntoElement for Above {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Above {
     type RequestLayoutState = ();
     type PrepaintState = ();

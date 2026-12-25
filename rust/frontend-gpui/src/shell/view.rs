@@ -1019,7 +1019,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         self.host_press = Some(cx.spawn_in(window, async move |weak, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
             let _ = weak.update_in(cx, |this, window, cx| {
-                let inside = (window.is_window_active() || frontend_gpui::snapshot::hidden(true)) && this.host_button_bounds.get()
+                let inside = frontend_gpui::snapshot::in_front(window) && this.host_button_bounds.get()
                     .is_some_and(|b| b.contains(&window.mouse_position()));
                 if (inside || this.scene_host_hold) && this.sidebar && key == this.host_for_new() {
                     this.menu = None;

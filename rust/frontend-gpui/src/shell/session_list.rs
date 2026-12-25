@@ -206,14 +206,16 @@ impl SessionList {
         at.inspect(|at| self.show(*at)).is_some()
     }
 
-    /// A chat's row scrolled to, if it's listed and out of sight.
-    pub(super) fn show_chat(&self, item: &HostItem) {
+    /// A chat's row scrolled to, if it's listed and out of sight: whether it was.
+    pub(super) fn show_chat(&self, item: &HostItem) -> bool {
         if !self.in_sight().any(|(n, _)| self.keys[n].chat.as_ref() == Some(item))
             && self.list.viewport_bounds().size.height > px(0.)
             && let Some(at) = self.keys.iter().position(|k| k.chat.as_ref() == Some(item))
         {
             self.show(at);
+            return true;
         }
+        false
     }
 
     /// Scrolled to an item, if any of it's out of sight.

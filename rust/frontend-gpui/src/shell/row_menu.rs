@@ -579,8 +579,10 @@ impl Shell {
         let Some((item, depth)) = pick.cloned() else { return };
         // (one out of sight isn't drawn: scrolled to first)
         let Some(bounds) = ROWS.with_borrow(|r| r.get(&item).copied()) else {
-            self.sessions.show_chat(&item);
-            return cx.notify();
+            if self.sessions.show_chat(&item) {
+                cx.notify();
+            }
+            return;
         };
         self.scene_row_menu = None;
         let at = gpui::point(bounds.origin.x + gpui::px(40.), bounds.origin.y + bounds.size.height / 2.);

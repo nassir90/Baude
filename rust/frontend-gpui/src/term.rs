@@ -777,7 +777,6 @@ impl Terminal {
     /// written, and what's over is the part of the top row out of sight.
     fn scroll_to(&mut self, lines: f32) {
         let at = lines.clamp(0., self.term.history_size() as f32);
-        let at = if (at - at.round()).abs() < 0.005 { at.round() } else { at };
         let whole = at.ceil();
         self.part = whole - at;
         self.term.scroll_display(Scroll::Delta(whole as i32 - self.term.grid().display_offset() as i32));
@@ -786,9 +785,11 @@ impl Terminal {
     /// A wheel's click under way taken on; whether there's more to come.
     fn glide_on(&mut self, now: Instant) -> bool {
         let Some(to) = self.glide.0.step(now) else { return false };
-        self.scroll_to(self.scrolled() + to - self.glide.1);
+        let (at, more) = (self.scrolled() + to - self.glide.1, self.glide.0.under_way());
+        // (there: on the whole line it was to end at, whatever its steps' fractions came to)
+        self.scroll_to(if !more && (at - at.round()).abs() < 0.02 { at.round() } else { at });
         self.glide.1 = to;
-        self.glide.0.under_way()
+        more
     }
 
     /// Lines scrolled over a program that takes them whole: what's under one kept for the next.

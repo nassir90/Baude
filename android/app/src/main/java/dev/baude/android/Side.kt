@@ -28,6 +28,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
@@ -204,24 +205,21 @@ internal const val SUBAGENT_METAS_LIMIT = 64 shl 10
 /** The same, asked of a host too old to leave the transcripts out: little of each comes before it's said to be had whole. */
 internal const val SUBAGENT_OLD_HOST_LIMIT = 4096
 
-/** One subagent's own transcript, read incrementally from its host's subagents op: asks for only its own file by
+/** What page (a subagent's transcript, Mesh.agentPage) can't be read as a chat's is for, by its host's subagents op: its
+ *  agentId where the chat doesn't say it, and all of it, from its start, from a host too old to send its end (Info's
+ *  agent_pages:  this asks for only its own file by
  *  name once its agentId is known; till then asks for the meta.json files alone (metas) and discovers its agentId from
  *  agent-<id>.meta.json's toolUseId. An older host refuses these (asked again without them) or ignores them (what
- *  comes of others' transcripts is said to be had whole, so no more of them is sent). Parses thinking, tool
- *  calls/results, replies, notes, errors and compaction marks as chunks arrive. */
-internal class SubagentFeed(val agent: Subagent) {
-    val lines = mutableStateListOf<Line>()
-    val calls = ChatCalls()
-    val nested = HashMap<String, String>() // (a subagent call's id: its agent's id)
+ *  comes of others' transcripts is said to be had whole, so no more of them is sent)). */
+internal class SubagentFeed(val agent: Subagent, val page: Chat = Chat("", "", agent)) {
     val held = HashMap<String, Pair<Long, Long>>() // (a file's: its next offset and mtime, as held here)
     private val parsedUpTo = HashMap<String, Long>() // (for our target file: bytes actually parsed into lines/calls)
-    private val ends = HashMap<String, Int>()
     var useName = true
     private var useMetas = true // (a host can know name and not metas)
     private var oldHost = false // (it's sent transcripts not asked for)
 
     /** The filename of this subagent's transcript, or null until its agentId is known. */
-    fun targetName(): String? = agent.agentId.value?.takeIf { it.isNotBlank() }?.let { "agent-$it.jsonl" }
+    fun targetName(): String? = page.agentFile
 
     /** Next `subagents` request to send to the host. */
     fun request(session: String, limit: Int = SUBAGENT_CHUNK_LIMIT): JSONObject {
@@ -284,6 +282,7 @@ internal class SubagentFeed(val agent: Subagent) {
                 if (offset == 0L || offset == haveParsed) {
                     applyChunk(offset, parseBytes(bytesOf(f.data)))
                     parsedUpTo[n] = next
+                    page.offset = next // (read on from there as a chat's is, its host updated meanwhile)
                     parsedTarget = true
                 } else if (haveParsed == 0L && offset > 0L) {
                     needTargetFromZero = true
@@ -302,52 +301,61 @@ internal class SubagentFeed(val agent: Subagent) {
         }
         val more = reply.more == true
         if (!more && name != null && (parsedUpTo[name] ?: 0L) > 0L && agent.status.value != "running")
-            settle(calls, "idle")
+            settle(page.calls, "idle")
         return more || (discoveredNow && !parsedTarget)
     }
 
-    private var prompt: Line? = null
-
-    /** Lines to display: the subagent's prompt first (replacing the duplicate first user record in its file). */
-    fun shownLines(): List<Line> {
-        val parsed = lines.toList()
-        val first = parsed.indexOfFirst { it.kind == "you" } // (the file's first user record: the task's prompt, drawn instead)
-        val told = prompt?.takeIf { it.text == agent.prompt } ?: Line("you", agent.prompt).also { prompt = it } // (one row as it's drawn again)
-        return if (agent.prompt.isBlank()) parsed else listOf(told) +
-            if (first >= 0 && parsed.take(first).none { it.kind == "bot" || it.kind == "call" || it.kind == "thinking" })
-                parsed.filterIndexed { i, _ -> i != first } else parsed
-    }
-
     private fun applyChunk(offset: Long, parsed: List<Line>) {
+        val calls = page.calls
         val open = if (offset == 0L) calls.byId.mapValues { it.value.inputOpen to it.value.outputOpen } else emptyMap()
         if (offset == 0L) { // (read anew; else it's whole lines more of it, put after those read)
-            lines.clear()
-            calls.byId.clear()
-            nested.clear()
-            ends.clear()
+            page.empty()
+            page.start = 0
         }
-        for (l in parsed) when (l.kind) {
-            "call", "result", "task", "stopped" -> {
-                took(calls, lines, l)
-                if (l.kind == "result") l.said?.let { o ->
-                    val callId = o.optString("id")
-                    if (calls.byId[callId]?.base?.let { isAgent(it) } == true) {
-                        val id = o.optString("agent_id").ifBlank { null } ?: findAgentId(o.optString("text"))
-                        if (id != null) nested[callId] = id
-                    }
-                }
-            }
-            "compact" -> lines.add(l)
-            "compactsum" -> CompactMarks.addSummary(lines, l)
-            "record" -> l.uuid?.let { ends[it] = lines.size }
-            "rewind" -> {
-                val keep = l.uuid?.let { ends[it] } ?: 0
-                while (lines.size > keep) lines.removeAt(lines.size - 1)
-                ends.values.removeAll { it > keep }
-            }
-            "you", "bot", "thinking", "note", "error" -> lines.add(l)
+        Mesh.take(page, parsed)
+        for ((id, o) in open) calls.byId[id]?.let { it.inputOpen = o.first; it.outputOpen = o.second }
+    }
+}
+
+/** A subagent's lines to display: its prompt first (in place of its file's first user record, the same), once they're read
+ * back to its start, or there's none of them yet. */
+fun agentLines(page: Chat): List<Line> {
+    val parsed = page.lines.toList()
+    val prompt = page.agent?.prompt.orEmpty()
+    if (prompt.isBlank() || page.start > 0 || page.start < 0 && !page.loaded.value) return parsed
+    val first = parsed.indexOfFirst { it.kind == "you" }
+    val told = page.told?.takeIf { it.text == prompt } ?: Line("you", prompt).also { page.told = it } // (one row as it's drawn again)
+    return listOf(told) +
+        if (first >= 0 && parsed.take(first).none { it.kind == "bot" || it.kind == "call" || it.kind == "thinking" })
+            parsed.filterIndexed { i, _ -> i != first } else parsed
+}
+
+/** page read, and read on while its subagent goes on. */
+private suspend fun follow(chat: Chat, page: Chat, a: Subagent) {
+    val feed = SubagentFeed(a, page)
+    while (true) { // (one request at a time)
+        page.hostId = chat.hostId // (its host can be reached another way since, its chat with it)
+        page.sid = chat.sid
+        val over = a.status.value != "running" // (before it's read: what it wrote last is read then)
+        if (page.agentFile != null && Mesh.conn(page.hostId)?.info?.agentPages == true) {
+            Mesh.read(page)
+            snapshotFlow { page.reading }.first { !it }
+            if (page.came && over) break
+            delay(if (page.came) 2_000 else 5_000)
+            continue
         }
-        if (offset == 0L) for ((id, o) in open) calls.byId[id]?.let { it.inputOpen = o.first; it.outputOpen = o.second }
+        val r = asked(chat.hostId, feed.request(chat.sid))
+        if (feed.refused(r)) continue
+        if (r.optString("op") != Op.SUBAGENTS) {
+            page.loaded.value = true
+            delay(5_000)
+            continue
+        }
+        if (feed.take(Msg.SubagentsReply.from(r)) { bytes -> withContext(Dispatchers.Default) { parse(bytes, sidechain = true) } }) continue
+        page.loaded.value = true
+        if (over) break
+        if (a.agentId.value == null) withTimeoutOrNull(2_000) { snapshotFlow { a.agentId.value }.first { it != null } }
+        else delay(2_000)
     }
 }
 
@@ -355,21 +363,9 @@ internal class SubagentFeed(val agent: Subagent) {
 private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back: () -> Unit) {
     val c = LocalBaude.current
     androidx.activity.compose.BackHandler(onBack = back)
-    val feed = remember(a) { SubagentFeed(a) }
-    LaunchedEffect(a) {
-        while (true) { // (each file held said, so only what's new comes; one request at a time)
-            val r = asked(chat.hostId, feed.request(chat.sid))
-            if (feed.refused(r)) continue
-            if (r.optString("op") != Op.SUBAGENTS) { delay(5_000); continue }
-            val again = feed.take(Msg.SubagentsReply.from(r)) { bytes ->
-                withContext(Dispatchers.Default) { parse(bytes, sidechain = true) }
-            }
-            if (again) continue
-            if (a.status.value != "running") break
-            if (a.agentId.value == null) withTimeoutOrNull(2_000) { snapshotFlow { a.agentId.value }.first { it != null } }
-            else delay(2_000)
-        }
-    }
+    val page = remember(a) { Mesh.agentPage(chat, a) }
+    DisposableEffect(page) { onDispose { Mesh.leaveAgentPage(page) } }
+    LaunchedEffect(page) { follow(chat, page, a) }
     Column(Modifier.fillMaxSize()) {
         // its row, as its header: its status, its title and under it what it's done, back at the end
         Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
@@ -383,12 +379,10 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
             IconButton(Adwaita.GoPrevious, Wording.SidePanel.allSubagents, onClick = back)
         }
         Box(Modifier.fillMaxSize().padding(top = 6.dp).inside(c)) {
-            val shown = feed.shownLines()
             val view = { call: Call ->
-                open(chat.agents.firstOrNull { it.toolUseId == call.id } ?: Subagent(call.id,
+                open(chat.agents.firstOrNull { it.toolUseId == call.id } ?: (page.agents.firstOrNull { it.toolUseId == call.id } ?: Subagent(call.id,
                     call.input.optString("description").ifBlank { Wording.SidePanel.subagent },
-                    call.input.optString("subagent_type"), call.input.optString("prompt")).also { s ->
-                    s.agentId.value = feed.nested[call.id]
+                    call.input.optString("subagent_type"), call.input.optString("prompt"))).also { s ->
                     s.status.value = when (call.state) {
                         "running", "background" -> "running"
                         "error" -> "failed"
@@ -397,10 +391,7 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
                     }
                 })
             }
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                drawn(shown, feed.calls, view = view) { Said(it) }
-            }
+            AgentTalk(page, agentLines(page), Modifier.fillMaxSize(), view)
         }
     }
 }

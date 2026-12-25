@@ -428,7 +428,7 @@ pub fn regions<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) -
         .w(px(w))
         .h(px(h))
         .cursor(gpui::CursorStyle::Crosshair)
-        .child(img(crate::picture::source_in(&Arc::from(cap.png.as_slice()), px(bh))).size_full());
+        .child(img(crate::picture::source_in(&std::sync::Arc::new(cap.png.clone().into()), px(bh))).size_full());
     for (n, (x, y, rw, rh)) in cap.regions.iter().enumerate() {
         let (x, y, rw, rh) = (*x as f32 * s, *y as f32 * s, *rw as f32 * s, *rh as f32 * s);
         pic = pic

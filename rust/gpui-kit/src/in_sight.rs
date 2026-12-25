@@ -1,12 +1,15 @@
 //! What Tab lands on kept in sight: a control that's a stop of its says where it is while it has the focus, and the page
 //! it's scrolled in goes there (BaudeInternal#830).
 
-use std::cell::{Cell, RefCell};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use gpui::{
-    Bounds, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Pixels,
+    Bounds, BoxShadow, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Pixels,
     ScrollHandle, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, WeakFocusHandle, Window, canvas,
-    div, point, px, transparent_black,
+    div, point, px,
 };
 
 /// What's kept between a control and the page's edge.
@@ -19,8 +22,6 @@ const STOP: &str = "Stop";
 thread_local! {
     /// Where what has the focus is, in the page being drawn.
     static AT: Cell<Option<Bounds<Pixels>>> = const { Cell::new(None) };
-    /// What a page went to last: gone to once, so a page can be scrolled away from it.
-    static LAST: RefCell<Option<WeakFocusHandle>> = const { RefCell::new(None) };
 }
 
 /// Laid over what has the focus: says where that is.
@@ -32,19 +33,18 @@ fn has_focus(name: &SharedString, window: &Window) -> bool {
     window.last_input_was_keyboard() && window.context_stack().iter().any(|c| c.get(STOP) == Some(name))
 }
 
-/// A control drawn by hand made a stop of Tab's, as a button is: id its own, ring drawn 2 wide just inside its edge
-/// (which takes that from its padding) while it's reached by keyboard. Enter and Space press it.
-pub fn stop(control: Stateful<Div>, id: &ElementId, ring: Hsla) -> Stateful<Div> {
-    let name = SharedString::from(id.to_string());
+/// A control drawn by hand made a stop of Tab's, as a button is: a ring drawn just inside its edge while it's reached by
+/// keyboard, nothing moved for it. Enter and Space press it.
+pub fn stop(mut control: Stateful<Div>, ring: Hsla) -> Stateful<Div> {
+    let name = SharedString::from(control.interactivity().element_id.as_ref().map(ElementId::to_string).unwrap_or_default());
     let mut context = KeyContext::default();
     context.set(STOP, name.clone());
+    let ring = BoxShadow { color: ring, offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: RING, inset: true };
     control
         .relative()
         .key_context(context)
         .tab_index(0)
-        .border(RING)
-        .border_color(transparent_black())
-        .focus_visible(move |s| s.border_color(ring))
+        .focus_visible(move |s| s.shadow(vec![ring]))
         .child(
             canvas(
                 move |bounds, window, _| {
@@ -55,31 +55,33 @@ pub fn stop(control: Stateful<Div>, id: &ElementId, ring: Hsla) -> Stateful<Div>
                 |_, _, _, _| {},
             )
             .absolute()
-            .inset(-RING),
+            .inset_0(),
         )
 }
 
-/// A page that scrolls, its place kept by scroll: it goes to what Tab lands on in it.
-pub fn follows(page: Stateful<Div>, scroll: &ScrollHandle) -> Div {
-    let handle = scroll.clone();
+/// How far a page is scrolled, and what in it was gone to last: gone to once, so it can be scrolled away from.
+#[derive(Clone, Default)]
+pub struct Place {
+    pub scroll: ScrollHandle,
+    last: Rc<RefCell<Option<WeakFocusHandle>>>,
+}
+
+/// A page that scrolls, its place kept by place: it goes to what Tab lands on in it.
+pub fn follows(page: Stateful<Div>, place: &Place) -> Div {
+    let Place { scroll, last } = place.clone();
     let goes = canvas(
         move |_, window, cx| {
             let at = AT.take();
-            if !window.last_input_was_keyboard() {
-                return;
-            }
             let now = window.focused(cx).map(|f| f.downgrade());
-            if LAST.replace(now.clone()) == now {
-                return;
-            }
-            let Some(at) = at else { return };
-            let view = handle.bounds();
+            let moved = last.replace(now.clone()) != now;
+            let Some(at) = at.filter(|_| moved && window.last_input_was_keyboard()) else { return };
+            let view = scroll.bounds();
             let over = (view.top() + MARGIN - at.top()).max(px(0.));
             let under = (at.bottom() + MARGIN - view.bottom()).max(px(0.));
-            let was = handle.offset();
-            let to = (was.y + if over > px(0.) { over } else { -under }).clamp(-handle.max_offset().y, px(0.));
+            let was = scroll.offset();
+            let to = (was.y + if over > px(0.) { over } else { -under }).clamp(-scroll.max_offset().y, px(0.));
             if to != was.y {
-                handle.set_offset(point(was.x, to));
+                scroll.set_offset(point(was.x, to));
                 window.defer(cx, |window, _| window.refresh());
             }
         },
@@ -91,29 +93,28 @@ pub fn follows(page: Stateful<Div>, scroll: &ScrollHandle) -> Div {
         .flex_col()
         // (what has the focus before it, its dialog's own ×, isn't in it)
         .child(canvas(|_, _, _| AT.set(None), |_, _, _, _| {}).absolute())
-        .child(page.track_scroll(scroll).child(goes.absolute()))
+        .child(page.track_scroll(&place.scroll).child(goes.absolute()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{AppContext as _, Context, Modifiers, Render, ScrollDelta, ScrollWheelEvent, TestAppContext};
-    use std::rc::Rc;
 
     struct Page {
-        scroll: ScrollHandle,
+        place: Place,
         pressed: Rc<Cell<Option<usize>>>,
     }
 
     impl Render for Page {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let row = |i: usize| {
-                let (id, pressed) = (ElementId::from(("row", i)), self.pressed.clone());
-                stop(div().id(id.clone()).flex_shrink_0().h(px(100.)).w(px(100.)), &id, gpui::black())
+                let pressed = self.pressed.clone();
+                stop(div().id(("row", i)).flex_shrink_0().h(px(100.)).w(px(100.)), gpui::black())
                     .on_click(move |_, _, _| pressed.set(Some(i)))
             };
             let page = div().id("page").h(px(300.)).flex().flex_col().overflow_y_scroll().children((0..10).map(row));
-            div().size_full().child(follows(page, &self.scroll))
+            div().size_full().child(follows(page, &self.place))
         }
     }
 
@@ -122,8 +123,9 @@ mod tests {
     #[gpui::test]
     fn a_page_goes_to_what_tab_lands_on(cx: &mut TestAppContext) {
         cx.update(crate::init);
-        let (scroll, pressed) = (ScrollHandle::new(), Rc::new(Cell::new(None)));
-        let page = Page { scroll: scroll.clone(), pressed: pressed.clone() };
+        let (place, pressed) = (Place::default(), Rc::new(Cell::new(None)));
+        let scroll = place.scroll.clone();
+        let page = Page { place, pressed: pressed.clone() };
         let (_, cx) = cx.add_window_view(|window, cx| crate::Root::new(cx.new(|_| page), window, cx));
         cx.run_until_parked();
         let press = |cx: &mut gpui::VisualTestContext, key: &'static str| {

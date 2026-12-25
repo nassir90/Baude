@@ -33,7 +33,7 @@ async fn press(owner: &gpui::WeakEntity<Shell>, cx: &mut AsyncWindowContext, nam
         let height = cx.update(|window, _| window.viewport_size().height).unwrap();
         if name.starts_with("drop-") && at.bottom() > height - gpui::px(120.) {
             let _ = owner.update(cx, |s, _| {
-                let scroll = &s.area.pages.scroll;
+                let scroll = &s.area.pages.place.scroll;
                 let now = scroll.offset();
                 scroll.set_offset(gpui::point(now.x, now.y - gpui::px(120.)));
             });

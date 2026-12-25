@@ -24,7 +24,7 @@ use gpui::{
     AnyElement, AppContext, Context, Div, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, Stateful,
     StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px,
 };
-use gpui_kit::anchored;
+use gpui_kit::{anchored, in_sight::stop};
 use crate::link_menu::LinkMenu as _;
 use gpui_kit::press::OpensOnPress as _;
 use gpui_kit::{Disableable, button::Button, input::{Input, InputState}};
@@ -32,7 +32,7 @@ use gpui_kit::{Disableable, button::Button, input::{Input, InputState}};
 use crate::{
     prefs_kit::{self as kit, Look, Response},
     resources::{ResCore, ResourcesHost},
-    settings_ui::SettingsHost,
+    settings_ui::{self, SettingsHost},
 };
 
 /// Settings' dialog's width where the window has it, and its pages' sides.
@@ -150,7 +150,11 @@ pub struct HostPages {
     pub page: Page,
     /// Where the page shown is scrolled to, from its top again as another's picked (a scene's settings:PAGE:end scrolls
     /// it to its end, for a shot of its last rows).
-    pub scroll: gpui::ScrollHandle,
+    pub place: gpui_kit::in_sight::Place,
+    /// What had the keys as a list with a search in it opened (settings_ui::drop_closed).
+    pub had: Option<gpui::FocusHandle>,
+    /// The dialog over the page that had them last.
+    pub top: kit::TopDialog,
     pub subs: Vec<HostSubs>,
     pub subs_listed: Option<Instant>,
     pub deps: Vec<DepsHost>,
@@ -254,7 +258,9 @@ impl Default for HostPages {
         Self {
             visit: Default::default(),
             page: Page::General,
-            scroll: Default::default(),
+            place: Default::default(),
+            had: None,
+            top: Default::default(),
             subs: vec![],
             subs_listed: None,
             deps: vec![],
@@ -333,10 +339,20 @@ pub trait HostPagesHost: ResourcesHost + SettingsHost {
     fn hp_chat_access(&mut self, _rule: &str, _value: Option<client_core::wire::types::AccessRule>, _cx: &mut Context<Self>) {}
 }
 
+impl HostPages {
+    /// A page picked, seen from its top.
+    pub fn go_to(&mut self, page: Page) {
+        self.page = page;
+        self.place = Default::default();
+    }
+}
+
 /// The host pages drawn and asked for, for every HostPagesHost.
 pub trait HostPagesOps: HostPagesHost {
     fn begin_settings(&mut self) {
         let pages = self.hp_mut();
+        pages.go_to(Page::General);
+        pages.had = None;
         pages.visit = Default::default();
         pages.deps_asked = None;
         pages.subs_listed = None;
@@ -425,15 +441,14 @@ pub trait HostPagesOps: HostPagesHost {
             let (id, icon, on) = (SharedString::from(format!("page-{page:?}")), kit::icon_path(page.icon()), page == self.hp().page);
             if across { kit::switcher_button(id, icon, page.title(), on, look) } else { kit::foot_switcher_button(id, icon, page.title(), on, look) }
                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
-                    this.hp_mut().page = page;
-                    this.hp_mut().scroll = Default::default();
+                    this.hp_mut().go_to(page);
                     *this.settings_drop() = None;
                     this.page_shown(window, cx);
                     cx.notify();
                 }))
         }));
         let page = page.flex_1().min_h_0().overflow_y_scroll().px(px(PAGE_SIDE)).py(px(24.)).gap(px(24.));
-        let page = gpui_kit::in_sight::follows(page, &self.hp().scroll).flex_1().min_h_0();
+        let page = gpui_kit::in_sight::follows(page, &self.hp().place).flex_1().min_h_0();
         let (title, body) = if across {
             (switcher.into_any_element(), page.into_any_element())
         } else {
@@ -523,9 +538,7 @@ pub trait HostPagesOps: HostPagesHost {
                 .border_color(look.fg.opacity(0.4))
                 .when(on, |d| d.bg(look.accent));
             rows.push(
-                kit::action_row(hname, None, vec![check.into_any_element()], vec![], look)
-                    .id(SharedString::from(format!("gcheck-{id}")))
-                    .cursor_pointer()
+                kit::row_button(kit::action_row(hname, None, vec![check.into_any_element()], vec![], look), SharedString::from(format!("gcheck-{id}")), look)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(GroupEditor { picked, .. }) = this.hp_mut().group_editor.as_mut() {
                             if !picked.contains(&id2) {
@@ -663,13 +676,8 @@ pub trait HostPagesOps: HostPagesHost {
         let host_name = picked.as_ref().map(|h| h.name.clone()).unwrap_or_default();
         let open = self.settings_drop().as_deref() == Some("add-host");
         let face = kit::drop_face("add-host-face", host_name, None, look).opens_on_press(open, cx.listener(
-            |this, _, _, cx| {
-                *this.settings_drop() = if this.settings_drop().as_deref() == Some("add-host") {
-                    None
-                } else {
-                    Some("add-host".to_owned())
-                };
-                cx.notify();
+            |this, _, window, cx| {
+                settings_ui::drop_pressed(this, "add-host", window, cx);
             },
         ));
         let count = hosts.len();
@@ -748,7 +756,9 @@ pub trait HostPagesOps: HostPagesHost {
                 )
                 .id(SharedString::from(format!("kind-{provider}")))
                 .when(!off, |r| {
-                    r.cursor_pointer()
+                    stop(r, look.ring)
+                        .cursor_pointer()
+                        .rounded(px(kit::CARD_RADIUS))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.sub_closed(cx);
                             if let Some(h) = h.clone() {
@@ -768,7 +778,7 @@ pub trait HostPagesOps: HostPagesHost {
                 } else {
                     say("subscriptions.openrouter_tip", &[])
                 };
-                let row = kit::action_row(
+                let row = kit::row_button(kit::action_row(
                     say("subscriptions.openrouter", &[]),
                     Some(sub.into()),
                     vec![
@@ -782,9 +792,7 @@ pub trait HostPagesOps: HostPagesHost {
                             .into_any_element(),
                     ],
                     look,
-                )
-                .id("kind-openrouter")
-                .cursor_pointer()
+                ), "kind-openrouter", look)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.sub_closed(cx);
                     this.openrouter_form(&h, on, window, cx);
@@ -1137,12 +1145,12 @@ pub trait HostPagesOps: HostPagesHost {
             for s in words.sources.clone() {
                 let on = s == form.source;
                 tabs = tabs.child(
-                    div()
+                    stop(div()
                         .id(SharedString::from(format!("src-{s:?}")))
                         .flex_1()
                         .flex()
                         .justify_center()
-                        .py(px(5.))
+                        .py(px(6.))
                         .rounded(px(6.))
                         .cursor_pointer()
                         .bg(if on {
@@ -1150,18 +1158,9 @@ pub trait HostPagesOps: HostPagesHost {
                         } else {
                             look.fg.opacity(0.07)
                         })
+                        .child(AddWords::tab(s)), look.ring)
                         .tab_index(4)
-                        .border_1()
-                        .border_color(gpui::transparent_black())
-                        .focus(|st| st.border_color(look.ring))
-                        .child(AddWords::tab(s))
-                        .on_click(cx.listener(move |this, _, _, cx| this.pick_source(s, cx)))
-                        .on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
-                            if matches!(ev.keystroke.key.as_str(), "enter" | "space") {
-                                this.pick_source(s, cx);
-                                cx.stop_propagation();
-                            }
-                        })),
+                        .on_click(cx.listener(move |this, _, _, cx| this.pick_source(s, cx))),
                 );
             }
             extra = extra.child(tabs);
@@ -1607,16 +1606,12 @@ pub trait HostPagesOps: HostPagesHost {
             .min_h(px(34.))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.hosts", &[])).build(window, cx))
             .opens_on_press(open, cx.listener(move |this, _, window, cx| {
-                *this.settings_drop() = if this.settings_drop().as_ref() == Some(&open_id) {
-                    // (closed: what's typed goes back where it was, not to the search no longer shown)
-                    this.res_list_closed(window, cx);
-                    None
-                } else {
-                    // (its search emptied and typed into, as the sidebar's Hosts filter's)
-                    this.res_list_opened(&say("subscriptions.search_hosts", &[]), window, cx);
-                    Some(open_id.clone())
-                };
-                cx.notify();
+                if !settings_ui::drop_pressed(this, &open_id, window, cx) {
+                    return;
+                }
+                *this.settings_had() = window.focused(cx);
+                // (its search emptied and typed into, as the sidebar's Hosts filter's)
+                this.res_list_opened(&say("subscriptions.search_hosts", &[]), window, cx);
             }));
         // (the one host list, the sidebar's: its search, the hosts its words match, the picked lit)
         let list = open.then(|| {
@@ -1633,7 +1628,7 @@ pub trait HostPagesOps: HostPagesHost {
                 let keep = host_filter::click(&this.hosts_here(), &this.filter_picked(setting), &key, additive);
                 this.save_settings(|s| setting.set(s, keep));
                 if !additive {
-                    *this.settings_drop() = None;
+                    settings_ui::drop_closed(this, window, cx);
                 }
                 this.page_shown(window, cx);
                 cx.notify();
@@ -1641,7 +1636,7 @@ pub trait HostPagesOps: HostPagesHost {
             deferred(
                 anchored()
                     .snap_to_window_with_margin(px(8.))
-                    .child(crate::host_list::dropdown(&id, self.res_host_list(&id, items, &lit, true, on_pick, cx), look, 240.)),
+                    .child(crate::host_list::dropdown(&id, crate::host_list::list(self.res_host_search(), &id, items, &lit, true, on_pick, cx), look, 240.)),
             )
             .with_priority(2)
         });
@@ -1761,22 +1756,13 @@ pub trait HostPagesOps: HostPagesHost {
                 })
                 .child(label)
         };
-        let by_host = div()
-            .id("by-host")
-            .cursor_pointer()
-            .child(pill(say("new_session.host", &[]), view == View::Host))
+        let by_host = stop(pill(say("new_session.host", &[]), view == View::Host).id("by-host").cursor_pointer(), look.ring)
             .on_click(cx.listener(|this, _, _, cx| {
                 let v = subs::set_view(&this.settings_now(), View::Host);
                 this.save_settings(|s| s.subscription_view = Some(v));
                 cx.notify();
             }));
-        let by_provider = div()
-            .id("by-provider")
-            .cursor_pointer()
-            .child(pill(
-                say("meta_settings.provider", &[]),
-                view == View::Provider,
-            ))
+        let by_provider = stop(pill(say("meta_settings.provider", &[]), view == View::Provider).id("by-provider").cursor_pointer(), look.ring)
             .on_click(cx.listener(|this, _, _, cx| {
                 let v = subs::set_view(&this.settings_now(), View::Provider);
                 this.save_settings(|s| s.subscription_view = Some(v));
@@ -1786,10 +1772,7 @@ pub trait HostPagesOps: HostPagesHost {
         for (key, _) in subs::SORTS {
             let (label, on) = subs::sort_label(&settings, key);
             sorts = sorts.child(
-                div()
-                    .id(SharedString::from(format!("sort-{key}")))
-                    .cursor_pointer()
-                    .child(pill(label, on))
+                stop(pill(label, on).id(SharedString::from(format!("sort-{key}"))).cursor_pointer(), look.ring)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let v = subs::set_sort(&this.settings_now(), key);
                         this.save_settings(|s| s.subscription_sort = v);
@@ -1923,21 +1906,15 @@ pub trait HostPagesOps: HostPagesHost {
         let id = format!("card-{}-{}", card.host_key, card.key);
         let open = self.settings_drop().as_deref() == Some(id.as_str());
         let open_id: String = id.clone();
-        let more = div()
-            .id(SharedString::from(format!("more-{id}")))
+        let more = stop(div().id(SharedString::from(format!("more-{id}"))), look.ring)
             .p(px(6.))
             .rounded(px(6.))
             .cursor_pointer()
             .hover(|s| s.bg(look.fg.opacity(0.08)))
             .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("subscriptions.more_tip", &[])).build(window, cx))
             .child(kit::icon("adwaita/view-more-symbolic.svg", 16.).text_color(look.fg))
-            .opens_on_press(open, cx.listener(move |this, _, _, cx| {
-                *this.settings_drop() = if this.settings_drop().as_ref() == Some(&open_id) {
-                    None
-                } else {
-                    Some(open_id.clone())
-                };
-                cx.notify();
+            .opens_on_press(open, cx.listener(move |this, _, window, cx| {
+                settings_ui::drop_pressed(this, &open_id, window, cx);
             }));
         let menu = open.then(|| {
             let mut rows: Vec<AnyElement> = vec![];
@@ -2285,13 +2262,11 @@ pub trait HostPagesOps: HostPagesHost {
                 )
                 .into_any_element(),
             );
-            let add = kit::row()
-                .id("decider-add")
+            let add = kit::row_button(kit::row(), "decider-add", look)
                 .w_full()
                 .min_h(px(kit::ROW_MIN_H))
                 .justify_center()
                 .gap(px(8.))
-                .cursor_pointer()
                 .child(kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg))
                 .child(say("deciders.add", &[]))
                 .on_click(cx.listener(move |this, _, _, cx| this.decider_add(cx)));
@@ -2528,15 +2503,11 @@ pub trait HostPagesOps: HostPagesHost {
                         .into_any_element(),
                 );
                 let id2 = id.clone();
-                let head = kit::action_row(
-                    title.clone(),
-                    subtitle.clone().map(Into::into),
-                    prefix,
-                    sfx,
+                let head = kit::row_button(
+                    kit::action_row(title.clone(), subtitle.clone().map(Into::into), prefix, sfx, look),
+                    SharedString::from(id.clone()),
                     look,
                 )
-                .id(SharedString::from(id.clone()))
-                .cursor_pointer()
                 .when_some(tip.clone(), |el, tip| {
                     el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                 })
@@ -2615,8 +2586,7 @@ pub trait HostPagesOps: HostPagesHost {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let head = |key: &'static str, title: String, sort: &str| {
-            kit::row()
-                .id(SharedString::from(format!("proc-sort-{key}")))
+            stop(kit::row().id(SharedString::from(format!("proc-sort-{key}"))), look.ring)
                 .gap(px(2.))
                 .cursor_pointer()
                 .text_color(look.dim)
@@ -2805,7 +2775,7 @@ pub trait HostPagesOps: HostPagesHost {
                 let mut grows: Vec<AnyElement> = vec![];
                 for name in state.groups.keys() {
                     let (n, h) = (name.clone(), host.clone());
-                    let row = kit::action_row(
+                    let row = kit::row_button(kit::action_row(
                         name.clone(),
                         Some(state.group_line(name).into()),
                         vec![],
@@ -2815,9 +2785,7 @@ pub trait HostPagesOps: HostPagesHost {
                                 .into_any_element(),
                         ],
                         look,
-                    )
-                    .id(SharedString::from(format!("group-{}-{name}", host.key)))
-                    .cursor_pointer()
+                    ), SharedString::from(format!("group-{}-{name}", host.key)), look)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.edit_group(&h, Some(&n), window, cx)
                     }));
@@ -2826,13 +2794,11 @@ pub trait HostPagesOps: HostPagesHost {
                 if state.editable {
                     let h = host.clone();
                     grows.push(
-                        kit::row()
-                            .id(SharedString::from(format!("new-group-{}", host.key)))
+                        kit::row_button(kit::row(), SharedString::from(format!("new-group-{}", host.key)), look)
                             .w_full()
                             .min_h(px(kit::ROW_MIN_H))
                             .justify_center()
                             .gap(px(8.))
-                            .cursor_pointer()
                             .child(say("access.new_group", &[]))
                             .child(
                                 kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg),
@@ -2989,8 +2955,7 @@ pub trait HostPagesOps: HostPagesHost {
                     chat,
                 );
                 pill = pill.child(
-                    div()
-                        .id(SharedString::from(format!("x-{}-{rule}-{key}", host.key)))
+                    stop(div().id(SharedString::from(format!("x-{}-{rule}-{key}", host.key))), look.ring)
                         .cursor_pointer()
                         // (a flat round button in the window's ink, 20 px)
                         .size(px(20.))
@@ -3092,7 +3057,8 @@ pub trait HostPagesOps: HostPagesHost {
         }
         let (h, r) = (host.key.clone(), rule.to_owned());
         let editable = state.editable;
-        field = field.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
+        // (typed in, its box is the stop)
+        field = stop(field, look.ring).tab_stop(editable && !typing).cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
             if editable {
                 this.hp_mut().access_typing = Some((h.clone(), r.clone()));
                 this.hp_mut().access_pick = None;
@@ -3278,8 +3244,7 @@ pub fn dep_row<T: HostPagesHost>(
             ]
         }
         DepEnd::Link(link) => vec![
-            div()
-                .id(SharedString::from(format!("link-{name}")))
+            stop(div().id(SharedString::from(format!("link-{name}"))), look.ring)
                 .text_color(look.accent)
                 .cursor_pointer()
                 .child(say("deps.install_page", &[]))

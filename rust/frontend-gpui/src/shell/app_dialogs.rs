@@ -111,6 +111,15 @@ impl Shell {
             }
             window.focus(&self.overlay_focus, cx);
         }
+        // (Settings' own dialogs over it)
+        let over = match self.area.overlays.last() {
+            Some(Overlay::SubDialog) => Some("sub"),
+            Some(Overlay::GroupEditor) => Some("group"),
+            _ => None,
+        };
+        if !self.dialog_up(window, cx) {
+            self.area.pages.top.keep(over, &self.root_focus, &self.overlay_focus, window, cx);
+        }
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
             let toasts: Vec<_> = self.area.toasts.iter().map(|t| (t.text.clone(), t.button.clone(), t.at)).collect();
@@ -1264,7 +1273,7 @@ impl Shell {
                 };
                 self.open_settings(page.as_deref(), window, cx);
                 if end || at.is_some() {
-                    let scroll = self.area.pages.scroll.clone();
+                    let scroll = self.area.pages.place.scroll.clone();
                     let down = at.map(|(_, px)| px);
                     cx.spawn(async move |_, cx| {
                         cx.background_executor().timer(Duration::from_millis(1500)).await;

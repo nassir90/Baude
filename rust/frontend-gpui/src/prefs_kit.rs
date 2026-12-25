@@ -190,6 +190,11 @@ pub fn action_row_el(
         .children(suffix)
 }
 
+/// A row pressed whole (Send Feedback, a group's): a stop of Tab's.
+pub fn row_button(row: Div, id: impl Into<ElementId>, look: Look) -> Stateful<Div> {
+    stop(row.id(id).cursor_pointer().rounded(px(CARD_RADIUS)), look.ring)
+}
+
 /// A row greyed (insensitive): drawn at half strength.
 pub fn greyed(el: Div, on: bool) -> Div {
     el.when(on, |e| e.opacity(0.5))
@@ -197,7 +202,6 @@ pub fn greyed(el: Div, on: bool) -> Div {
 
 /// A switch, as libadwaita draws one.
 pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
-    let id = id.into();
     // (white, but on an accent all but white, as Claude's dark theme has it: in what's read on that)
     let knob = div()
         .size(px(20.))
@@ -205,13 +209,12 @@ pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
         .bg(if on && look.accent.l > 0.85 { look.accent_fg } else { gpui::white() })
         .shadow_sm();
     let track = div()
-        .id(id.clone())
+        .id(id)
         .flex_shrink_0()
         .w(px(48.))
         .h(px(26.))
         .rounded_full()
-        // (3, 2 of it the ring's)
-        .p(px(1.))
+        .p(px(3.))
         .bg(if on {
             look.accent
         } else {
@@ -222,7 +225,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
         .when(on, |d| d.justify_end())
         .child(knob)
         .cursor_pointer();
-    stop(track, &id, look.fg)
+    stop(track, look.fg)
 }
 
 /// A drop-down's face: its value, an arrow (a ComboRow's suffix).
@@ -243,13 +246,11 @@ pub fn drop_face_arrow(
     arrow: bool,
     look: Look,
 ) -> Stateful<Div> {
-    let id = id.into();
-    // (2 of its sides the ring's)
     let face = row()
-        .id(id.clone())
+        .id(id)
         .gap(px(6.))
-        .px(px(6.))
-        .py(px(2.))
+        .px(px(8.))
+        .py(px(4.))
         .rounded(px(6.))
         .cursor_pointer()
         .hover(|s| s.bg(look.fg.opacity(0.06)))
@@ -259,7 +260,7 @@ pub fn drop_face_arrow(
             r.child(icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
         });
     // (nothing to choose, nothing to stop at)
-    stop(face, &id, look.ring).tab_stop(arrow)
+    stop(face, look.ring).tab_stop(arrow)
 }
 
 /// A drop-down's list (open under its face): each option, the picked one ticked; scrolled where it's a long one.
@@ -360,20 +361,18 @@ pub fn switcher_button(
     on: bool,
     look: Look,
 ) -> Stateful<Div> {
-    let id = id.into();
-    // (2 of its sides the ring's)
     let tab = row()
-        .id(id.clone())
+        .id(id)
         .gap(px(6.))
-        .px(px(10.))
-        .py(px(4.))
+        .px(px(12.))
+        .py(px(6.))
         .rounded(px(6.))
         .cursor_pointer()
         .when(on, |d| d.bg(look.fg.opacity(0.1)))
         .hover(|s| s.bg(look.fg.opacity(0.07)))
         .child(icon(icon_path, 16.).text_color(look.fg))
         .child(div().font_weight(FontWeight::BOLD).child(label.into()));
-    stop(tab, &id, look.ring)
+    stop(tab, look.ring)
 }
 
 /// The same switcher along a narrow dialog's foot (Adw.ViewSwitcherBar): each page its icon over its name.
@@ -384,23 +383,21 @@ pub fn foot_switcher_button(
     on: bool,
     look: Look,
 ) -> Stateful<Div> {
-    let id = id.into();
-    // (2 of its sides the ring's)
     let tab = column()
-        .id(id.clone())
+        .id(id)
         .flex_1()
         .min_w_0()
         .items_center()
         .gap(px(3.))
-        .px(px(0.))
-        .py(px(3.))
+        .px(px(2.))
+        .py(px(5.))
         .rounded(px(6.))
         .cursor_pointer()
         .when(on, |d| d.bg(look.fg.opacity(0.1)))
         .hover(|s| s.bg(look.fg.opacity(0.07)))
         .child(icon(icon_path, 16.).text_color(look.fg))
         .child(div().max_w_full().truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).child(label.into()));
-    stop(tab, &id, look.ring)
+    stop(tab, look.ring)
 }
 
 /// How wide words are at a size and weight.
@@ -566,6 +563,27 @@ impl DrawnFocus {
         }
         self.unseen = None;
         true
+    }
+}
+
+/// The keys kept to a dialog opened over another: Enter pressed again is its own, not what's under it.
+#[derive(Default)]
+pub struct TopDialog {
+    /// Which was on top at the last draw.
+    top: Option<&'static str>,
+}
+
+impl TopDialog {
+    /// Asked once a draw, top the dialog on top now, drawn in dialog's focus: it takes the keys from what's drawn under
+    /// it (root the window's). A box of its own focused as it opened keeps them: that isn't drawn yet.
+    pub fn keep(&mut self, top: Option<&'static str>, root: &gpui::FocusHandle, dialog: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+        if std::mem::replace(&mut self.top, top) != top {
+            // (the frame last drawn hasn't it: looked at again in the next)
+            return window.defer(cx, |window, _| window.refresh());
+        }
+        if top.is_some() && root.contains_focused(window, cx) && !dialog.contains_focused(window, cx) {
+            window.focus(dialog, cx);
+        }
     }
 }
 

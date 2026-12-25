@@ -5,7 +5,7 @@
 #   rust/scenes/shared-copy.sh OUT.png     (DARK=1: dark; HERE=1: Desk still there)
 #
 # Needs what new-host.sh does. BAUDE_GPUI_BIN, BAUDE_DAEMON_BIN: another build's, for a before.
-set -euo pipefail
+set -uo pipefail
 source "$(dirname "$0")/two-hosts.sh"
 out=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 # ask HOST JSON: one request of a host's, its answer
@@ -23,6 +23,9 @@ P
     write Home.md '# Garden\n\nWhat every agent should know of the garden. The beds are in [[Garden:Beds]], who waters when in [[Watering]].\n\n- Nothing is sown before the last frost\n- Seeds are ordered in January\n'
     write Garden/Beds.md '# Beds\n\n1. Beans, by the wall\n2. Courgettes\n3. Left empty this year\n'
     write Watering.md '# Watering\n\nEvery evening from May, before eight.\n'
+    # (the app opens what it's asked to once there's a chat to list)
+    echo '{"folders": {"home": ""}, "chats": [{"key": "tea", "folder": "home", "title": "Tea history", "prompts": ["Search the web for the history of tea"]}], "answers": {}}' >"$box/studio.json"
+    seed studio "$box/studio.json"
     # (Studio has read them once it says so to its chats: it writes what it read beside its state; an older build doesn't)
     for _ in $(seq 60); do [ -e "$box/studio/server/shared-copy.json" ] && break; sleep 1; done
     if [ -z "${HERE:-}" ]; then

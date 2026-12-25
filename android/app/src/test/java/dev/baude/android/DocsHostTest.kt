@@ -139,9 +139,22 @@ class DocsHostTest {
         d.refresh {}
         assertNull(d.copyOf)
         val found = mapOf("a" to SharedAt.COPY, "c" to SharedAt.KEPT)
-        assertEquals("c", sharedKeeper(listOf("a", "b", "c"), found))
-        assertEquals("a", sharedKeeper(listOf("b", "a"), found))
-        assertEquals("b", sharedKeeper(listOf("b", "d"), found))
+        assertEquals("c", sharedKeeper(listOf("a", "b", "c"), found, "a"))
+        assertEquals("a", sharedKeeper(listOf("b", "a"), found, "c"))
+        assertEquals("b", sharedKeeper(listOf("b", "d"), found, null))
+        // (the one shown gone and no copy of it: its last read stays; there but slow to answer: waited for)
+        assertEquals("c", sharedKeeper(listOf("b", "d"), found, "c"))
+        assertEquals("b", sharedKeeper(listOf("a", "b"), found + ("b" to SharedAt.UNKNOWN), "b"))
+    }
+
+    /** The screen moved to another host's docs on the page it was on: that page read, not taken for one not written. */
+    @Test fun aPageOpenBeforeItsHostIsListedIsReadOnceItIs() {
+        pages["Plan.md"] = "one"
+        val d = DocsState("h", sid) { msg, answered -> val r = answer(msg.apply { remove("review") }); Mesh.post { answered(r) } }
+        d.doc = "Plan"
+        d.list { d.refresh {} }
+        settled(d)
+        assertEquals("one", d.current?.text)
     }
 
     @Test fun aPageThatConflictsWaitsAndTheOthersAreSent() {

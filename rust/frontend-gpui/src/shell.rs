@@ -3491,6 +3491,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// A host didn't answer the look (that numbered looking): looked again in a while, if the page is still open and
+    /// none's been made since.
+    fn look_for_shared_again(&mut self, looking: u32, cx: &mut Context<Self>) {
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(Duration::from_secs(20)).await;
+            let _ = weak.update(cx, |this, cx| {
+                if this.aside == Some(Aside::Shared) && this.shared_looking == looking {
+                    this.show_shared(cx);
+                }
+            });
+        })
+        .detach();
+    }
+
     /// The hosts reached now, by key.
     fn reached_hosts(&self) -> Vec<String> {
         self.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| r.alive()).map(|(k, _)| k.clone()).collect())
@@ -3552,7 +3566,11 @@ impl Shell {
                 if this.shared_looking != looking {
                     return;
                 }
-                let Some(keeper) = client_core::docs::shared_keeper(&keys, &has).cloned() else { return };
+                if has.contains(&client_core::docs::SharedAt::Unknown) {
+                    this.look_for_shared_again(looking, cx);
+                }
+                let shown = this.shared_target.as_ref().map(|t| &t.host);
+                let Some(keeper) = client_core::docs::shared_keeper(&keys, &has, shown).cloned() else { return };
                 let target = client_core::docs::DocsTarget { host: keeper, session: client_core::docs::SHARED.to_owned() };
                 let (network, runtime) = (this.network.clone(), this.runtime.clone());
                 let pane = this.shared.get_or_insert_with(|| cx.new(|cx| docs_pane::DocsPane::new(network, runtime, cx))).clone();
@@ -3565,7 +3583,7 @@ impl Shell {
                         p.show_pages(true, cx);
                     });
                 } else {
-                    // (written in and not saved yet: left where it is till its host has that)
+                    // (the page written in and not saved yet: left where it is till its host has that)
                     pane.update(cx, |p, cx| p.recheck(cx));
                 }
                 cx.notify();

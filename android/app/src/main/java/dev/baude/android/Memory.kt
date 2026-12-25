@@ -82,7 +82,7 @@ fun merge3(base: String, ours: String, theirs: String): String? {
     return applied(b, all).joinToString("\n")
 }
 
-private val UNREACHED = setOf(Wording.Hosts.notThere, Wording.Hosts.noAnswer, Wording.Hosts.gone, "not connected",
+internal val UNREACHED = setOf(Wording.Hosts.notThere, Wording.Hosts.noAnswer, Wording.Hosts.gone, "not connected",
     "the connection went")
 
 /** Do two changes (of the same text) touch the same lines? One going in at another's edge (a line added just above

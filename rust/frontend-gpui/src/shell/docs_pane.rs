@@ -274,9 +274,9 @@ impl DocsPane {
         self.pick(page, cx);
     }
 
-    /// Whether everything written in it is on its host.
+    /// Whether everything written in the page shown is on its host.
     pub fn saved(&self) -> bool {
-        self.core.unsaved().is_empty()
+        self.core.settled()
     }
 
     /// Read again, its host's reach looked at again (the page opened once more).

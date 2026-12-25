@@ -443,7 +443,7 @@ impl DocsView {
     }
 
     /// Whether its host has all that's written and decided in the page shown.
-    fn settled(&self) -> bool {
+    pub fn settled(&self) -> bool {
         !self.dirty
             && self.save_due.is_none()
             && self.sending == 0
@@ -1684,11 +1684,18 @@ mod tests {
 
     #[test]
     fn the_host_that_keeps_the_shared_docs_comes_before_one_with_a_copy() {
+        use SharedAt::{Copy, Kept, Nothing, Unknown};
         let hosts: Vec<String> = ["mine", "b", "c"].map(str::to_owned).to_vec();
-        let keeper = |has: [SharedAt; 3]| shared_keeper(&hosts, &has).unwrap().as_str();
-        assert_eq!(keeper([SharedAt::Copy, SharedAt::Nothing, SharedAt::Kept]), "c");
-        assert_eq!(keeper([SharedAt::Nothing, SharedAt::Copy, SharedAt::Copy]), "b");
-        assert_eq!(keeper([SharedAt::Nothing; 3]), "mine");
+        let keeper = |has: [SharedAt; 3], shown: Option<&str>| {
+            shared_keeper(&hosts, &has, shown.map(str::to_owned).as_ref()).unwrap().clone()
+        };
+        assert_eq!(keeper([Copy, Nothing, Kept], Some("mine")), "c");
+        assert_eq!(keeper([Nothing, Copy, Copy], Some("gone")), "b");
+        assert_eq!(keeper([Nothing; 3], None), "mine");
+        // (the one shown gone, and no copy of it: its last read stays, no empty notebook in its place)
+        assert_eq!(keeper([Nothing, Unknown, Nothing], Some("gone")), "gone");
+        // (there, but slow to answer)
+        assert_eq!(keeper([Copy, Unknown, Nothing], Some("b")), "b");
     }
 
     #[test]
@@ -2468,7 +2475,9 @@ mod tests {
 /// What a host has of the Shared docs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SharedAt {
+    /// It didn't answer.
     #[default]
+    Unknown,
     Nothing,
     /// Its last copy of what another host keeps.
     Copy,
@@ -2482,7 +2491,11 @@ pub async fn shared_at(client: &Client) -> SharedAt {
     let ask = |action: BotDocsAction, path: Option<String>| {
         DocsRequest::BotDocs(BotDocs { session: SHARED.to_owned(), action, path, copy: Some(true), ..Default::default() })
     };
-    let Ok(DocsReply::BotDocs(listed)) = ask(BotDocsAction::List, None).send(client).await else { return SharedAt::Nothing };
+    let listed = match ask(BotDocsAction::List, None).send(client).await {
+        Ok(DocsReply::BotDocs(listed)) => listed,
+        Ok(_) => return SharedAt::Nothing,
+        Err(_) => return SharedAt::Unknown,
+    };
     let has = if listed.copy_of.is_some() { SharedAt::Copy } else { SharedAt::Kept };
     let entries = listed.entries.unwrap_or_default();
     if entries.iter().any(|e| !e.directory && e.path != "Home.md" && e.path.ends_with(".md")) {
@@ -2493,14 +2506,18 @@ pub async fn shared_at(client: &Client) -> SharedAt {
     }
     match ask(BotDocsAction::Read, Some("Home.md".into())).send(client).await {
         Ok(DocsReply::BotDocs(home)) if home.text.as_deref().is_some_and(|t| !t.trim().is_empty()) => has,
-        _ => SharedAt::Nothing,
+        Ok(_) => SharedAt::Nothing,
+        Err(_) => SharedAt::Unknown,
     }
 }
 
 /// The host whose Shared notebook to show: this machine's if its own has pages, else the first host's that has, else
-/// (the host that keeps them out of reach) the first with a copy, else this machine's (where what's written starts it).
-/// hosts: the hosts there, this machine's first; has: what each has.
-pub fn shared_keeper<'a>(hosts: &'a [String], has: &[SharedAt]) -> Option<&'a String> {
+/// (the host that keeps them out of reach) the first with a copy. With none, the one shown already, never another's
+/// empty one in its place; none shown: this machine's (where what's written starts it). hosts: the hosts reached, this
+/// machine's first; has: what each has; shown: the host whose is shown now. One shown that's there but hasn't answered
+/// is waited for.
+pub fn shared_keeper<'a>(hosts: &'a [String], has: &[SharedAt], shown: Option<&'a String>) -> Option<&'a String> {
     let first = |what: SharedAt| hosts.iter().zip(has).find(|(_, h)| **h == what).map(|(k, _)| k);
-    first(SharedAt::Kept).or_else(|| first(SharedAt::Copy)).or_else(|| hosts.first())
+    let waited = shown.filter(|s| hosts.iter().zip(has).any(|(k, h)| k == *s && *h == SharedAt::Unknown));
+    first(SharedAt::Kept).or(waited).or_else(|| first(SharedAt::Copy)).or(shown).or_else(|| hosts.first())
 }

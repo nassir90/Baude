@@ -569,7 +569,11 @@ fun MemoryPage(hostId: String, sid: String, here: Boolean) {
     val say = { t: String -> toast(t, ctx = ctx) }
     var tree by remember(hostId, sid) { mutableStateOf(false) }
     LaunchedEffect(here) {
-        if (here) { d.list(); d.refresh(say); m.load() }
+        if (here) {
+            // (not listed yet: which pages there are first, or the one open looks like one not written yet)
+            if (d.files.isEmpty()) d.list { d.refresh(say) } else { d.list(); d.refresh(say) }
+            m.load()
+        }
         else { d.save(say); m.save(said = say) }
     }
     DisposableEffect(d, m) {

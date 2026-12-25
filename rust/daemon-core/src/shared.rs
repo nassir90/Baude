@@ -333,10 +333,8 @@ impl Shared {
             copy_at: copy_path(dir),
             copy: if now.at.as_deref().is_none_or(|at| at == me) {
                 Copy::None
-            } else if *before == *now {
-                Copy::Same
             } else {
-                Copy::New(now)
+                Copy::Kept { same: *before == *now, kept: now }
             },
         }
     }
@@ -383,9 +381,8 @@ struct Exported {
 }
 
 enum Copy {
-    /// Another host's, not as it was written last.
-    New(Arc<Kept>),
-    Same,
+    /// Another host's; whether it's the same as last time.
+    Kept { kept: Arc<Kept>, same: bool },
     /// This host's own notebook, or none: no copy.
     None,
 }
@@ -394,10 +391,10 @@ enum Copy {
 async fn written_out(exported: Exported) {
     let _ = tokio::task::spawn_blocking(move || {
         let wrote = match &exported.copy {
-            Copy::New(kept) => {
+            Copy::Kept { same: true, .. } if exported.copy_at.exists() => Ok(()),
+            Copy::Kept { kept, .. } => {
                 crate::atomic::write_json(&exported.copy_at, &**kept, None, crate::atomic::Options::default()).map(|_| ())
             }
-            Copy::Same => Ok(()),
             Copy::None => match fs::remove_file(&exported.copy_at) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
                 _ => Ok(()),
@@ -775,12 +772,12 @@ mod tests {
     #[test]
     fn the_copy_is_there_after_a_restart_till_this_host_keeps_them_or_none_does() {
         let dir = tempfile::tempdir().unwrap();
-        let write = |e: Exported| if let Copy::New(kept) = &e.copy {
+        let write = |e: Exported| if let Copy::Kept { kept, same: false } = &e.copy {
             crate::atomic::write_json(&e.copy_at, &**kept, None, crate::atomic::Options::default()).unwrap();
         };
         let shared = Shared::load(dir.path());
         write(shared.keep(dir.path(), "a", pages(&["Home.md"]), other()));
-        assert!(matches!(shared.keep(dir.path(), "a", pages(&["Home.md"]), other()).copy, Copy::Same));
+        assert!(matches!(shared.keep(dir.path(), "a", pages(&["Home.md"]), other()).copy, Copy::Kept { same: true, .. }));
         let next = Shared::load(dir.path());
         assert!(next.copy(dir.path(), "a").is_some_and(|kept| kept.name == "Attic" && !kept.none_anywhere));
         assert!(matches!(next.keep(dir.path(), "a", BTreeMap::new(), None).copy, Copy::None));

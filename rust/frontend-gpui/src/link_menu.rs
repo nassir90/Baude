@@ -6,7 +6,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use client_core::{copy::say, links::Copied};
-use gpui::{App, InteractiveElement, MouseButton, Window};
+use gpui::{App, AppContext as _, InteractiveElement, MouseButton, Window};
 use gpui_kit::menu::PopupMenuItem;
 
 type Told = Rc<dyn Fn(String, &mut Window, &mut App)>;

@@ -38,6 +38,8 @@ pub struct Elsewhere {
     pub list: Rc<dyn Fn(&str, &mut App) -> Task<Result<Arc<Vec<Item>>, String>>>,
     /// A file there brought here: where it is.
     pub fetch: Rc<dyn Fn(&str, &Item, &mut App) -> Task<Result<PathBuf, String>>>,
+    /// A video there's first frame, of only as much of it as that takes (None: it's not to be had now).
+    pub film: Rc<dyn Fn(&str, &Item, Visit, &mut App) -> Task<Option<Arc<client_core::encoded::Encoded>>>>,
 }
 
 /// What the page keeps while another is shown: each chat's place, what's been read of the folders, the thumbnails.
@@ -336,8 +338,11 @@ fn thumbnail(page: gpui::WeakEntity<FilesPage>, path: String, size: u32, w: f32,
 }
 
 fn remote_preview(state: &State, path: &str) -> bool {
-    Kind::of(path) == Some(Kind::Image)
-        && state.items.get(path).is_some_and(|i| i.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.))
+    state.items.get(path).is_some_and(|i| match Kind::of(path) {
+        Some(Kind::Image) => i.size.is_some_and(|n| n as f32 <= token("fetch-most") * 1024. * 1024.),
+        Some(Kind::Video) => true,
+        _ => false,
+    })
 }
 
 fn trim_thumbnails(state: &mut State, mut spare: usize) {
@@ -362,7 +367,17 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
             .items
             .get(&path)
             .filter(|_| size > core::THUMB * 2 && remote_preview(&page.state, &path))
-            .map(|item| (there.fetch)(&path, item, cx))
+            .map(|item| {
+                let visit = visit.clone();
+                if Kind::of(&path) == Some(Kind::Video) {
+                    return (there.film)(&path, item, visit, cx);
+                }
+                let fetched = (there.fetch)(&path, item, cx);
+                cx.background_spawn(async move {
+                    let here = fetched.await.ok()?;
+                    visit.current().then(|| crate::media::preview(&here, Kind::Image, size).ok()?.picture).flatten()
+                })
+            })
     });
     cx.spawn(async move |weak, cx| {
         let shape = if read_shape && visit.current() {
@@ -381,13 +396,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
         let active = visit.clone();
         let image: Option<Arc<client_core::encoded::Encoded>> = match remote {
             None if shape == Some(None) => None,
-            Some(Some(fetch)) => match fetch.await {
-                Ok(here) if visit.current() => {
-                    cx.background_spawn(async move { crate::media::preview(&here, Kind::Image, size).ok()?.picture })
-                        .await
-                }
-                _ => None,
-            },
+            Some(Some(made)) => made.await,
             Some(None) => None,
             None => {
                 cx.background_spawn(async move {
@@ -537,8 +546,12 @@ fn read_gallery(page: &mut FilesPage, folder: &str, cx: &mut Context<FilesPage>)
             let mut files: Vec<(Entry, f32, bool)> = files
                 .into_iter()
                 .map(|e| {
-                    let picture = Kind::of(&e.path) == Some(Kind::Image);
-                    (e, if picture { 4. / 3. } else { 1. }, picture)
+                    let shape = match Kind::of(&e.path) {
+                        Some(Kind::Image) => Some(4. / 3.),
+                        Some(Kind::Video) => Some(16. / 9.),
+                        _ => None,
+                    };
+                    (e, shape.unwrap_or(1.), shape.is_some())
                 })
                 .collect();
             files.sort_by_key(|(_, _, picture)| !*picture);
@@ -1336,10 +1349,10 @@ fn gallery_measures_wrapping_and_keeps_a_visible_preview_across_scale_changes(cx
 
 #[cfg(test)]
 #[gpui::test]
-fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
+fn remote_tree_only_asks_for_what_is_hovered(cx: &mut gpui::TestAppContext) {
     cx.update(gpui_kit::init);
     let requests = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let got = requests.clone();
+    let (got, films) = (requests.clone(), requests.clone());
     let (page, cx) = files_window(cx, {
         let mut page = FilesPage::new(false);
         page.width = 528.;
@@ -1349,12 +1362,18 @@ fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
         page.elsewhere(Some(Elsewhere {
             host: "test".into(),
             home: None,
-            list: Rc::new(|_, _| Task::ready(Ok(Arc::new(["a.pdf","b.png"].map(|name| Item {
-                name: name.into(), dir: false, ignored: false, size: Some(20), stamp: "one".into(),
+            list: Rc::new(|_, _| Task::ready(Ok(Arc::new(["a.pdf","b.png","c.mp4"].map(|name| Item {
+                // (a video that's too big to be fetched unasked)
+                name: name.into(), dir: false, ignored: false, size: Some(if name == "c.mp4" { 1 << 30 } else { 20 }), stamp: "one".into(),
             }).to_vec())))),
             fetch: Rc::new(move |path, _, _| {
                 got.borrow_mut().push(path.to_string());
                 Task::ready(Err("offline".into()))
+            }),
+            film: Rc::new(move |path, _, visit, _| {
+                assert!(visit.current());
+                films.borrow_mut().push(format!("film {path}"));
+                Task::ready(None)
             }),
         }));
         page
@@ -1362,7 +1381,7 @@ fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
     cx.simulate_resize(gpui::size(px(528.),px(600.)));
     cx.run_until_parked();
     assert!(requests.borrow().is_empty());
-    for name in ["a.pdf", "b.png"] {
+    for name in ["a.pdf", "b.png", "c.mp4"] {
         let bounds = cx.debug_bounds(name).expect("remote row");
         cx.simulate_mouse_move(bounds.center(), None, Default::default());
         cx.executor().advance_clock(std::time::Duration::from_secs(2));
@@ -1371,5 +1390,5 @@ fn remote_tree_only_fetches_a_hovered_picture(cx: &mut gpui::TestAppContext) {
             page.read_with(cx, |page,_| assert!(page.state.thumbs.is_empty()));
         }
     }
-    assert_eq!(requests.borrow().as_slice(), ["/fixture/b.png"]);
+    assert_eq!(requests.borrow().as_slice(), ["/fixture/b.png", "film /fixture/c.mp4"]);
 }

@@ -2,6 +2,6 @@
  "id": "790-linked-view",
  "rows": [],
  "feature": "A table or Kubernetes object linked in a reply opens its view",
- "check": "Given a reply that names a running database's table, or a workload, a context or another object of a cluster, drawn as a link, when it's clicked, then the window's Databases view opens at the table, on the chat's host, or its Kubernetes view at the object: the same as picking the name in the command palette, and the same in Baude and in Record. A table no running database has opens the name's card, which says where it's defined.",
+ "check": "Given a reply that names a running database's table, drawn as a link, when it's clicked, then the window's Databases view opens at the table, on the chat's host: the same as picking the name in the command palette, and the same in Baude and in Record. A table no running database has opens the name's card, which says where it's defined. Given a name's card that lists where it's running in a cluster on this machine, or that is a cluster's own, when that row, or the card's cluster button, is clicked, then the Kubernetes view opens at the object, or at the cluster.",
  "gpui": "Driven in Baude: fix-shots linked-view/"
 }

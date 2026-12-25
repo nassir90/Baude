@@ -106,6 +106,16 @@ pub(crate) struct Head {
     pub session: Option<String>,
 }
 
+/// An error reply's words, of one with a field this version doesn't know the value of (a newer host's code).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Refusal {
+    #[serde(deserialize_with = "args::text")]
+    error: Option<String>,
+    #[serde(deserialize_with = "args::text")]
+    detail: Option<String>,
+}
+
 impl Line {
     /// (a line of the host's, any op: any JSON, read by its op)
     pub fn of(raw: Value) -> Option<Line> {
@@ -130,8 +140,12 @@ impl Line {
 
     /// The error it says, if it's an error reply.
     pub fn error(&self) -> Option<wire::Error> {
-        self.is("error")
-            .then(|| self.as_::<wire::Error>().unwrap_or_default())
+        self.is("error").then(|| {
+            self.as_::<wire::Error>().unwrap_or_else(|_| {
+                let said = Refusal::deserialize(&self.raw).unwrap_or_default();
+                wire::Error { error: said.error.unwrap_or_default(), detail: said.detail, ..Default::default() }
+            })
+        })
     }
 
     /// What an error reply says, as a person reads it (nothing for any other message).

@@ -58,6 +58,7 @@ enum ToMesh {
 }
 
 /// msg for the far program's stdin.
+/// (msg: Claude Code's stream-json, any JSON, as every agent's input is)
 fn typed(msg: &Value) -> ToMesh {
     ToMesh::In(wire::In { line: Some(crate::text::json_str(msg)), ..Default::default() })
 }
@@ -304,7 +305,7 @@ impl PiSession {
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .filter(|n| n.contains(&self.sid) && n.ends_with(".jsonl"))
             .collect();
-        names.sort(); // (os.listdir's order isn't one; the first by name, as pi's findById reads them)
+        names.sort(); // (a folder's order isn't one; the first by name, as pi's findById reads them)
         let here = fs::canonicalize(&self.cwd).ok();
         let heads: Vec<(String, PiHeader)> = names
             .into_iter()
@@ -498,7 +499,7 @@ struct Told {
     subtype: Option<String>,
 }
 
-/// m as the chat's told it.
+/// m as the chat's told it (its events, and its agent's input, are any JSON: agent.rs's Event and Input).
 fn told(m: impl Serialize) -> Value {
     serde_json::to_value(m).expect("a message encodes")
 }

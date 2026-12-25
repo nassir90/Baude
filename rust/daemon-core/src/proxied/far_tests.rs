@@ -175,6 +175,9 @@ async fn a_host_that_wont_or_goes_is_said() {
         ({ let mut s = met(json!({"name": ""})); s.push(Say(json!({"op": "what"}))); s }, &["far-memb"]),
         ({ let mut s = met(json!({"name": 5})); s.push(Say(json!({"op": "agent_started"}))); s }, &[]),
         (vec![Hear, Say(json!({"op": "error", "req": 0, "error": "no way there"}))], &["far-memb", "no way there"]),
+        // (a newer host's code: its words are still said)
+        ({ let mut s = met(json!({"name": "Attic"})); s.push(Say(json!({"op": "error", "req": 1, "error": "not now", "detail": "ask", "code": "newer"}))); s }, &["Attic", "not now: ask"]),
+        (vec![Hear, Say(json!({"op": "error", "error": "no way", "detail": null, "denied": "newer"}))], &["no way"]),
         (vec![Hear, Text("not json")], &["far-memb", "didn't answer"]),
         (vec![Hear, Say(json!({"op": "relayed"})), Hear, Say(json!({"op": "error", "error": "who?"}))], &["isn't a Baude host"]),
         (vec![Hear, Say(json!({"op": "relayed"})), Hear, Text("[]")], &["far-member didn't answer"]),

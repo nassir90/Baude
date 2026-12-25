@@ -488,7 +488,7 @@ async fn go(a: Args) -> std::io::Result<i32> {
                     Some(line) => match serde_json::from_str::<Raw>(line.trim()) {
                         Ok(m) => to_send = m,
                         Err(_) => {
-                            eprintln!("baude-oneshot: not JSON: {}", line.chars().take(80).collect::<String>());
+                            eprintln!("baude-oneshot: not a JSON object: {}", line.chars().take(80).collect::<String>());
                             continue;
                         }
                     },

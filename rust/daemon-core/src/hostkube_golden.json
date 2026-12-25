@@ -1,4 +1,2390 @@
 {
+  "kinds": {
+    "certificates.cert-manager.io": [
+      {
+        "cells": [
+          "tls",
+          "shop",
+          "False",
+          "tls",
+          ""
+        ],
+        "keys": [
+          "tls",
+          "shop",
+          "false",
+          "tls",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "bad",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "tls",
+        "namespace": "shop",
+        "uid": "shop/tls",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "clusterrolebindings": [
+      {
+        "cells": [
+          "admins",
+          "Group/ops, User/ann",
+          ""
+        ],
+        "keys": [
+          "admins",
+          "group/ops, user/ann",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          ""
+        ],
+        "name": "admins",
+        "namespace": "",
+        "uid": "/admins",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "nobody",
+          "",
+          ""
+        ],
+        "keys": [
+          "nobody",
+          "",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          ""
+        ],
+        "name": "nobody",
+        "namespace": "",
+        "uid": "/nobody",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "configmaps": [
+      {
+        "cells": [
+          "conf",
+          "shop",
+          "a, logo, z.yaml",
+          ""
+        ],
+        "keys": [
+          "conf",
+          "shop",
+          "a, logo, z.yaml",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "conf",
+        "namespace": "shop",
+        "uid": "shop/conf",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "cronjobs": [
+      {
+        "cells": [
+          "nightly",
+          "batch",
+          "0 3 * * *",
+          "Europe/Dublin",
+          "No",
+          "2",
+          "7h00m",
+          "69d"
+        ],
+        "keys": [
+          "nightly",
+          "batch",
+          "0 3 * * *",
+          "europe/dublin",
+          "no",
+          2,
+          25200.0,
+          5997600.0
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "03:00 Wed 9th December 2026",
+          "01:00 Thu 1st October 2026"
+        ],
+        "name": "nightly",
+        "namespace": "batch",
+        "uid": "batch/nightly",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "off",
+          "batch",
+          "@daily",
+          "",
+          "Yes",
+          "0",
+          "",
+          ""
+        ],
+        "keys": [
+          "off",
+          "batch",
+          "@daily",
+          "",
+          "yes",
+          0,
+          null,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "off",
+        "namespace": "batch",
+        "uid": "batch/off",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "customresourcedefinitions": [
+      {
+        "cells": [
+          "Widget",
+          "example.com",
+          "v1",
+          "Namespaced",
+          "8d"
+        ],
+        "keys": [
+          "widget",
+          "example.com",
+          "v1",
+          "namespaced",
+          727200.0
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "00:00 Tue 1st December 2026"
+        ],
+        "name": "widgets.example.com",
+        "namespace": "",
+        "uid": "/widgets.example.com",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "daemonsets": [
+      {
+        "cells": [
+          "agent",
+          "kube-system",
+          "3",
+          "3",
+          "2",
+          "3",
+          "2",
+          "disk=ssd, kubernetes.io/os=linux",
+          "8d"
+        ],
+        "keys": [
+          "agent",
+          "kube-system",
+          3,
+          3,
+          2,
+          3,
+          2,
+          "disk=ssd, kubernetes.io/os=linux",
+          727200.0
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "00:00 Tue 1st December 2026"
+        ],
+        "name": "agent",
+        "namespace": "kube-system",
+        "uid": "kube-system/agent",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "plain",
+          "kube-system",
+          "0",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "keys": [
+          "plain",
+          "kube-system",
+          0,
+          -1,
+          -1,
+          -1,
+          -1,
+          "",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "plain",
+        "namespace": "kube-system",
+        "uid": "kube-system/plain",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "deployments": [
+      {
+        "cells": [
+          "api",
+          "shop",
+          "0/0",
+          "0",
+          "",
+          "",
+          "",
+          "Progressing"
+        ],
+        "keys": [
+          "api",
+          "shop",
+          0,
+          0,
+          -1,
+          -1,
+          null,
+          "progressing"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "api",
+        "namespace": "shop",
+        "uid": "shop/api",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "endpoints": [
+      {
+        "cells": [
+          "web",
+          "shop",
+          "10.0.0.1:80, 10.0.0.1:443, 10.0.0.2:80, 10.0.0.2:443, 10.0.0.3, 10.0.0.4 and 1 more",
+          ""
+        ],
+        "keys": [
+          "web",
+          "shop",
+          "10.0.0.1:80, 10.0.0.1:443, 10.0.0.2:80, 10.0.0.2:443, 10.0.0.3, 10.0.0.4 and 1 more",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "web",
+        "namespace": "shop",
+        "uid": "shop/web",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "none",
+          "shop",
+          "",
+          ""
+        ],
+        "keys": [
+          "none",
+          "shop",
+          "",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "none",
+        "namespace": "shop",
+        "uid": "shop/none",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "endpointslices": [
+      {
+        "cells": [
+          "web-x",
+          "shop",
+          "IPv4",
+          "80/TCP, 53/UDP",
+          "10.0.0.1, 10.0.0.2, 10.0.0.3",
+          ""
+        ],
+        "keys": [
+          "web-x",
+          "shop",
+          "ipv4",
+          "80/tcp, 53/udp",
+          "10.0.0.1, 10.0.0.2, 10.0.0.3",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "web-x",
+        "namespace": "shop",
+        "uid": "shop/web-x",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "events": [
+      {
+        "cells": [
+          "Warning",
+          "Back-off restarting failed container",
+          "shop",
+          "Pod/web-1",
+          "kubelet",
+          "12",
+          "1h00m",
+          "1m00s"
+        ],
+        "keys": [
+          "warning",
+          "back-off restarting failed container",
+          "shop",
+          "pod/web-1",
+          "kubelet",
+          12,
+          3600.0,
+          60.0
+        ],
+        "tones": [
+          "bad",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "09:00 Wed 9th December 2026",
+          "09:59 Wed 9th December 2026"
+        ],
+        "name": "web-1.a",
+        "namespace": "shop",
+        "uid": "shop/web-1.a",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "Normal",
+          "Scheduled",
+          "shop",
+          "Pod/web-1",
+          "default-scheduler",
+          "",
+          "1h00m",
+          "30m"
+        ],
+        "keys": [
+          "normal",
+          "scheduled",
+          "shop",
+          "pod/web-1",
+          "default-scheduler",
+          -1,
+          3600.0,
+          1800.0
+        ],
+        "tones": [
+          "ok",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "09:00 Wed 9th December 2026",
+          "09:30 Wed 9th December 2026"
+        ],
+        "name": "web-1.b",
+        "namespace": "shop",
+        "uid": "shop/web-1.b",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "horizontalpodautoscalers": [
+      {
+        "cells": [
+          "web",
+          "shop",
+          "2",
+          "10",
+          "4",
+          ""
+        ],
+        "keys": [
+          "web",
+          "shop",
+          2,
+          10,
+          4,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "web",
+        "namespace": "shop",
+        "uid": "shop/web",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "ingressclasses": [
+      {
+        "cells": [
+          "nginx",
+          "k8s.io/ingress-nginx",
+          ""
+        ],
+        "keys": [
+          "nginx",
+          "k8s.io/ingress-nginx",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          ""
+        ],
+        "name": "nginx",
+        "namespace": "",
+        "uid": "/nginx",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "ingresses": [
+      {
+        "cells": [
+          "web",
+          "shop",
+          "lb.example",
+          "shop.example/api → api:8080, shop.example/ → web:http, */r → :",
+          ""
+        ],
+        "keys": [
+          "web",
+          "shop",
+          "lb.example",
+          "shop.example/api → api:8080, shop.example/ → web:http, */r → :",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "web",
+        "namespace": "shop",
+        "uid": "shop/web",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "ingressroutes.traefik.io": [
+      {
+        "cells": [
+          "r",
+          "shop",
+          "web, websecure",
+          "Host(`a`)",
+          "a, b",
+          ""
+        ],
+        "keys": [
+          "r",
+          "shop",
+          "web, websecure",
+          "host(`a`)",
+          "a, b",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "r",
+        "namespace": "shop",
+        "uid": "shop/r",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "jobs": [
+      {
+        "cells": [
+          "running",
+          "batch",
+          "Running",
+          "",
+          "3",
+          "2",
+          "30m",
+          ""
+        ],
+        "keys": [
+          "running",
+          "batch",
+          "running",
+          -1,
+          3,
+          2,
+          1800.0,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "ok",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "running",
+        "namespace": "batch",
+        "uid": "batch/running",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "failed",
+          "batch",
+          "Failed",
+          "",
+          "1",
+          "1",
+          "1m00s",
+          ""
+        ],
+        "keys": [
+          "failed",
+          "batch",
+          "failed",
+          -1,
+          1,
+          1,
+          60.0,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "bad",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "failed",
+        "namespace": "batch",
+        "uid": "batch/failed",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "suspended",
+          "batch",
+          "Suspended",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "keys": [
+          "suspended",
+          "batch",
+          "suspended",
+          -1,
+          -1,
+          -1,
+          0,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "warn",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "suspended",
+        "namespace": "batch",
+        "uid": "batch/suspended",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "leases": [
+      {
+        "cells": [
+          "node-1",
+          "kube-node-lease",
+          "node-1",
+          ""
+        ],
+        "keys": [
+          "node-1",
+          "kube-node-lease",
+          "node-1",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "node-1",
+        "namespace": "kube-node-lease",
+        "uid": "kube-node-lease/node-1",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "mutatingwebhookconfigurations": [
+      {
+        "cells": [
+          "inject",
+          "2",
+          ""
+        ],
+        "keys": [
+          "inject",
+          2,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          ""
+        ],
+        "name": "inject",
+        "namespace": "",
+        "uid": "/inject",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "namespaces": [
+      {
+        "cells": [
+          "shop",
+          "env=prod, team=web",
+          "",
+          "Active"
+        ],
+        "keys": [
+          "shop",
+          "env=prod, team=web",
+          null,
+          "active"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "ok"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "shop",
+        "namespace": "",
+        "uid": "/shop",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "old",
+          "",
+          "",
+          "Terminating"
+        ],
+        "keys": [
+          "old",
+          "",
+          null,
+          "terminating"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "warn"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "old",
+        "namespace": "",
+        "uid": "/old",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "networkpolicies": [
+      {
+        "cells": [
+          "deny",
+          "shop",
+          "Ingress, Egress",
+          ""
+        ],
+        "keys": [
+          "deny",
+          "shop",
+          "ingress, egress",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "deny",
+        "namespace": "shop",
+        "uid": "shop/deny",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "nodes": [
+      {
+        "cells": [
+          "worker-1",
+          "N/A",
+          "N/A",
+          "gpu, worker",
+          "v1.31.2",
+          "10.1.0.4",
+          "38d",
+          "NotReady, SchedulingDisabled"
+        ],
+        "keys": [
+          "worker-1",
+          -1,
+          -1,
+          "gpu, worker",
+          "v1.31.2",
+          "10.1.0.4",
+          3319200.0,
+          "notready, schedulingdisabled"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "bad"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "00:00 Sun 1st November 2026",
+          ""
+        ],
+        "name": "worker-1",
+        "namespace": "",
+        "uid": "n1",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "node-1",
+          "1.500",
+          "4.0GiB",
+          "<none>",
+          "",
+          "",
+          "",
+          "Ready"
+        ],
+        "keys": [
+          "node-1",
+          1.5,
+          4294967296.0,
+          "<none>",
+          "",
+          "",
+          null,
+          "ready"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "ok"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "node-1",
+        "namespace": "",
+        "uid": "/node-1",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "persistentvolumeclaims": [
+      {
+        "cells": [
+          "wait",
+          "shop",
+          "fast",
+          "1500M",
+          "",
+          "Pending"
+        ],
+        "keys": [
+          "wait",
+          "shop",
+          "fast",
+          1500000000.0,
+          null,
+          "pending"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "warn"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "wait",
+        "namespace": "shop",
+        "uid": "shop/wait",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "grown",
+          "shop",
+          "",
+          "10Gi",
+          "",
+          "Bound"
+        ],
+        "keys": [
+          "grown",
+          "shop",
+          "",
+          10737418240.0,
+          null,
+          "bound"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "ok"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "grown",
+        "namespace": "shop",
+        "uid": "shop/grown",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "persistentvolumes": [
+      {
+        "cells": [
+          "pv-1",
+          "fast",
+          "10Gi",
+          "shop/data",
+          "",
+          "Bound"
+        ],
+        "keys": [
+          "pv-1",
+          "fast",
+          10737418240.0,
+          "shop/data",
+          null,
+          "bound"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "ok"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "pv-1",
+        "namespace": "",
+        "uid": "/pv-1",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "pv-2",
+          "",
+          "1Ti",
+          "",
+          "",
+          "Available"
+        ],
+        "keys": [
+          "pv-2",
+          "",
+          1099511627776.0,
+          "",
+          null,
+          "available"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "ok"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "pv-2",
+        "namespace": "",
+        "uid": "/pv-2",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "poddisruptionbudgets": [
+      {
+        "cells": [
+          "a",
+          "shop",
+          "50%",
+          "",
+          "3",
+          "2",
+          ""
+        ],
+        "keys": [
+          "a",
+          "shop",
+          "50%",
+          "",
+          3,
+          2,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "a",
+        "namespace": "shop",
+        "uid": "shop/a",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "b",
+          "shop",
+          "",
+          "1",
+          "0",
+          "0",
+          ""
+        ],
+        "keys": [
+          "b",
+          "shop",
+          "",
+          "1",
+          0,
+          0,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "b",
+        "namespace": "shop",
+        "uid": "shop/b",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "pods": [
+      {
+        "cells": [
+          "Web-2",
+          "shop",
+          "1/2",
+          "N/A",
+          "N/A",
+          "7",
+          "StatefulSet/web",
+          "node-1",
+          "1h00m",
+          "ErrImagePull"
+        ],
+        "keys": [
+          "web-2",
+          "shop",
+          [
+            1,
+            2
+          ],
+          -1,
+          -1,
+          7,
+          "statefulset/web",
+          "node-1",
+          3600.0,
+          "errimagepull"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "bad"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "09:00 Wed 9th December 2026",
+          ""
+        ],
+        "name": "Web-2",
+        "namespace": "shop",
+        "uid": "shop/Web-2",
+        "version": "",
+        "owner_kind": "StatefulSet",
+        "owner_name": "web",
+        "containers": [
+          {
+            "name": "a",
+            "look": "ok",
+            "words": "running, ready (2 restarts)",
+            "init": false
+          },
+          {
+            "name": "b",
+            "look": "bad",
+            "words": "waiting: ErrImagePull (5 restarts)",
+            "init": false
+          }
+        ],
+        "default": ""
+      },
+      {
+        "cells": [
+          "new",
+          "shop",
+          "0/1",
+          "N/A",
+          "N/A",
+          "0",
+          "",
+          "",
+          "",
+          "Pending"
+        ],
+        "keys": [
+          "new",
+          "shop",
+          [
+            0,
+            1
+          ],
+          -1,
+          -1,
+          0,
+          "",
+          "",
+          null,
+          "pending"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "warn"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "new",
+        "namespace": "shop",
+        "uid": "shop/new",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [
+          {
+            "name": "a",
+            "look": "starting",
+            "words": "not started yet",
+            "init": false
+          }
+        ],
+        "default": ""
+      }
+    ],
+    "priorityclasses": [
+      {
+        "cells": [
+          "system-node-critical",
+          "2000001000",
+          "False",
+          ""
+        ],
+        "keys": [
+          "system-node-critical",
+          2000001000,
+          "false",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "system-node-critical",
+        "namespace": "",
+        "uid": "/system-node-critical",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "low",
+          "-5",
+          "True",
+          ""
+        ],
+        "keys": [
+          "low",
+          -5,
+          "true",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "low",
+        "namespace": "",
+        "uid": "/low",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "releases": [
+      {
+        "cells": [
+          "shop",
+          "shop",
+          "shop-1.2.3",
+          "12",
+          "4.5",
+          "deployed",
+          "2026-12-01 10:11:12"
+        ],
+        "keys": [
+          "shop",
+          "shop",
+          "shop-1.2.3",
+          12,
+          "4.5",
+          "deployed",
+          "2026-12-01 10:11:12"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "ok",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "shop",
+        "namespace": "shop",
+        "uid": "/",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "odd",
+          "shop",
+          "odd-0.1.0",
+          "3",
+          "",
+          "pending-upgrade",
+          ""
+        ],
+        "keys": [
+          "odd",
+          "shop",
+          "odd-0.1.0",
+          3,
+          "",
+          "pending-upgrade",
+          ""
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "warn",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "odd",
+        "namespace": "shop",
+        "uid": "/",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "replicasets": [
+      {
+        "cells": [
+          "web-abc",
+          "shop",
+          "3",
+          "3",
+          "2",
+          ""
+        ],
+        "keys": [
+          "web-abc",
+          "shop",
+          3,
+          3,
+          2,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "web-abc",
+        "namespace": "shop",
+        "uid": "shop/web-abc",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "replicationcontrollers": [
+      {
+        "cells": [
+          "old",
+          "shop",
+          "1",
+          "1",
+          "",
+          ""
+        ],
+        "keys": [
+          "old",
+          "shop",
+          1,
+          1,
+          -1,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "old",
+        "namespace": "shop",
+        "uid": "shop/old",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "runtimeclasses": [
+      {
+        "cells": [
+          "gvisor",
+          "runsc",
+          ""
+        ],
+        "keys": [
+          "gvisor",
+          "runsc",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          ""
+        ],
+        "name": "gvisor",
+        "namespace": "",
+        "uid": "/gvisor",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "scaledobjects.keda.sh": [
+      {
+        "cells": [
+          "q",
+          "shop",
+          "apps/v1.Deployment",
+          "worker",
+          "0",
+          "20",
+          "kafka, cron",
+          "k",
+          "True",
+          "False",
+          "Unknown",
+          "",
+          "8d"
+        ],
+        "keys": [
+          "q",
+          "shop",
+          "apps/v1.deployment",
+          "worker",
+          0,
+          20,
+          "kafka, cron",
+          "k",
+          "true",
+          "false",
+          "unknown",
+          "",
+          727200.0
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "ok",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "00:00 Tue 1st December 2026"
+        ],
+        "name": "q",
+        "namespace": "shop",
+        "uid": "shop/q",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "secrets": [
+      {
+        "cells": [
+          "token",
+          "shop",
+          "user, password",
+          "Opaque",
+          "8d"
+        ],
+        "keys": [
+          "token",
+          "shop",
+          "user, password",
+          "opaque",
+          727200.0
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "00:00 Tue 1st December 2026"
+        ],
+        "name": "token",
+        "namespace": "shop",
+        "uid": "shop/token",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "services": [
+      {
+        "cells": [
+          "pending",
+          "shop",
+          "LoadBalancer",
+          "10.0.0.1",
+          "",
+          "53/UDP",
+          "",
+          "Pending"
+        ],
+        "keys": [
+          "pending",
+          "shop",
+          "loadbalancer",
+          "10.0.0.1",
+          "",
+          "53/udp",
+          null,
+          "pending"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "warn"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "pending",
+        "namespace": "shop",
+        "uid": "shop/pending",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "outside",
+          "shop",
+          "ClusterIP",
+          "None",
+          "1.1.1.1, 2.2.2.2",
+          "80/TCP",
+          "",
+          "Active"
+        ],
+        "keys": [
+          "outside",
+          "shop",
+          "clusterip",
+          "none",
+          "1.1.1.1, 2.2.2.2",
+          "80/tcp",
+          null,
+          "active"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "ok"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "outside",
+        "namespace": "shop",
+        "uid": "shop/outside",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "name",
+          "shop",
+          "ExternalName",
+          "",
+          "",
+          "",
+          "",
+          "Active"
+        ],
+        "keys": [
+          "name",
+          "shop",
+          "externalname",
+          "",
+          "",
+          "",
+          null,
+          "active"
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "ok"
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "name",
+        "namespace": "shop",
+        "uid": "shop/name",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "statefulsets": [
+      {
+        "cells": [
+          "db",
+          "shop",
+          "1/3",
+          "3",
+          ""
+        ],
+        "keys": [
+          "db",
+          "shop",
+          1,
+          3,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "db",
+        "namespace": "shop",
+        "uid": "shop/db",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "storageclasses": [
+      {
+        "cells": [
+          "fast",
+          "ebs.csi.aws.com",
+          "Delete",
+          "Yes",
+          ""
+        ],
+        "keys": [
+          "fast",
+          "ebs.csi.aws.com",
+          "delete",
+          "yes",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "fast",
+        "namespace": "",
+        "uid": "/fast",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "slow",
+          "nfs",
+          "",
+          "",
+          ""
+        ],
+        "keys": [
+          "slow",
+          "nfs",
+          "",
+          "",
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          "",
+          "",
+          ""
+        ],
+        "name": "slow",
+        "namespace": "",
+        "uid": "/slow",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ],
+    "validatingwebhookconfigurations": [
+      {
+        "cells": [
+          "check",
+          "1",
+          ""
+        ],
+        "keys": [
+          "check",
+          1,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          ""
+        ],
+        "name": "check",
+        "namespace": "",
+        "uid": "/check",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      },
+      {
+        "cells": [
+          "none",
+          "0",
+          ""
+        ],
+        "keys": [
+          "none",
+          0,
+          null
+        ],
+        "tones": [
+          "",
+          "",
+          ""
+        ],
+        "tips": [
+          "",
+          "",
+          ""
+        ],
+        "name": "none",
+        "namespace": "",
+        "uid": "/none",
+        "version": "",
+        "owner_kind": "",
+        "owner_name": "",
+        "containers": [],
+        "default": ""
+      }
+    ]
+  },
   "pages": {
     "summary:home": {
       "page": {
@@ -15220,13 +17606,13 @@
         {
           "cells": [
             "node-1",
-            "node-role.kubernetes.io/control-plane=, kubernetes.io/os=linux",
+            "kubernetes.io/os=linux, node-role.kubernetes.io/control-plane=",
             "342d",
             ""
           ],
           "keys": [
             "node-1",
-            "node-role.kubernetes.io/control-plane=, kubernetes.io/os=linux",
+            "kubernetes.io/os=linux, node-role.kubernetes.io/control-plane=",
             29584800.0,
             ""
           ],
@@ -19048,8 +21434,6 @@
       },
       "metrics": true,
       "pods": 3,
-      "sorted_by": 3,
-      "shown": 10,
       "namespace_columns": [
         {
           "title": "Namespace",
@@ -19335,7 +21719,9 @@
             null
           ]
         }
-      ]
+      ],
+      "sorted_by": 3,
+      "shown": 10
     },
     {
       "cpu": {
@@ -19376,8 +21762,6 @@
       },
       "metrics": true,
       "pods": 1,
-      "sorted_by": 3,
-      "shown": 10,
       "namespace_columns": [
         {
           "title": "Namespace",
@@ -19574,7 +21958,9 @@
             1000000000.0
           ]
         }
-      ]
+      ],
+      "sorted_by": 3,
+      "shown": 10
     },
     {
       "cpu": {
@@ -19615,8 +22001,6 @@
       },
       "metrics": false,
       "pods": 3,
-      "sorted_by": 3,
-      "shown": 10,
       "namespace_columns": [
         {
           "title": "Namespace",
@@ -19848,7 +22232,9 @@
             null
           ]
         }
-      ]
+      ],
+      "sorted_by": 3,
+      "shown": 10
     },
     {
       "at": 1796810400.0,

@@ -363,7 +363,7 @@ pub(crate) fn every<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d:
 }
 
 /// What's given as T, or T's default if it isn't one (a field of a document another version or person wrote).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Lenient<T>(pub T);
 
 impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Lenient<T> {
@@ -376,6 +376,20 @@ impl<'de, T: DeserializeOwned + Default> Deserialize<'de> for Lenient<T> {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(bound = "T: DeserializeOwned")]
 pub(crate) struct Each<T>(#[serde(deserialize_with = "each")] pub Vec<T>);
+
+impl<T> std::ops::Deref for Lenient<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::ops::Deref for Each<T> {
+    type Target = Vec<T>;
+    fn deref(&self) -> &Vec<T> {
+        &self.0
+    }
+}
 
 /// Bytes of JSON another program wrote, read as T (through a JSON value first, so numbers read as T's own: an
 /// untagged enum's included).

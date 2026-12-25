@@ -47,6 +47,7 @@ impl Shell {
             .map(|m| Entry {
                 value: m.key.clone(),
                 label: m.label.clone(),
+                slug: m.slug().to_owned(),
                 not_here: (going && client_core::models::runs_on(&m.value) != own)
                     .then(|| say("host_errors.other_model", &[])),
             })
@@ -63,7 +64,8 @@ impl Shell {
     /// A model picked in the header: the chat's (a new session's on a host that offers it, this one if it does).
     pub(super) fn pick_header_model(&mut self, key: String, cx: &mut Context<Self>) {
         if self.pending { return; }
-        let value = self.frame.models.models.iter().find(|m| m.key == key).map_or_else(|| key.clone(), |m| m.value.clone());
+        let listed = self.frame.models.models.iter().find(|m| m.key == key);
+        let (value, digest) = listed.map_or_else(|| (key.clone(), None), |m| (m.value.clone(), m.digest.clone()));
         if !self.chat_going() {
             // (where it'd start: the open draft's host, else the one beside New session)
             let draft = self.view.selected_chat.clone();
@@ -89,6 +91,12 @@ impl Shell {
                 }
             }
         }
+        // (one the chat's host hasn't: run on the first host of its mesh that has, the chat staying where it is)
+        let here = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
+        let value = self.network.read(|app| {
+            let info = here.and_then(|h| app.hosts.remotes.get(&h)).and_then(|r| r.info.as_ref());
+            info.map_or_else(|| value.clone(), |info| client_core::provider_picker::routed(info, &value, digest.as_deref()))
+        });
         self.setting(client_core::chat::ChatSetting::Model(value), cx);
     }
 
@@ -98,7 +106,17 @@ impl Shell {
         if let Some((parent, next)) = self.child_drafts.moved(&chat) {
             return self.replace_child(parent, next, host, cx);
         }
-        let (cwd, options) = (self.new_chat_cwd(&host, self.cwd.clone()), self.moved_options());
+        let (cwd, mut options) = (self.new_chat_cwd(&host, self.cwd.clone()), self.moved_options());
+        // (its model by what the new host runs it as)
+        options.model = options.model.map(|value| {
+            self.network.read(|app| {
+                let info = |host: &str| app.hosts.remotes.get(host).and_then(|r| r.info.as_ref());
+                match (info(&chat.host), info(&host)) {
+                    (Some(from), Some(to)) => client_core::provider_picker::moved(from, to, &value),
+                    _ => value.clone(),
+                }
+            })
+        });
         self.replace_draft(None, cwd, options, host, cx);
     }
 

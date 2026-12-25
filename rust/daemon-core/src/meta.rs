@@ -252,6 +252,12 @@ impl SessionMeta {
     pub fn bot_name(&self) -> Option<&str> {
         self.bot.as_ref().map(|b| b.name.as_str())
     }
+
+    /// Meta (a chat its head runs tools of its own for: start's app_tools) on a local model, which reads and acts
+    /// with its tools, and runs no commands.
+    pub fn local_meta(&self) -> bool {
+        self.app_tools == ["app"] && matches!(crate::sessions::program(self.model.as_deref()), "apple" | "pi")
+    }
 }
 
 /// The start's options for its agent.

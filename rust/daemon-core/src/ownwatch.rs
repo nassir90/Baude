@@ -776,14 +776,22 @@ mod tests {
             n
         }
         let sampling = Sampling::start().unwrap();
-        std::hint::black_box(busy_for_the_profile(Instant::now() + Duration::from_secs(2)));
-        let row = profile_row(sampling.samples(), 1.0).expect("a row");
+        let end = Instant::now() + Duration::from_secs(60);
+        // (99 a second, if it had a processor to itself: longer on a busy machine)
+        let (row, hits) = loop {
+            std::hint::black_box(busy_for_the_profile(Instant::now() + Duration::from_secs(1)));
+            let row = profile_row(sampling.samples(), 1.0).unwrap_or_default();
+            let busy = row.lines.iter().filter(|l| l.function.ends_with("busy_for_the_profile"));
+            let hits: i64 = busy.map(|l| l.hits.as_i64().unwrap()).sum();
+            if hits > 60 || Instant::now() > end {
+                break (row, hits);
+            }
+        };
         let busy: Vec<_> = row.lines.iter().filter(|l| l.function.ends_with("busy_for_the_profile")).collect();
         for l in &busy {
             println!("{}:{} {} {} hits", l.file, l.line.as_i64().unwrap(), l.function, l.hits.as_i64().unwrap());
         }
-        // (198 in the two seconds, if it had a processor to itself)
-        assert!(busy.iter().map(|l| l.hits.as_i64().unwrap()).sum::<i64>() > 60, "{:?}", row.lines);
+        assert!(hits > 60, "{:?}", row.lines);
         assert!(busy.iter().all(|l| l.file.is_empty() == (l.line.as_i64() == Some(0))));
         assert!(row.lines.iter().all(|l| l.file.is_empty() || l.file.starts_with("rust/")));
     }

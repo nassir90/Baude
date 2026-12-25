@@ -274,8 +274,9 @@ impl Copy {
         while out.len() < FRAMES_MAX && self.registers.0.Rip != 0 && self.has(self.registers.0.Rsp) {
             let r = &self.registers.0;
             let (rip, rsp) = (r.Rip, r.Rsp);
-            // (backtrace::resolve looks up the call before an address, as a return address's; the first is where it was)
-            out.push(rip as usize + usize::from(out.is_empty()));
+            // (backtrace::resolve looks two bytes before an address, for the call a return address is after; the first
+            // is where it was)
+            out.push(rip as usize + if out.is_empty() { 2 } else { 0 });
             // (a return address can be the first of what's after a call that doesn't return)
             let at = if out.len() == 1 { rip } else { rip - 1 };
             let mut image = 0;
@@ -345,8 +346,8 @@ mod tests {
             for i in 0..size / 12 {
                 let start = base + *((base + rva + i * 12) as *const u32) as usize;
                 let mut found = None;
-                backtrace::resolve((start + 1) as *mut c_void, |s| {
-                    if s.addr().is_some_and(|a| a as usize == start) || s.lineno().is_some() {
+                backtrace::resolve((start + 2) as *mut c_void, |s| {
+                    if s.addr().is_some_and(|a| a as usize == start) {
                         found = Some(s.name().map(|n| format!("{n:#}")).unwrap_or_default());
                     } else if shown < 25 {
                         shown += 1;

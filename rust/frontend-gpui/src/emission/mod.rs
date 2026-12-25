@@ -1720,8 +1720,7 @@ impl Render for EmissionView {
                     ),
             )
             .tooltip(profile.clone())
-            .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx))
-;
+            .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx));
         let me = cx.entity().downgrade();
         let menu = crate::ui::browser_button("menu", "adwaita/open-menu-symbolic.svg")
             .tooltip(say("chat_header.menu", &[]))

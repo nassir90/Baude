@@ -29,7 +29,11 @@ impl Shell {
                     _ => None,
                 };
                 if let Some(setting) = setting {
-                    let _ = owner.update(cx, |s, cx| s.setting(setting, cx));
+                    let _ = owner.update(cx, |s, cx| match setting {
+                        // (as the model menu picks one)
+                        ChatSetting::Model(value) => s.pick_provider(value, cx),
+                        setting => s.setting(setting, cx),
+                    });
                     wait(cx, 700).await;
                     continue;
                 }

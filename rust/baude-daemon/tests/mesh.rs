@@ -558,6 +558,9 @@ fn shared_docs_stay_to_be_read_while_the_host_that_keeps_them_is_gone() {
     assert_eq!(wrote["op"], "bot_docs", "{wrote}");
     lab.link("a", "attic");
     lab.link("a", "c");
+    // (started again with its links known, it looks for the docs once they're up: with none, not for 5 min)
+    lab.kill("a");
+    lab.host("a", false);
     let copied = || docs("a", json!({"action": "read", "path": "Plans.md", "copy": true}));
     lab.until(60, "the docs read by a", || copied()["text"] == "Sow in March");
     let read_only = || {

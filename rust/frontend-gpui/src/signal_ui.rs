@@ -495,8 +495,8 @@ fn watch<H: SignalHost>(signal: &Arc<Signal>, cx: &mut Context<H>) {
 // ---------------------------------------------------------------------------------------------- the header --
 
 /// The header's Signal button: lit while Signal runs for the chat, its tooltip what it's doing, a click its popover
-/// of this chat's two switches (signal_menu).
-pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Context<H>) -> AnyElement {
+/// of this chat's two switches (signal_menu). size: the header's buttons'.
+pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, size: f32, cx: &mut Context<H>) -> AnyElement {
     let theme = cx.theme().clone();
     let (on, links, signal, open) = with(|w| (w.on, w.links, w.signal.clone(), w.menu));
     let (tip, css) = core::button_state(signal.as_deref(), on, links);
@@ -511,6 +511,8 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
         header_ink.unwrap_or(theme.foreground)
     };
     let button = flat("signal-button")
+        .size(px(size))
+        .px_0()
         .tooltip(tip)
         .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
         .opens_on_press(open, cx.listener(|_, _, _, cx| {
@@ -548,7 +550,6 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
         };
         let body = column()
             .id("signal-menu")
-            .occlude()
             .picks_on_release()
             .w(px(310.))
             .gap(px(10.))
@@ -1073,6 +1074,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                             .border_1()
                             .border_color(theme.border)
                             .shadow_md()
+                            .occlude()
                             .child(text)
                             .when(show, |el| {
                                 el.child(
@@ -1448,12 +1450,16 @@ fn lookup_popover<H: SignalHost>(
                 ),
         );
     if let Some((label, opens)) = state.action {
+        // (a pull request's or an issue's page: opened in either browser)
+        let page = current().filter(|_| opens).map(|sig| page::copied(&sig, &s, None));
+        let page = page.as_ref().and_then(|p| p.web()).map(str::to_owned);
         body = body.child(
             row().justify_end().child(
                 Button::new("lookup-action")
                     .primary()
                     .small()
                     .label(label)
+                    .when_some(page, crate::link_menu::LinkMenu::link_menu)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if opens {
                             let at = with(|w| {

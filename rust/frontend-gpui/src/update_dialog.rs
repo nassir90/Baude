@@ -5,6 +5,7 @@ use client_core::{app_update::{self, Ready}, copy::say};
 use gpui::{AnyElement, Context, InteractiveElement, IntoElement, ParentElement, StatefulInteractiveElement, Styled, Window, div, px};
 use gpui_kit::{ActiveTheme, Disableable};
 
+use crate::link_menu::LinkMenu as _;
 use crate::prefs_kit::{self as kit, Look, Response};
 
 /// The build running, the version offered (its commits, when it was published), that its download's checksum was checked
@@ -99,6 +100,7 @@ pub fn update_dialog<H: 'static>(
                     .text_color(look.accent)
                     .cursor_pointer()
                     .child(say("update_bar.release_notes", &[]))
+                    .link_menu(url.as_str())
                     .on_click(move |_, _, cx| cx.open_url(&url)),
             );
         }

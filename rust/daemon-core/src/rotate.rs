@@ -371,6 +371,7 @@ pub(crate) fn move_fresh(server: &mut Server, session: &mut Session, model: &str
         .save(&server.dir)
         .map_err(|e| crate::state::os_text(&e, Some(&session_file(&server.dir, session.session_id()))))?;
     let_go(server, session);
+    crate::accounts::tell(server, session); // (on another program's subscription)
     eprintln!("baude-server: moved {} onto {model}", session.session_id());
     Ok(())
 }
@@ -408,6 +409,7 @@ fn rotate_onto(
         .save(&server.dir)
         .map_err(|e| os(e, &session_file(&server.dir, session.session_id())))?;
     let_go(server, session);
+    crate::accounts::tell(server, session); // (on another program's subscription)
     eprintln!("baude-server: moved {} onto {name}", session.session_id());
     Ok(thread)
 }

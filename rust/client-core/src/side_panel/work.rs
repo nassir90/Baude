@@ -3,15 +3,16 @@
 //! and the artifacts named on the way (artifacts.rs). Read from what the host relays of the chat: its transcript's
 //! pages (a task told of there, from_file, which no live event ends) and its agent's live stream (system task_*
 //! messages), and settled against its listing (running_tasks): one its agent no longer runs is interrupted, not
-//! running for ever. What each subagent is comes from its meta.json, and the transcript of
-//! the one whose page is open from its own file, both by the host's subagents op (Subagents).
+//! running for ever. What each subagent is comes from its meta.json, by the host's
+//! subagents op; the transcript of the one whose page is open is read as a chat's is (Subagents, opening::open_agent).
 
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
+use baude_agentdone::Done;
 use baude_wire::{
     Integer,
     types::{
@@ -24,7 +25,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    artifacts::{Artifact, Artifacts},
+    artifacts::{Artifact, Artifacts, publishes},
     rows::{Mark, Row, tree_order},
     told::{runs, started, task_notification},
 };
@@ -32,8 +33,9 @@ use crate::{
     chat::fmt_tokens,
     connection::{Client, Error},
     copy::say,
-    history::{ChatBlock, ChatHistory, grouped},
-    state::{Transcript, TranscriptChunk},
+    history::{ChatBlock, ChatHistory, HistoryUpdate, grouped, kept_blocks},
+    network::Network,
+    state::{HostItem, Transcript, TranscriptChunk},
 };
 
 /// What a task's agent said of it in its usage (task_progress, task_notification).
@@ -117,7 +119,7 @@ struct CallFields {
 /// What a subagent's meta.json says of it (Claude Code keeps one beside each one's transcript).
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct SubagentMeta {
+pub struct SubagentMeta {
     /// The Agent call it's of.
     tool_use_id: Option<String>,
     /// The subagent it was started in, if it was one.
@@ -125,14 +127,6 @@ struct SubagentMeta {
     agent_type: Option<String>,
     description: Option<String>,
     finished: Option<bool>,
-}
-
-#[derive(Clone, Default, Deserialize)]
-struct TokenUsage {
-    input_tokens: Option<u64>,
-    cache_creation_input_tokens: Option<u64>,
-    cache_read_input_tokens: Option<u64>,
-    output_tokens: Option<u64>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -166,7 +160,6 @@ struct BlockFields {
 #[derive(Clone, Default, Deserialize)]
 struct FrameMessage {
     content: Option<MessageContent>,
-    usage: Option<TokenUsage>,
 }
 
 #[derive(Clone, Default, Deserialize)]
@@ -175,7 +168,6 @@ struct WorkFrame {
     kind: Option<String>,
     subtype: Option<String>,
     parent_tool_use_id: Option<String>,
-    timestamp: Option<String>,
     message: Option<FrameMessage>,
     tasks: Option<Vec<TaskFields>>,
     patch: Option<TaskFields>,
@@ -262,14 +254,15 @@ impl Task {
 struct Call {
     name: String,
     fields: CallFields,
-    /// An Artifact call's whole input, any JSON (Artifacts::published reads it); null for the rest.
+    /// The whole input of a call that can publish an artifact, any JSON (Artifacts::published reads it); null for the
+    /// rest.
     artifact: Value,
 }
 
 impl Call {
     fn new(name: String, input: Value) -> Self {
         let mut call = Self { name, ..Self::default() };
-        if call.base() == "Artifact" {
+        if publishes(&call.name) {
             call.artifact = input;
         } else {
             call.fields = CallFields::deserialize(input).unwrap_or_default();
@@ -398,9 +391,11 @@ impl Work {
                                         let Some(id) = block.id else {
                                             continue;
                                         };
+                                        let name = block.name.unwrap_or_default();
+                                        self.artifacts.called(&name, &block.input);
                                         self.calls.insert(
                                             id.clone(),
-                                            Call::new(block.name.unwrap_or_default(), block.input),
+                                            Call::new(name, block.input),
                                         );
                                         if let Some(parent) = parent {
                                             self.parents.insert(id, parent.to_owned());
@@ -433,9 +428,7 @@ impl Work {
                                         };
                                         let text = result_text(block.content.as_deref());
                                         self.from_result(&id, &call, &text, from_file);
-                                        if call.base() == "Artifact" {
-                                            self.artifacts.published(&call.artifact, &text);
-                                        }
+                                        self.artifacts.published(&call.name, &call.artifact, &text);
                                     }
                                     Some("text") => {
                                         self.note(block.text.as_deref().unwrap_or(""))
@@ -812,8 +805,9 @@ pub fn describe(task: &Task, status: &str) -> String {
 
 // ------------------------------------------------------------------------------------------------- subagents' files
 
-/// A chat's subagents' files, as the host's subagents op serves them: what each one's meta.json says of it, and the
-/// transcript of the one whose page is open. The others' transcripts are never kept (a chat's come to hundreds of MB).
+/// A chat's subagents' files: what each one's meta.json says of it, and the transcript of the one whose page is open,
+/// held and read as a chat's is (state::agent_transcript, opening), from its end. The others' transcripts are never read
+/// (a chat's come to hundreds of MB).
 #[derive(Default)]
 pub struct Subagents {
     /// What each subagent's meta.json says, by the subagent's id.
@@ -834,19 +828,69 @@ pub struct Told {
     pub finished: bool,
 }
 
-/// The subagent whose page is open: its transcript as it's drawn (not its bytes).
+/// The subagent whose page is open.
+pub struct AgentPage<'a> {
+    /// Its Agent call's id, and its task's once that's known.
+    pub call: &'a str,
+    pub task: Option<&'a str>,
+    /// Whether what it's done is wanted (Subagents::usage): not where its own stream or note says.
+    pub counted: bool,
+}
+
+/// Its transcript as it's drawn: what's held of it is among its host's chats'.
 struct Shown {
     tool_use_id: String,
     task_id: Option<String>,
-    /// Its file's name, how much of it's been read, and the listing's mtime it was last asked for at.
+    counted: bool,
+    /// Its file's name, the transcript it's held as, and the listing's mtime it was last asked for at.
     file: String,
-    next: usize,
+    item: Option<HostItem>,
     stamp: Option<String>,
-    /// The pages the history has read, their bytes let go.
-    transcript: Transcript,
     history: ChatHistory,
+    /// What of the transcript the history has (Subagents::read): its revision, its pages, its size.
+    has: Option<Has>,
+    arcs: Vec<Arc<ChatBlock>>,
     blocks: Vec<Arc<ChatBlock>>,
-    spent: Spent,
+    /// blocks have changed since they were last asked about (Subagents::changed): Some(true), an earlier page come among
+    /// what has.
+    changed: Option<bool>,
+    /// What's come is being read apart (Reading).
+    reading: Option<Arc<()>>,
+    /// It's been asked for.
+    opened: bool,
+    done: Option<Counted>,
+    /// Whether that's been asked for of what's held now.
+    counting: bool,
+    /// Where the page before what's held was last asked for from.
+    earlier: Option<u64>,
+}
+
+/// A transcript's revision, how many pages of it are held, from where to where, its size.
+type Has = (Weak<()>, usize, Option<(u64, u64)>, u64);
+
+/// What a transcript's lines say its subagent's done: all those before to, of that revision of it.
+pub struct Counted {
+    done: Done,
+    to: u64,
+    of: Weak<()>,
+}
+
+/// What's come of a transcript, for its history to be read (run) apart from the window: its first pages, or all that's
+/// held of it again as an earlier page has come.
+pub struct Reading {
+    token: Arc<()>,
+    has: Has,
+    history: ChatHistory,
+    update: Option<HistoryUpdate>,
+}
+
+impl Reading {
+    pub fn run(mut self) -> Self {
+        if let Some(update) = self.update.take() {
+            self.history.apply_snapshot(update);
+        }
+        self
+    }
 }
 
 /// Each file the host is told is held: `name -> (size_bytes, mtime)`.
@@ -855,89 +899,24 @@ type SubagentsHave = BTreeMap<String, (usize, i64)>;
 /// What to ask a chat's host for next (Subagents::ask), for fetch_subagents.
 pub struct SubagentsAsk {
     have: SubagentsHave,
-    /// The one file to read on, and from where; None: every subagent's meta.json.
-    one: Option<(String, usize)>,
+    /// The one transcript to read on; None: every subagent's meta.json.
+    one: Option<One>,
+}
+
+struct One {
+    file: String,
+    item: HostItem,
+    /// Nothing of it's drawn, or it's just been opened: its newest first, whatever's held.
+    anew: bool,
+    /// What it's done is to be said too.
+    count: bool,
 }
 
 /// What the host sent (fetch_subagents), for Subagents::take.
-pub struct SubagentsGot {
-    have: SubagentsHave,
-    metas: Vec<(String, SubagentMeta)>,
-    one: Option<Part>,
-}
-
-/// What's new of a subagent's transcript.
-struct Part {
-    file: String,
-    offset: usize,
-    next: usize,
-    /// Its lines as a chat's (no longer marked as a sidechain, so they're drawn as a chat's are).
-    lines: Vec<u8>,
-    spent: Spent,
-}
-
-/// What a transcript's lines say the subagent's done: its tool calls, the tokens its last reply had in play (input,
-/// cache and output, as the CLI's total_tokens counts them), and when its first and last messages were (ms).
-#[derive(Clone, Copy, Default)]
-struct Spent {
-    tool_uses: u64,
-    total_tokens: u64,
-    first: Option<i64>,
-    last: Option<i64>,
-}
-
-impl Spent {
-    fn line(&mut self, frame: WorkFrame) {
-        if let Some(at) = frame
-            .timestamp
-            .as_deref()
-            .and_then(|t| t.parse::<jiff::Timestamp>().ok())
-        {
-            let ms = at.as_millisecond();
-            self.first = Some(self.first.map_or(ms, |f| f.min(ms)));
-            self.last = Some(self.last.map_or(ms, |l| l.max(ms)));
-        }
-        if frame.kind.as_deref() != Some("assistant") {
-            return;
-        }
-        let Some(message) = frame.message else { return };
-        if let Some(MessageContent::Blocks(blocks)) = message.content {
-            self.tool_uses += blocks
-                .iter()
-                .filter(|b| matches!(b, ContentBlock::Object(o) if o.kind.as_deref() == Some("tool_use")))
-                .count() as u64;
-        }
-        if let Some(u) = message.usage {
-            let total = u.input_tokens.unwrap_or(0)
-                + u.cache_creation_input_tokens.unwrap_or(0)
-                + u.cache_read_input_tokens.unwrap_or(0)
-                + u.output_tokens.unwrap_or(0);
-            if total > 0 {
-                self.total_tokens = total;
-            }
-        }
-    }
-
-    /// later's added: what the lines after these say.
-    fn add(&mut self, later: Spent) {
-        self.tool_uses += later.tool_uses;
-        if later.total_tokens > 0 {
-            self.total_tokens = later.total_tokens;
-        }
-        self.first = self.first.into_iter().chain(later.first).min();
-        self.last = self.last.into_iter().chain(later.last).max();
-    }
-
-    fn usage(&self) -> Usage {
-        Usage {
-            tool_uses: self.tool_uses,
-            total_tokens: self.total_tokens,
-            duration_ms: match (self.first, self.last) {
-                (Some(first), Some(last)) => (last - first).max(0) as u64,
-                _ => 0,
-            },
-        }
-    }
+pub enum SubagentsGot {
+    Metas { have: SubagentsHave, metas: Vec<(String, SubagentMeta)> },
+    /// The transcript's read as far as it goes: what it says it's done, if that was asked.
+    One { file: String, count: Option<Counted> },
 }
 
 /// The subagent's id in its file's name (agent-<id>.meta.json), None for a transcript's.
@@ -947,114 +926,217 @@ fn meta_id(name: &str) -> Option<&str> {
 }
 
 impl Shown {
-    fn of(tool_use_id: &str, task_id: Option<&str>) -> Self {
+    fn of(agent: &AgentPage) -> Self {
         Self {
-            tool_use_id: tool_use_id.to_owned(),
-            task_id: task_id.map(str::to_owned),
+            tool_use_id: agent.call.to_owned(),
+            task_id: agent.task.map(str::to_owned),
+            counted: agent.counted,
             file: String::new(),
-            next: 0,
+            item: None,
             stamp: None,
-            transcript: Transcript::default(),
             history: ChatHistory::default(),
+            has: None,
+            arcs: Vec::new(),
             blocks: Vec::new(),
-            spent: Spent::default(),
+            changed: None,
+            reading: None,
+            opened: false,
+            done: None,
+            counting: false,
+            earlier: None,
         }
     }
 
-    fn take(&mut self, part: Part) {
-        if part.file != self.file {
-            return;
+    /// What's come of its transcript taken in, or to be read apart first.
+    fn read(&mut self, network: &Network) -> Option<Reading> {
+        let item = self.item.as_ref().filter(|_| self.reading.is_none())?;
+        let read = network.read(|app| {
+            let t = app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id).filter(|t| t.held().is_some())?;
+            let has = (Arc::downgrade(&t.revision), t.chunks.len(), t.held(), t.size);
+            let same = self.has.as_ref().is_some_and(|had| had.0.ptr_eq(&has.0) && (had.1, had.2, had.3) == (has.1, has.2, has.3));
+            // (what's come since it was counted)
+            let since = self.done.as_ref().filter(|d| !same && d.of.ptr_eq(&has.0)).map(|d| t.from(d.to));
+            Some((!same).then(|| (has, since, self.history.snapshot(t))))
+        });
+        let Some(read) = read else {
+            // (none of it's held any more, its chat gone from its host's list for a while: opened again. What's drawn stays
+            // till then)
+            if self.has.take().is_some() {
+                (self.stamp, self.opened, self.earlier, self.done, self.counting) = (None, false, None, None, false);
+            }
+            return None;
+        };
+        let (has, since, update) = read?;
+        match (&mut self.done, since) {
+            (Some(count), Some(since)) => count.lines(&since),
+            // (its file replaced: counted again)
+            (Some(_), None) => (self.done, self.counting) = (None, false),
+            _ => {}
         }
-        if part.offset == 0 && self.next > 0 {
-            // (its file replaced, or cut short: read anew)
-            let stamp = self.stamp.take();
-            *self = Self {
-                file: std::mem::take(&mut self.file),
-                stamp,
-                ..Self::of(&self.tool_use_id, self.task_id.as_deref())
-            };
-        } else if part.offset != self.next {
-            return;
+        if self.has.as_ref().is_some_and(|had| !had.0.ptr_eq(&has.0)) {
+            self.earlier = None;
         }
-        self.next = part.next;
-        if part.lines.is_empty() {
-            return;
+        if let Some(history) = self.history.page_reader(&update) {
+            let token = Arc::new(());
+            self.reading = Some(Arc::clone(&token));
+            return Some(Reading { token, has, history, update: Some(update) });
         }
-        self.spent.add(part.spent);
-        let offset = self.transcript.size;
-        let end = offset + part.lines.len() as u64;
-        self.transcript.size = end;
-        let page = |bytes: Arc<[u8]>| TranscriptChunk { offset, next: end, size: end, bytes };
-        self.transcript.chunks.insert(offset, page(Arc::from(part.lines)));
-        self.history.update(&self.transcript);
-        // (read: only where it was is needed from here on)
-        self.transcript.chunks.insert(offset, page(Arc::from([])));
-        let blocks: Vec<_> = self.history.blocks.iter().cloned().map(Arc::new).collect();
-        self.blocks = grouped(&blocks, &[]);
+        let rebuilds = self.history.rebuilds;
+        self.history.apply_snapshot(update);
+        self.drawn(has, self.history.rebuilds != rebuilds);
+        None
+    }
+
+    fn drawn(&mut self, has: Has, rebuilt: bool) {
+        self.has = Some(has);
+        self.arcs = kept_blocks(&self.history.blocks, &self.arcs, rebuilt);
+        self.blocks = grouped(&self.arcs, &self.blocks);
+        self.changed = Some(rebuilt || self.changed == Some(true));
+    }
+}
+
+impl Counted {
+    /// The bytes that follow on: their whole lines.
+    fn lines(&mut self, bytes: &[u8]) {
+        let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |at| at + 1);
+        bytes[..end].split(|b| *b == b'\n').for_each(|line| self.done.line(line));
+        self.to += end as u64;
     }
 }
 
 impl Subagents {
-    /// The subagent whose page is open: its Agent call's id and its task's. None: none is, and what was held of the
-    /// last one's transcript is let go.
-    pub fn show(&mut self, agent: Option<(&str, Option<&str>)>) {
-        let Some((call, task_id)) = agent else {
-            self.shown = None;
-            return;
-        };
-        match &mut self.shown {
+    /// The subagent whose page is open. None: none is.
+    pub fn show(&mut self, agent: Option<AgentPage>) {
+        match (&mut self.shown, agent) {
             // (its task told its own id since)
-            Some(shown) if shown.tool_use_id == call => shown.task_id = task_id.map(str::to_owned),
-            shown => *shown = Some(Shown::of(call, task_id)),
+            (Some(shown), Some(agent)) if shown.tool_use_id == agent.call => {
+                (shown.task_id, shown.counted) = (agent.task.map(str::to_owned), agent.counted);
+            }
+            (shown, agent) => *shown = agent.as_ref().map(Shown::of),
         }
     }
 
-    /// What to ask the host for now, the listing's subagents mtime being stamp: every meta.json as any of the files
-    /// change, then what's new of the transcript shown. None: nothing. Each is asked for once per stamp.
-    pub fn ask(&mut self, stamp: Option<&str>) -> Option<SubagentsAsk> {
+    /// What the transcript shown is held as, once its file's known: whoever shows it holds on to it (Network::chat_opened)
+    /// and lets it go after (chat_left).
+    pub fn item(&self) -> Option<&HostItem> {
+        self.shown.as_ref()?.item.as_ref()
+    }
+
+    /// What to ask chat's host for now, the listing's subagents mtime being stamp: every meta.json as any of the files
+    /// change, then what's new of the transcript shown (first, where none of it's been read and its file is known: it's
+    /// what's waited for). None: nothing. Each is asked for once per stamp.
+    pub fn ask(&mut self, chat: &HostItem, stamp: Option<&str>) -> Option<SubagentsAsk> {
         let stamp = stamp.filter(|s| *s != "0")?;
-        if self.stamp.as_deref() != Some(stamp) {
+        let file = self.shown.as_ref().and_then(|shown| self.file_of(&shown.tool_use_id, shown.task_id.as_deref()));
+        let unread = file.is_some() && self.shown.as_ref().is_some_and(|shown| shown.stamp.is_none());
+        if self.stamp.as_deref() != Some(stamp) && !unread {
             self.stamp = Some(stamp.to_owned());
             return Some(SubagentsAsk { have: self.have.clone(), one: None });
         }
-        let shown = self.shown.as_ref()?;
-        let file = self.file_of(&shown.tool_use_id, shown.task_id.as_deref())?;
-        let shown = self.shown.as_mut()?;
-        if shown.file != file {
-            *shown = Shown { file, ..Shown::of(&shown.tool_use_id, shown.task_id.as_deref()) };
+        let (file, shown) = (file?, self.shown.as_mut()?);
+        // (its host can be known by another id since, its chat with it)
+        let item = HostItem { host: chat.host.clone(), id: crate::state::agent_transcript(&chat.id, &file) };
+        if shown.item.as_ref() != Some(&item) {
+            *shown = Shown {
+                history: ChatHistory::of(&item.id),
+                item: Some(item),
+                file,
+                ..Shown::of(&AgentPage { call: &shown.tool_use_id, task: shown.task_id.as_deref(), counted: shown.counted })
+            };
         }
-        if shown.stamp.as_deref() == Some(stamp) {
+        let count = shown.counted && shown.done.is_none();
+        if shown.stamp.as_deref() == Some(stamp) && (!count || shown.counting) {
             return None;
         }
         shown.stamp = Some(stamp.to_owned());
+        shown.counting = count;
+        let anew = !std::mem::replace(&mut shown.opened, true) || shown.blocks.is_empty();
         let mut have = self.have.clone();
         // (what's held of the others matters only to a host too old to send the one alone)
         if have.keys().all(|name| meta_id(name).is_some()) {
             have.clear();
         }
-        Some(SubagentsAsk { have, one: Some((shown.file.clone(), shown.next)) })
+        let one = One {
+            file: shown.file.clone(),
+            item: shown.item.clone()?,
+            anew,
+            count,
+        };
+        Some(SubagentsAsk { have, one: Some(one) })
     }
 
     /// The host's answer taken in.
-    pub fn take(&mut self, got: SubagentsGot) {
-        if let Some(part) = got.one {
-            if let Some(shown) = &mut self.shown {
-                shown.take(part);
+    pub fn take(&mut self, network: &Network, got: SubagentsGot) {
+        match got {
+            SubagentsGot::Metas { have, metas } => {
+                self.have = have;
+                if !metas.is_empty() {
+                    self.version += 1;
+                    self.metas.extend(metas);
+                }
             }
-            return;
+            SubagentsGot::One { file, count } => {
+                let Some(shown) = self.shown.as_mut().filter(|shown| shown.file == file) else { return };
+                let (Some(mut count), Some(item)) = (count, &shown.item) else { return };
+                let since = network.read(|app| {
+                    let t = app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?;
+                    count.of.ptr_eq(&Arc::downgrade(&t.revision)).then(|| t.from(count.to))
+                });
+                if let Some(since) = since {
+                    count.lines(&since);
+                    shown.done = Some(count);
+                }
+            }
         }
-        self.have = got.have;
-        if !got.metas.is_empty() {
-            self.version += 1;
-            self.metas.extend(got.metas);
+    }
+
+    /// What's come of the transcript shown taken in (its pages come one by one while it's asked for). What's longer to
+    /// read: for Reading::run, and then come.
+    pub fn read(&mut self, network: &Network) -> Option<Reading> {
+        self.shown.as_mut()?.read(network)
+    }
+
+    /// That read, if it's of what's still shown: read again then, for what's come meanwhile.
+    pub fn come(&mut self, read: Reading) {
+        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.reading.as_ref().is_some_and(|t| Arc::ptr_eq(t, &read.token))) {
+            shown.reading = None;
+            shown.history = read.history;
+            shown.drawn(read.has, true);
         }
+    }
+
+    /// Whether what's drawn has changed since this was last asked: Some(true), all of it read again (an earlier page's come
+    /// in front).
+    pub fn changed(&mut self) -> Option<bool> {
+        self.shown.as_mut()?.changed.take()
+    }
+
+    /// The page before what's held of the transcript shown, for Client::read_chat_before: wanted as it's scrolled up to.
+    /// Once per place.
+    pub fn earlier(&mut self) -> Option<(HostItem, u64)> {
+        let shown = self.shown.as_mut()?;
+        let (first, _) = shown.has.as_ref()?.2.filter(|(first, _)| *first > 0 && shown.earlier != Some(*first))?;
+        shown.earlier = Some(first);
+        Some((shown.item.clone()?, first))
+    }
+
+    /// It didn't come: to be asked for again.
+    pub fn earlier_failed(&mut self) {
+        if let Some(shown) = &mut self.shown {
+            shown.earlier = None;
+        }
+    }
+
+    /// Whether there's more of the transcript shown before what's held.
+    pub fn has_earlier(&self) -> bool {
+        self.shown.as_ref().and_then(|shown| shown.has.as_ref()?.2).is_some_and(|(first, _)| first > 0)
     }
 
     /// What's asked for may not have come (its host lost on the way): asked for again.
     pub fn unasked(&mut self) {
         self.stamp = None;
         if let Some(shown) = &mut self.shown {
-            shown.stamp = None;
+            (shown.stamp, shown.counting) = (None, false);
         }
     }
 
@@ -1080,9 +1162,10 @@ impl Subagents {
         self.shown.as_ref().map_or(&[], |shown| &shown.blocks)
     }
 
-    /// What the transcript of the subagent shown says it's done, as far as it's been read.
+    /// What the transcript of the subagent shown says it's done (nothing till all of it's counted).
     pub fn usage(&self) -> Usage {
-        self.shown.as_ref().map(|shown| shown.spent.usage()).unwrap_or_default()
+        let done = self.shown.as_ref().and_then(|shown| shown.done.as_ref()).map(|count| count.done).unwrap_or_default();
+        Usage { tool_uses: done.tool_uses, total_tokens: done.total_tokens, duration_ms: done.duration_ms() }
     }
 
     /// The subagents started in another, each with the call it's of and the call that other's of: those that have
@@ -1150,17 +1233,83 @@ impl Work {
     }
 }
 
-/// The host asked for what ask says of a chat's subagents' files, until it says there's no more.
+/// chat's host asked for what ask says of its subagents' files, until it says there's no more. lifetime: gone once the
+/// transcript asked for is shown no more.
 pub async fn fetch_subagents(
+    network: &Network,
     client: &Client,
-    session: &str,
+    chat: &HostItem,
     ask: SubagentsAsk,
+    lifetime: &Weak<()>,
 ) -> Result<SubagentsGot, Error> {
-    fetch_with(session, ask, |request| {
+    let call = |request| {
         let client = client.clone();
         async move { client.call(&request).await }
-    })
-    .await
+    };
+    let SubagentsAsk { have, one } = ask;
+    let Some(One { file, item, anew, count }) = one else {
+        return fetch_metas(&chat.id, have, call).await;
+    };
+    if client.agent_pages {
+        crate::opening::open_agent(network, client, &item, lifetime, anew).await?;
+    } else {
+        fetch_whole(network, &chat.id, have, &file, &item, lifetime, call).await?;
+    }
+    let count = if count && lifetime.upgrade().is_some() { counted(network, client, chat, &file, &item).await? } else { None };
+    crate::opening::fill_holes(network, client, &item, lifetime).await;
+    Ok(SubagentsGot::One { file, count })
+}
+
+/// What a transcript says its subagent's done: its host's count of the lines before what's held, and those held.
+async fn counted(network: &Network, client: &Client, chat: &HostItem, file: &str, item: &HostItem) -> Result<Option<Counted>, Error> {
+    let now = |from: Option<u64>| {
+        network.read(|app| {
+            let t = app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?;
+            Some((Arc::downgrade(&t.revision), t.held()?.0, from.map(|from| t.from(from)).unwrap_or_default()))
+        })
+    };
+    let Some((of, first, _)) = now(None) else { return Ok(None) };
+    let before = if first == 0 { Some(Done::default()) } else { done_before(client, &chat.id, file, first).await? };
+    // (its file replaced meanwhile: counted again)
+    let (Some(done), Some((_, _, held))) = (before, now(Some(first)).filter(|(is, ..)| is.ptr_eq(&of))) else { return Ok(None) };
+    let mut count = Counted { done, to: first, of };
+    count.lines(&held);
+    Ok(Some(count))
+}
+
+fn held(network: &Network, item: &HostItem) -> Option<(u64, u64)> {
+    network.read(|app| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?.held())
+}
+
+/// What a subagent's lines before there come to, its host's count.
+async fn done_before(client: &Client, session: &str, file: &str, before: u64) -> Result<Option<Done>, Error> {
+    let reply: SubagentsReply = client.call(&SubagentsRequest {
+        name: Some(file.to_owned()),
+        before: Some((before as i64).into()),
+        ..request(session)
+    }).await?;
+    let done = reply.files.into_iter().flatten().find(|f| f.name.as_deref() == Some(file)).and_then(|f| f.done);
+    let int = |n: Option<Integer>| n.and_then(|n| n.as_i64());
+    Ok(done.map(|d| Done {
+        tool_uses: int(d.tool_uses).unwrap_or(0).max(0) as u64,
+        total_tokens: int(d.total_tokens).unwrap_or(0).max(0) as u64,
+        first: int(d.first),
+        last: int(d.last),
+    }))
+}
+
+fn request(session: &str) -> SubagentsRequest {
+    SubagentsRequest {
+        op: SubagentsOp::Value,
+        req: None,
+        trace: None,
+        session: session.to_owned(),
+        name: None,
+        metas: None,
+        before: None,
+        have: None,
+        limit: None,
+    }
 }
 
 /// How much a host too old to leave the transcripts out is asked for at a time: it sends some of each before it's told
@@ -1169,27 +1318,25 @@ const OLD_HOST_LIMIT: i64 = 4096;
 /// As many meta.json files as most chats have, in one answer; little enough that an old host's first answer is small.
 const METAS_LIMIT: i64 = 64 << 10;
 
-async fn fetch_with<F: Future<Output = Result<SubagentsReply, Error>>>(
-    session: &str,
-    ask: SubagentsAsk,
+/// One file of the host's answers: its name, where its data starts and the next read does, its size, its data.
+struct Sent {
+    name: String,
+    offset: usize,
+    next: usize,
+    size: usize,
+    data: Vec<u8>,
+}
+
+/// The host asked by request till it says there's no more: take has each file it sends, and says how much of it's held
+/// (None: it's one not asked for, from a host too old to leave it out: said to be had whole from here on, so no more of
+/// it is sent).
+async fn fetch_files<F: Future<Output = Result<SubagentsReply, Error>>>(
+    mut request: SubagentsRequest,
+    mut have: SubagentsHave,
     call: impl Fn(SubagentsRequest) -> F,
-) -> Result<SubagentsGot, Error> {
-    let SubagentsAsk { mut have, one } = ask;
-    let mut request = SubagentsRequest {
-        op: SubagentsOp::Value,
-        req: None,
-        trace: None,
-        session: session.to_owned(),
-        name: one.as_ref().map(|(name, _)| name.clone()),
-        metas: one.is_none().then_some(true),
-        have: None,
-        limit: one.is_none().then(|| METAS_LIMIT.into()),
-    };
-    let mut part = one.map(|(file, next)| {
-        have.insert(file.clone(), (next, 0));
-        Part { file, offset: next, next, lines: Vec::new(), spent: Spent::default() }
-    });
-    let mut metas = Vec::new();
+    mut take: impl FnMut(Sent) -> Option<usize>,
+) -> Result<SubagentsHave, Error> {
+    let of_metas = request.metas.is_some();
     loop {
         // Wire schema `Subagents.have` maps each filename to a `[size, mtime]` JSON tuple.
         request.have = Some(
@@ -1200,9 +1347,8 @@ async fn fetch_with<F: Future<Output = Result<SubagentsReply, Error>>>(
         let reply = match call(request.clone()).await {
             // (a host that refuses a field it doesn't know, rather than leaving it be: asked without)
             Err(Error::Refused { .. }) if request.name.is_some() || request.metas.is_some() => {
-                request.name = None;
-                request.metas = None;
-                if part.is_none() {
+                (request.name, request.metas) = (None, None);
+                if of_metas {
                     request.limit = Some(OLD_HOST_LIMIT.into());
                 }
                 continue;
@@ -1214,62 +1360,67 @@ async fn fetch_with<F: Future<Output = Result<SubagentsReply, Error>>>(
         for file in reply.files.into_iter().flatten() {
             let Some(name) = file.name else { continue };
             let int = |n: Option<Integer>| n.and_then(|n| n.as_i64()).unwrap_or(0);
-            let size = |n: Option<Integer>| int(n).max(0) as usize;
-            let (offset, next, whole) = (size(file.offset), size(file.next), size(file.size));
-            let mtime = int(file.mtime.flatten());
-            let data = file.data.unwrap_or_default();
-            let held = if let Some(part) = part.as_mut().filter(|part| part.file == name) {
-                if !data.is_empty() {
-                    part.take(offset, next, &STANDARD.decode(&data).unwrap_or_default());
-                }
-                (part.next, mtime)
-            } else if let Some(id) = meta_id(&name) {
-                if !data.is_empty()
-                    && let Ok(meta) = serde_json::from_slice(&STANDARD.decode(&data).unwrap_or_default())
-                {
-                    metas.push((id.to_owned(), meta));
-                }
-                (next, mtime)
-            } else {
-                // (a transcript not asked for: the host is too old to leave it out. Said to be had whole from here on,
-                // so no more of it is sent)
-                if part.is_none() {
+            let at = |n: Option<Integer>| int(n).max(0) as usize;
+            let (size, mtime) = (at(file.size), int(file.mtime.flatten()));
+            let data = STANDARD.decode(file.data.unwrap_or_default()).unwrap_or_default();
+            let sent = Sent { name: name.clone(), offset: at(file.offset), next: at(file.next), size, data };
+            let held = take(sent).unwrap_or_else(|| {
+                if of_metas {
                     request.limit = Some(OLD_HOST_LIMIT.into());
                 }
-                (whole, mtime)
-            };
-            new |= have.insert(name, held) != Some(held);
+                size
+            });
+            new |= have.insert(name, (held, mtime)) != Some((held, mtime));
         }
         // (an answer with nothing new in it: more would never end)
         if !more || !new {
-            return Ok(SubagentsGot { have, metas, one: part });
+            return Ok(have);
         }
     }
 }
 
-impl Part {
-    /// data, whole lines of the file from offset to next, put after what's been read of it.
-    fn take(&mut self, offset: usize, next: usize, data: &[u8]) {
-        if offset == 0 && self.next > 0 {
-            // (its file replaced, or cut short: read anew)
-            *self = Self { file: std::mem::take(&mut self.file), offset: 0, next: 0, lines: Vec::new(), spent: Spent::default() };
-        } else if offset != self.next {
-            return;
+/// Every subagent's meta.json that's changed.
+async fn fetch_metas<F: Future<Output = Result<SubagentsReply, Error>>>(
+    session: &str,
+    have: SubagentsHave,
+    call: impl Fn(SubagentsRequest) -> F,
+) -> Result<SubagentsGot, Error> {
+    let mut metas = Vec::new();
+    let ask = SubagentsRequest { metas: Some(true), limit: Some(METAS_LIMIT.into()), ..request(session) };
+    let have = fetch_files(ask, have, call, |sent| {
+        let id = meta_id(&sent.name)?;
+        if let Ok(meta) = serde_json::from_slice(&sent.data) {
+            metas.push((id.to_owned(), meta));
         }
-        self.next = next;
-        for line in data.split(|b| *b == b'\n') {
-            // Raw agent transcript JSONL line: preserve arbitrary fields while stripping sidechain markers.
-            if let Ok(mut frame) = serde_json::from_slice::<BTreeMap<String, Value>>(line) {
-                frame.remove("isSidechain");
-                frame.remove("parent_tool_use_id");
-                self.lines.extend(serde_json::to_vec(&frame).unwrap_or_default());
-                self.lines.push(b'\n');
-            }
-            if let Ok(frame) = serde_json::from_slice(line) {
-                self.spent.line(frame);
-            }
+        Some(sent.next)
+    }).await?;
+    Ok(SubagentsGot::Metas { have, metas })
+}
+
+/// A subagent's transcript of a host that sends its files only from where they're had: all of it, from its start.
+async fn fetch_whole<F: Future<Output = Result<SubagentsReply, Error>>>(
+    network: &Network,
+    session: &str,
+    mut have: SubagentsHave,
+    file: &str,
+    item: &HostItem,
+    lifetime: &Weak<()>,
+    call: impl Fn(SubagentsRequest) -> F,
+) -> Result<(), Error> {
+    let mut next = held(network, item).map_or(0, |(_, end)| end as usize);
+    have.insert(file.to_owned(), (next, 0));
+    fetch_files(SubagentsRequest { name: Some(file.to_owned()), ..request(session) }, have, call, |sent| {
+        if sent.name != file {
+            return meta_id(&sent.name).map(|_| sent.next);
         }
-    }
+        // (from its start again: its file replaced, or cut short)
+        if !sent.data.is_empty() && (sent.offset == next || sent.offset == 0) && lifetime.upgrade().is_some() {
+            next = sent.next;
+            let [offset, next, size] = [sent.offset, sent.next, sent.size].map(|n| n as u64);
+            network.page_came(item, TranscriptChunk { offset, next, size, bytes: sent.data.into() });
+        }
+        Some(next)
+    }).await.map(drop)
 }
 
 /// The last 6000 bytes of a process's output, through its host (told::output_tail), else from this machine (a browser
@@ -1416,7 +1567,8 @@ mod tests {
                 {
                     continue;
                 }
-                let at = have.get(*name).and_then(|h| h[0].as_u64()).unwrap_or(0) as usize;
+                // (shorter than what's had: another file, from its start)
+                let at = have.get(*name).and_then(|h| h[0].as_u64()).filter(|at| *at <= text.len() as u64).unwrap_or(0) as usize;
                 if at != text.len() && room <= 0 {
                     more = true;
                     break;
@@ -1436,19 +1588,63 @@ mod tests {
                     offset: Some(Integer::from(at as i64)),
                     next: Some(Integer::from(end as i64)),
                     data: Some(STANDARD.encode(&text[at..end])),
+                    done: None,
                 });
             }
             Ok(SubagentsReply { op: baude_wire::types::SubagentsReplyOp::Value, req: None, session: "s".into(), files: Some(files), more: Some(more) })
         }
 
         /// Everything files wants now, asked for and taken in: how many bytes that sent.
-        async fn give(&self, files: &mut Subagents, stamp: &str) -> usize {
+        async fn give(&self, network: &Network, files: &mut Subagents, stamp: &str) -> usize {
             self.sent.set(0);
-            while let Some(ask) = files.ask(Some(stamp)) {
-                files.take(fetch_with("s", ask, |request| std::future::ready(self.answer(request))).await.unwrap());
+            let lifetime = Arc::new(());
+            while let Some(ask) = files.ask(&chat(), Some(stamp)) {
+                let call = |request| std::future::ready(self.answer(request));
+                let got = match ask.one {
+                    None => fetch_metas("s", ask.have, call).await.unwrap(),
+                    Some(One { file, item, count, .. }) => {
+                        fetch_whole(network, "s", ask.have, &file, &item, &Arc::downgrade(&lifetime), call).await.unwrap();
+                        SubagentsGot::One { file, count: count.then(|| count_of(network, &item, 0, Done::default())) }
+                    }
+                };
+                files.take(network, got);
+                read(files, network);
             }
             self.sent.get()
         }
+    }
+
+    /// What's come read, as the window does it apart: whether what's drawn changed, and was read again from its start.
+    fn read(files: &mut Subagents, network: &Network) -> Option<bool> {
+        while let Some(reading) = files.read(network) {
+            assert!(files.read(network).is_none());
+            files.come(reading.run());
+        }
+        files.changed()
+    }
+
+    fn count_of(network: &Network, item: &HostItem, from: u64, done: Done) -> Counted {
+        network.read(|app| {
+            let t = &app.hosts.remotes[&item.host].transcripts[&item.id];
+            let mut count = Counted { done, to: from, of: Arc::downgrade(&t.revision) };
+            count.lines(&t.from(from));
+            count
+        })
+    }
+
+    fn chat() -> HostItem {
+        HostItem { host: "studio".into(), id: "s".into() }
+    }
+
+    fn network() -> Network {
+        let network = Network::in_browser(Default::default());
+        network.with_host("studio");
+        network
+    }
+
+    /// The subagent of that call, its page open.
+    fn page<'a>(call: &'a str, task: Option<&'a str>) -> Option<AgentPage<'a>> {
+        Some(AgentPage { call, task, counted: true })
     }
 
     fn started() -> Work {
@@ -1469,9 +1665,10 @@ mod tests {
         for (knows, refuses) in [(true, false), (false, false), (false, true)] {
             let host = Host::new(knows, refuses);
             let (mut work, mut files) = (started(), Subagents::default());
+            let network = network();
             let all: usize = host.files.values().map(String::len).sum();
             // (the list: no transcript's kept, and an old host sends little of them)
-            let sent = host.give(&mut files, "1").await;
+            let sent = host.give(&network, &mut files, "1").await;
             assert!(sent < if knows { 400 } else { all / 5 }, "{sent} of {all}, knows {knows}, refuses {refuses}");
             assert!(files.blocks().is_empty());
             work.take_subagents(&files);
@@ -1487,13 +1684,13 @@ mod tests {
             );
             assert_eq!(work.agent("toolu_in").unwrap().subagent_type.as_deref(), Some("Explore"));
             // (its page opened: its transcript alone, as a chat's)
-            files.show(Some(("toolu_out", Some("out1"))));
-            let sent = host.give(&mut files, "1").await;
+            files.show(page("toolu_out", Some("out1")));
+            let sent = host.give(&network, &mut files, "1").await;
             assert_eq!(sent, host.files["agent-out1.jsonl"].len());
             assert_eq!(files.blocks().len(), 3);
             assert_eq!(files.usage(), Usage { tool_uses: 1, total_tokens: 18000, duration_ms: 900 });
             // (nothing's changed: nothing asked)
-            assert!(files.ask(Some("1")).is_none());
+            assert!(files.ask(&chat(), Some("1")).is_none());
             // (its page shut: let go)
             files.show(None);
             assert!(files.blocks().is_empty());
@@ -1505,20 +1702,81 @@ mod tests {
     async fn an_open_subagents_transcript_is_read_on_as_it_grows_and_anew_when_replaced() {
         let mut host = Host::new(true, false);
         let mut files = Subagents::default();
-        files.show(Some(("toolu_out", None)));
-        host.give(&mut files, "1").await;
+        let network = network();
+        files.show(page("toolu_out", None));
+        host.give(&network, &mut files, "1").await;
         let more = "{\"type\": \"user\", \"timestamp\": \"2026-12-07T10:00:02.000Z\", \"message\": {\"content\": [{\"type\": \"tool_result\", \"tool_use_id\": \"toolu_in\", \"content\": \"28\"}]}}\n{\"type\": \"assistant\", \"message\": {\"content\": [{\"type\": \"text\", \"text\": \"Done\"}]}}\n";
         host.files.get_mut("agent-out1.jsonl").unwrap().push_str(more);
-        assert_eq!(host.give(&mut files, "2").await, more.len());
+        assert_eq!(host.give(&network, &mut files, "2").await, more.len());
         assert_eq!(files.blocks().len(), 4);
         assert!(files.blocks().iter().any(|b| matches!(&**b, ChatBlock::Tool(t) if t.output.as_deref() == Some("28"))));
         assert_eq!(files.usage(), Usage { tool_uses: 1, total_tokens: 18000, duration_ms: 2000 });
         // (a page longer than one answer, then another one opened in its place)
-        files.show(Some(("toolu_in", None)));
+        files.show(page("toolu_in", None));
         assert!(files.blocks().is_empty());
-        host.give(&mut files, "2").await;
-        assert_eq!(files.shown.as_ref().unwrap().next, host.files["agent-in1.jsonl"].len());
+        host.give(&network, &mut files, "2").await;
+        assert_eq!(held(&network, files.item().unwrap()), Some((0, host.files["agent-in1.jsonl"].len() as u64)));
         assert_eq!(files.blocks().len(), 500);
+        // (the first one's file written anew, shorter: what it said before isn't shown, nor counted)
+        files.show(page("toolu_out", None));
+        host.files.insert("agent-out1.jsonl", "{\"type\": \"user\", \"message\": {\"content\": \"again\"}}\n".into());
+        host.give(&network, &mut files, "3").await;
+        assert!(matches!(&files.blocks()[..], [b] if matches!(&**b, ChatBlock::User(t) if t == "again")), "{:?}", files.blocks());
+        assert_eq!(files.usage(), Usage::default());
+    }
+
+    #[tokio::test]
+    async fn a_page_before_whats_held_comes_in_front_and_whats_drawn_stays_the_same() {
+        let network = network();
+        let mut files = Subagents { metas: BTreeMap::from([("a1".into(), SubagentMeta { tool_use_id: Some("toolu_a".into()), ..Default::default() })]), stamp: Some("1".into()), ..Default::default() };
+        let lines: Vec<String> = (0..6)
+            .map(|i| format!("{{\"type\": \"assistant\", \"isSidechain\": true, \"message\": {{\"usage\": {{\"output_tokens\": {}}}, \"content\": [{{\"type\": \"text\", \"text\": \"said {i}\"}}]}}}}\n", 100 * (i + 1)))
+            .collect();
+        let before = lines[..3].iter().map(String::len).sum::<usize>() as u64;
+        let whole = lines.concat();
+        let put = |offset: u64, end: u64| {
+            let bytes = whole.as_bytes()[offset as usize..end as usize].to_vec().into();
+            network.page_came(files_item(), TranscriptChunk { offset, next: end, size: whole.len() as u64, bytes });
+        };
+        files.show(page("toolu_a", None));
+        let ask = files.ask(&chat(), Some("1")).unwrap();
+        assert!(ask.one.as_ref().is_some_and(|one| one.anew && one.count && one.item == *files_item()));
+        // (its newest page: shown, what it's done not said till the host's counted what's before)
+        // (from part way through the line before: that one's left out)
+        put(before - 10, whole.len() as u64);
+        assert_eq!(held(&network, files_item()), Some((before, whole.len() as u64)));
+        assert!(read(&mut files, &network).is_some() && read(&mut files, &network).is_none());
+        assert_eq!((files.blocks().len(), files.usage()), (3, Usage::default()));
+        assert!(files.ask(&chat(), Some("1")).is_none());
+        files.take(&network, SubagentsGot::One { file: "agent-a1.jsonl".into(), count: Some(count_of(&network, files_item(), before, Done { tool_uses: 7, total_tokens: 300, first: None, last: None })) });
+        assert_eq!(files.usage(), Usage { tool_uses: 7, total_tokens: 600, duration_ms: 0 });
+        // (scrolled up to: asked for once, again if it didn't come)
+        assert_eq!(files.earlier(), Some((files_item().clone(), before)));
+        assert_eq!(files.earlier(), None);
+        files.earlier_failed();
+        assert!(files.earlier().is_some());
+        let drawn = files.blocks().to_vec();
+        put(0, before);
+        assert_eq!((read(&mut files, &network), read(&mut files, &network)), (Some(true), None));
+        assert!(!files.has_earlier() && files.earlier().is_none());
+        assert_eq!(files.blocks().len(), 6);
+        assert!(drawn.iter().zip(&files.blocks()[3..]).all(|(a, b)| Arc::ptr_eq(a, b)));
+        assert_eq!(files.usage(), Usage { tool_uses: 7, total_tokens: 600, duration_ms: 0 });
+        // (asked on from there as it grows; its chat gone from its host's list and back: from its newest again)
+        assert!(files.ask(&chat(), Some("1")).is_none());
+        files.stamp = Some("2".into());
+        assert!(files.ask(&chat(), Some("2")).unwrap().one.is_some_and(|one| !one.anew));
+        network.gone("studio", &files_item().id);
+        assert_eq!((read(&mut files, &network), files.blocks().len()), (None, 6));
+        assert!(files.ask(&chat(), Some("2")).unwrap().one.is_some_and(|one| one.anew && one.count));
+        // (its host known by another id: read from there)
+        let renamed = HostItem { host: "studio-2".into(), id: "s".into() };
+        assert!(files.ask(&renamed, Some("2")).unwrap().one.is_some_and(|one| one.anew && one.item.host == "studio-2"));
+    }
+
+    fn files_item() -> &'static HostItem {
+        static ITEM: std::sync::LazyLock<HostItem> = std::sync::LazyLock::new(|| HostItem { host: "studio".into(), id: "s/agent-a1.jsonl".into() });
+        &ITEM
     }
 
     #[test]

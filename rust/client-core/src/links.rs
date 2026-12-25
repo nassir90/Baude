@@ -150,6 +150,13 @@ impl Copied {
         )
     }
 
+    /// The web page it is, if it's one a browser opens.
+    pub fn web(&self) -> Option<&str> {
+        let Self::Link(url) = self else { return None };
+        let (scheme, rest) = url.split_once("://")?;
+        (["http", "https"].iter().any(|s| scheme.eq_ignore_ascii_case(s)) && !rest.is_empty()).then_some(url)
+    }
+
     pub fn text(&self) -> &str {
         match self {
             Self::Link(text) | Self::Path(text) | Self::Name(text) => text,

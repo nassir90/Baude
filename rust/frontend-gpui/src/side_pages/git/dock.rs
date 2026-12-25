@@ -19,6 +19,7 @@ use gpui::{
 
 use gpui_kit::text::TextView;
 
+use crate::link_menu::LinkMenu as _;
 use super::{GitPage, Look, act, faces_of, split::{self, Split}, tip_of};
 use crate::{
     side_pages::widgets,
@@ -100,6 +101,7 @@ fn github(url: &str) -> gpui_kit::button::Button {
     flat("git-github")
         .icon(gpui_kit::Icon::empty().path("links/external.svg"))
         .tooltip(format!("{}\n{url}", say("git.github_link", &[])))
+        .link_menu(open.as_str())
         .on_click(move |_, _, cx| cx.open_url(&open))
 }
 

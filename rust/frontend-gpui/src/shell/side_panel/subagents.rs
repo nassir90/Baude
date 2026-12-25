@@ -8,7 +8,7 @@ use client_core::{
     copy::say,
     side_panel::{
         Page,
-        kept::AgentPage,
+        kept::AgentHead,
         rows::{FINISHED, Row, fold},
     },
 };
@@ -21,11 +21,15 @@ use gpui_kit::ActiveTheme;
 use super::{
     super::{
         Shell,
+        agent_talk::Place,
         skin::Skin,
         view::{Metrics, column, icon},
     },
     lists, widgets,
 };
+
+/// Its transcript's blocks' keys (agent_talk_list's salt).
+const KEYS: usize = 1_000_000;
 
 /// What the page keeps while another is shown (each chat's is in Side.lists).
 #[derive(Default)]
@@ -117,9 +121,9 @@ pub fn render(
             }
         }
         let folded = fold(rows, &chat.agents_clock, now);
-        let detail = chat.agent_page(listing).map(|page| {
-            let index = folded.live.iter().position(|r| r.id == page.id).unwrap_or(0);
-            (page, index)
+        let detail = chat.agent_head(listing, &chat.subagents.files).map(|head| {
+            let index = folded.live.iter().position(|r| r.id == head.id).unwrap_or(0);
+            (head, !chat.subagents.files.blocks().is_empty(), index)
         });
         (folded, chat.agents_finished, detail)
     });
@@ -163,7 +167,7 @@ pub fn render(
         }
         page
     };
-    let Some((AgentPage { id, task_id: task, title, info, mark, blocks: transcript }, index)) = detail else {
+    let Some((AgentHead { id, title, info, mark }, read, index)) = detail else {
         if let Some((m, t)) = moving
             && !m.opening
         {
@@ -189,6 +193,7 @@ pub fn render(
     let item = lists::chat_item(shell);
     let to_pane = item.clone().map(|chat| {
         let call = id.clone();
+        let task = shell.side.lists.chats.get(&chat).and_then(|c| Some(c.work.agent(&id)?.task_id.clone())).filter(|t| !t.is_empty());
         lists::icon_button("agent-pane", "adwaita/view-grid-symbolic.svg", say("side_panel.open_in_pane", &[]), &theme)
             .on_click(cx.listener(move |this, _, window, cx| this.agent_to_pane(chat.clone(), call.clone(), task.clone(), window, cx)))
             .into_any_element()
@@ -229,25 +234,18 @@ pub fn render(
     let whose = lists::Whose::Agent(id);
     let mut talk = lists::thread(shell, &item, &whose, cx);
     if let Some(words) = lists::scene_values(&scene, "find:").first()
-        && !transcript.is_empty()
+        && read
         && lists::with(shell, cx, |chat, _, _| chat.scened.insert("find".into())) == Some(true)
     {
         let find = lists::find_in(shell, &item, &whose, &talk, window, cx);
         find.update(cx, |find, cx| find.look_for(words, window, cx));
         talk.find = Some(find);
+    } else if let Some(find) = &talk.find
+        && lists::with(shell, cx, |chat, _, _| lists::scene_ask(&scene, chat, "find-earlier")) == Some(true)
+    {
+        find.update(cx, |find, cx| find.step(false, window, cx));
     }
-    let blocks = lists::transcript_blocks(
-        shell,
-        &transcript,
-        1_000_000,
-        // (the panel's, less its sides, the inset's right gap and its edges)
-        shell.panel_width_now() - 16. - 6. - 2.,
-        metrics,
-        talk.find.as_ref().map(|find| (find, &talk.scroll)),
-        None,
-        window,
-        cx,
-    );
+    let transcript = shell.agent_talk_list(&Place::Page(item.clone()), &item, talk.find.clone(), KEYS, metrics, window, cx);
     column()
         .size_full()
         .child(header)
@@ -259,17 +257,7 @@ pub fn render(
                 .min_h_0()
                 .track_focus(&talk.focus)
                 .children(talk.find)
-                .child(
-                    div()
-                        .id("agent-transcript")
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&talk.scroll)
-                        .py(px(12.))
-                        .children(blocks),
-                ),
+                .child(transcript.py(px(12.))),
         )
         .into_any_element()
 }

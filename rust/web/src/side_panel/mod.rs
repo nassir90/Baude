@@ -343,7 +343,7 @@ fn Switcher(drawn: Memo<bool>) -> impl IntoView {
         <div class="panel-switcher" role="tablist" node_ref=row on:keydown=keys>
             <button type="button" role="tab" class="flat panel-tab chat-tab"
                 aria-selected=move || (!panel.open.get()).to_string() on:click=move |_| panel.set_open(false)>
-                <Icon name="chat-message-new-symbolic"/>
+                <Icon name="format-justify-fill-symbolic"/>
                 <span class="panel-tab-name">{say("chats.chat", &[])}</span>
             </button>
             <For each=move || panel.pages.get() key=|page| *page children=tab/>

@@ -1,0 +1,7 @@
+{
+ "id": "582-the-left-bar-is-worked-out-when-it-changes",
+ "rows": [],
+ "feature": "Left bar",
+ "check": "Given a window with many chats listed, when an agent writes in one of them, or its host says its tasks or its queue changed, then what's new is shown in that chat and the left bar's groups, rows and tooltips aren't worked out again. When a chat is made, renamed, archived, moved to a group, begins or ends working, or its host comes or goes, or a filter, a search or the open chat changes, or a new session is being typed, then the left bar shows it at once. When something is next drawn anew, what it says by how long ago is right to the minute.",
+ "gpui": "cargo test -p client-core --lib the_left_bars_lists_are_made_of_the_same_while_only_whats_in_a_chat_changes"
+}

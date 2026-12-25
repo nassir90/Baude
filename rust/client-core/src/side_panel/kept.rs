@@ -1,20 +1,15 @@
 //! What the Subagents, Processes and Artifacts pages keep of one chat, while another chat or page is shown too: its
-//! background work read from what its host relays (work.rs), its subagents' files as far as they've been asked for, its
-//! processes' output, which rows are open, and since when each has been finished. Each app asks its hosts for what this
-//! says to ask for, and draws the rest.
+//! background work read from what its host relays (work.rs), its processes' output, which rows are open, and since when
+//! each has been finished. Its subagents' files are each app's to hold beside it (work::Subagents).
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::collections::{HashMap, HashSet};
 
 use super::{
     rows::{Clock, Mark},
-    work::{Subagents, SubagentsAsk, SubagentsGot, Work, describe},
+    work::{Subagents, Work, describe},
 };
 use crate::{
     copy::say,
-    history::ChatBlock,
     state::Transcript,
     wire::types::Session,
 };
@@ -23,9 +18,6 @@ use crate::{
 #[derive(Default)]
 pub struct ChatLists {
     pub work: Work,
-    pub subagents: Subagents,
-    /// Its subagents' files are being asked for.
-    fetching: bool,
     pub agents_clock: Clock,
     pub procs_clock: Clock,
     /// The subagent whose page is open (its row's id).
@@ -40,66 +32,29 @@ pub struct ChatLists {
     pub outputs: HashMap<String, String>,
 }
 
-/// A subagent's page: its header, and its own conversation.
-#[derive(Clone, Debug)]
-pub struct AgentPage {
+/// A subagent's page's header.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AgentHead {
     pub id: String,
-    /// Its task's id, once it's known.
-    pub task_id: Option<String>,
     pub title: String,
     /// Its state and what it's done so far, under its title ("": nothing to say).
     pub info: String,
     pub mark: Mark,
-    pub blocks: Vec<Arc<ChatBlock>>,
 }
 
 impl ChatLists {
     /// What's come of the chat since it was last read.
-    pub fn read(&mut self, transcript: &Transcript) {
+    pub fn read(&mut self, transcript: &Transcript, files: &Subagents) {
         if self.work.update(transcript) {
-            self.work.take_subagents(&self.subagents);
+            self.work.take_subagents(files);
         }
-    }
-
-    /// The chat is the one open: the transcript of the subagent whose page is open is kept up. Not open: it's let go.
-    pub fn open(&mut self, open: bool) {
-        let shown = self.agent_shown.as_deref().filter(|_| open);
-        let task = shown.and_then(|id| self.work.agent(id)).map(|t| t.task_id.as_str());
-        self.subagents.show(shown.map(|id| (id, task)));
     }
 
     /// What's read again as its pages are next shown, let go of: its transcript was, this chat left a while ago. What
-    /// you did there stays (what's open, when what finished did). Not while its subagents are being asked for: what
-    /// comes is only what's new since those held. Whether it was let go.
-    pub fn let_go(&mut self) -> bool {
-        if self.fetching {
-            return false;
-        }
+    /// you did there stays (what's open, when what finished did).
+    pub fn let_go(&mut self) {
         self.work = Work::default();
-        self.subagents = Subagents::default();
         self.outputs = HashMap::new();
-        true
-    }
-
-    /// What to ask the chat's host for of its subagents' files, if there's anything new and it's not being asked
-    /// already. took_subagents is given what comes of it.
-    pub fn ask_subagents(&mut self, listing: Option<&Session>) -> Option<SubagentsAsk> {
-        if self.fetching {
-            return None;
-        }
-        let stamp = listing.and_then(|l| l.subagents.as_ref()).map(|n| n.to_string());
-        let ask = self.subagents.ask(stamp.as_deref())?;
-        self.fetching = true;
-        Some(ask)
-    }
-
-    /// The host's answer (None: it gave none).
-    pub fn took_subagents(&mut self, got: Option<SubagentsGot>) {
-        self.fetching = false;
-        if let Some(got) = got {
-            self.subagents.take(got);
-            self.work.take_subagents(&self.subagents);
-        }
     }
 
     /// The processes whose output to read now, each with its file: those running and those never read (all: every
@@ -138,26 +93,20 @@ impl ChatLists {
         }
     }
 
-    /// The page of the subagent that's open.
-    pub fn agent_page(&self, listing: Option<&Session>) -> Option<AgentPage> {
+    /// The header of the subagent's page that's open.
+    pub fn agent_head(&self, listing: Option<&Session>, files: &Subagents) -> Option<AgentHead> {
         let id = self.agent_shown.clone()?;
         let mut task = self.work.agent(&id).cloned().unwrap_or_default();
         // (its numbers, where its stream and notes didn't give them: from its own transcript)
         if !task.told_usage {
-            task.usage = self.subagents.usage();
+            task.usage = files.usage();
         }
         let status = self.work.status(&task, listing);
-        Some(AgentPage {
-            id,
+        Some(AgentHead {
             info: describe(&task, status),
             mark: Mark::of(status),
-            blocks: self.subagents.blocks().to_vec(),
-            title: task
-                .description
-                .clone()
-                .filter(|d| !d.is_empty())
-                .unwrap_or_else(|| say("side_panel.subagent", &[])),
-            task_id: Some(task.task_id.clone()).filter(|t| !t.is_empty()),
+            title: task.description.filter(|d| !d.is_empty()).unwrap_or_else(|| say("side_panel.subagent", &[])),
+            id,
         })
     }
 }
@@ -181,19 +130,9 @@ mod tests {
     #[test]
     fn a_chat_let_go_of_keeps_what_you_did_there() {
         let mut chat = worked();
-        assert!(chat.let_go());
+        chat.let_go();
         assert!(chat.work.tasks.is_empty() && chat.outputs.is_empty());
         assert!(chat.procs_open.contains("b1"));
-    }
-
-    #[test]
-    fn a_chat_whose_subagents_are_being_asked_for_isnt_let_go_of() {
-        let mut chat = worked();
-        chat.fetching = true;
-        assert!(!chat.let_go());
-        assert_eq!(chat.work.tasks.len(), 1);
-        chat.took_subagents(None);
-        assert!(chat.let_go());
     }
 
     #[test]

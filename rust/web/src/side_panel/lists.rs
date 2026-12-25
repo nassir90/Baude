@@ -1,11 +1,16 @@
 //! What the panel's lists keep of each chat (client_core::side_panel::kept), read from what its host relays as it
 //! comes, and what they ask its host for: its subagents' files, its processes' output.
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Weak, time::Duration};
 
 use client_core::{
+    connection::Error,
     rt,
-    side_panel::{kept::ChatLists, rows::Folded, rows::fold, work},
+    side_panel::{
+        kept::ChatLists,
+        rows::{Folded, fold},
+        work::{self, Subagents},
+    },
     state::HostItem,
     wire::types::Session,
 };
@@ -13,10 +18,20 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::app::Shell;
 
+/// One chat's lists, and its subagents' files.
+#[derive(Default)]
+pub struct Chat {
+    lists: ChatLists,
+    files: Subagents,
+    /// Its files are being asked for; how many times running that failed.
+    fetching: bool,
+    failed: u32,
+}
+
 #[derive(Clone, Copy)]
 pub struct Lists {
     chat: Memo<Option<HostItem>>,
-    chats: StoredValue<HashMap<HostItem, ChatLists>>,
+    chats: StoredValue<HashMap<HostItem, Chat>>,
     /// Counts up as what's kept changes.
     stamp: RwSignal<u64>,
     shell: StoredValue<Shell>,
@@ -52,7 +67,7 @@ impl Lists {
             let shell = self.shell.get_value();
             shell.read(|app| {
                 let listing = item.as_ref().and_then(|c| app.session(c));
-                self.chats.with_value(|all| f(item.as_ref().and_then(|c| all.get(c)), listing))
+                self.chats.with_value(|all| f(item.as_ref().and_then(|c| all.get(c)).map(|c| &c.lists), listing))
             })
         })
     }
@@ -62,7 +77,7 @@ impl Lists {
         let Some(item) = self.chat.get_untracked() else { return };
         self.shell.get_value().network.read(|app| {
             let listing = app.session(&item);
-            self.chats.update_value(|all| f(all.entry(item.clone()).or_default(), listing));
+            self.chats.update_value(|all| f(&mut all.entry(item.clone()).or_default().lists, listing));
         });
         self.refresh();
     }
@@ -76,17 +91,17 @@ impl Lists {
             let listing = app.session(&item);
             let transcript = |of: &HostItem| app.hosts.remotes.get(&of.host).and_then(|r| r.transcripts.get(&of.id));
             self.chats.try_update_value(|all| {
-                for (other, chat) in all.iter_mut().filter(|(other, _)| **other != item) {
-                    chat.open(false);
+                // (not one whose subagents are being asked for: what comes is only what's new since those held)
+                for (other, chat) in all.iter_mut().filter(|(other, chat)| **other != item && !chat.fetching) {
                     if transcript(other).is_none_or(|t| t.held().is_none()) {
-                        chat.let_go();
+                        chat.lists.let_go();
+                        chat.files = Subagents::default();
                     }
                 }
-                let chat = all.entry(item.clone()).or_default();
+                let Chat { lists: chat, files, .. } = all.entry(item.clone()).or_default();
                 if let Some(transcript) = transcript(&item) {
-                    chat.read(transcript);
+                    chat.read(transcript, files);
                 }
-                chat.open(true);
                 let (agents, procs) = (chat.work.agent_rows(listing), chat.work.process_rows(listing));
                 chat.agents_clock.see(&agents, now);
                 chat.procs_clock.see(&procs, now);
@@ -104,14 +119,43 @@ impl Lists {
         let Some(client) = network.client(&item.host) else { return };
         let ask = network.read(|app| {
             let listing = app.session(&item);
-            self.chats.try_update_value(|all| all.get_mut(&item)?.ask_subagents(listing)).flatten()
+            let stamp = listing.and_then(|l| l.subagents.as_ref()).map(ToString::to_string);
+            self.chats.try_update_value(|all| {
+                let chat = all.get_mut(&item).filter(|chat| !chat.fetching)?;
+                let ask = chat.files.ask(&item, stamp.as_deref())?;
+                chat.fetching = true;
+                Some(ask)
+            }).flatten()
         });
         let Some(ask) = ask else { return };
         spawn_local(async move {
-            let got = work::fetch_subagents(&client, &item.id, ask).await.ok();
-            let kept = self.chats.try_update_value(|all| all.get_mut(&item).map(|chat| chat.took_subagents(got)));
+            let got = work::fetch_subagents(&network, &client, &item, ask, &Weak::new()).await;
+            let wait = self.chats.try_update_value(|all| {
+                let chat = all.get_mut(&item)?;
+                chat.fetching = false;
+                match got {
+                    Ok(got) => {
+                        chat.failed = 0;
+                        chat.files.take(&network, got);
+                        chat.lists.work.take_subagents(&chat.files);
+                        None
+                    }
+                    // (it won't: asked again only once there's more)
+                    Err(Error::Refused { .. }) => None,
+                    // (its host lost on the way: asked again in a while)
+                    Err(_) => {
+                        chat.files.unasked();
+                        chat.failed += 1;
+                        Some(Duration::from_secs(2 << chat.failed.min(5)))
+                    }
+                }
+            });
+            let Some(wait) = wait else { return };
+            if let Some(wait) = wait {
+                rt::sleep(wait).await;
+            }
             // (signed out meanwhile: nothing to draw)
-            if kept.is_some() {
+            if self.chats.try_with_value(|_| ()).is_some() {
                 self.refresh();
             }
         });
@@ -124,14 +168,14 @@ impl Lists {
         let Some(client) = network.client(&item.host) else { return };
         let asks = network.read(|app| {
             let listing = app.session(&item);
-            self.chats.try_update_value(|all| Some(all.get_mut(&item)?.ask_outputs(listing, false))).flatten()
+            self.chats.try_update_value(|all| Some(all.get_mut(&item)?.lists.ask_outputs(listing, false))).flatten()
         });
         let mut tails = Vec::new();
         for (task, path) in asks.unwrap_or_default() {
             let text = work::output_tail(Some(&client), &item.id, &path).await;
             tails.push((task, text));
         }
-        if self.chats.try_update_value(|all| all.get_mut(&item).is_some_and(|chat| chat.took_outputs(tails))) == Some(true) {
+        if self.chats.try_update_value(|all| all.get_mut(&item).is_some_and(|chat| chat.lists.took_outputs(tails))) == Some(true) {
             self.stamp.update(|n| *n += 1);
         }
     }

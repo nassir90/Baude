@@ -44,7 +44,7 @@
         },
         {
           "name": "transcript",
-          "shows": "First the subagent's prompt as a user bubble (if known), then everything it does as in the main chat: replies, thinking, tool cards (including its own subagent calls, whose View button opens that nested subagent), results. It fills in live while the subagent runs. Right-click and zoom behave as in the main chat; the zoom size is the chat's.",
+          "shows": "First the subagent's prompt as a user bubble (if known), then everything it does as in the main chat: replies, thinking, tool cards (including its own subagent calls, whose View button opens that nested subagent), results. It opens at its newest and stays there while the subagent runs, till it's scrolled up; earlier parts are read as they're scrolled up to. Right-click and zoom behave as in the main chat; the zoom size is the chat's.",
           "actions": [
             {"by": "key Ctrl+F / ⌘F", "does": "opens a find bar inside this transcript"},
             {"by": "a nested subagent card's View", "does": "opens that nested subagent's detail (replaces this one; the first goes back to its box)"}

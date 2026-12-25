@@ -15,6 +15,7 @@ use gpui::{
     AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
+use frontend_gpui::link_menu::LinkMenu as _;
 use gpui_kit::{ActiveTheme, Sizable};
 
 use super::{
@@ -307,13 +308,14 @@ pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
     div().text_size(px(c.metrics.body * 0.85)).child(
         div().id(("publication", c.key)).opacity(0.6).cursor_pointer()
             .hover(|s| s.opacity(1.)).child(text)
+            .link_menu(url.as_str())
             .on_click(move |_, _, cx| cx.open_url(&url)),
     )
 }
 
 /// What a call published, shown in place of its card.
 pub(super) fn publication<'a>(tool: &ToolCall, asks: &'a Asks) -> Option<&'a client_core::side_panel::artifacts::Artifact> {
-    if tool.failed || tool.name.rsplit("__").next() != Some("Artifact") {
+    if tool.failed || !client_core::side_panel::artifacts::publishes(&tool.name) {
         return None;
     }
     asks.publications.values().rev().find(|(id, _)| id.as_ref() == Some(&tool.id)).map(|(_, info)| info)
@@ -724,6 +726,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                     .text_color(theme.link)
                     .cursor_pointer()
                     .child(url)
+                    .link_menu(to.as_str())
                     .on_click(move |_, _, cx| cx.open_url(&to))
                     .into_any_element()
             } else {

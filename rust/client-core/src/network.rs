@@ -490,6 +490,27 @@ impl Network {
         true
     }
 
+    /// A host of that id there.
+    #[cfg(test)]
+    pub(crate) fn with_host(&self, id: &str) {
+        let remote = crate::hosts::Remote::new(1, id.into(), Default::default(), crate::hosts::FoundBy::Local);
+        self.shared.lock().state.hosts.remotes.insert(id.into(), remote);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gone(&self, host: &str, id: &str) {
+        self.shared.lock().state.hosts.remotes.get_mut(host).unwrap().transcripts.remove(id);
+    }
+
+    /// A page of a transcript that came otherwise than as one (a subagent's, of a host that only sends its files).
+    pub(crate) fn page_came(&self, item: &crate::state::HostItem, page: crate::state::TranscriptChunk) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host) {
+            remote.transcripts.entry(item.id.clone()).or_default().insert(page);
+            self.shared.changed_in_a_chat(&mut inner);
+        }
+    }
+
     /// The chat at item is being read at its newest page (Transcript::at_newest).
     pub(crate) fn at_newest(&self, item: &crate::state::HostItem, passed: u64) {
         if let Some(remote) = self.shared.lock().state.hosts.remotes.get_mut(&item.host) {
@@ -691,6 +712,12 @@ impl Shared {
 
     /// Listeners hear soon, and what is known is saved if it hasn't been lately.
     fn changed(&self, inner: &mut Inner) {
+        inner.state.listings += 1;
+        self.changed_in_a_chat(inner);
+    }
+
+    /// changed, by nothing but what's in a chat: the lists of chats are as they were.
+    fn changed_in_a_chat(&self, inner: &mut Inner) {
         self.revision.send_modify(|revision| *revision += 1);
         if inner.saved_at.is_none_or(|at| at.elapsed() > SAVE_EVERY) {
             self.save(inner, false, None);
@@ -726,6 +753,7 @@ impl Shared {
     }
 
     fn apply(self: &Arc<Self>, slot: u64, event: DesktopEvent) {
+        let in_a_chat = matches!(&event, DesktopEvent::Update(update) if update.in_a_chat());
         let mut inner = self.lock();
         let Some(remote) = inner.state.hosts.get_slot(slot) else {
             return;
@@ -787,7 +815,11 @@ impl Shared {
             DesktopEvent::Disconnected { reason, .. } => remote.lost(reason),
         }
         self.offer(&inner);
-        self.changed(&mut inner);
+        if in_a_chat {
+            self.changed_in_a_chat(&mut inner);
+        } else {
+            self.changed(&mut inner);
+        }
     }
 
     /// Each host's way through the mesh said to what keeps it connected, as it is now.
@@ -1156,6 +1188,85 @@ mod save_tests {
         let ended = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("still waiting") }).unwrap();
         assert!(ended.is_err() && network.removed(&host) && !unanswered());
         while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
+    }
+
+    /// (what the left bar shows needn't be worked out again while an agent writes: BaudeInternal#582)
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_left_bars_lists_are_made_of_the_same_while_only_whats_in_a_chat_changes() {
+        use crate::{desktop::{ListedBy, row_tips, sidebar_groups}, state::ViewState};
+        use serde_json::{Value, from_value, json};
+        let _alone = SAVES.lock().await;
+        let home = tempfile::tempdir().unwrap();
+        let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
+        let path = Some(home.path().join("gone.sock").to_string_lossy().into_owned());
+        let host = network.add(Where { via: WhereVia::Unix, path, ..Where::default() }, true).expect("added");
+        // (nothing of its own comes from it meanwhile)
+        network.deactivate(&host, true);
+        let slot = network.read(|app| app.hosts.remotes[&host].slot);
+        let view = ViewState::default();
+        let shown = || network.read(|app| {
+            let groups = sidebar_groups(app, &view, None, &[]);
+            let rows: Vec<_> = groups.iter().flat_map(|g| &g.rows).map(|r| (r.item(), r.chat.title.clone())).collect();
+            let mut by = ListedBy::of(app, &view, None, None, &[]);
+            by.minute = 0;
+            (by, rows, row_tips(app, &view, &groups))
+        });
+        let tell = |update: DesktopUpdate| {
+            let heard = *network.shared.revision.borrow();
+            network.shared.apply(slot, DesktopEvent::Update(update));
+            assert!(*network.shared.revision.borrow() > heard, "windows hear of every change");
+        };
+        let listed = |title: &str| {
+            let chat = json!({"id": "c1", "title": title, "cwd": "/p", "state": "working"});
+            DesktopUpdate::Sessions(Box::new(from_value(json!({"op": "sessions", "sessions": [chat]})).unwrap()))
+        };
+        tell(listed("One"));
+        let was = shown();
+        assert_eq!(was.1.len(), 1);
+        fn read<T: serde::de::DeserializeOwned>(frame: Value) -> Box<T> { Box::new(from_value(frame).unwrap()) }
+        let run = json!({"id": "r1", "task": "t1", "kind": "manual", "status": "running", "started": 1.0});
+        for update in [
+            DesktopUpdate::Claude(read(json!({"op": "claude", "session": "c1", "msg": {"type": "assistant", "message": {"content": "words"}}}))),
+            DesktopUpdate::Transcript(read(json!({"op": "transcript", "session": "c1", "offset": 0, "next": 3, "size": 3, "data": "e30K"}))),
+            DesktopUpdate::QueueChanged(read(json!({"op": "queue_changed", "session": "c1", "queue": {"turns": [], "rev": 1}}))),
+            DesktopUpdate::Tasks(read(json!({"op": "tasks", "session": "c1", "tasks": []}))),
+            DesktopUpdate::TaskRun(read(json!({"op": "task_run", "session": "c1", "run": run}))),
+        ] {
+            let what = format!("{update:?}");
+            tell(update);
+            assert!(shown() == was, "{what}");
+        }
+        network.read(|app| assert!(app.hosts.remotes[&host].transcripts["c1"].size == 3, "what came is kept"));
+        // (what the lists do say something of)
+        tell(listed("Two"));
+        let now = shown();
+        assert!(now.0 != was.0 && now.1 != was.1 && now.2 != was.2);
+        tell(DesktopUpdate::DraftChanged(read(json!({"op": "draft_changed", "session": "c1", "draft": {"text": "typed", "rev": 1}}))));
+        assert!(shown().0 != now.0, "a new chat typed in is listed");
+        // (and each thing picked in the window)
+        let item = crate::state::HostItem { host: host.clone(), id: "c1".into() };
+        let of = |view: &ViewState, meta: Option<&crate::state::HostItem>, metas: &[String]| network.read(|app| {
+            let mut by = ListedBy::of(app, view, None, meta, metas);
+            by.minute = 0;
+            by
+        });
+        let plain = of(&view, None, &[]);
+        assert!(plain == of(&view, None, &[]));
+        let picks: [fn(&mut ViewState); 7] = [
+            |v| v.selected_chat = Some(crate::state::HostItem { host: "h".into(), id: "c1".into() }),
+            |v| { v.sidebar_groups.insert("Work".into()); },
+            |v| { v.chat_groups.insert("c1".into(), "Work".into()); },
+            |v| { v.hidden_chats.insert("c1".into()); },
+            |v| { v.sidebar_hosts.insert("h".into()); },
+            |v| v.sidebar_grouping = crate::state::SidebarGrouping::Created,
+            |v| v.sidebar_query = "one".into(),
+        ];
+        for (n, pick) in picks.into_iter().enumerate() {
+            let mut view = ViewState::default();
+            pick(&mut view);
+            assert!(of(&view, None, &[]) != plain, "pick {n}");
+        }
+        assert!(of(&view, Some(&item), &[]) != plain && of(&view, None, &["c1".into()]) != plain, "Meta's chats are left out");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

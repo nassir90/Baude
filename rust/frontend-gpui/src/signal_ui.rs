@@ -170,9 +170,6 @@ pub fn forget(shell: gpui::EntityId) {
     WINS.with_borrow_mut(|w| {
         w.remove(&Some(shell));
     });
-    OPEN_KUBE.with_borrow_mut(|k| {
-        k.remove(&shell);
-    });
 }
 
 fn with<R>(f: impl FnOnce(&mut Win) -> R) -> R {
@@ -231,20 +228,6 @@ pub fn show_view<H: SignalHost>(shell: &mut H, window: &mut Window, cx: &mut Con
 /// folder changed.
 pub fn window<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
     enter(cx.entity_id());
-    let me = cx.entity_id();
-    if OPEN_KUBE.with(|f| !f.borrow().contains_key(&me)) {
-        let weak = cx.entity().downgrade();
-        OPEN_KUBE.with(|f| {
-            f.borrow_mut().insert(me, Box::new(move |r: core::resolve::Running, cx: &mut App| {
-                let _ = weak.update(cx, |this, cx| {
-                    let workload = (client_core::kube_view::resource_of(&r.kind), r.name);
-                    let scene = crate::resources::kube::KubeScene::target(Some(r.context), Some(r.namespace), Some(workload));
-                    this.signal_state().view = Some(View::Cluster(scene));
-                    cx.notify();
-                });
-            }))
-        });
-    }
     // (the chat in order, your messages and its calls too, for the reader to read and the tool cards' calls)
     let blocks = shell.signal_history_len();
     if let Some(signal) = current()
@@ -410,14 +393,8 @@ pub fn set_signal<H: SignalHost>(
         None => Signal::for_folder(&cwd, !on),
     });
     // (what it asks the chat's host: the running databases, the name catalogue)
-    if let (Some(s), Some(chat)) = (&signal, &chat)
-        && let Some(client) = shell.signal_client(&chat.host)
-    {
-        s.set_host(Some(core::live::Host {
-            key: chat.host.clone(),
-            client,
-            runtime: shell.signal_runtime(),
-        }));
+    if let (Some(s), Some(_)) = (&signal, &chat) {
+        connect(shell, s);
         with(|w| w.blocks_seen = usize::MAX);
     }
     let mut stopped = Vec::new();
@@ -736,6 +713,14 @@ pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -
     Some(Names { text: text.to_owned().into(), all: all.collect(), told: Arc::new(told) })
 }
 
+/// Signal asks the chat's host by the connection there is to it now (another, once it's been lost and made again).
+fn connect<H: SignalHost>(shell: &mut H, signal: &Signal) {
+    if let Some(chat) = shell.signal_chat() {
+        let client = shell.signal_client(&chat.host);
+        signal.set_host(Some(core::live::Host { key: chat.host, client, runtime: shell.signal_runtime() }));
+    }
+}
+
 /// The name pointed at in a reply (None: none now): its commit or file lit in the side panel.
 fn point_at<H: SignalHost>(shell: &gpui::WeakEntity<H>, name: Option<String>, cx: &mut App) {
     if with(|w| w.hovered == name) {
@@ -746,6 +731,7 @@ fn point_at<H: SignalHost>(shell: &gpui::WeakEntity<H>, name: Option<String>, cx
     if let (Some(name), Some(signal)) = (&name, current())
         && page::db_target(&signal, name, with(|w| w.message.clone()).as_deref()).is_some()
     {
+        let _ = shell.update(cx, |this, _| connect(this, &signal));
         signal.prefetch_db();
     }
     let lit = name.and_then(|name| current().and_then(|signal| page::hover(&signal, &name)));
@@ -838,6 +824,7 @@ fn open_schema<H: SignalHost>(shell: &mut H, surface: &str, at: Point<Pixels>, c
     let Some(signal) = current() else { return };
     let message = with(|w| w.message.clone());
     let target = page::db_target(&signal, surface, message.as_deref());
+    connect(shell, &signal);
     let name = surface.to_owned();
     let id = begin_lookup(shell, surface, cx);
     cx.spawn(async move |weak, cx| {
@@ -929,7 +916,7 @@ pub fn open_project_name<H: SignalHost + crate::resources::ResourcesHost>(
     let surface = item.surface.clone();
     let host = (!item.host.is_empty()).then(|| item.host.clone()).or_else(|| shell.res_local());
     let connection = host.as_deref().and_then(|h| Some((h, shell.signal_client(h)?)))
-        .map(|(h, client)| core::live::Host { key: h.to_owned(), client, runtime: shell.signal_runtime() });
+        .map(|(h, client)| core::live::Host { key: h.to_owned(), client: Some(client), runtime: shell.signal_runtime() });
     let id = begin_lookup(shell, &surface, cx);
     let lookup = cx.background_executor().spawn(async move {
         let pick = page::destination_on(&folder, &surface, connection);
@@ -1277,7 +1264,7 @@ fn names_popover_of<H: SignalHost>(
         body = body.child(table);
     }
     let found = running(&card.run_names, cx);
-    if let Some(rows) = running_view(found, &theme, 15.) {
+    if let Some(rows) = running_view(found, &theme, 15., cx) {
         body = body.child(rows);
     }
     Some(
@@ -1313,10 +1300,11 @@ fn running<H: SignalHost>(names: &[String], cx: &mut Context<H>) -> Vec<core::re
 }
 
 /// Its Running heading and rows (kube_running_rows).
-fn running_view(
+fn running_view<H: SignalHost>(
     found: Vec<core::resolve::Running>,
     theme: &Theme,
     body: f32,
+    cx: &mut Context<H>,
 ) -> Option<AnyElement> {
     if found.is_empty() {
         return None;
@@ -1344,20 +1332,18 @@ fn running_view(
                 .child(div().flex_1().min_w_0().truncate().child(r.text()))
                 .cursor_pointer()
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(move |_, window, cx| {
-                    let _ = window;
-                    let r = r.clone();
-                    let active = ACTIVE.with(std::cell::Cell::get);
-                    let _ = OPEN_KUBE.with(|f| active.and_then(|a| f.borrow().get(&a).map(|f| f(r, cx))));
-                }),
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    // (this window's, whichever was drawn since it was pressed)
+                    enter(cx.entity_id());
+                    with(|w| w.pop = None);
+                    let workload = (client_core::kube_view::resource_of(&r.kind), r.name.clone());
+                    let scene = crate::resources::kube::KubeScene::target(Some(r.context.clone()), Some(r.namespace.clone()), Some(workload));
+                    this.signal_state().view = Some(View::Cluster(scene));
+                    cx.notify();
+                })),
         );
     }
     Some(col.into_any_element())
-}
-
-thread_local! {
-    /// The Kubernetes view's hook as running rows call it (they're drawn where no shell's at hand).
-    static OPEN_KUBE: RefCell<std::collections::HashMap<gpui::EntityId, Box<dyn Fn(core::resolve::Running, &mut App)>>> = RefCell::default();
 }
 
 /// A link logo's asset path (schema/icons/links).
@@ -2086,7 +2072,7 @@ fn card_view<H: SignalHost>(
         }
     }
     let found = running(&card.run_names, cx);
-    if let Some(rows) = running_view(found, theme, metrics.body) {
+    if let Some(rows) = running_view(found, theme, metrics.body, cx) {
         body = body.child(rows);
     }
     let s = surface.to_owned();

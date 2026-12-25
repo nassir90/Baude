@@ -3659,7 +3659,7 @@ impl Record {
             self.catalogue_loading = None;
             return;
         };
-        let connection = client_core::side_panel::signal::live::Host { key: host.clone(), client, runtime: self.res_runtime() };
+        let connection = client_core::side_panel::signal::live::Host { key: host.clone(), client: Some(client), runtime: self.res_runtime() };
         let generation = self.project.generation;
         if self.catalogue_loading.replace(generation).is_none() {
             frontend_gpui::ui::tick_dots_while(cx, |this: &Self| this.catalogue_loading.is_some());

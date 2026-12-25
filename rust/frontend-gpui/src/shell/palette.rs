@@ -142,7 +142,7 @@ impl Shell {
                     Some(client) if here => {
                         let reading = runtime.spawn_blocking(move || {
                             let place = client_core::side_panel::signal::glossary::place(&of.path);
-                            let connection = client_core::side_panel::signal::live::Host { key: of.host.clone(), client, runtime: handle };
+                            let connection = client_core::side_panel::signal::live::Host { key: of.host.clone(), client: Some(client), runtime: handle };
                             let (names, more) = folder_names::live_names(&of.path, place, &of.host, connection, first);
                             more.map(|more| (names, more))
                         });

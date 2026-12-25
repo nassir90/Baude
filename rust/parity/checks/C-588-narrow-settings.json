@@ -1,0 +1,7 @@
+{
+ "id": "C-588-narrow-settings",
+ "rows": ["P702-1"],
+ "feature": "Settings in a narrow window",
+ "check": "Given Settings open in a window wide enough for its pages' names, then they're across its header. When the window is made too narrow for them, then the header says Settings, every page is along the foot as an icon over its name, and the close button is still there. When Subscriptions is shown there, then each subscription's name is whole, with its limits under it. Record's Settings does the same.",
+ "gpui": "frontend-gpui --open settings:subscriptions, in a window 500 wide, 700 wide and 1100 wide"
+}

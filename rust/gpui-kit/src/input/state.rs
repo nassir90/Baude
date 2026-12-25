@@ -374,6 +374,8 @@ pub struct PageLine {
     pub family: Option<SharedString>,
     /// Stretches of its source in a font of their own (`code`): its family, and their bytes, in order.
     pub code: Option<(SharedString, Vec<Range<usize>>)>,
+    /// Stretches of its source the styler draws in a weight of their own (bold words), for wrapping them.
+    pub bold: Vec<(Range<usize>, gpui::FontWeight)>,
     /// The space either side of its rows.
     pub inset: Pixels,
     pub right: Pixels,
@@ -409,6 +411,7 @@ impl Default for PageLine {
             weight: None,
             family: None,
             code: None,
+            bold: Vec::new(),
             inset: px(0.),
             right: px(0.),
             above: 0.,
@@ -654,7 +657,12 @@ impl InputState {
         self
     }
 
-    /// Set this input is searchable, default is false (Default true for Code Editor).
+    /// A page_layout's tables are left as they're written, not drawn as tables off the caret (a message being written).
+    pub fn plain_tables(mut self) -> Self {
+        self.text_wrapper.plain_tables = true;
+        self
+    }
+
     /// (Baude) The page it's scrolled in (an auto-grow box in a scrolled container): what's brought into sight
     /// scrolled there.
     pub fn outer_scroll(mut self, handle: &ScrollHandle) -> Self {
@@ -662,6 +670,7 @@ impl InputState {
         self
     }
 
+    /// Set this input is searchable, default is false (Default true for Code Editor).
     pub fn searchable(mut self, searchable: bool) -> Self {
         debug_assert!(self.mode.is_multi_line());
         self.searchable = searchable;
@@ -1872,12 +1881,14 @@ impl InputState {
         } else {
             line_height
         };
+        // (Baude: a page's heading's row is taller, all of it is brought into sight)
+        let under = self.text_wrapper.lines.get(row).map_or(edge_height, |l| l.row_height(line_height).max(edge_height));
         if row_offset_y - edge_height + line_height < -scroll_offset.y {
             // Scroll up
             scroll_offset.y = -row_offset_y + edge_height - line_height;
-        } else if row_offset_y + edge_height > -scroll_offset.y + bounds.size.height {
+        } else if row_offset_y + under > -scroll_offset.y + bounds.size.height {
             // Scroll down
-            scroll_offset.y = -(row_offset_y - bounds.size.height + edge_height);
+            scroll_offset.y = -(row_offset_y - bounds.size.height + under);
         }
 
         // Avoid necessary scroll, when it was already in the correct position.

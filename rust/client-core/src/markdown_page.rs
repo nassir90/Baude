@@ -501,6 +501,17 @@ fn patterns() -> &'static Patterns {
     })
 }
 
+/// A line's `code`, with its backticks.
+fn code_spans(line: &str) -> Vec<Range<usize>> {
+    let (code, ..) = &patterns().inline[0];
+    code.find_iter(line).flatten().map(|m| m.range()).collect()
+}
+
+/// Whether what's at r is only what some code says (code in a link's label starts after the link does).
+fn starts_in(code: &[Range<usize>], r: &Range<usize>) -> bool {
+    code.iter().any(|c| c.start < r.start && r.start < c.end)
+}
+
 /// A [[link]]'s name, within its match: the label of [[target|label]], else the target past a sub-page's +.
 fn link_name(m: &fancy_regex::Captures<'_, str>) -> Range<usize> {
     if let Some(label) = m.get(2) {
@@ -595,7 +606,7 @@ fn emphasis(line: &str, within: Range<usize>, skip: &dyn Fn(usize) -> Option<usi
 }
 
 /// The looks within a line from body on, beside and inside each other: ***both***, **bold with `code` in it**.
-fn styled(p: &Patterns, line: &str, body: usize, taken: &mut Vec<Taken>, spans: &mut Vec<(Range<usize>, Look)>) {
+fn styled(p: &Patterns, line: &str, body: usize, highlights: bool, taken: &mut Vec<Taken>, spans: &mut Vec<(Range<usize>, Look)>) {
     let mut put = |taken: &mut Vec<Taken>, whole: Range<usize>, words: Range<usize>, look: Look| {
         let holds = |inside: &Option<Range<usize>>, r: &Range<usize>| {
             inside.as_ref().is_some_and(|i| i.start <= r.start && r.end <= i.end)
@@ -613,7 +624,7 @@ fn styled(p: &Patterns, line: &str, body: usize, taken: &mut Vec<Taken>, spans: 
         }
     };
     let mut find = |taken: &mut Vec<Taken>, code: bool| {
-        for (rx, look, side) in p.inline.iter().filter(|(_, look, _)| (*look == Look::Code) == code) {
+        for (rx, look, side) in p.inline.iter().filter(|(_, look, _)| (*look == Look::Code) == code && (highlights || *look != Look::Highlight)) {
             for m in rx.find_iter(&line[body..]).flatten() {
                 let whole = body + m.start()..body + m.end();
                 put(taken, whole.clone(), whole.start + side..whole.end - side, *look);
@@ -643,19 +654,27 @@ fn styled(p: &Patterns, line: &str, body: usize, taken: &mut Vec<Taken>, spans: 
 /// Each line of text as it reads (DiaryEditor._highlight), its code blocks found across lines. written(page) says
 /// whether a [[link]]'s page has anything in it (else it's drawn as a new one).
 pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
+    looks(text, Some(written))
+}
+
+/// Each line of a message being written as it reads: a page's, but for what the chat shows as it's typed ([[links]],
+/// ==highlights==).
+pub fn message_looks(text: &str) -> Vec<LineLook> {
+    looks(text, None)
+}
+
+fn looks(text: &str, written: Option<&dyn Fn(&str) -> bool>) -> Vec<LineLook> {
     let p = patterns();
     let mut out = Vec::new();
-    let mut in_code = false;
     let mut in_item = false;
-    for line in text.split('\n') {
+    let rows: Vec<&str> = text.split('\n').collect();
+    for (line, (in_code, fence)) in rows.iter().copied().zip(crate::markdown_box::kinds(&rows, None)) {
         let mut spans: Vec<(Range<usize>, Look)> = Vec::new();
         let mut taken: Vec<Taken> = Vec::new();
         let free = |taken: &[Taken], r: &Range<usize>| {
             taken.iter().all(|t| r.end <= t.whole.start || r.start >= t.whole.end)
         };
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            in_code = !in_code;
+        if fence {
             spans.push((0..line.len(), Look::Markup));
             out.push(LineLook {
                 kind: LineKind::Code { fence: true },
@@ -730,8 +749,12 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
             });
             continue;
         }
-        for m in p.link.captures_iter(line).flatten() {
+        let code = code_spans(line);
+        for (m, written) in p.link.captures_iter(line).flatten().filter_map(|m| Some((m, written?))) {
             let whole = m.get(0).unwrap().range();
+            if starts_in(&code, &whole) {
+                continue;
+            }
             let name = link_name(&m);
             spans.push((whole.start..name.start, Look::Hidden));
             spans.push((name.end..whole.end, Look::Hidden));
@@ -748,14 +771,14 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
         }
         for m in p.reference.find_iter(line).flatten() {
             let r = m.range();
-            if r.start >= body && free(&taken, &r) {
+            if r.start >= body && free(&taken, &r) && !starts_in(&code, &r) {
                 spans.push((r.clone(), Look::Ref));
                 taken.push(Taken { whole: r, inside: None });
             }
         }
         for m in p.md_link.captures_iter(line).flatten() {
             let whole = m.get(0).unwrap().range();
-            if whole.start < body || !free(&taken, &whole) {
+            if whole.start < body || !free(&taken, &whole) || starts_in(&code, &whole) {
                 continue;
             }
             let label = m.get(1).unwrap().range();
@@ -766,12 +789,12 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
         }
         for m in URL_RE.find_iter(line) {
             let r = m.range();
-            if r.start >= body && free(&taken, &r) {
+            if r.start >= body && free(&taken, &r) && !starts_in(&code, &r) {
                 spans.push((r.clone(), Look::Link));
                 taken.push(Taken { whole: r, inside: None });
             }
         }
-        styled(p, line, body, &mut taken, &mut spans);
+        styled(p, line, body, written.is_some(), &mut taken, &mut spans);
         spans.retain(|(r, _)| !r.is_empty());
         spans.sort_by_key(|(r, _)| (r.start, r.end));
         out.push(LineLook { kind, spans, marker: own });
@@ -821,6 +844,8 @@ pub fn links(line: &str) -> Vec<(Range<usize>, LinkTo)> {
             out.push((r, LinkTo::Ref(name)));
         }
     }
+    let code = code_spans(line);
+    out.retain(|(r, _)| !starts_in(&code, r));
     out.sort_by_key(|(r, _)| r.start);
     out
 }
@@ -1196,6 +1221,42 @@ mod tests {
             merge(base, "A\nb\nc\n", "A\nb\nc\n").as_deref(),
             Some("A\nb\nc\n")
         );
+    }
+
+    /// What a message being written reads as: marks nested as they're meant, code only code, what the chat shows as it's
+    /// typed left so.
+    #[test]
+    fn a_message_being_written_reads_as_the_chat_will_show_it() {
+        let of = |line: &str| -> Vec<(String, Look)> {
+            let line = line.to_owned();
+            let look = message_looks(&line).remove(0);
+            look.spans.into_iter().filter(|(_, l)| *l != Look::Markup).map(|(r, l)| (line[r].to_owned(), l)).collect()
+        };
+        let shown = |line: &str| {
+            let mut out = line.to_owned();
+            let look = message_looks(line).remove(0);
+            for (r, _) in look.spans.iter().rev().filter(|(_, l)| matches!(l, Look::Markup | Look::Hidden)) {
+                out.replace_range(r.clone(), "");
+            }
+            out
+        };
+        assert_eq!(of("run `npm i @a/b` as @juniper"), [("npm i @a/b".into(), Look::Code), ("@juniper".into(), Look::Ref)]);
+        assert_eq!(of("**go `x`, *now* then** ok").len(), 3);
+        assert_eq!(shown("**go `x` [there](https://a.b)** ok"), "go x there ok");
+        assert_eq!(shown("**a *b* c** and *d **e** f*"), "a b c and d e f");
+        assert_eq!(shown("[[Work]] and ==this== `**x**`"), "[[Work]] and ==this== **x**");
+        assert!(of("me@host.com, 2 * 3 * 4, a_b_c").is_empty());
+        assert_eq!(of("see https://a.b."), [("https://a.b".into(), Look::Link)]);
+        // (a ``` just typed takes the lines right after it, not all the rest)
+        let kinds: Vec<LineKind> = message_looks("```\ncode\n\nprose").iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, [LineKind::Code { fence: true }, LineKind::Code { fence: false }, LineKind::Plain, LineKind::Plain]);
+        // (code in a link's label, or beside one, is a link still)
+        assert_eq!(shown("[`foo`](https://x.y) and `[a](b)`"), "foo and [a](b)");
+        assert_eq!(links("[`foo`](https://x.y) `https://a.b`").len(), 1);
+        // (four backticks hold three)
+        let kinds: Vec<bool> = message_looks("````\n```\nin\n\n```\n````\nafter").iter().map(|l| matches!(l.kind, LineKind::Code { .. })).collect();
+        assert_eq!(kinds, [true, true, true, true, true, true, false]);
+        assert_eq!(links("`@x [[Work]]` [[Work]]").len(), 1);
     }
 
     #[test]

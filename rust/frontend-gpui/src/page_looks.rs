@@ -9,7 +9,7 @@ use std::ops::Range;
 use client_core::markdown_page::{self as page, LineKind, Look};
 use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px, rgba};
 use gpui_kit::ActiveTheme;
-use gpui_kit::input::{LineMark, PageLine, Styler};
+use gpui_kit::input::{InputState, LineMark, PageLine, Styler};
 use gpui_kit::text::CellWord;
 pub use gpui_kit::text::{code_shade, heading, heading_scale};
 
@@ -25,6 +25,14 @@ const MARKER_GAP: f32 = 6.;
 pub fn item_inset(level: u8) -> f32 {
     LIST_PAD + INDENT * level as f32 + MARKER_COL + MARKER_GAP
 }
+/// In a message box, as in the chat: a list's bullet's column, at its edge, a digit of its number's, and a level's
+/// more; and the space round a heading against the text's size.
+const CLOSE_COL: f32 = 9.;
+const CLOSE_DIGIT: f32 = 7.;
+const CLOSE_INDENT: f32 = 12.;
+const CLOSE: f32 = 0.3;
+/// About as wide as a list's number has a digit.
+const DIGIT: f32 = 8.;
 /// A code block's words in from its shade's sides.
 pub const CODE_PAD: f32 = 12.;
 pub const RULE: f32 = 2.;
@@ -108,26 +116,53 @@ fn item_head(line: &str) -> usize {
 
 /// A page's box's lines (InputState::page_layout). Markup's hidden but on the lines in shown.
 pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
+    lines(text, shown, false, cx)
+}
+
+/// A message box's: a page's, its lines close together and its lists at its edge, as the message will be sent.
+fn message_layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
+    lines(text, shown, true, cx)
+}
+
+/// A box a message is written in: its Markdown as the chat will show it, its markup on the caret's line only.
+pub fn message(input: InputState) -> InputState {
+    input.page_layout(message_layout).plain_tables().styled(std::rc::Rc::new(|text, cx| {
+        let names = HighlightStyle { color: Some(crate::theme::accent_text(cx)), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() };
+        styles(text, page::message_looks(text), names, cx)
+    }))
+}
+
+fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<PageLine> {
     let theme = cx.theme();
-    let looks = page::line_looks(text, &|_| true);
+    let looks = if close { page::message_looks(text) } else { page::line_looks(text, &|_| true) };
     let kinds: Vec<LineKind> = looks.iter().map(|l| l.kind).collect();
     let mut item = 0.;
     text.split('\n')
         .zip(looks)
         .enumerate()
         .map(|(n, (line, look))| {
-            let mut out = PageLine { above: LINE_SPACE, ..Default::default() };
+            let mut out = PageLine { above: if close { 0. } else { LINE_SPACE }, ..Default::default() };
             let hides = !shown.contains(&n);
             match look.kind {
                 LineKind::Heading(level) => {
-                    let (above, below) = heading_space(level);
+                    // (none over a message's first line)
+                    let (above, below) = match (close, n) {
+                        (false, _) => heading_space(level),
+                        (true, 0) => (0., CLOSE),
+                        (true, _) => (CLOSE, CLOSE),
+                    };
                     (out.scale, out.weight, out.above) = (heading_scale(level, cx), Some(heading(level).1), above);
                     if !matches!(kinds.get(n + 1), Some(LineKind::Heading(_))) {
                         out.below = below;
                     }
                 }
                 LineKind::Item { level, bullet } => {
-                    item = item_inset(level);
+                    // (a long number has the room it takes)
+                    let digits = if bullet { 0. } else { line[..item_head(line)].trim().len() as f32 };
+                    item = match close {
+                        true => CLOSE_COL.max(CLOSE_DIGIT * digits) + CLOSE_INDENT * level as f32,
+                        false => item_inset(level) + (DIGIT * (digits + 1.) - MARKER_COL - MARKER_GAP).max(0.),
+                    };
                     (out.inset, out.hang) = (px(item), item_head(line));
                     // (a * or + is kept as it's written, and drawn as the bullet it is)
                     let at = line.len() - line.trim_start().len();
@@ -163,6 +198,11 @@ pub fn layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine> {
             if !code.is_empty() {
                 out.code = Some((theme.mono_font_family.clone(), code));
             }
+            out.bold = look
+                .spans
+                .iter()
+                .filter_map(|(r, l)| Some((r.clone(), style(*l, cx).font_weight?)))
+                .collect();
             // (an item's own mark is drawn, hanging: not hidden)
             let own = out.hang;
             if hides {
@@ -206,40 +246,43 @@ pub fn cell_words(empty: EmptyLinks) -> impl Fn(&str, &App) -> Vec<CellWord> {
 
 /// A page's box's words styled, empty's links grey.
 pub fn styler(empty: EmptyLinks) -> Styler {
-    std::rc::Rc::new(move |text, cx| {
-        let looks = page::line_looks(text, &|name| !empty.borrow().contains(name));
-        let mut out: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-        let mut at = 0;
-        for (line, look) in text.split('\n').zip(looks) {
-            let whole = at..at + line.len();
-            let ink = |color| HighlightStyle { color: Some(color), ..Default::default() };
-            match look.kind {
-                LineKind::Heading(level) => out.push((
-                    at + look.marker..whole.end,
-                    HighlightStyle { font_weight: Some(heading(level).1), ..Default::default() },
-                )),
-                LineKind::Quote => {
-                    out.push((at..at + look.marker, ink(markup_ink(cx))));
-                    out.push((at + look.marker..whole.end, ink(quote_ink(cx))));
-                }
-                _ => {}
+    std::rc::Rc::new(move |text, cx| styles(text, page::line_looks(text, &|name| !empty.borrow().contains(name)), style(Look::Ref, cx), cx))
+}
+
+/// (names: how an @name is drawn: a message's in the accent's colour, a page's as its references)
+fn styles(text: &str, looks: Vec<page::LineLook>, names: HighlightStyle, cx: &App) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut at = 0;
+    for (line, look) in text.split('\n').zip(looks) {
+        let whole = at..at + line.len();
+        let ink = |color| HighlightStyle { color: Some(color), ..Default::default() };
+        match look.kind {
+            LineKind::Heading(level) => out.push((
+                at + look.marker..whole.end,
+                HighlightStyle { font_weight: Some(heading(level).1), ..Default::default() },
+            )),
+            LineKind::Quote => {
+                out.push((at..at + look.marker, ink(markup_ink(cx))));
+                out.push((at + look.marker..whole.end, ink(quote_ink(cx))));
             }
-            let mut from = 0;
-            if let LineKind::Item { bullet, .. } = look.kind {
-                from = item_head(line);
-                if bullet {
-                    out.push((at..at + from, bullet_style(cx)));
-                }
-            }
-            for (range, look) in look.spans {
-                if range.start >= from {
-                    out.push((at + range.start..at + range.end, style(look, cx)));
-                }
-            }
-            at = whole.end + 1;
+            _ => {}
         }
-        out
-    })
+        let mut from = 0;
+        if let LineKind::Item { bullet, .. } = look.kind {
+            from = item_head(line);
+            if bullet {
+                out.push((at..at + from, bullet_style(cx)));
+            }
+        }
+        for (range, look) in look.spans {
+            if range.start >= from {
+                let drawn = if look == Look::Ref { names } else { style(look, cx) };
+                out.push((at + range.start..at + range.end, drawn));
+            }
+        }
+        at = whole.end + 1;
+    }
+    out
 }
 
 #[cfg(test)]

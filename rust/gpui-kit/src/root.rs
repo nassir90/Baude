@@ -427,6 +427,7 @@ impl Root {
 
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        crate::above::begin(window);
         window.set_rem_size(cx.theme().font_size);
 
         let images = cx.try_global::<GivenImages>().map(|given| Provided((given.0)()));

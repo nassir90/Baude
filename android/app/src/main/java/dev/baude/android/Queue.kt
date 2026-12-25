@@ -121,6 +121,8 @@ object Queue {
      * foreground are moved to the background once it's given it (background_tasks), where they go on, so the turn
      * takes it in now. */
     fun sendNow(chat: Chat, q: Queued) {
+        // (its host's, waiting for its subscription: dropped and sent again, it would only be queued again)
+        if (q.hosted == 2 && !isWorking(chat) && chat.queued.takeWhile { it !== q }.all { it.hosted == 2 }) return Mesh.queueSendNow(chat, q)
         chat.queueUpto = q
         val claude = isWorking(chat) && program(Mesh.session(chat.hostId, chat.sid)?.model) == "claude"
         flush(chat, if (claude) ({ moveForeground(chat) }) else null)
@@ -282,10 +284,11 @@ object Queue {
             chat.draftDirty, chat.draftTypedIn, chat.draftBase)
     }
 
-    /** A message its host took (its uuid): out of its chat's queue, the open chat's or its draft's. */
+    /** A message its host took (its uuid): out of its chat's queue, the open chat's or its draft's; not if it's its host's
+     * queue that has it, where it waits. */
     fun taken(chat: Chat, uuid: String) = taken(chat.hostId, chat.sid, uuid)
 
-    fun taken(hostId: String, sid: String, uuid: String) = change(hostId, sid, uuid) { null }
+    fun taken(hostId: String, sid: String, uuid: String) = change(hostId, sid, uuid) { q -> q.takeIf { it.hosted == 2 } }
 
     /** A queued message its host said no to (why), sent by itself (Mesh.sendQueued): kept in its queue as not sent,
      * not sent again till you say (↑). */

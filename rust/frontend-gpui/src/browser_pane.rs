@@ -67,8 +67,6 @@ pub struct BrowserPane {
     /// Usable width between the dock’s side insets.
     pub dock_width: f32,
     pub scened: bool,
-    pub shell_overlay: bool,
-    picker_open: Rc<Cell<bool>>,
     /// A window's: the panel's page it came out of.
     panel: Option<gpui::WeakEntity<BrowserPane>>,
     /// The panel's: the window it's out in.
@@ -199,8 +197,6 @@ impl BrowserPane {
             metrics: Some(metrics),
             dock_width: 0.,
             scened: false,
-            shell_overlay: false,
-            picker_open: Rc::default(),
             panel: None,
             out_window: None,
             window_at: None,
@@ -583,10 +579,6 @@ impl Render for BrowserPane {
         .selected(read_only)
         .disabled(self.pane.phoned)
         .on_click(cx.listener(move |this, _, _, cx| this.act(|p| p.set_read_only(!read_only), cx)));
-        let picker = || {
-            let open = self.picker_open.clone();
-            move |shown, _: &mut App| open.set(shown)
-        };
         let host_pick = (!out && self.pane.hosts.len() > 1).then(|| {
             let hosts = self.pane.hosts.clone();
             let selected = self.pane.remote.clone().unwrap_or_default();
@@ -610,7 +602,7 @@ impl Render for BrowserPane {
                             }
                         });
                     }
-                }, picker(), cx,
+                }, cx,
             )
         });
         let exit_pick = (self.window_mode && !self.pane.exit_nodes.is_empty()).then(|| {
@@ -626,7 +618,7 @@ impl Render for BrowserPane {
                 move || (items.clone(),selected.clone()),
                 move |key,_,cx| if let Some(owner)=owner.upgrade(){
                     owner.update(cx,|this,cx|this.act(|p|p.choose_exit(key),cx))
-                }, picker(),cx,
+                }, cx,
             )
         });
         let out_toggle = (!self.window_mode && has).then(|| {
@@ -661,7 +653,6 @@ impl Render for BrowserPane {
                 // (its menu, Emission's own window's: Save as PDF… of the page in front)
                 .child({
                     let me = cx.entity().downgrade();
-                    let open = self.picker_open.clone();
                     flat_icon("b-menu", "adwaita/open-menu-symbolic.svg", say("chat_header.menu", &[]))
                         .disabled(self.pane.phoned)
                         .dropdown_menu(move |menu, _, _| {
@@ -671,7 +662,7 @@ impl Render for BrowserPane {
                                     me.update(cx, |this, cx| this.ask_pdf(cx));
                                 }
                             }))
-                        }).on_visibility_change(move |shown| open.set(shown))
+                        })
                 })
         } else if !out && self.dock_width < core::ADDRESS_PX as f32
             + (5 + usize::from(host_pick.is_some()) + usize::from(out_toggle.is_some())) as f32 * (crate::ui::BROWSER_BUTTON + 2.)
@@ -906,11 +897,6 @@ impl Render for BrowserPane {
         .size_full();
         // (a Bot of this Mac's: its browser hosted here and shown itself, whatever the stream says: emission/host.rs)
         let native = if matches!(self.pane.body, Body::Out) { None } else { self.hosted(window, cx) };
-        // (a dialog, Send Feedback or a sheet over the window: the native page, above all the window draws, out of
-        // sight and a picture of it in its place till they're gone, BaudeInternal#573)
-        let over = crate::emission::window_overlay(window, cx) || self.shell_overlay
-            || (cfg!(target_os = "macos") && (self.picker_open.get()
-                || (self.window_mode && self.address_focused && !self.offers.is_empty())));
         // (a page covered here and not drawn here any more (the pane closed, another page in its place): uncovered,
         // so it's not left out of sight under its old picture wherever it's drawn next)
         if let Some(old) = self.covering.take()
@@ -920,7 +906,6 @@ impl Render for BrowserPane {
             old.read(cx).covered(false);
         }
         if let Some(view) = &native {
-            view.read(cx).covered(over);
             self.covering = Some(view.downgrade());
         }
         let was_native = std::mem::replace(&mut self.native, native.is_some());
@@ -930,7 +915,7 @@ impl Render for BrowserPane {
         let body: AnyElement = if let Some(view) = native {
             // (out of sight while something's dragged (the panel's edge, say): a native page takes the pointer's moves
             // over it from the window, so a drag across it would stop there)
-            column().size_full().when(!(cx.has_active_drag() && window.is_window_active()), |el| el.children(view.read(cx).page())).into_any_element()
+            column().size_full().when(!(cx.has_active_drag() && window.is_window_active()), |el| el.children(crate::emission::EmissionView::frame_page(&view, window, cx))).into_any_element()
         } else { match &self.pane.body {
             Body::Status { title, text } => column()
                 .size_full()
@@ -1110,7 +1095,7 @@ impl Render for BrowserPane {
                             })),
                     );
                 }
-                gpui::deferred(list)
+                gpui::deferred(gpui_kit::above::above(list))
             });
         if self.window_mode {
             let title = self.pane.window_title();

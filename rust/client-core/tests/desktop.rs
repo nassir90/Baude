@@ -81,10 +81,8 @@ async fn relay_preserves_state_order_and_correlates_streamed_replies() {
     )
     .await
     .unwrap();
-    let mut state = HostState {
-        info: Some(connection.server.clone()),
-        ..HostState::default()
-    };
+    let mut state = HostState::default();
+    state.info = Some(connection.server.clone());
     let mut inbox = connection.client.subscribe_desktop().await.unwrap();
     let mut stream = connection
         .client

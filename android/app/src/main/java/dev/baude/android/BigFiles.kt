@@ -101,11 +101,15 @@ object BigFiles {
     }
 
     fun json(b: BigFile): JSONObject = JSONObject().put("id", b.id).put("size", b.size).put("at", b.at.path)
+        .putOpt("there", b.there?.let { org.json.JSONArray(listOf(it.first, it.second)) })
 
-    /** One kept with a draft or a reply; null if it's gone, or cut short. */
+    /** One kept with a draft or a reply; null if it's gone, or cut short, and its chat's host hasn't it either (one put
+     * back in the box from a message that waits there has no copy here any more). */
     fun read(o: JSONObject): BigFile? {
         val at = File(o.optString("at"))
-        return BigFile(o.optString("id"), at, o.optLong("size")).takeIf { at.isFile && at.length() == it.size }
+        val there = o.optJSONArray("there")?.let { it.getString(0) to it.getString(1) }
+        return BigFile(o.optString("id"), at, o.optLong("size")).also { it.there = there }
+            .takeIf { there != null || at.isFile && at.length() == it.size }
     }
 
     /** Taken off a box, or its host has it: this phone's copy goes. */

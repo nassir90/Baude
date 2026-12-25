@@ -41,6 +41,12 @@ enum How {
     Rebuilt,
     /// Quit; the script opens it again.
     Quit,
+    /// Quit, a library making something to take down at exit while the app's quitting, as a model still loading does:
+    /// ending the process as soon as it's taken down stands in for its crash (BaudeInternal#796).
+    QuitLate,
+    /// Ended by macOS (the Dock, a log out) while GPUI's at work on something, when it can't run its quit handlers; the
+    /// same stand-in, there from the start.
+    QuitHeld,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Deserialize)]
@@ -58,6 +64,8 @@ enum State {
     Window,
     Frame,
     Meta,
+    /// Enter pressed as it's spoken into: what's said so far sent, the rest in the box.
+    Sent,
 }
 
 fn asked() -> Option<Asked> {
@@ -203,6 +211,34 @@ impl Shell {
                     }
                 }
             }
+            if asked.state == State::Sent {
+                let enter = |down: bool| {
+                    let keystroke = gpui::Keystroke::parse("enter").unwrap();
+                    if down {
+                        PlatformInput::KeyDown(gpui::KeyDownEvent { keystroke, is_held: false, prefer_character_input: false })
+                    } else {
+                        PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke })
+                    }
+                };
+                let pressed = Instant::now();
+                let _ = cx.update(|window, cx| { window.dispatch_event(enter(true), cx); window.dispatch_event(enter(false), cx); });
+                // (its last words settled into it, then more said)
+                let (mut sent, mut gone) = (String::new(), None);
+                while pressed.elapsed() < Duration::from_secs(60) {
+                    wait(cx, 16).await;
+                    let Ok((said, boxed)) = owner.update(cx, |s, cx| (s.scene_drawn(cx), s.composer.read(cx).value().to_string())) else { return };
+                    if let Some(message) = said.into_iter().find(|m| m.starts_with(DRAFT)) {
+                        gone.get_or_insert(pressed.elapsed());
+                        sent = message;
+                    }
+                    if !sent.is_empty() && boxed.split_whitespace().count() >= 4 {
+                        break;
+                    }
+                }
+                let _ = owner.update(cx, |s, _| {
+                    eprintln!("restart-scene sent: microphone {}, in the chat after {:?}, {sent:?}", s.voice.dictation.as_ref().is_some_and(|d| d.listening()), gone);
+                });
+            }
             let handle = owner.update(cx, |s, _| s.window).expect("the window");
             let _ = owner.update(cx, |s, cx| {
                 match asked.state {
@@ -240,6 +276,25 @@ impl Shell {
             let _ = handle.update(cx, |_, window, cx| owner.update(cx, |s, cx| match asked.how {
                 How::Program(program) => s.restart_onto(Some(program), window, cx),
                 How::Quit => cx.quit(),
+                How::QuitLate => {
+                    cx.on_app_quit(|_, cx| {
+                        let soon = cx.background_executor().timer(Duration::from_millis(50));
+                        async move {
+                            soon.await;
+                            eprintln!("restart-scene: something to take down made while quitting");
+                            super::leaving::at_exit(taken_down);
+                        }
+                    })
+                    .detach();
+                    cx.quit();
+                }
+                #[cfg(target_os = "macos")]
+                How::QuitHeld => {
+                    super::leaving::at_exit(taken_down);
+                    eprintln!("restart-scene: ended by macOS while GPUI is at work");
+                    let main = objc2::MainThreadMarker::new().expect("the window's thread");
+                    objc2_app_kit::NSApplication::sharedApplication(main).terminate(None);
+                }
                 _ => s.restart_app(window, cx),
             }));
             // (still here: it didn't go)
@@ -261,7 +316,9 @@ impl Shell {
             let (mut last, mut on_at, mut boxed_at) = (String::new(), None, None);
             let mut still = Instant::now();
             let early = asked.state != State::Window;
-            while start.elapsed() < most && !(early && on_at.is_some() && last.contains("carrots") && still.elapsed() > Duration::from_secs(3)) {
+            // (a caption has no full stop: its model's own text is still to come, waited for till the time's up)
+            let settled = |text: &str, still: Instant| text.ends_with('.') && still.elapsed() > Duration::from_secs(3);
+            while start.elapsed() < most && !(early && on_at.is_some() && last.contains("carrots") && settled(&last, still)) {
                 cx.background_executor().timer(Duration::from_millis(30)).await;
                 let Ok((text, on)) = owner.update(cx, |s, cx| {
                     (s.composer.read(cx).value().to_string(), s.voice.dictation.as_ref().is_some_and(|d| d.listening()))
@@ -308,6 +365,12 @@ impl Shell {
         })
         .detach();
     }
+}
+
+/// A library's statics taken down with its threads still at work.
+extern "C" fn taken_down() {
+    eprintln!("restart-scene: taken down");
+    std::process::abort()
 }
 
 fn scene_chat(chat: Option<&HostItem>) -> &str {

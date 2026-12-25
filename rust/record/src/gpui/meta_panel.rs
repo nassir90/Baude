@@ -3,11 +3,11 @@
 //! client_core::record::meta's tools); what it changes of the pages is changed at once and undone a turn at a time,
 //! and a page's text it would change goes to the notebook's host as an edit for you to accept or reject.
 
-use std::rc::Rc;
+use std::{rc::Rc, sync::Arc};
 
 use client_core::{
     copy::say,
-    history::{ChatBlock, ChatHistory},
+    history::ChatBlock,
     meta::{self, Link, LinkOut},
     notify,
     prefs::GeneralSettings as _,
@@ -97,7 +97,9 @@ pub(super) struct MetaPanel {
     pub(super) restored: bool,
     /// What wasn't sent and couldn't go back in the box, there being something else in it.
     failed: Vec<Draft>,
-    blocks: Vec<ChatBlock>,
+    /// What's been read of it, and as it's shown.
+    talk: client_core::meta_talk::Conversation,
+    blocks: Vec<Arc<ChatBlock>>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
     /// Whether it was answering when last looked: its stop button's drawn, and gone, as that changes.
@@ -185,6 +187,7 @@ impl MetaPanel {
             failed: Vec::new(),
             blocks: Vec::new(),
             drawn: u64::MAX,
+            talk: Default::default(),
             answering: false,
             watch: Default::default(),
             first_said: None,
@@ -254,10 +257,10 @@ impl Record {
             ("revise_edit", serde_json::json!({"id":"e1","new_text":"Ship after review"}), "Edit e1 to Work:Launch shown on the page, waiting for the user to accept or reject it."),
             ("edit_page", serde_json::json!({"page":"Notes","old_text":"Draft","new_text":"Ready"}), "Changed Notes"),
         ] {
-            self.meta.blocks.push(ChatBlock::Tool(client_core::history::ToolCall {
+            self.meta.blocks.push(Arc::new(ChatBlock::Tool(client_core::history::ToolCall {
                 id: name.into(), name: format!("mcp__app__{name}"), input: args, description: name.into(),
                 body: String::new(), output: Some(reply.into()), images: vec![], failed: false, ended: true, interrupted: false, background: None,
-            }));
+            })));
         }
     }
 
@@ -282,7 +285,7 @@ impl Record {
                 for _ in 0..120 {
                     cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
                     let ready = weak.update(cx, |this, _| {
-                        let said = this.meta.blocks.iter().filter(|b| matches!(b, ChatBlock::User(_))).count();
+                        let said = this.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::User(_))).count();
                         if n == 0 { this.own_host().is_some_and(|h| this.network.client(&h).is_some()) }
                         else { said > 0 && this.meta.own.len() == said && this.meta_can_revert() }
                     });
@@ -300,7 +303,7 @@ impl Record {
                         }
                         Some(("meta-find", words)) => this.meta_find(window, cx).update(cx, |find, cx| find.look_for(words, window, cx)),
                         Some(("meta-summary", past)) => {
-                            let key = this.meta.blocks.iter().find_map(|b| match b {
+                            let key = this.meta.blocks.iter().find_map(|b| match b.as_ref() {
                                 ChatBlock::Compaction(c) if c.summary.is_some() => Some(chat_marks::compaction_key(c)),
                                 _ => None,
                             });
@@ -310,7 +313,7 @@ impl Record {
                             cx.spawn_in(window, async move |this, cx| {
                                 cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
                                 let _ = this.update(cx, |this, cx| {
-                                    let at = this.meta.blocks.iter().position(|b| matches!(b, ChatBlock::Compaction(_)));
+                                    let at = this.meta.blocks.iter().position(|b| matches!(b.as_ref(), ChatBlock::Compaction(_)));
                                     let Some(at) = at.and_then(|at| this.meta.scroll.bounds_for_item(at)) else { return };
                                     let top = this.meta.scroll.bounds().top() + this.meta.scroll.offset().y;
                                     this.meta.scroll.set_offset(gpui::point(px(0.), -(at.top() - top + px(past))));
@@ -849,7 +852,7 @@ impl Record {
             self.meta.read_back = false;
             self.meta.drawn = u64::MAX;
         } else {
-            self.meta.blocks.push(ChatBlock::User(shown.clone()));
+            self.meta.blocks.push(Arc::new(ChatBlock::User(shown.clone())));
             self.meta.going = Some(shown);
         }
         let names = match &draft.passages {
@@ -978,7 +981,7 @@ impl Record {
     /// ⟳ on a message of yours, as Baude's Meta's: it and what's after it hidden, what it said in the box and the
     /// passages it quoted with it (what was there kept for Esc). What its replies changed of the pages stays changed.
     pub(super) fn meta_revert(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(uuid), Some(ChatBlock::User(said))) = (self.meta.own.get(&index).cloned(), self.meta.blocks.get(index)) else { return };
+        let (Some(uuid), Some(ChatBlock::User(said))) = (self.meta.own.get(&index).cloned(), self.meta.blocks.get(index).map(|b| b.as_ref())) else { return };
         if !self.meta_can_revert() { return; }
         let first = self.meta.own.keys().next() == Some(&index);
         let sent = self.meta.sent.get(&Some(uuid.clone())).or_else(|| self.meta.sent.get(&None).filter(|_| first)).cloned();
@@ -1095,47 +1098,21 @@ impl Record {
             Some(t.size + t.live.len() as u64)
         });
         let Some(size) = size.filter(|s| *s != self.meta.drawn) else { return false };
-        let Some(history) =
-            self.network.read(|app| Some(ChatHistory::read(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?)))
-        else {
+        if !self.meta.talk.read(&self.network, &chat, record_meta::said_of) {
             return false;
-        };
-        self.meta.drawn = size;
-        let uuids = history.user_uuids();
-        let ended = history.ended > 0;
-        let mut blocks: Vec<ChatBlock> = history
-            .blocks
-            .into_iter()
-            .map(|b| match b {
-                ChatBlock::User(t) => ChatBlock::User(record_meta::said_of(&t)),
-                other => other,
-            })
-            .collect();
-        if let Some(first) = self.meta.first_said.clone() {
-            // (that one itself: the next may be there before it)
-            if blocks.iter().any(|b| matches!(b, ChatBlock::User(t) if t.trim_start().starts_with(first.trim()))) {
-                self.meta.first_said = None;
-            } else {
-                blocks.insert(0, ChatBlock::User(first));
-            }
         }
-        if ended && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) {
+        self.meta.drawn = size;
+        let client_core::meta_talk::Shown { mut blocks, own } =
+            self.meta.talk.shown(&mut self.meta.first_said, &mut self.meta.gone, &self.meta.blocks, false);
+        if self.meta.talk.history().ended > 0 && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) {
             let (network, chat) = (self.network.clone(), chat.clone());
             drop(bots_runtime().spawn(async move { revert::read_on(&network, &chat, "\"user\"").await }));
         }
-        let mut own = match self.meta.first_said {
-            None => client_core::history::revert_targets(&uuids, &blocks),
-            Some(_) => Default::default(),
-        };
-        // (one taken back, still in what's read of its transcript)
-        if !self.meta.gone.as_ref().is_some_and(|gone| gone.leave_out(&mut blocks, &mut own)) {
-            self.meta.gone = None;
-        }
         // (it may be there before its host says it has it)
         if let Some(going) = &self.meta.going
-            && !blocks.iter().rev().find_map(|b| match b { ChatBlock::User(t) => Some(t), _ => None }).is_some_and(|t| t.trim() == going.trim())
+            && !blocks.iter().rev().find_map(|b| match b.as_ref() { ChatBlock::User(t) => Some(t), _ => None }).is_some_and(|t| t.trim() == going.trim())
         {
-            blocks.push(ChatBlock::User(going.clone()));
+            blocks.push(Arc::new(ChatBlock::User(going.clone())));
         }
         self.meta.own = own;
         self.meta.blocks = blocks;
@@ -1268,8 +1245,8 @@ impl Record {
         let theme = cx.theme().clone();
         let reading_size = px(self.body * self.reading_zoom());
         let mut items: Vec<gpui::AnyElement> = Vec::new();
-        let mut shown: Vec<ChatBlock> = match &self.meta.first_said {
-            Some(first) if self.meta.blocks.is_empty() => vec![ChatBlock::User(first.clone())],
+        let mut shown: Vec<Arc<ChatBlock>> = match &self.meta.first_said {
+            Some(first) if self.meta.blocks.is_empty() => vec![Arc::new(ChatBlock::User(first.clone()))],
             _ => self.meta.blocks.clone(),
         };
         // (one being reverted: it and what's after it hidden)
@@ -1280,7 +1257,7 @@ impl Record {
         let find = self.meta.find.clone();
         if let Some(find) = &find {
             // (what's drawn of each: your messages and its replies as text, an error; its calls' lines aren't looked in)
-            let said = shown.iter().map(|block| match block {
+            let said = shown.iter().map(|block| match block.as_ref() {
                 ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::ApiError(t) => t.as_str().into(),
                 // (a compaction's summary, while it's open)
                 ChatBlock::Compaction(c) if self.meta.summaries.contains(&chat_marks::compaction_key(c)) => {
@@ -1293,7 +1270,7 @@ impl Record {
         let mut edits = record_meta::EditCards::for_blocks(&shown);
         for (i, block) in shown.iter().enumerate() {
             let id = gpui::ElementId::NamedInteger("meta-said".into(), i as u64);
-            let el = match block {
+            let el = match block.as_ref() {
                 ChatBlock::User(text) => {
                     let fill = theme.foreground.opacity(0.06);
                     let bubble = |button: Option<gpui::AnyElement>, window: &mut Window, cx: &mut gpui::App| {

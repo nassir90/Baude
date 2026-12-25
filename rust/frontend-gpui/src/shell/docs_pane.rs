@@ -31,8 +31,9 @@ use client_core::{
 use gpui::{
     AnyElement, App, AppContext, Context, DragMoveEvent, FocusHandle, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled, Task, Window,
-    anchored, deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
+    deferred, div, point, prelude::FluentBuilder, px, relative, rgba,
 };
+use gpui_kit::anchored;
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable,

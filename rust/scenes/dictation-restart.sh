@@ -6,6 +6,8 @@
 #
 # COPY: a folder with the speech detector, the caption model and Whisper Base (a copy: never the ones you use).
 # CASES="menu-on rebuilt-on…": HOW-STATE, all of them if not given; RUNS=N, each N times. DARK=1: drawn dark.
+# INPUT=parakeet-v3 (parakeet-v2, parakeet-v3-mlx, whisper, streaming): dictated with that model, in COPY too; menu-sent:
+# Enter pressed as it's spoken into, before the restart.
 # AFTER_S=S: watched for S seconds after it's back (16; more on a busy computer). Each run of this has a home and a host
 # of its own, so several can go at once with different CASES.
 # OUT/CASE-N.log has what was in the box and whether it was listening, before and after; OUT/CASE-N.png the window after.
@@ -26,12 +28,16 @@ speech after "The carrots can stay where they are."
 # (over a minute of it, a breath between)
 for _ in 1 2 3 4 5 6; do cat "$sandbox/say.pcm"; done >"$sandbox/long.pcm"
 mkdir -p "$XDG_CONFIG_HOME/baude"
+[ -n "${INPUT:-}" ] && mkdir -p "$XDG_DATA_HOME/baude" && printf '{"output": "pocket", "input": "%s"}' "$INPUT" >"$XDG_DATA_HOME/baude/voice-default"
 bins=$sandbox/bins
 mkdir -p "$bins"
 export BAUDE_SCENE_BIN=$bins
 status=0
-for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking rebuilt-meta menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on late-on missing-on failed-on failed-frame}; do
+held=; [ "$(uname)" = Darwin ] && held=quit-held-off
+for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking rebuilt-meta menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on quit-late-off $held late-on missing-on failed-on failed-frame}; do
     how=${case%%-*} state=${case#*-}
+    # (quit-late-off, quit-held-off: nothing dictated, a stand-in for the crash: macOS only for held)
+    case $case in quit-late-* | quit-held-*) how=${case%-*} state=${case##*-} ;; esac
     for n in $(seq "${RUNS:-1}"); do
         name=$case-$n
         # (new files: macOS kills one written over after it's been run)
@@ -48,7 +54,7 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
             failed) go="{\"program\":\"$bins/none\"}" ;;
             *) go="\"$how\"" ;;
         esac
-        say=say; [ "$state" = speaking ] && say=long
+        say=say; [[ $state = speaking || $state = sent ]] && say=long
         export BAUDE_SCENE_AFTER_S=$seconds
         export BAUDE_SCENE_RESTART="{\"how\":$go,\"state\":\"$state\",\"say\":\"$sandbox/$say.pcm\",\"after\":\"$sandbox/after.pcm\",\"shot\":\"$out/$name.png\",\"other\":\"$(id refactor)\"${models:+,\"models\":\"$models\"}}"
         printf '{"restart_on_rebuild": %s}' "$([ "$how" = rebuilt ] && echo true || echo false)" >"$XDG_CONFIG_HOME/baude/settings.json"
@@ -67,6 +73,10 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
         grep "restart-scene" "$out/$name.log" || true
         # (quit with nothing being dictated: nothing was tried)
         [ "$case" = quit-on ] && ! grep -q "before: microphone true" "$out/$name.log" && { echo "$name failed: it never dictated"; status=1; }
+        # (what the stand-in's for never came: nothing was tried either)
+        tried=
+        case $how in quit-late) tried="to take down made while quitting" ;; quit-held) tried="ended by macOS while GPUI is at work" ;; esac
+        [ -n "$tried" ] && { ! grep -q "$tried" "$out/$name.log" || grep -q "restart-scene stayed" "$out/$name.log"; } && { echo "$name failed: it wasn't tried"; status=1; }
     done
 done
 exit $status

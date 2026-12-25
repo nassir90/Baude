@@ -1,0 +1,7 @@
+{
+ "id": "582-a-first-long-chat-has-its-patterns-ready",
+ "rows": [],
+ "feature": "Moving between chats",
+ "check": "Given the app has just started, when a long chat with names, links and commands in it is opened for the first time, then its first frame doesn't wait for the patterns that find those or for the rules that colour a command: they were made ready beside the window as it started. If the chat is opened before they're all ready, then it's shown the same, waiting only for those it needs.",
+ "gpui": "cargo test -p client-core --lib a_first_reply_needs_no_pattern_that_wasnt_made_ahead"
+}

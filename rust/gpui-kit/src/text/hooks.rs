@@ -149,8 +149,7 @@ pub fn set_link_menu(menu: impl Fn(&str, Point<Pixels>, &mut Window, &mut App) -
     MENU.with_borrow_mut(|m| *m = Some(Box::new(menu)));
 }
 
-/// The app's menu for a link shown, at a window point (a link drawn outside Markdown asks too): false if it has none.
-pub fn link_menu(url: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+pub(super) fn link_menu(url: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
     // (taken out while it runs, as open_link's)
     let menu = MENU.with_borrow_mut(Option::take);
     let Some(menu) = menu else { return false };

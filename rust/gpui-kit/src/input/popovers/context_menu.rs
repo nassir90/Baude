@@ -51,7 +51,7 @@ impl InputState {
 
         let prefix = self.menu_prefix.as_ref().filter(|_| is_enable)
             .map(|items| items(offset, &self.value(), cx)).unwrap_or_default();
-        // (exactly what's under the pointer, a table's cell's too: as a click that follows it)
+        // (a formatted table's cells have their links' menu themselves)
         let link = self.link_items.as_ref().zip(self.page_hit(event.position))
             .map(|(items, at)| items(at, &self.value(), cx)).unwrap_or_default();
         let action_context = self.focus_handle.clone();

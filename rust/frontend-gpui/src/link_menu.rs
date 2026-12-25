@@ -1,23 +1,33 @@
 //! A link's right-click menu, wherever one's drawn (BaudeInternal#816): Open in Your Browser, Open in Internal Browser
 //! (Emission, Baude's own) and Copy Link for a web address; only what any other copies. In Markdown the app's own menu
-//! has these items (gpui_kit::text::set_link_menu); a link drawn any other way asks for that menu too (LinkMenu); a
-//! page's box and a web picture have them in their menus.
+//! has these items (gpui_kit::text::set_link_menu); a link drawn any other way has a menu of
+//! them alone (LinkMenu, words); a page's box and a web picture have them in their menus.
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use client_core::{copy::say, links::Copied};
-use gpui::{App, AppContext as _, ElementId, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement as _, StyledText, Window, div};
+use gpui::{App, Pixels, Point, AppContext as _, ElementId, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement as _, StyledText, Window, div};
 use gpui_kit::menu::PopupMenuItem;
 
+type Shown = Rc<dyn Fn(Vec<PopupMenuItem>, Point<Pixels>, &mut Window, &mut App)>;
 type Told = Rc<dyn Fn(String, &mut Window, &mut App)>;
 
 thread_local! {
-    static FAILED: RefCell<Option<Told>> = const { RefCell::new(None) };
+    static APP: RefCell<Option<(Shown, Told)>> = const { RefCell::new(None) };
 }
 
-/// How the app says why a page didn't open, in the window its link was in.
-pub fn set_failed(told: impl Fn(String, &mut Window, &mut App) + 'static) {
-    FAILED.with_borrow_mut(|f| *f = Some(Rc::new(told)));
+/// What the app does for links: show a menu of these items at a point of the window; say why a page didn't open.
+pub fn install(
+    show: impl Fn(Vec<PopupMenuItem>, Point<Pixels>, &mut Window, &mut App) + 'static,
+    failed: impl Fn(String, &mut Window, &mut App) + 'static,
+) {
+    APP.with_borrow_mut(|app| *app = Some((Rc::new(show), Rc::new(failed))));
+}
+
+fn show(url: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let Some((show, _)) = APP.with_borrow(Clone::clone) else { return };
+    cx.stop_propagation();
+    show(items(Copied::Link(url.to_owned())), at, window, cx);
 }
 
 /// A link's items.
@@ -47,7 +57,7 @@ fn open_in_internal(url: String, window: &mut Window, cx: &mut App) {
         let Err(why) = opened.await else { return };
         let said = say("html_links.page_not_opened", &[("url", url.as_str().into()), ("why", why.as_str().into())]);
         let _ = over.update(cx, |_, window, cx| {
-            if let Some(told) = FAILED.with_borrow(Clone::clone) {
+            if let Some((_, told)) = APP.with_borrow(Clone::clone) {
                 told(said, window, cx);
             }
         });
@@ -57,14 +67,10 @@ fn open_in_internal(url: String, window: &mut Window, cx: &mut App) {
 
 /// A link that isn't in Markdown: a button, a row or words that open a web address.
 pub trait LinkMenu: InteractiveElement + Sized {
-    /// url's menu on a right-click, the app's as for a link in a reply.
+    /// url's items in a menu on a right-click.
     fn link_menu(self, url: impl Into<String>) -> Self {
         let url = url.into();
-        self.on_mouse_down(MouseButton::Right, move |e, window, cx| {
-            if gpui_kit::text::link_menu(&url, e.position, window, cx) {
-                cx.stop_propagation();
-            }
-        })
+        self.on_mouse_down(MouseButton::Right, move |e, window, cx| show(&url, e.position, window, cx))
     }
 }
 
@@ -77,10 +83,8 @@ pub fn words(id: impl Into<ElementId>, text: StyledText, links: Vec<(Range<usize
     div()
         .on_mouse_down(MouseButton::Right, move |e, window, cx| {
             let Ok(at) = layout.index_for_position(e.position) else { return };
-            if let Some((_, url)) = links.iter().find(|(span, _)| span.contains(&at))
-                && gpui_kit::text::link_menu(url, e.position, window, cx)
-            {
-                cx.stop_propagation();
+            if let Some((_, url)) = links.iter().find(|(span, _)| span.contains(&at)) {
+                show(url, e.position, window, cx);
             }
         })
         .child(InteractiveText::new(id, text).on_click(spans, move |n, _, cx| cx.open_url(&urls[n])))
@@ -110,7 +114,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_link_outside_markdown_asks_for_the_same_menu(cx: &mut TestAppContext) {
+    fn a_link_outside_markdown_has_the_same_items(cx: &mut TestAppContext) {
         struct Page;
         impl gpui::Render for Page {
             fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
@@ -126,10 +130,15 @@ mod tests {
         }
         thread_local!(static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
         cx.update(gpui_kit::init);
-        gpui_kit::text::set_link_menu(|url, _, _, _| {
-            ASKED.with_borrow_mut(|a| a.push(url.to_owned()));
-            true
-        });
+        install(
+            |items, _, window, cx| {
+                // (its Copy Link: which link it's for)
+                let Some(PopupMenuItem::Item { handler: Some(copy), .. }) = items.last() else { panic!("no Copy Link") };
+                copy(&gpui::ClickEvent::default(), window, cx);
+                ASKED.with_borrow_mut(|a| a.extend(cx.read_from_clipboard().and_then(|c| c.text())));
+            },
+            |_, _, _| {},
+        );
         let (_, cx) = cx.add_window_view(|_, _| Page);
         cx.run_until_parked();
         let right = |at, cx: &mut gpui::VisualTestContext| {

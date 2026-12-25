@@ -168,11 +168,22 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
             show_menu(&shell, Menu::of(url), at, window, cx)
         })
     });
-    frontend_gpui::link_menu::set_failed(|why, window, cx| {
-        if let Some(shell) = shell_of(window.window_handle().window_id()) {
-            failed(&shell, why, cx);
-        }
-    });
+    // (a link anywhere else: its items alone, not a passage's selected in the chat; why one didn't open toasted, as it
+    // may be over a page with no chat on it)
+    frontend_gpui::link_menu::install(
+        |items, at, window: &mut Window, cx: &mut App| {
+            if let Some(shell) = shell_of(window.window_handle().window_id()) {
+                let _ = shell.update(cx, |this, cx| {
+                    this.show_popup(at, None, window, cx, |menu, _, _| items.into_iter().fold(menu, gpui_kit::menu::PopupMenu::item));
+                });
+            }
+        },
+        |why, window: &mut Window, cx: &mut App| {
+            if let Some(shell) = shell_of(window.window_handle().window_id()) {
+                let _ = shell.update(cx, |this, cx| this.toast_with(why, None, 8, cx));
+            }
+        },
+    );
     // (a picture a message shows from the web: where it's from over it, and its menu)
     gpui_kit::text::set_picture_line(frontend_gpui::picture_links::over);
     gpui_kit::text::set_picture_menu(|url, at, window: &mut Window, cx: &mut App| {
@@ -183,17 +194,9 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
     });
 }
 
-/// Why something a link's menu was asked for didn't happen, said in the window.
-fn failed(shell: &gpui::WeakEntity<super::Shell>, why: String, cx: &mut App) {
-    let _ = shell.update(cx, |this, cx| {
-        this.failure = Some(why);
-        cx.notify();
-    });
-}
-
 /// The right-click menu of a picture a message shows (its source): the web's, or an Inbox ask's own.
 pub(super) fn picture_menu(shell: &gpui::WeakEntity<super::Shell>, url: &str, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) -> bool {
-    let (viewed, told, to) = (shell.clone(), shell.clone(), url.to_owned());
+    let (viewed, failed, to) = (shell.clone(), shell.clone(), url.to_owned());
     let view: Option<frontend_gpui::picture_links::View> = client_core::links::web_image_ok(url).then(|| {
         std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
             let _ = viewed.update(cx, |this, cx| this.open_web_picture(to.clone(), window, cx));
@@ -204,7 +207,12 @@ pub(super) fn picture_menu(shell: &gpui::WeakEntity<super::Shell>, url: &str, at
         url,
         view,
         move |_, cx| drop(copied.update(cx, |this, cx| this.toast(say("images.copied", &[]), cx))),
-        move |why, _, cx| failed(&told, why, cx),
+        move |why, _, cx| {
+            let _ = failed.update(cx, |this, cx| {
+                this.failure = Some(why);
+                cx.notify();
+            });
+        },
     );
     !items.is_empty()
         && shell

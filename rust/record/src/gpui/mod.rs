@@ -6012,8 +6012,11 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
     );
     let opened = me.clone();
     gpui_kit::text::set_link_opener(move |url, _, cx| open_feedback_issue(&opened, url, cx));
-    let told = me.clone();
-    frontend_gpui::link_menu::set_failed(move |why, window, cx| drop(told.update(cx, |this, cx| this.toast(why, window, cx))));
+    let (shown, told) = (me.clone(), me.clone());
+    frontend_gpui::link_menu::install(
+        move |items, at, window, cx| drop(shown.update(cx, |this, cx| this.show_chat_menu(items, at, window, cx))),
+        move |why, window, cx| drop(told.update(cx, |this, cx| this.toast(why, window, cx))),
+    );
     gpui_kit::text::set_link_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
         in_window.window_handle().window_id() == window
             && me

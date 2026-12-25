@@ -3608,8 +3608,12 @@ impl Record {
     /// The names the folder's host has of it: what it has at once, then the rest (since: when the first were asked for).
     fn load_catalogue(&mut self, since: Option<std::time::Instant>, cx: &mut Context<Self>) {
         use frontend_gpui::resources::ResourcesHost;
-        let (Some(folder), Some(place), Some(host)) = (self.project.folder.clone(), self.project.place.clone(), self.res_local()) else { return };
-        let Some(client) = self.network.client(&host) else { return };
+        let (folder, place, host) = (self.project.folder.clone(), self.project.place.clone(), self.res_local());
+        let client = host.as_ref().and_then(|h| self.network.client(h));
+        let (Some(folder), Some(place), Some(host), Some(client)) = (folder, place, host, client) else {
+            self.catalogue_loading = None;
+            return;
+        };
         let connection = client_core::side_panel::signal::live::Host { client, runtime: self.res_runtime() };
         let generation = self.project.generation;
         if self.catalogue_loading.replace(generation).is_none() {
@@ -3641,8 +3645,7 @@ impl Record {
                 // (the folder changed meanwhile: its own ask is on)
                 if this.catalogue_loading != Some(generation) { return; }
                 if on && this.names_asked() {
-                    this.load_catalogue(Some(since), cx);
-                    if this.project.generation == generation { return; }
+                    return this.load_catalogue(Some(since), cx);
                 }
                 this.catalogue_loading = None;
                 cx.notify();

@@ -23,6 +23,7 @@ use baude_wire::Outgoing;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
+use crate::access::Level;
 use crate::{
     agentmsg::Said as AgentSaid,
     server::{Host, Sender, Server, send_on},
@@ -122,7 +123,7 @@ impl Running {
 /// A chat's sign-in as a connection's shown it: whose it is only to those that may read subscriptions.
 fn shown(server: &Server, conn: u64, login: Option<&wire::ChatLogin>) -> Option<wire::ChatLogin> {
     let mut login = login?.clone();
-    if login.who.clone().flatten().is_some() && !server.allowed(conn, "subscriptions_read", None) {
+    if login.who.clone().flatten().is_some() && !server.allowed(conn, Level::BaudeRead, None) {
         login.who = Some(None);
     }
     Some(login)
@@ -158,7 +159,7 @@ pub(crate) fn attached(server: &Server, conn: u64, sid: &str) -> Option<wire::Ch
 fn chat_of(server: &Server, conn: u64, session: Option<&str>) -> Option<String> {
     let sid = session.filter(|s| !s.is_empty())?;
     let s = server.sessions.get(sid)?;
-    server.allowed(conn, "manage_read", Some(s)).then(|| sid.to_owned())
+    server.allowed(conn, Level::BaudeRead, Some(s)).then(|| sid.to_owned())
 }
 
 /// A sign-in that hasn't said anything yet.

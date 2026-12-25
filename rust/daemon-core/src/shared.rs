@@ -18,6 +18,7 @@ use baude_wire::types as wire;
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
+use crate::access::Level;
 use crate::{
     docs,
     mesh::Mesh,
@@ -384,7 +385,7 @@ async fn find(host: &Host) -> (Option<String>, bool) {
     }
     let (me, members, sure) = {
         let server = host.lock().unwrap();
-        let members = server.mesh.nearest(server.id());
+        let members: Vec<String> = server.mesh.nearest(server.id()).into_iter().filter(|m| server.trusts(m)).collect();
         let sure = !members.is_empty() || !server.mesh.has_outs();
         (server.id().to_owned(), members, sure)
     };
@@ -463,7 +464,7 @@ async fn refresh(host: &Host) -> Option<Duration> {
         let mut server = host.lock().unwrap();
         server.shared.refreshes += 1;
         let s = &server.shared;
-        let keep = s.where_.clone().filter(|_| s.refreshes % LOOK_EVERY != 0);
+        let keep = s.where_.clone().filter(|at| s.refreshes % LOOK_EVERY != 0 && server.trusts(at));
         (keep, server.id().to_owned())
     };
     let mut entries = None;
@@ -583,12 +584,13 @@ pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) 
     use baude_wire::{Request, types::BotDocsAction};
     let (write, req) = match request {
         Request::Memory(m) => (m.text.is_some() || m.seen.is_some(), m.req.clone()),
-        Request::BotDocs(d) => (d.action == BotDocsAction::Write, d.req.clone()),
+        Request::BotDocs(d) => (matches!(d.action, BotDocsAction::Write | BotDocsAction::Review), d.req.clone()),
         _ => return None,
     };
-    let cap = if write { "manage_write" } else { "manage_read" };
-    if !server.allowed(conn, cap, None) {
-        return Some(crate::server::denied(req, cap).into());
+    // (every agent on every host is told what's in them: writing there steers agents with more than the writer)
+    let level = if write { Level::HostWrite } else { Level::BaudeRead };
+    if !server.allowed(conn, level, None) {
+        return Some(crate::server::denied(server, req, level).into());
     }
     let (meta, dir) = (owner(), server.dir.clone());
     if let Request::BotDocs(asked) = request {

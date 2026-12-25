@@ -8,6 +8,7 @@
 use baude_wire::{Outgoing, types as wire};
 use serde_json::{Value, json};
 
+use crate::access::Level;
 use crate::{
     server::Server,
     wording::{say, say_with},
@@ -31,8 +32,8 @@ fn run(server: &mut Server, conn: u64, asked: &wire::Circumvent, _msg: &Value) -
         return Err(format!("no session {sid}"));
     };
     // (it answers the chat's permission and starts a chat under it: managing it, and spawn (needs))
-    if !server.allowed(conn, "manage_write", Some(source)) {
-        return Ok(crate::server::denied(asked.req.clone(), "manage_write").into());
+    if !server.allowed(conn, Level::BaudeWrite, Some(source)) {
+        return Ok(crate::server::denied(server, asked.req.clone(), Level::BaudeWrite).into());
     }
     // (the model asked for, any the host runs (a start refuses one it doesn't); none: Codex's default, if it's here)
     let model = match asked.model.clone().flatten().map(|m| m.trim().to_owned()).filter(|m| !m.is_empty()) {

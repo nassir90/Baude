@@ -97,16 +97,17 @@ four levels, and each contains the ones before it because it can reach them anyw
 | Level | What it is | Why it contains the one before |
 |---|---|---|
 | **Baude Read** | Chats, transcripts, Bots' browsers watched, usage, these rules read | |
-| **Host Read** | Files, Git, Kubernetes, Docker and databases read | Transcripts are files on the machine |
-| **Baude Write** | Start chats, whose agents are sandboxed; use its models | An agent reads the machine for whoever it works for |
-| **Host Write** | A shell, any agent without a sandbox, changing clusters, containers, subscriptions, themes, updates, and these rules | A shell can do all of it, and can edit the rules |
+| **Host Read** | Files, Git, Kubernetes, Docker and databases read, and Claude Code's own chats: not the folders of keys and sign-ins | Transcripts are files on the machine |
+| **Baude Write** | Start chats, whose agents are sandboxed; ask questions of others'; use its models | An agent reads the machine for whoever it works for |
+| **Host Write** | A shell, any agent without a sandbox, writing in every chat, making Bots and tasks, driving its browsers, writing Shared docs, changing clusters, containers, subscriptions, themes, updates, and these rules | A shell can do all of it, and can edit the rules |
 
 A host has an owner (its operator, never refused) and a list of grants: an operator, every operator admitted here, or
 one named machine, each with a level. There are no denials and no order: the highest that applies counts.
 
 **Baude Write only means something because of the sandbox.** Chats started at that level get a sandboxed policy the
-starter can't loosen, on programs that have a sandbox (Claude Code and Codex); others are refused with the reason.
-They may not start in the home folder or above it, nor where the
+starter can't loosen, on a program whose sandbox keeps the machine's keys from it: Claude Code. Codex's keeps what's
+written in the chat's folder but is believed to read the whole disk (still to be checked), so it's refused there with the
+reason, as programs with no sandbox are. A chat's owner with Host Write may still choose it for their own. They may not start in the home folder or above it, nor where the
 programs' settings or keys are. What's left is said wherever the level is offered: files changed in
 the chat's folder run when somebody runs them.
 
@@ -133,7 +134,10 @@ Shares add to what the host allows, for one chat, or for a Bot with its memory a
   copy with tools would make Ask the same as Host Read.
 - Write lends the agent. If the agent has no sandbox that is Host Write on that machine, and the dialog says so.
 - **Only people it's shared with** keeps a chat from those with Baude Read. It can't keep it from Host Read or above.
-- Whoever started a chat may share it. So may anyone with Host Write.
+- **The chat's owner** is whoever started it, while they have Baude Write there, or anyone with Host Write. Sharing it,
+  deleting it, moving it to another folder and rewinding it are the owner's: a Write share isn't enough.
+- An Ask copy is started with no tools, no MCP servers, no hooks and no browser, by its command line, so nothing it's
+  told can turn them on.
 
 ## Agents
 
@@ -144,6 +148,12 @@ and **Read Only**.
 
 - An agent with no sandbox has Host Write on its machine whatever its level says: it can run a shell, and a shell can
   open the host's socket. The app shows that instead of the level.
+- **A contained agent** is started with only the user's settings and Baude's (not the project's, whose hooks and MCP
+  servers run outside the sandbox), an environment cut down to a short list, no way to the host's socket, and the folders
+  of keys denied to its commands and its file tools. What it may do is worked out again at every launch, so a level
+  taken away holds from then on.
+- **A permission answered** by somebody below Host Write is rebuilt from the prompt itself: they can say yes or no to what
+  was asked, not change it, nor allow more like it.
 - The CLIs have sandboxes of their own. `SandboxState` says what the running program really does (`on`, `by`, `why`),
   apart from what the policy asks, so the two are never confused.
 
@@ -172,11 +182,13 @@ Every change is kept in `access-log.jsonl` with who made it, and any one can be 
 - **Prompts** (permission, questions) go to everybody who may write. The first answer counts and says who gave it.
 - **Drafts** are per operator, so two people writing in one chat don't overwrite each other.
 
+- **Unread**: a chat of somebody else's that you've never opened isn't unread to you. Once you have, it is when it goes on.
 - **Asks** in the Inbox are for the operator whose message began the turn, or the chat's own. Others who may write can
   answer; it says who did.
 - **Notifications** are silenced only by your own app being in front, never by somebody else looking at the chat.
 - **Shared docs** and notebooks from another operator's host are never told to your agents or made skills by themselves:
-  that would let one person write another's agents' instructions.
+  that would let one person write another's agents' instructions. They're taken only from machines that have Host Write
+  here, and writing them needs it.
 
 ## Presence
 

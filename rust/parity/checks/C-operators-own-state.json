@@ -1,0 +1,8 @@
+{
+  "id": "C-operators-own-state",
+  "rows": [],
+  "feature": "Drafts, what's been read and Inbox answers are each person's own",
+  "check": "Given two people with one chat, when one writes a draft, opens the chat or half fills in an answer, then the other's draft, unread dot and answer stay as they were; the same person's other machines have theirs. A chat of somebody else's you've never opened isn't unread to you.",
+  "gtk": "",
+  "gpui": ""
+}

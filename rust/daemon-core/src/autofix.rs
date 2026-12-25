@@ -914,7 +914,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, a: &wire::Autofix) -> 
     }
     let writer = crate::agent_access::Writer::from_connection(server, conn);
     if on == Some(true) && let Err(cap) = writer.check(server, session, true) {
-        return Some(crate::agent_access::refusal(req, cap).into());
+        return Some(crate::agent_access::refusal(server, req, cap).into());
     }
     let cwd = session.meta.cwd.clone();
     let host = host.clone();

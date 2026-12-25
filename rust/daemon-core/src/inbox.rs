@@ -23,6 +23,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
+use crate::access::Level;
 use crate::{
     agent_access::{self, Writer},
     forms,
@@ -89,9 +90,14 @@ pub(crate) struct KeptAsk {
     pub replied: Option<i64>,
     #[serde(default)]
     pub comments: Vec<wire::InboxAskCommentsItem>,
-    /// Its box's text not yet sent, as a head left it.
+    /// Its box's text not yet sent, as a head left it: this machine's own operator's, and each other's.
     #[serde(rename = "_draft", default)]
     pub draft: Option<wire::ChatDraft>,
+    #[serde(rename = "_drafts", default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub drafts: BTreeMap<String, wire::ChatDraft>,
+    /// Who it's for: whose message began the turn that raised it, else whose chat it is.
+    #[serde(default)]
+    pub for_operator: Option<String>,
     /// When it was answered or withdrawn.
     #[serde(rename = "_done", default)]
     pub done: Option<f64>,
@@ -277,8 +283,17 @@ impl KeptVersion {
 }
 
 impl KeptAsk {
-    /// As the wire has it: nothing private, and its box's draft only for one who may write back to it.
-    fn shown(&self, writes: bool) -> wire::InboxAsk {
+    /// What a connection's operator has written in its box (None: they may not write back).
+    fn draft_for(&self, server: &Server, conn: u64) -> Option<Option<wire::ChatDraft>> {
+        let writes = server.allowed(conn, Level::BaudeWrite, server.sessions.get(&self.session));
+        writes.then(|| match crate::access::operator_of(server, conn) {
+            Some(who) if Some(who.as_str()) != server.operators.own() => self.drafts.get(&who).cloned(),
+            _ => self.draft.clone(),
+        })
+    }
+
+    /// As the wire has it: nothing private, and its box's draft (told it) only for one who may write back to it.
+    fn shown(&self, draft: Option<Option<wire::ChatDraft>>) -> wire::InboxAsk {
         wire::InboxAsk {
             id: self.id.clone(),
             session: self.session.clone(),
@@ -297,7 +312,8 @@ impl KeptAsk {
             answer: Some(self.answer.as_ref().map(Answer::shown)),
             replied: Some(self.replied.map(Into::into)),
             comments: Some(self.comments.clone()),
-            draft: writes.then(|| self.draft.clone()),
+            draft,
+            for_operator: Some(self.for_operator.clone()),
         }
     }
 
@@ -702,7 +718,7 @@ impl Inbox {
         }
     }
 
-    pub(crate) fn held_for(&self, server: &Server, session: &crate::state::Session) -> Vec<(&Writer, &'static str)> {
+    pub(crate) fn held_for(&self, server: &Server, session: &crate::state::Session) -> Vec<(&Writer, Level)> {
         let mut held = BTreeMap::new();
         for id in self.pending.get(session.session_id()).into_iter().flatten() {
             let Some(ask) = self.asks.get(id) else { continue };
@@ -911,13 +927,12 @@ fn tell_ask(server: &Server, ask: &KeptAsk, removed: bool) {
     server.inbox.changed.notify_waiters();
     let session = server.sessions.get(&ask.session);
     for (&conn, c) in &server.connections {
-        if !c.subscribed || !server.allowed(conn, "manage_read", session) {
+        if !c.subscribed || !server.allowed(conn, Level::BaudeRead, session) {
             continue;
         }
-        let writes = server.allowed(conn, "manage_write", session);
         server.send(
             conn,
-            wire::InboxChanged { ask: ask.shown(writes), removed: removed.then_some(Some(true)), ..Default::default() },
+            wire::InboxChanged { ask: ask.shown(ask.draft_for(server, conn)), removed: removed.then_some(Some(true)), ..Default::default() },
         );
     }
 }
@@ -934,8 +949,8 @@ fn listing(server: &Server, conn: u64) -> Vec<wire::InboxAsk> {
         .filter_map(|a| {
             let session = server.sessions.get(&a.session);
             server
-                .allowed(conn, "manage_read", session)
-                .then(|| a.shown(server.allowed(conn, "manage_write", session)))
+                .allowed(conn, Level::BaudeRead, session)
+                .then(|| a.shown(a.draft_for(server, conn)))
         })
         .collect()
 }
@@ -956,13 +971,18 @@ fn tunneled(server: &Server, conn: u64) -> bool {
         .is_some_and(|c| c.origin.is_some() && c.acting.is_none())
 }
 
+/// Who what a chat asks now is for: whose message its turn is, else whose chat it is.
+fn asked_of(session: &crate::state::Session) -> Option<String> {
+    session.meta.turn_by.clone().or_else(|| session.meta.operator.clone())
+}
+
 fn mut_ask<'a>(server: &'a mut Server, aid: &str) -> &'a mut KeptAsk {
     server.inbox.asks.get_mut(aid).expect("an ask found")
 }
 
 /// Keep access failures typed through the Inbox request boundary.
 enum ActionError {
-    Access(&'static str),
+    Access(Level),
     Other(String),
 }
 
@@ -975,9 +995,9 @@ impl From<&str> for ActionError {
 }
 
 impl ActionError {
-    fn reply(self, req: Req) -> Outgoing {
+    fn reply(self, server: &Server, req: Req) -> Outgoing {
         match self {
-            Self::Access(cap) => agent_access::refusal(req, cap).into(),
+            Self::Access(cap) => agent_access::refusal(server, req, cap).into(),
             Self::Other(text) => error_req(req, text),
         }
     }
@@ -994,7 +1014,7 @@ fn writer_for(server: &Server, conn: u64, sid: &str) -> Action<Writer> {
 }
 
 impl KeptAsk {
-    fn denied_part(&self, server: &Server, session: &crate::state::Session) -> Option<(&Writer, &'static str)> {
+    fn denied_part(&self, server: &Server, session: &crate::state::Session) -> Option<(&Writer, Level)> {
         self.writers.values().find_map(|writer| {
             writer.check(server, session, false).err().map(|cap| (writer, cap))
         })
@@ -1087,7 +1107,7 @@ fn own(server: &Server, conn: u64, sid: Option<&str>) -> Result<String> {
             if session.deleting.is_none()
                 && acting(server, conn) == sid
                 && !has_task(server, conn)
-                && server.allowed(conn, "manage_write", Some(session)) =>
+                && server.allowed(conn, Level::BaudeWrite, Some(session)) =>
         {
             if session.meta.archived {
                 return Err(say("inbox.chat_archived", &[]));
@@ -1114,7 +1134,7 @@ fn chat_ask(server: &Server, conn: u64, aid: &str, sid: Option<&str>) -> Result<
         Some(session)
             if acting(server, conn) == Some(session.session_id())
                 && !has_task(server, conn)
-                && server.allowed(conn, "manage_read", Some(session)) =>
+                && server.allowed(conn, Level::BaudeRead, Some(session)) =>
         {
             Ok(aid.to_owned())
         }
@@ -1130,7 +1150,7 @@ fn find(server: &Server, conn: u64, aid: &str, as_: Option<&str>, write: bool) -
     };
     let session = server.sessions.get(&ask.session);
     let sent = ask.sent_to.as_deref().and_then(|sid| server.sessions.get(sid));
-    let rule = if write { "manage_write" } else { "manage_read" };
+    let rule = if write { Level::BaudeWrite } else { Level::BaudeRead };
     let origin = server
         .connections
         .get(&conn)
@@ -1270,6 +1290,7 @@ fn run_raise(server: &mut Server, r: &wire::InboxRaise, run: &Run) -> Result<(St
         task: Some(task),
         task_name: Some(name),
         run: Some(run.run.to_owned()),
+        for_operator: server.sessions.get(&sid).and_then(asked_of),
         at: version.at,
         status: Status::Waiting,
         versions: vec![version],
@@ -1365,6 +1386,7 @@ fn raise(server: &mut Server, conn: u64, r: &wire::InboxRaise) -> Result<(String
         session: sid.clone(),
         bot: bot_name(server, &sid),
         chat: chat_of(server, &sid),
+        for_operator: server.sessions.get(&sid).and_then(asked_of),
         at: version.at,
         status: Status::Waiting,
         versions: vec![version],
@@ -1935,7 +1957,7 @@ fn route(host: &Host, server: &mut Server, conn: u64, r: &wire::InboxRoute) -> A
 fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&str>) -> Action<String> {
     let ask = server.inbox.get(aid).cloned().unwrap();
     let name = match server.sessions.get(sid) {
-        Some(b) if b.deleting.is_none() && b.meta.bot.is_some() && server.allowed(conn, "manage_write", Some(b)) => {
+        Some(b) if b.deleting.is_none() && b.meta.bot.is_some() && server.allowed(conn, Level::BaudeWrite, Some(b)) => {
             b.meta.bot_name().filter(|n| !n.is_empty()).unwrap_or("Bot").to_owned()
         }
         _ => return Err(format!("no Bot {sid} here").into()),
@@ -2238,7 +2260,7 @@ pub(crate) fn chat_gone(server: &mut Server, sid: &str, deleted: bool) {
             a.sent_to_name = None;
             changed.push(aid);
         } else if matches!(a.status, Status::Answered | Status::Withdrawn)
-            && (deleted || a.draft.as_ref().is_none_or(|d| str::trim(&d.text).is_empty()))
+            && (deleted || a.draft.iter().chain(a.drafts.values()).all(|d| str::trim(&d.text).is_empty()))
         {
             dropped.push(server.inbox.asks.remove(&aid).unwrap());
         }
@@ -2274,6 +2296,7 @@ pub(crate) fn question(server: &mut Server, session: &crate::state::Session, rid
         session: session.session_id().to_owned(),
         chat: bot.clone().or_else(|| session.title()),
         bot,
+        for_operator: asked_of(session),
         at: version.at,
         status: Status::Waiting,
         versions: vec![version],
@@ -2370,7 +2393,8 @@ pub(crate) fn agent_gone(server: &mut Server, session: &crate::state::Session) {
 
 fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> Result<Outgoing> {
     let aid = find(server, conn, d.ask.as_deref().unwrap_or_default(), None, true)?;
-    let was = server.inbox.get(&aid).unwrap().draft.clone();
+    let was = server.inbox.get(&aid).unwrap().draft_for(server, conn).flatten();
+    let who = crate::access::operator_of(server, conn);
     match crate::drafts::save(was.as_ref(), d) {
         crate::drafts::SaveOutcome::Invalid => Ok(wire::Error {
             req,
@@ -2390,12 +2414,23 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
         .into()),
         crate::drafts::SaveOutcome::Saved { draft, keep } => {
             if let Some(kept) = keep {
-                mut_ask(server, &aid).draft = Some(kept.clone());
+                let theirs = who.clone().filter(|w| Some(w.as_str()) != server.operators.own());
+                let ask = mut_ask(server, &aid);
+                match theirs {
+                    Some(who) => {
+                        ask.drafts.insert(who, kept.clone());
+                    }
+                    None => ask.draft = Some(kept.clone()),
+                }
                 server.inbox.save();
                 let session = server.sessions.get(&server.inbox.get(&aid).unwrap().session);
                 let changed = wire::DraftChanged { ask: Some(aid.clone()), draft: kept, ..Default::default() };
                 for (&other, c) in &server.connections {
-                    if other != conn && c.subscribed && server.allowed(other, "manage_write", session) {
+                    if other != conn
+                        && c.subscribed
+                        && crate::access::operator_of(server, other) == who
+                        && server.allowed(other, Level::BaudeWrite, session)
+                    {
                         server.send(other, changed.clone());
                     }
                 }
@@ -2480,7 +2515,7 @@ fn chat_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, r
         }
         let versions = server.inbox.get(&aid).map(|a| a.versions.len() as i64);
         let out: Outgoing = match denied {
-            Some(cap) => agent_access::refusal(req, cap).into(),
+            Some(cap) => agent_access::refusal(&server, req, cap).into(),
             None => answered_reply(req, &aid, server.inbox.get(&aid), versions).into(),
         };
         if let Some(n) = server.inbox.waiters.get_mut(&aid) {
@@ -2540,18 +2575,18 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
         Request::InboxRaise(_) | Request::InboxWithdraw(_) | Request::InboxWait(_) | Request::InboxRevise(_)
     );
     if scripts && run.is_some() && server.connections.get(&conn).is_some_and(|c| c.origin.is_some()) {
-        return Some(denied(req, "shell").into());
+        return Some(denied(server, req, Level::HostWrite).into());
     }
     if scripts
         && !matches!(request, Request::InboxRevise(_))
         && run.is_none()
         && tunneled(server, conn)
     {
-        return Some(denied(req, "manage_write").into());
+        return Some(denied(server, req, Level::BaudeWrite).into());
     }
-    let done = |got: Action<String>| match got {
+    let done = |server: &Server, got: Action<String>| match got {
         Ok(aid) => wire::InboxDone { req: req.clone(), ask: aid, ..Default::default() }.into(),
-        Err(issue) => issue.reply(req.clone()),
+        Err(issue) => issue.reply(server, req.clone()),
     };
     Some(match request {
         Request::Inbox(_) => wire::InboxReply { req, asks: listing(server, conn), ..Default::default() }.into(),
@@ -2582,17 +2617,38 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
             .into(),
             Err(issue) => error_req(req, issue),
         },
-        Request::InboxThreadReply(t) => done(thread_reply(server, conn, t).map_err(Into::into)),
-        Request::InboxWithdraw(w) => done(withdraw(server, conn, w).map_err(Into::into)),
-        Request::InboxPress(p) => done(press(server, conn, p)),
+        Request::InboxThreadReply(t) => {
+            let got = thread_reply(server, conn, t).map_err(Into::into);
+            done(server, got)
+        }
+        Request::InboxWithdraw(w) => {
+            let got = withdraw(server, conn, w).map_err(Into::into);
+            done(server, got)
+        }
+        Request::InboxPress(p) => {
+            let got = press(server, conn, p);
+            done(server, got)
+        }
         Request::InboxRoute(r) => match route(host, server, conn, r) {
             Ok((aid, deliver)) => wire::InboxDone { req, ask: aid, deliver, ..Default::default() }.into(),
-            Err(issue) => issue.reply(req),
+            Err(issue) => issue.reply(server, req),
         },
-        Request::InboxSay(s) => done(say_op(server, conn, s)),
-        Request::InboxDismiss(d) => done(dismiss(server, conn, d)),
-        Request::InboxSendNow(n) => done(send_now(server, conn, n)),
-        Request::InboxRemove(r) => done(remove(server, conn, &r.ask).map_err(Into::into)),
+        Request::InboxSay(s) => {
+            let got = say_op(server, conn, s);
+            done(server, got)
+        }
+        Request::InboxDismiss(d) => {
+            let got = dismiss(server, conn, d);
+            done(server, got)
+        }
+        Request::InboxSendNow(n) => {
+            let got = send_now(server, conn, n);
+            done(server, got)
+        }
+        Request::InboxRemove(r) => {
+            let got = remove(server, conn, &r.ask).map_err(Into::into);
+            done(server, got)
+        }
         Request::InboxPictureGet(p) => match picture_op(server, conn, p, req.clone()) {
             Ok(answer) => answer,
             Err(issue) => error_req(req, issue),
@@ -2652,7 +2708,7 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}: {e}", was["id"]));
             assert_eq!(said(&json!(ask)), said(was), "{}", was["id"]);
             // (and as the wire sends it, it's an InboxAsk)
-            let shown = serde_json::to_value(ask.shown(true)).unwrap();
+            let shown = serde_json::to_value(ask.shown(None)).unwrap();
             serde_json::from_value::<wire::InboxAsk>(shown).unwrap();
         }
     }

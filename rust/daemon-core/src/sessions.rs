@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use baude_wire::{Outgoing, Request, types as wire};
 use wire::ChatQueue;
 
+use crate::access::Level;
 use crate::filelines::FileLines;
 use crate::{
     agent_access::{self, Writer},
@@ -96,8 +97,9 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
             Request::Attach(_) | Request::Detach(_) | Request::Transcript(_) | Request::Subagents(_) | Request::ChatSize(_)
         );
         if reads {
-            if !server.allowed(conn, "manage_read", None) {
-                return Some(Outgoing::from(denied(req_of(msg), "manage_read")));
+            // (its files are the machine's, not Baude's: as the listing has it)
+            if !server.allowed(conn, Level::HostRead, None) {
+                return Some(Outgoing::from(denied(server, req_of(msg), Level::HostRead)));
             }
             return Some(match request {
                 Request::Attach(_) => Outgoing::from(wire::Attached {
@@ -117,8 +119,8 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request, msg: &Va
         }
         // (taking it up writes: only for one who may write here; titled and grouped as it was listed, Desktop's still
         // marked as Desktop's)
-        if !server.allowed(conn, "manage_write", None) {
-            return Some(Outgoing::from(denied(req_of(msg), "manage_write")));
+        if !server.allowed(conn, Level::BaudeWrite, None) {
+            return Some(Outgoing::from(denied(server, req_of(msg), Level::BaudeWrite)));
         }
         let adopt = wire::Start {
             adopt: Some(sid.to_owned()),
@@ -459,6 +461,32 @@ pub(crate) fn start_for(server: &mut Server, conn: u64, s: &wire::Start, msg: &V
     start(server, conn, s, msg).unwrap_or_else(|e| failure(msg, e))
 }
 
+/// Does a start ask for more than Baude Write gives: anything that would loosen what contains its agent, or have it act
+/// as this machine's user? Every field is named, so one added to the wire doesn't build here till it's been thought of.
+fn widens(s: &wire::Start) -> bool {
+    let wire::Start {
+        env, allowed_tools, ask_default, mode, browser_profile, account, bot,
+        // (a chat of the CLI's own taken up: judged where it is, before this)
+        adopt: _,
+        // (folders: each looked at as it's launched, by policy::launch, as its own is)
+        cwd: _, add_dirs: _,
+        // (another chat's: judged by that chat; a task's run, by its token)
+        fork_from: _, spawned_by: _, bot_of: _, task_run: _,
+        // (its starter's own words, tools their own app runs, and less of what it could do)
+        prompt: _, system: _, app_tools: _, disallowed_tools: _,
+        model: _, fast: _, effort: _, group: _, title: _, attach: _, answers: _, ask_timeout: _, draft: _, ephemeral: _,
+        start_key: _, grace: _, as_meta: _, r#as: _, op: _, req: _, trace: _,
+    } = s;
+    env.as_ref().is_some_and(|e| !e.is_empty())
+        || allowed_tools.as_ref().is_some_and(|t| !t.is_empty())
+        || *ask_default == Some(wire::StartAskDefault::Allow)
+        || !matches!(mode.clone().flatten().as_deref(), None | Some("" | "default" | "manual" | "plan" | "acceptEdits"))
+        // (signed in as this machine's user)
+        || browser_profile.is_some()
+        || account.as_ref().is_some_and(|a| !a.is_empty())
+        || bot.is_some()
+}
+
 fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result<Outgoing, Failure> {
     let req = Some(s.req.clone().flatten());
     let model_given = s.model.clone().flatten().filter(|m| !m.is_empty());
@@ -473,9 +501,13 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         }
         let sid = adopt.as_str();
         if let Some(session) = server.sessions.get(sid)
-            && !server.allowed(conn, "manage_write", Some(session))
+            && !server.allowed(conn, Level::BaudeWrite, Some(session))
         {
-            return Err(Failure::Reply(Outgoing::from(denied(req_of(msg), "manage_write"))));
+            return Err(Failure::Reply(Outgoing::from(denied(server, req_of(msg), Level::BaudeWrite))));
+        }
+        // (one of the CLI's own taken up, or given an environment: with this machine's user's own rights)
+        if (s.env.is_some() || !server.sessions.contains_key(sid)) && !server.allowed(conn, Level::HostWrite, None) {
+            return Err(Failure::Reply(Outgoing::from(denied(server, req_of(msg), Level::HostWrite))));
         }
         if !server.sessions.contains_key(sid) {
             let path = find_transcript(sid).ok_or_else(|| invalid(format!("no conversation {adopt} here to take up")))?;
@@ -505,6 +537,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
                 written: desktop.then_some(stat.len()),
                 said: Some(said),
                 ask_default: Some("deny".into()),
+                operator: crate::access::operator_of(server, conn),
                 ..Default::default()
             };
             let session = Session { meta: meta.into(), ..Session::default() };
@@ -518,7 +551,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         server.dirty = true;
         return Ok(Outgoing::from(wire::Started {
             req,
-            session: Some(crate::bot::listing(server, &server.sessions[sid])),
+            session: Some(crate::bot::listing_to(server, conn, &server.sessions[sid])),
             ..Default::default()
         }));
     }
@@ -531,18 +564,23 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
                 && c.meta.started_by.as_ref().map(|by| by.id.as_str()) == asks
         });
         if let Some(chat) = started {
-            return Ok(Outgoing::from(wire::Started { req, session: Some(crate::bot::listing(server, chat)), ..Default::default() }));
+            return Ok(Outgoing::from(wire::Started { req, session: Some(crate::bot::listing_to(server, conn, chat)), ..Default::default() }));
         }
     }
 
     let fork = s.fork_from.as_deref().filter(|f| !f.is_empty());
     let origin = fork.and_then(|sid| server.sessions.get(sid));
     if let Some(origin) = origin
-        && !server.allowed(conn, "manage_read", Some(origin))
+        && !server.allowed(conn, Level::BaudeRead, Some(origin))
     {
-        return Err(Failure::Reply(Outgoing::from(denied(req_of(msg), "manage_read"))));
+        return Err(Failure::Reply(Outgoing::from(denied(server, req_of(msg), Level::BaudeRead))));
     }
     let ephemeral = s.ephemeral == Some(true);
+    // Starting a chat needs Baude Write. Somebody a chat's shared with to ask may start only a copy of it that answers.
+    let asks = !server.allowed(conn, Level::BaudeWrite, None);
+    if asks && !(ephemeral && origin.is_some_and(|o| server.right(conn, o) >= crate::access::Right::Ask)) {
+        return Err(Failure::Reply(Outgoing::from(denied(server, req_of(msg), Level::BaudeWrite))));
+    }
     let mut source = origin;
     if let Some(fork) = fork {
         match origin {
@@ -551,9 +589,13 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
             _ => return Err(invalid(format!("no conversation here to fork: {fork}"))),
         }
     }
+    if asks && source.is_none() {
+        return Err(invalid(format!("no conversation here to fork: {}", fork.unwrap_or_default())));
+    }
     let cwd = folder(
         s.cwd
             .as_deref()
+            .filter(|_| !asks)
             .filter(|c| !c.is_empty())
             .or_else(|| origin.map(|o| o.meta.cwd.as_str()).filter(|c| !c.is_empty()))
             .unwrap_or("~"),
@@ -563,6 +605,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     {
         return Err(invalid(format!("a fork runs in its session's folder: {}", source.meta.cwd)));
     }
+    let model_given = model_given.filter(|_| !asks);
     let mut model = model_given.or_else(|| source.and_then(|o| o.meta.model.clone().filter(|m| !m.is_empty())));
     if s.draft == Some(true) && model.is_some() && !can_run(server, model.as_deref()) {
         model = None;
@@ -578,12 +621,12 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         }
         Ok(given)
     };
-    let options = crate::meta::StartOptions {
+    let options = if asks { Default::default() } else { crate::meta::StartOptions {
         system: s.system.clone().filter(|t| !t.is_empty()),
         add_dirs: words("add_dirs", &s.add_dirs)?,
         allowed_tools: words("allowed_tools", &s.allowed_tools)?,
         disallowed_tools: words("disallowed_tools", &s.disallowed_tools)?,
-    };
+    } };
     // Codex, pi and Apple's model expose the same app MCP relay and take
     // Meta's prompt. Keep Claude-only launch flags restricted.
     let relayed_meta = matches!(program, "codex" | "pi" | "apple") && s.app_tools.as_deref().is_some_and(|tools| tools == ["app"]);
@@ -600,7 +643,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         fields.extend(source.map(|_| "fork_from"));
         return Err(invalid(format!("{}: claude's, not {}'s", fields.join(", "), model.as_deref().unwrap_or("default"))));
     }
-    if let Some(tools) = &s.app_tools {
+    if let Some(tools) = s.app_tools.as_ref().filter(|_| !asks) {
         if tools.len() > 4 || tools.iter().any(|t| !crate::state::is_id(t)) {
             return Err(invalid("app_tools is a list of up to 4 names"));
         }
@@ -622,10 +665,14 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     };
     let spawned_by = came.as_ref().map(|c| c.sid.clone()).or_else(|| s.spawned_by.clone().filter(|p| crate::state::is_id(p)));
     // (what input reads of the start: as a task's run's, its sender the task's)
-    let patched;
+    let mut patched = msg.clone();
+    // (only this host itself says who a message is from)
+    if let Some(m) = patched.as_object_mut() {
+        m.remove("_sender");
+    }
     let msg = match &came {
         Some(c) => {
-            let mut m = msg.clone();
+            let mut m = std::mem::take(&mut patched);
             m["spawned_by"] = json!(c.sid);
             if sent_by(server, conn, &m).is_none() {
                 m["_sender"] = json!({"kind": "host", "name": format!("Task \u{201c}{}\u{201d}", c.name),
@@ -634,18 +681,19 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
             patched = m;
             &patched
         }
-        None => msg,
+        None => &patched,
     };
     let origin_member = server.connections[&conn].origin.as_ref();
     let ask_default = s.ask_default.unwrap_or(wire::StartAskDefault::Deny);
-    if origin_member.is_some()
-        && (!env.is_empty()
-            || ask_default == wire::StartAskDefault::Allow
-            || matches!(mode_given.as_deref(), Some("bypassPermissions" | "dontAsk" | "auto"))
-            || !options.allowed_tools.is_empty())
-        && !server.allowed(conn, "shell", None)
+    if widens(s) && !server.allowed(conn, Level::HostWrite, None) {
+        return Err(Failure::Reply(Outgoing::from(denied(server, req_of(msg), Level::HostWrite))));
+    }
+    // (under another chat, what it says goes into that one as its turns end: as writing to it)
+    if came.is_none()
+        && let Some(under) = spawned_by.as_deref().and_then(|p| server.sessions.get(p))
+        && !server.allowed(conn, Level::BaudeWrite, Some(under))
     {
-        return Err(Failure::Reply(Outgoing::from(denied(req_of(msg), "shell"))));
+        return Err(Failure::Reply(Outgoing::from(denied(server, req_of(msg), Level::BaudeWrite))));
     }
     let sid = new_id();
     let prompt = s.prompt.clone().unwrap_or_default();
@@ -653,7 +701,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     // (a chat another started works as that one would, as anything it does its parent could have done: its mode
     // unless it asks for another, no stronger than its parent's; its parent's always-allowed tools; its folder
     // trusted where its parent's is: BaudeInternal#636. Not for a member that couldn't run a shell itself.)
-    let inherits = origin_member.is_none() || server.allowed(conn, "shell", None);
+    let inherits = origin_member.is_none() || server.allowed(conn, Level::HostWrite, None);
     let spawner = spawned_by.as_deref().and_then(|p| server.sessions.get(p)).filter(|_| inherits);
     let spawner_mode = spawner.and_then(|p| p.meta.mode.clone());
     let spawner_allowed = spawner.map(|p| p.allowed.clone()).unwrap_or_default();
@@ -704,9 +752,21 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         ..Default::default()
     };
     if let Some(origin) = origin_member {
-        meta.started_by = Some(crate::meta::StartedBy { id: origin.member.clone(), verified: origin.verified });
+        meta.started_by = Some(crate::meta::StartedBy::of(origin));
     } else if let Some(c) = &came {
         meta.started_by = c.by.clone();
+    }
+    meta.operator = match (&came, &meta.started_by) {
+        (Some(_), Some(by)) => by.origin().who().map(str::to_owned),
+        _ => crate::access::operator_of(server, conn),
+    };
+    // (a chat a contained one starts here is contained as it is: its own policy would be the host's default)
+    if let Some(parent) = meta.spawned_by.as_deref().and_then(|p| server.sessions.get(p)) {
+        (meta.profile, meta.policy) = (parent.meta.profile.clone(), parent.meta.policy);
+    }
+    if asks {
+        meta.asks = true;
+        meta.mode = Some("plan".into());
     }
     if let Some(c) = &came {
         meta.task_run = Some(crate::meta::TaskRunKept {
@@ -735,8 +795,8 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
             return Err(invalid(format!("no subscription account {account:?}")));
         }
         // (a named one only for whoever may pick subscriptions here, as moving a chat onto one asks)
-        if !account.is_empty() && !server.allowed(conn, "subscriptions_write", None) {
-            return Err(Failure::Reply(Outgoing::from(denied(req_of(msg), "subscriptions_write"))));
+        if !account.is_empty() && !server.allowed(conn, Level::HostWrite, None) {
+            return Err(Failure::Reply(Outgoing::from(denied(server, req_of(msg), Level::HostWrite))));
         }
         meta.profiles.insert(program.to_string(), account.clone());
     }
@@ -759,7 +819,9 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         session.remote_bot_memory = Some(text);
     }
     // (its head's own tools, run by its claude as relays to it: apptools.rs)
-    session.meta.app_tools = s.app_tools.clone().unwrap_or_default();
+    session.meta.app_tools = s.app_tools.clone().filter(|_| !asks).unwrap_or_default();
+    // (said now, not at its first message: a program with no sandbox, a folder it can't have)
+    crate::policy::launch(server, &session).map_err(invalid)?;
     crate::apptools::begin(server, conn, session.session_id(), &session.meta.app_tools);
     if s.attach == Some(true) {
         session.viewers.insert(conn, true);
@@ -787,7 +849,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
             write_json_indented(&senders_path(&server.dir, &sid), &senders).inspect_err(|_| crate::apptools::end(server, &sid))?;
         }
     }
-    let listing = crate::bot::listing(server, &session);
+    let listing = crate::bot::listing_to(server, conn, &session);
     server.updated.insert(sid.clone(), Instant::now());
     server.sessions.insert(sid.clone(), session);
     if let Some(c) = &came {
@@ -908,40 +970,28 @@ fn session_request(
     let req = Some(request.req().cloned());
     let sid = session.session_id().to_owned();
     let op = request.op();
-    let read = match request {
-        Request::Memory(m) => m.text.is_none() && m.seen.is_none(),
-        Request::BotDocs(d) => d.action != wire::BotDocsAction::Write,
-        Request::Bookmarks(_) => true,
-        Request::Attach(_)
-        | Request::Detach(_)
-        | Request::Transcript(_)
-        | Request::Subagents(_)
-        | Request::SendersOp(_)
-        | Request::Peek(_)
-        | Request::ChatSize(_)
-        | Request::BotPicture(_) => true,
-        _ => crate::tasks::takes(request) && crate::tasks::reads(request),
+    let (level, may) = match crate::needs::needs(request) {
+        crate::needs::Need::Chat(level) => (level, server.allowed(conn, level, Some(session))),
+        crate::needs::Need::Owner => (Level::HostWrite, crate::access::owns(server, conn, session)),
+        // (none of the others comes here: were one to, no less than writing to the chat)
+        _ => (Level::BaudeWrite, server.allowed(conn, Level::BaudeWrite, Some(session))),
     };
-    let capability = if read { "manage_read" } else { "manage_write" };
-    if !server.allowed(conn, capability, Some(session)) {
-        return Ok(Some(Outgoing::from(denied(req_of(msg), capability))));
+    if !may {
+        return Ok(Some(Outgoing::from(denied(server, req_of(msg), level))));
     }
     if crate::tasks::takes(request) {
-        if crate::tasks::needs_shell(request) && !server.allowed(conn, "shell", Some(session)) {
-            return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
-        }
         return Ok(Some(crate::tasks::session_op(server, conn, request, session)));
     }
     let bad = |detail: &str| Ok(Some(fail_out(req_of(msg), detail)));
     let mut changed = false;
     let result = match request {
         Request::Attach(attach) => {
-            let writes = server.allowed(conn, "manage_write", Some(session));
+            let writes = server.allowed(conn, Level::BaudeWrite, Some(session));
             let tools = attach.always_allow.as_deref().unwrap_or_default();
             if (attach.env.is_some() || !tools.is_empty())
-                && (!writes || !server.allowed(conn, "shell", Some(session)))
+                && (!writes || !server.allowed(conn, Level::HostWrite, Some(session)))
             {
-                return Ok(Some(Outgoing::from(denied(req_of(msg), if writes { "shell" } else { "manage_write" }))));
+                return Ok(Some(Outgoing::from(denied(server, req_of(msg), if writes { Level::HostWrite } else { Level::BaudeWrite }))));
             }
             if writes {
                 if let Some(env) = &attach.env {
@@ -950,7 +1000,8 @@ fn session_request(
                 session.allowed.extend(tools.iter().cloned());
             }
             // (its head back: its app tools carried to it from now)
-            if writes && attach.app_tools == Some(true) {
+            // (its owner's app's: nobody else's app answers in its place)
+            if attach.app_tools == Some(true) && crate::access::owns(server, conn, session) {
                 // (none here for it, the host having restarted since it started: made again from what it keeps)
                 if !crate::apptools::has(server, session.session_id()) {
                     let mut names = session.meta.app_tools.clone();
@@ -958,7 +1009,7 @@ fn session_request(
                     // the relay out of the persisted config and Meta's server.
                     if names.is_empty()
                         && crate::agenttools::supports_tools(session)
-                        && server.allowed(conn, "shell", Some(session))
+                        && server.allowed(conn, Level::HostWrite, Some(session))
                     {
                         names.push(if session.meta.bot.is_some() { "frames" } else { "voice" }.into());
                         session.tools_changed = session.process.is_some();
@@ -978,7 +1029,7 @@ fn session_request(
             crate::autofix::held(server, session, conn);
             Outgoing::from(wire::Attached {
                 req,
-                session: Some(crate::bot::listing(server, session)),
+                session: Some(crate::bot::listing_to(server, conn, session)),
                 // (each its agent's own permission request: any JSON its agent sends)
                 asks: Some(
                     session
@@ -992,7 +1043,13 @@ fn session_request(
                 ),
                 writes: Some(writes),
                 login: Some(crate::accounts::attached(server, conn, session.session_id())),
-                draft: Some(session.meta.composer.clone().filter(|_| writes)),
+                draft: Some(
+                    session
+                        .meta
+                        .draft_of(crate::access::operator_of(server, conn).as_deref(), server.operators.own())
+                        .filter(|_| writes)
+                        .cloned(),
+                ),
                 queue: Some(session.meta.queue.clone().filter(|_| writes)),
                 ..Default::default()
             })
@@ -1003,7 +1060,7 @@ fn session_request(
             server.updated.insert(sid.clone(), Instant::now());
             if session.meta.ephemeral
                 && session.attached
-                && server.allowed(conn, "manage_write", Some(session))
+                && server.allowed(conn, Level::BaudeWrite, Some(session))
             {
                 session.meta.grace = Some(constants::EPHEMERAL_S as f64);
             }
@@ -1095,9 +1152,6 @@ fn session_request(
             })
         }
         Request::AlwaysAllow(allow) => {
-            if !server.allowed(conn, "shell", Some(session)) {
-                return Ok(Some(Outgoing::from(denied(req_of(msg), "shell"))));
-            }
             if let Some(add) = &allow.add {
                 session.allowed.extend(add.iter().cloned());
             } else {
@@ -1121,12 +1175,21 @@ fn session_request(
             if session.busy {
                 return bad("it's at a turn: stop it, or wait for its end, first");
             }
-            session.meta.cwd = cwd.to_string_lossy().into_owned();
+            let was = std::mem::replace(&mut session.meta.cwd, cwd.to_string_lossy().into_owned());
+            // (a contained one: not somewhere it can't be)
+            if let Err(why) = crate::policy::launch(server, session) {
+                session.meta.cwd = was;
+                return Err(invalid(why));
+            }
             if let Some(proc) = &mut session.process {
                 proc.stop(true, true);
             }
             changed = true;
             Outgoing::from(wire::CwdSet { req, session: sid, cwd: Some(cwd.to_string_lossy().into_owned()), ..Default::default() })
+        }
+        Request::AgentPolicySet(asked) => {
+            server.dirty = true;
+            crate::policy::set(server, session, req, asked)
         }
         Request::Rename(rename) => {
             let title = tidy(rename.title.as_deref().unwrap_or_default(), 200);
@@ -1149,7 +1212,7 @@ fn session_request(
             changed = true;
             Outgoing::from(wire::Renamed {
                 req,
-                session: Some(crate::bot::listing(server, session)),
+                session: Some(crate::bot::listing_to(server, conn, session)),
                 ..Default::default()
             })
         }
@@ -1228,14 +1291,17 @@ fn session_request(
             }));
         }
         Request::Seen(seen) => {
-            if let Some(ended) = &session.meta.ended
-                && session.meta.seen.as_ref() != Some(ended)
+            let (who, own) = (crate::access::operator_of(server, conn), server.operators.own());
+            let had = session.meta.seen_of(who.as_deref(), own);
+            if let Some(ended) = session.meta.ended.clone()
+                && had.as_ref() != Some(&ended)
                 && seen.upto.as_i64().unwrap_or(0) >= ended.size.as_i64().unwrap_or(i64::MAX)
             {
-                session.meta.seen = Some(ended.clone());
+                session.meta.set_seen(who.as_deref(), own, Some(ended));
                 changed = true;
             }
-            Outgoing::from(wire::SeenSet { req, session: sid, seen: Some(session.meta.seen.clone()), ..Default::default() })
+            let seen = session.meta.seen_of(who.as_deref(), own);
+            Outgoing::from(wire::SeenSet { req, session: sid, seen: Some(seen), ..Default::default() })
         }
         Request::Peek(_) => {
             // (what its turn's tools look at, small, for Running's pictures, #492: on a thread of its own)
@@ -1244,12 +1310,11 @@ fn session_request(
             } else {
                 BTreeMap::new()
             };
-            let shown: BTreeMap<String, crate::state::Peek> =
-                [("browser", "browser_read"), ("terminal", "shell")]
-                    .into_iter()
-                    .filter(|(k, cap)| peeks.contains_key(*k) && server.allowed(conn, cap, None))
-                    .map(|(k, _)| (k.to_owned(), peeks[k].clone()))
-                    .collect();
+            // (what its tools look at is as much the chat's as what they say)
+            let shown: BTreeMap<String, crate::state::Peek> = ["browser", "terminal"]
+                .into_iter()
+                .filter_map(|k| Some((k.to_owned(), peeks.get(k)?.clone())))
+                .collect();
             let browser = crate::agenttools::browser_as(server, session);
             let (Some(tx), Some(host)) = (
                 server.connections.get(&conn).map(|c| c.tx.clone()),
@@ -1284,8 +1349,8 @@ fn session_request(
                 let Some(parent) = server.sessions.get(&under).filter(|s| !s.meta.ephemeral) else {
                     return bad("The parent chat is unavailable");
                 };
-                if !server.allowed(conn, "manage_write", Some(parent)) {
-                    return Ok(Some(Outgoing::from(denied(req_of(msg), "manage_write"))));
+                if !server.allowed(conn, Level::BaudeWrite, Some(parent)) {
+                    return Ok(Some(Outgoing::from(denied(server, req_of(msg), Level::BaudeWrite))));
                 }
                 if !valid_nest(&sid, &under, |id| {
                     let Some(parent) = server.sessions.get(id) else { return [None, None] };
@@ -1327,13 +1392,6 @@ fn session_request(
             Outgoing::from(wire::ResumeCancelled { req, session: sid, ..Default::default() })
         }
         Request::Bot(asked) => {
-            if matches!(asked.bot, Some(Some(_))) {
-                for capability in ["shell", "browser_write"] {
-                    if !server.allowed(conn, capability, Some(session)) {
-                        return Ok(Some(Outgoing::from(denied(req_of(msg), capability))));
-                    }
-                }
-            }
             let was_bot = session.meta.bot.is_some();
             match bot::set(server, session, asked) {
                 Ok(result) => {
@@ -1411,7 +1469,7 @@ fn session_request(
                 || asked.upto.clone().flatten().is_some();
             if sending {
                 Writer::from_connection(server, conn).check(server, session, false)
-                    .map_err(|cap| Failure::Reply(agent_access::refusal(req, cap).into()))?;
+                    .map_err(|cap| Failure::Reply(agent_access::refusal(server, req, cap).into()))?;
                 desktop_ready(server, session)?;
             }
             return queue_change(server, conn, asked, msg, session).map(Some);
@@ -1445,7 +1503,7 @@ fn session_request(
             let writer = Writer::from_connection(server, conn);
             if waits_on.done != Some(true) {
                 writer.check(server, session, false)
-                    .map_err(|cap| Failure::Reply(agent_access::refusal(req.clone(), cap).into()))?;
+                    .map_err(|cap| Failure::Reply(agent_access::refusal(server, req.clone(), cap).into()))?;
             }
             let key = on.key.as_deref().map(|s| shorten(s, 64)).filter(|k| !k.is_empty());
             let (on_session, on_host) = (on.session.as_str(), on.host.clone().flatten());
@@ -1522,7 +1580,9 @@ fn save_draft(
 ) -> Result<Outgoing, Failure> {
     let sid = session.session_id().to_owned();
     let req = Some(d.req.clone().flatten());
-    match crate::drafts::save(session.meta.composer.as_ref(), d) {
+    let who = crate::access::operator_of(server, conn);
+    let own = server.operators.own();
+    match crate::drafts::save(session.meta.draft_of(who.as_deref(), own), d) {
         crate::drafts::SaveOutcome::Invalid => Ok(Outgoing::from(wire::Error {
             req,
             error: "invalid data type".into(),
@@ -1539,7 +1599,7 @@ fn save_draft(
         })),
         crate::drafts::SaveOutcome::Saved { draft, keep } => {
             if let Some(kept) = keep {
-                session.meta.composer = Some(kept.clone());
+                session.meta.set_draft(who.as_deref(), own, kept.clone());
                 session.save(&server.dir)?;
                 let changed = Outgoing::from(wire::DraftChanged {
                     session: Some(sid.clone()),
@@ -1547,7 +1607,11 @@ fn save_draft(
                     ..Default::default()
                 });
                 for &viewer in session.viewers.keys() {
-                    if viewer != conn && server.allowed(viewer, "manage_write", Some(session)) {
+                    // (each operator's draft is told their own apps alone)
+                    if viewer != conn
+                        && crate::access::operator_of(server, viewer) == who
+                        && server.allowed(viewer, Level::BaudeWrite, Some(session))
+                    {
                         server.send(viewer, changed.clone());
                     }
                 }
@@ -1607,7 +1671,7 @@ fn has_linked_file(linked: &BTreeSet<PathBuf>, path: &Path) -> bool {
 }
 
 /// A file in one of its chats' folders, or linked or named in the chat msg.session's transcript (read in chunks via
-/// offset), read off the lock; a member's only in a folder or chat it may read.
+/// offset), read off the lock.
 fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgoing> {
     let path = expand(asked.path.as_deref().unwrap_or_default());
     let path_str = path.to_string_lossy().into_owned();
@@ -1621,14 +1685,20 @@ fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgo
         }));
     }
     let resolved = real(&path);
-    let managed = server.sessions.values().any(|s| {
+    // (through the mesh, or a chat's tools for somebody else: whoever reads the host's files (needs.rs) reads any, but
+    // those that would make them somebody else)
+    let reads_any = server.connections[&conn].origin.is_some();
+    if reads_any && crate::hostops::kept_from(server, conn, Some(&path_str)) {
+        return Some(Outgoing::from(denied(server, req, Level::HostWrite)));
+    }
+    let managed = reads_any || server.sessions.values().any(|s| {
         Some(s.meta.cwd.as_str()).filter(|c| !c.is_empty()).is_some_and(|cwd| resolved.starts_with(real(&expand(cwd))))
-            && server.allowed(conn, "manage_read", Some(s))
+            && server.allowed(conn, Level::BaudeRead, Some(s))
     });
     let linkable = (!managed)
         .then(|| asked.session.as_deref().filter(|sid| !sid.is_empty()).and_then(|sid| server.sessions.get(sid)))
         .flatten()
-        .filter(|s| server.allowed(conn, "manage_read", Some(s)))
+        .filter(|s| server.allowed(conn, Level::BaudeRead, Some(s)))
         .map(|s| {
             (
                 s.session_id().to_owned(),
@@ -1637,9 +1707,8 @@ fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgo
             )
         });
     if !managed && linkable.is_none() {
-        return Some(refused_read(server, conn, req, &path));
+        return Some(Outgoing::from(not_in_folder(req, path_str)));
     }
-    let member = server.connections[&conn].origin.is_some();
     let (offset, limit) = (
         unsigned(&asked.offset).unwrap_or(0),
         int(&asked.limit)
@@ -1654,16 +1723,7 @@ fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgo
                 .map(|t| linked_files(&sid, &t, cwd.as_deref()))
                 .unwrap_or_default();
             if !has_linked_file(&linked, &path) {
-                return if member {
-                    Outgoing::from(denied(req.clone(), "manage_read"))
-                } else {
-                    Outgoing::from(wire::File {
-                        req,
-                        path: Some(path_str.clone()),
-                        error: Some(crate::wording::say("host_errors.not_in_session_folder", &[])),
-                        ..Default::default()
-                    })
-                };
+                return Outgoing::from(not_in_folder(req, path_str));
             }
         }
         let read = || -> io::Result<wire::File> {
@@ -1710,17 +1770,9 @@ fn read_file(server: &Server, conn: u64, asked: &wire::ReadFile) -> Option<Outgo
     None
 }
 
-/// read_file's refusal of a path in no chat's folder it may read: a member's, refused; this host's own, said.
-fn refused_read(server: &Server, conn: u64, req: crate::server::Req, path: &Path) -> Outgoing {
-    if server.connections[&conn].origin.is_some() {
-        return Outgoing::from(denied(req, "manage_read"));
-    }
-    Outgoing::from(wire::File {
-        req,
-        path: Some(path.to_string_lossy().into_owned()),
-        error: Some(crate::wording::say("host_errors.not_in_session_folder", &[])),
-        ..Default::default()
-    })
+/// read_file's refusal of a path in no chat's folder, nor linked in the chat it's asked for.
+fn not_in_folder(req: crate::server::Req, path: String) -> wire::File {
+    wire::File { req, path: Some(path), error: Some(crate::wording::say("host_errors.not_in_session_folder", &[])), ..Default::default() }
 }
 
 fn trash(path: &Path) -> io::Result<Trashed> {
@@ -1907,6 +1959,8 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         };
         return Err(invalid(crate::deps::say(&dep, &feature)));
     }
+    // (worked out again at every launch: whoever started it may do less here now, and its model may have changed)
+    let contained = crate::policy::launch(server, session).map_err(invalid)?;
     let resumed = session.transcript(&server.dir).is_some();
     // (a new agent, its model's perhaps: how it says what it writes learned again; nothing of the last one's going)
     session.streamed = false;
@@ -1934,14 +1988,17 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         crate::proxied::spawn(start, server.agents.clone())
     } else {
         let (told, bot_folder) = crate::bot::told(server, session);
-        let tools = crate::agenttools::agent_tools(server, session);
+        let tools = crate::agenttools::agent_tools(server, session).filter(|_| !session.meta.asks);
+        let settings = (session.meta.asks || contained != crate::policy::Sandbox::None).then(|| {
+            crate::policy::claude_settings(&server.dir, contained, &session.meta.cwd, bot_folder.as_deref())
+        });
         if program(session.meta.model.as_deref()) == "pi" {
             // (pi here writes its session itself: a run of it elsewhere no more)
             crate::proxied::release(session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or(session.session_id()));
         }
         let deferred = session.meta.next_permission_mode.as_deref() == Some(BYPASS) && program_name == "claude";
         let agent = launch_local(session, deferred, |session| {
-            Agent::spawn(session, resumed, told, bot_folder.as_deref(), server.agents.clone(), tools)
+            Agent::spawn(session, resumed, told, bot_folder.as_deref(), server.agents.clone(), tools, settings)
         })?;
         if deferred {
             let _ = session.save(&server.dir);
@@ -1949,6 +2006,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         agent
     });
     session.tools_changed = false;
+    session.contained = Some(contained);
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());
@@ -2026,20 +2084,34 @@ fn input(
     let said = crate::agentmsg::HeadSaid::of(&value);
     // Direct and held sends use the acting connection. The host's own
     // deliveries (conn 0) check their saved writers before joining text.
-    if !start && conn != 0 && let Some(needs_shell) = input_access(session, &said, &value)
+    if !start && conn != 0 && let Some(needs_shell) = input_access(&said, &value)
         && let Err(cap) = Writer::from_connection(server, conn).check(server, session, needs_shell)
     {
-        let refused = || Failure::Reply(agent_access::refusal(req_of(msg), cap).into());
+        let refused = || Failure::Reply(agent_access::refusal(server, req_of(msg), cap).into());
         value = restricted_denial(session, &said, &value).ok_or_else(refused)?;
     }
+    // (a conversation lost is its owner's to lose)
+    if conn != 0 && !start && said.request.subtype.as_deref() == Some("rewind_conversation") && !crate::access::owns(server, conn, session) {
+        return Err(Failure::Reply(denied(server, req_of(msg), Level::HostWrite).into()));
+    }
+    // (who a message is from is this host's own to say: a start's, cleaned already, or a delivery of its own)
+    let own;
+    let msg = if conn != 0 && !start && msg.get("_sender").is_some() {
+        let mut m = msg.clone();
+        m.as_object_mut().map(|m| m.remove("_sender"));
+        own = m;
+        &own
+    } else {
+        msg
+    };
     match said.kind.as_deref() {
         // A completed Realtime utterance is already answered by the audio
         // model. Append it to both histories without starting a second turn.
         Some("realtime_message") => {
             if program(session.meta.model.as_deref()) != "codex" || !session.keeps_transcript()
                 || session.meta.ephemeral || session.meta.archived
-                || !server.allowed(conn, "shell", Some(session))
-                || !server.allowed(conn, "manage_write", Some(session))
+                || !server.allowed(conn, Level::HostWrite, Some(session))
+                || !server.allowed(conn, Level::BaudeWrite, Some(session))
                 || !session.viewers.contains_key(&conn)
             {
                 return Err(invalid("Cannot record voice in this chat"));
@@ -2115,15 +2187,29 @@ fn input(
             let sender = msg
                 .get("_sender")
                 .cloned()
-                .unwrap_or_else(|| serde_json::to_value(sent_by(server, conn, msg)).unwrap_or_default());
-            if conn != 0 && sender.is_null() && session.meta.ended.is_some() {
-                session.meta.seen = session.meta.ended.clone();
+                .unwrap_or_else(|| serde_json::to_value(sender_of(server, conn, msg)).unwrap_or_default());
+            let speaks = sender["kind"] == "operator";
+            if conn != 0 && (sender.is_null() || speaks) && session.meta.ended.is_some() {
+                let who = crate::access::operator_of(server, conn);
+                let ended = session.meta.ended.clone();
+                session.meta.set_seen(who.as_deref(), server.operators.own(), ended);
+            }
+            // (a turn is theirs whose message began it: what its tokens are counted to, and who its questions are for)
+            if !at_turn {
+                session.meta.turn_by = sender["operator"].as_str().map(str::to_owned).or_else(|| session.meta.operator.clone());
             }
             if sender.is_object() {
                 if !value["message"].is_object() {
                     value["message"] = json!({});
                 }
-                value["message"]["content"] = said_by(&sender, &value["message"]["content"]);
+                // (its agent's told who's speaking when it isn't the one whose chat it is)
+                let owner = session.meta.operator.as_deref();
+                if !speaks {
+                    value["message"]["content"] = said_by(&sender, None, &value["message"]["content"]);
+                } else if owner.is_some() && sender["operator"].as_str() != owner {
+                    let owner = server.operators.name(owner.unwrap_or_default());
+                    value["message"]["content"] = said_by(&sender, Some(&owner), &value["message"]["content"]);
+                }
                 let path = senders_path(&server.dir, &sid);
                 let mut senders = if path.exists() {
                     read_json(&path).filter(Value::is_object)
@@ -2157,6 +2243,22 @@ fn input(
         }
         Some("control_response") => {
             let rid = ask_key(&said.response.request_id).unwrap_or_default();
+            let allows = said.response.response.behavior.as_deref() == Some("allow");
+            // (the first answer counts)
+            if conn != 0 && allows && !session.asks.contains_key(&rid) {
+                return Err(invalid("That permission is no longer waiting"));
+            }
+            // Somebody who may write to it but not run a shell here allows what was asked, as it was asked: not another
+            // command in its place, nor a rule for later.
+            if conn != 0 && allows && server.level(conn) < Level::HostWrite {
+                let held = &session.asks[&rid];
+                let mut input = held["request"]["input"].clone();
+                let answers = &value["response"]["response"]["updatedInput"]["answers"];
+                if held["request"]["tool_name"] == "AskUserQuestion" && input.is_object() && answers.is_object() {
+                    input["answers"] = answers.clone();
+                }
+                value = control(&held["request_id"], json!({"behavior": "allow", "updatedInput": input}));
+            }
             if said.response.response.behavior.as_deref() == Some("allow") && said.response.response.updated_input.is_none() {
                 let Some(held) = session.asks.get(&rid) else {
                     return Err(invalid("That permission is no longer waiting"));
@@ -2200,7 +2302,7 @@ fn input(
                     let can_start = agent::claude().is_some();
                     if can_start && !start && conn != 0 && needs_launch(server, session) {
                         Writer::from_connection(server, conn).check(server, session, false)
-                            .map_err(|cap| Failure::Reply(agent_access::refusal(req_of(msg), cap).into()))?;
+                            .map_err(|cap| Failure::Reply(agent_access::refusal(server, req_of(msg), cap).into()))?;
                     }
                     session.init.push((conn, rid));
                     if can_start {
@@ -2567,9 +2669,11 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                             msg["uuid"] = json!(uuid);
                             end = Some(wire::TurnEnd { uuid, size: (stat.len() as i64).into() });
                             session.meta.ended = end.clone();
-                            if session.meta.seen.as_ref().and_then(|s| s.size.as_i64()).unwrap_or(0) > stat.len() as i64 {
+                            let past = |s: &wire::TurnEnd| s.size.as_i64().unwrap_or(0) > stat.len() as i64;
+                            if session.meta.seen.as_ref().is_some_and(past) {
                                 session.meta.seen = Default::default();
                             }
+                            session.meta.seen_by.retain(|_, seen| !past(seen));
                         }
                     }
                     // Told as it happens, so a turn too short for a listing to see isn't missed.
@@ -2588,7 +2692,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     for (&conn, c) in &server.connections {
                         if c.subscribed
                             && (c.archived || !archived)
-                            && server.allowed(conn, "manage_read", Some(&session))
+                            && server.allowed(conn, Level::BaudeRead, Some(&session))
                         {
                             server.send(conn, ended.clone());
                         }
@@ -3020,6 +3124,25 @@ fn sent_by(server: &Server, conn: u64, msg: &Value) -> Option<baude_wire::types:
     Some(clean_sender(&said))
 }
 
+/// sent_by, with whose doing it is; or, from a person's own app, that operator (None: not known who).
+fn sender_of(server: &Server, conn: u64, msg: &Value) -> Option<wire::Sender> {
+    let by = crate::access::operator_of(server, conn);
+    if let Some(sender) = sent_by(server, conn, msg) {
+        return Some(wire::Sender { operator: by.map(Some), ..sender });
+    }
+    let by = by?;
+    let origin = server.connections.get(&conn)?.origin.as_ref();
+    let host = origin.map_or(server.id(), |o| o.member.as_str());
+    Some(wire::Sender {
+        kind: wire::SenderKind::Operator,
+        name: Some(server.operators.name(&by)),
+        host: Some(host.to_owned()),
+        host_name: Some(server.mesh.name(server.id(), server.name(), host)),
+        operator: Some(Some(by)),
+        ..Default::default()
+    })
+}
+
 fn escape_markup(text: &str, attribute: bool) -> String {
     let text = text
         .replace('&', "&amp;")
@@ -3032,7 +3155,8 @@ fn escape_markup(text: &str, attribute: bool) -> String {
     }
 }
 
-fn said_by(sender: &Value, content: &Value) -> Value {
+/// A message's content with who it's from said before it (owner: it's from an operator other than the chat's, this one).
+fn said_by(sender: &Value, owner: Option<&str>, content: &Value) -> Value {
     let name = text(&sender["name"]);
     let mut who = match (sender["kind"].as_str(), name) {
         (Some("bot"), Some(name)) => format!("{name}, a Bot"),
@@ -3059,10 +3183,11 @@ fn said_by(sender: &Value, content: &Value) -> Value {
             ))
         })
         .collect();
-    let head = format!(
-        "<baude-sender{attrs}>A message from {}, not from your user</baude-sender>\n\n",
-        escape_markup(&who, false)
-    );
+    let line = match owner {
+        Some(owner) => crate::wording::say_with("operators.speaks", &[("name", who.into()), ("owner", owner.into())]),
+        None => format!("A message from {who}, not from your user"),
+    };
+    let head = format!("<baude-sender{attrs}>{}</baude-sender>\n\n", escape_markup(&line, false));
     if let Some(content) = content.as_str() {
         return json!(head + content);
     }
@@ -3094,7 +3219,7 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
     let given = said.uuid.as_deref().filter(|u| crate::state::is_id(u));
     let ChatQueue { mut turns, upto, .. } = queue(session);
     let id = given.map_or_else(new_id, str::to_owned);
-    let sender = sent_by(server, conn, msg);
+    let sender = sender_of(server, conn, msg);
     turns.push(wire::QueuedMessage {
         id,
         text,
@@ -3137,7 +3262,7 @@ fn queue_change(
     session: &mut Session,
 ) -> Result<Outgoing, Failure> {
     let was = queue(session);
-    let sent = sent_by(server, conn, msg);
+    let sent = sender_of(server, conn, msg);
     let mut ids: BTreeSet<String> =
         asked.drop.clone().flatten().unwrap_or_default().into_iter().filter(|id| is_id(id)).collect();
     let mut turns: Vec<wire::QueuedMessage> = was
@@ -3185,7 +3310,7 @@ fn queue_change(
     if let Some(id) = send_now.as_deref().filter(|id| was.turns.iter().any(|t| &t.id == id))
         && let Err(cap) = agent_access::queue_access(server, session, id)
     {
-        return Ok(agent_access::refusal(req_of(msg), cap).into());
+        return Ok(agent_access::refusal(server, req_of(msg), cap).into());
     }
     let was_upto = was.upto.clone().flatten();
     let upto = send_now.as_deref().or(was_upto.as_deref());
@@ -3268,7 +3393,7 @@ fn write_queue(
         ..Default::default()
     });
     for &viewer in session.viewers.keys() {
-        if Some(viewer) != except && server.allowed(viewer, "manage_write", Some(session)) {
+        if Some(viewer) != except && server.allowed(viewer, Level::BaudeWrite, Some(session)) {
             server.send(viewer, changed.clone());
         }
     }
@@ -3735,23 +3860,16 @@ fn known(session: &Session, id: &str) -> bool {
     session.meta.taken.iter().any(|t| t == id) || session.meta.queue.iter().flat_map(|q| &q.turns).any(|t| t.id == id)
 }
 
-fn shell_tool(tool: &Value) -> bool {
-    tool.as_str()
-        .is_some_and(|t| matches!(t.split('(').next(), Some("Bash" | "PowerShell")))
-}
-
 /// None for reads, stopping and reducing permissions. Other requests
 /// need send access, plus shell access when they can configure tools.
-fn input_access(session: &Session, said: &crate::agentmsg::HeadSaid, raw: &Value) -> Option<bool> {
+fn input_access(said: &crate::agentmsg::HeadSaid, raw: &Value) -> Option<bool> {
     if said.is("user") || said.is("realtime_message") {
         return Some(false);
     }
     Some(match said.kind.as_deref() {
         // A deny can carry a message. Require ordinary send access for the original payload.
-        Some("control_response") if said.response.response.behavior.as_deref() == Some("deny") => false,
-        Some("control_response") => ask_key(&said.response.request_id)
-                .and_then(|id| session.asks.get(&id))
-                .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"])),
+        // (allowing what its agent asks is what writing to it is: its agent does what it may, contained as it is)
+        Some("control_response") => false,
         Some("control_request") => match said.request.subtype.as_deref() {
             Some("get_settings" | "get_context_usage" | "interrupt" | "stop_task" | "initialize") => return None,
             Some("set_permission_mode") if said.request.mode.is_some() && safe_mode(said.request.mode.as_deref()) => return None,
@@ -3771,16 +3889,6 @@ fn input_access(session: &Session, said: &crate::agentmsg::HeadSaid, raw: &Value
 
 fn safe_mode(mode: Option<&str>) -> bool {
     matches!(mode, None | Some("default" | "plan" | "acceptEdits"))
-}
-
-pub(crate) fn unsafe_session(session: &Session) -> bool {
-    !safe_mode(session.meta.mode.as_deref())
-        || !safe_mode(session.meta.next_permission_mode.as_deref())
-        || session.pending_modes.iter().any(|change| !safe_mode(Some(&change.mode)))
-        || session.meta.bot.is_some()
-        || session.allowed.contains("Bash")
-        || session.allowed.contains("PowerShell")
-        || session.meta.options.allowed_tools.iter().any(|t| shell_tool(&json!(t)))
 }
 
 fn ask_timeout(session: &Session) -> Option<Duration> {
@@ -3863,6 +3971,31 @@ pub(crate) fn resolve_asks(
 mod tests {
     use super::*;
 
+    /// What Baude Write may not ask of a start: each would have the agent act as this machine's user.
+    #[test]
+    fn a_start_that_would_loosen_its_agent_is_told_from_one_that_would_not() {
+        let start = |more: Value| -> wire::Start { serde_json::from_value(more).unwrap() };
+        for plain in [
+            json!({"op": "start", "prompt": "hello", "cwd": "/tmp", "model": "opus", "effort": "high"}),
+            json!({"op": "start", "mode": "plan", "env": {}, "allowed_tools": []}),
+            json!({"op": "start", "mode": "acceptEdits", "disallowed_tools": ["Bash"], "ask_default": "deny"}),
+        ] {
+            assert!(!widens(&start(plain.clone())), "{plain}");
+        }
+        for wide in [
+            json!({"op": "start", "mode": "bypassPermissions"}),
+            json!({"op": "start", "mode": "auto"}),
+            json!({"op": "start", "mode": "one nobody knows"}),
+            json!({"op": "start", "env": {"PATH": "/tmp"}}),
+            json!({"op": "start", "allowed_tools": ["Bash"]}),
+            json!({"op": "start", "ask_default": "allow"}),
+            json!({"op": "start", "browser_profile": "Work"}),
+            json!({"op": "start", "account": "somebody"}),
+        ] {
+            assert!(widens(&start(wide.clone())), "{wide}");
+        }
+    }
+
     #[test]
     fn permission_mode_idle_stopping_and_pending_gate() {
         let mut session = Session::default();
@@ -3872,10 +4005,8 @@ mod tests {
         session.process = Some(agent::Agent::proxied(1, input));
         prepare_mode(&mut session, "auto".into());
         request_mode(&mut session.pending_modes, "one".into(), "auto".into(), true);
-        assert!(unsafe_session(&session));
         assert_eq!(session.meta.mode.as_deref(), Some("default"));
         assert!(!finish_mode(&mut session, "one", false, Some("denied")));
-        assert!(!unsafe_session(&session));
         session.process.as_mut().unwrap().stopping = true;
         prepare_mode(&mut session, "plan".into());
         assert_eq!(session.meta.mode.as_deref(), Some("plan"));
@@ -3896,7 +4027,7 @@ mod tests {
         request_mode(&mut session.pending_modes, "two".into(), "bypassPermissions".into(), true);
         assert!(finish_mode(&mut session, "two", false, Some(why)));
         assert_eq!(session.meta.mode.as_deref(), Some("default"));
-        assert!(session.meta.next_permission_mode.as_deref() == Some(BYPASS) && unsafe_session(&session));
+        assert!(session.meta.next_permission_mode.as_deref() == Some(BYPASS));
         assert!(sent.try_recv().is_err() && session.asks.contains_key("waiting"));
         let mut restart = Session::default();
         restart.meta = serde_json::from_slice(&serde_json::to_vec(&session.meta).unwrap()).unwrap();

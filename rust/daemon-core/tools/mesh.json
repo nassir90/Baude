@@ -23,6 +23,53 @@
   }
  },
  {
+  "name": "access",
+  "description": "Who may do what on a host, or with one of its chats, and why, in words: each person or machine, what they can and can't do, and warnings (an agent with no sandbox, whose subscriptions are spent). Answers \"who can use this?\". With level, share or only it tries that change and says who would gain and lose what: nothing is changed. Answers \"what would this do?\", so use it before anybody's access is changed. To make a change, or undo one by its id, call_op access_set, which asks your user first; call_op access with log true lists the changes made.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "host": {
+     "type": "string",
+     "description": "A host's id or name (hosts); this one if none"
+    },
+    "chat": {
+     "type": "string",
+     "description": "A chat's or Bot's session id: who may use it, not the host"
+    },
+    "who": {
+     "type": "string",
+     "description": "One person, by name, operator:<id> or machine:<id>, or \"operators\" (everybody let in here); everybody if none. Needed with level or share"
+    },
+    "level": {
+     "type": "string",
+     "enum": [
+      "none",
+      "baude_read",
+      "host_read",
+      "baude_write",
+      "host_write"
+     ],
+     "description": "Try: this level on the host. Each has all those before it"
+    },
+    "share": {
+     "type": "string",
+     "enum": [
+      "none",
+      "read",
+      "ask",
+      "write"
+     ],
+     "description": "Try: this share of the chat (none: not shared with them)"
+    },
+    "only": {
+     "type": "boolean",
+     "description": "Try: the chat only for those it's shared with, or not"
+    }
+   },
+   "required": []
+  }
+ },
+ {
   "name": "start_session",
   "description": "Start a new session on a host: a chat of its own in Baude's left bar, not one of your native subagents (Claude Code's Agent tool, Codex's agents). Do the work in this chat by default. Use a session only when the user asked for one, or for a separate line of work, a cheaper model, another subscription, or a host that stays up longer. To run a command or read a file on another machine, use ssh instead. Give it a prompt (it doesn't see this chat) and, unless wait is false, wait for its answer. With wait false, its answer comes to you as a message from it once its turn ends (or what stopped it, or the permission it waits on). It runs in cwd on that host (its home if none), in Auto mode unless you pick a lower one; permissions it needs wait for its user. Its id and host come back for message_chat. subscriptions shows which account has room (account).",
   "inputSchema": {

@@ -8,7 +8,7 @@ use std::{
     fs,
     io::Read,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Stdio,
     sync::{Mutex, OnceLock},
     time::{Duration, UNIX_EPOCH},
 };
@@ -42,11 +42,10 @@ fn say(key: &str) -> String {
 
 /// git's output (its first limit bytes: stopped past that), or Err(why) if it failed.
 fn host_git(cwd: &str, args: &[&str], timeout: u64, limit: usize) -> Result<String, String> {
-    let mut child = Command::new("git")
+    let mut child = gitread::git_reader()
         .arg("-C")
         .arg(cwd)
         .args(args)
-        .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -154,7 +153,7 @@ pub(crate) fn list_dir(asked: &wire::ListDir) -> Result<wire::Dir, Failure> {
     entries.truncate(DIR_LIMIT);
     let names: Vec<&str> = entries.iter().map(|(n, _)| n.as_str()).collect();
     let ignored: Vec<String> = crate::procs::run(
-        Command::new("git").args(["-C", &real_path, "check-ignore", "--stdin", "-z"]),
+        gitread::git_reader().args(["-C", &real_path, "check-ignore", "--stdin", "-z"]),
         Some(names.join("\0").as_bytes()),
         Some(Duration::from_secs(10)),
     )
@@ -560,7 +559,7 @@ pub(crate) fn git(host: &Host, g: &wire::Git) -> Result<Said, Failure> {
     // (a merge's against its first parent, as its card counts it)
     // (names as they are, never patterns or in escapes; one renamed by its old name too, else it's all new)
     let mut args =
-        vec!["--literal-pathspecs", "-c", "core.quotePath=false", "show", "--format=", "-M", "-m", "--first-parent", sha, "--"];
+        vec!["--literal-pathspecs", "-c", "core.quotePath=false", "show", "--no-ext-diff", "--no-textconv", "--format=", "-M", "-m", "--first-parent", sha, "--"];
     let one = path.as_deref().filter(|p| !p.is_empty());
     let was = one.and_then(|p| gitread::renamed_from(&top, sha, p));
     args.extend(was.as_deref());

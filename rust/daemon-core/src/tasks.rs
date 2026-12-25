@@ -31,6 +31,7 @@ use tokio::{
     time::sleep,
 };
 
+use crate::access::Level;
 use crate::filelines::FileLines;
 use crate::forms::{self, answered, clean_field, coerce, field_said};
 use crate::imagehead;
@@ -1849,25 +1850,6 @@ pub(crate) fn takes(request: &Request) -> bool {
     )
 }
 
-/// Does a chat's task request need a shell's worth of leave too: a task run, bound, or set is a script run on this host
-/// with its Bot's authority, each triggered run after it too (P537).
-pub(crate) fn needs_shell(request: &Request) -> bool {
-    match request {
-        Request::RunTask(_) | Request::TaskBind(_) => true,
-        Request::Tasks(t) => t.set.is_some(),
-        _ => false,
-    }
-}
-
-/// Is a chat's task request a read (manage_read), not a write?
-pub(crate) fn reads(request: &Request) -> bool {
-    match request {
-        Request::TaskGet(_) | Request::TaskRunGet(_) | Request::TaskChoices(_) => true,
-        Request::Tasks(t) => t.set.is_none() && t.delete.is_none(),
-        _ => false,
-    }
-}
-
 /// A Bot's tasks' request on its chat s (removed from the server's sessions as it's answered).
 pub(crate) fn session_op(server: &mut Server, conn: u64, request: &Request, s: &mut Session) -> baude_wire::Outgoing {
     let req = Some(request.req().cloned());
@@ -1886,7 +1868,7 @@ pub(crate) fn session_op(server: &mut Server, conn: u64, request: &Request, s: &
                 .connections
                 .get(&conn)
                 .and_then(|c| c.origin.as_ref())
-                .map(|o| crate::meta::StartedBy { id: o.member.clone(), verified: o.verified });
+                .map(crate::meta::StartedBy::of);
             task_op(server, s, request, by, req.clone())
         }
     };
@@ -2865,7 +2847,7 @@ pub(crate) fn hello(
     conn: u64,
     task: &wire::HelloTask,
     req: Req,
-) -> Result<Option<crate::meta::StartedBy>, wire::Error> {
+) -> Result<(), wire::Error> {
     let Some(bot) = bot_of(server, &task.run, &task.token) else {
         return Err(crate::server::refusal(
             req,
@@ -2874,12 +2856,11 @@ pub(crate) fn hello(
             say("host_errors.no_task_token", &[]),
         ));
     };
-    let sid = bot.id.clone();
     if let Some(c) = server.connections.get_mut(&conn) {
+        c.acting = Some(bot.id.clone());
         c.task = Some(ScriptConn { run: task.run.clone(), bot });
-        c.acting = Some(sid.clone());
     }
-    Ok(server.sessions.get(&sid).and_then(|s| s.meta.started_by.clone()))
+    Ok(())
 }
 
 /// task_report and task_ask, a task's script's on this machine's socket (None: answered later, by itself).
@@ -2888,9 +2869,9 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
     if server
         .connections
         .get(&conn)
-        .is_some_and(|c| c.origin.is_some())
+        .is_some_and(|c| c.origin.as_ref().is_some_and(|o| !o.chat))
     {
-        return Some(crate::server::denied(req, "shell").into());
+        return Some(crate::server::denied(server, req, Level::HostWrite).into());
     }
     let ask = match request {
         Request::TaskReport(r) => {
@@ -3673,6 +3654,7 @@ async fn tell(host: &Host, cid: &str) {
                         task: Some(came.run.task.clone()),
                         task_name: Some(came.run.name.clone().unwrap_or_default()),
                         run: Some(came.run.run.clone()),
+                        operator: c.meta.operator.clone().map(Some),
                         over: Some(match report.over.as_str() {
                             "stopped" => wire::SenderOver::Stopped,
                             "failed" => wire::SenderOver::Failed,
@@ -3980,9 +3962,9 @@ pub(crate) fn task_output(server: &Server, conn: u64, o: &wire::TaskOutput) -> O
             .connections
             .get(&conn)
             .is_some_and(|c| c.origin.is_some())
-        && !server.allowed(conn, "manage_read", Some(s))
+        && !server.allowed(conn, Level::BaudeRead, Some(s))
     {
-        return Some(crate::server::denied(o.req.clone(), "manage_read").into());
+        return Some(crate::server::denied(server, o.req.clone(), Level::BaudeRead).into());
     }
     let finder = session.map(|s| s.transcript_finder(&server.dir));
     let tx = server.connections.get(&conn)?.tx.clone();
@@ -4181,21 +4163,6 @@ mod task_request {
         let again = serde_json::to_value(&run).unwrap();
         assert!(again.get("dry").is_none(), "{again}");
         assert!(serde_json::to_value(wire::TaskRun::default()).unwrap().get("dry").is_none(), "the wire has no dry mark");
-    }
-}
-
-#[cfg(test)]
-mod shell_leave {
-    use super::*;
-
-    #[test]
-    fn running_binding_or_setting_a_task_needs_shell() {
-        let op = |v: serde_json::Value| -> Request { Request::decode(&v).unwrap_or_else(|e| panic!("{v}: {e}")) };
-        assert!(needs_shell(&op(serde_json::json!({"op": "run_task", "session": "s", "id": "t1"}))));
-        assert!(needs_shell(&op(serde_json::json!({"op": "task_bind", "session": "s", "id": "t1", "name": "n"}))));
-        assert!(needs_shell(&op(serde_json::json!({"op": "tasks", "session": "s", "set": {"id": "t1", "name": "x"}}))));
-        assert!(!needs_shell(&op(serde_json::json!({"op": "tasks", "session": "s"}))), "a listing");
-        assert!(!needs_shell(&op(serde_json::json!({"op": "task", "session": "s", "id": "t1"}))));
     }
 }
 

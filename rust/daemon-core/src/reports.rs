@@ -43,7 +43,7 @@ pub(crate) fn add(server: &mut Server, sid: &str, text: &str, sender: wire::Stor
 }
 
 impl Report {
-    pub(crate) fn access(&self, server: &Server, session: &crate::state::Session) -> Result<(), &'static str> {
+    pub(crate) fn access(&self, server: &Server, session: &crate::state::Session) -> Result<(), crate::access::Level> {
         self.writer.as_ref().unwrap_or(&Writer::Unknown).check(server, session, false)
     }
 }

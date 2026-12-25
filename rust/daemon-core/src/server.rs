@@ -24,7 +24,8 @@ use tokio::{
 
 use crate::{
     meshlink::SILENT,
-    access::{self, Access},
+    needs::Need,
+    access::{self, Access, Level, Right},
     agent,
     mesh::Mesh,
     outbox::{Line, Shown},
@@ -258,12 +259,33 @@ impl Default for Options {
     }
 }
 
-#[derive(Clone)]
+/// Who a connection is from, where it isn't this machine's own user: a member's tunnel, or the tools of a chat here
+/// that acts for somebody else, or for less.
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Origin {
     pub member: String,
     pub verified: bool,
+    /// The operator the member acts for.
+    pub operator: Option<String>,
+    /// The operator a chat there acts for, whose tools these are.
+    pub acting: Option<String>,
+    /// The most that chat's tools may do.
+    pub most: Option<Level>,
+    /// It's a chat's here, on this host's own socket: not through the mesh.
+    pub chat: bool,
+    /// That chat is this machine's own user's: only `most` limits it.
+    pub ours: bool,
+    /// That chat.
+    pub session: Option<String>,
     /// Who it says its messages are from (a mesh member's tunnel's), as the wire has a sender.
     pub sender: Option<wire::Sender>,
+}
+
+impl Origin {
+    /// Whose doing it is.
+    pub fn who(&self) -> Option<&str> {
+        self.acting.as_deref().or(self.operator.as_deref())
+    }
 }
 
 pub(crate) struct Connection {
@@ -275,6 +297,8 @@ pub(crate) struct Connection {
     /// It opens a chat it's asked to (Subscribe.shows_chats).
     pub shows_chats: bool,
     pub origin: Option<Origin>,
+    /// The app, as its hello said.
+    pub client: Option<String>,
     pub head: Option<(String, Option<String>)>,
     /// The chat (or a task's Bot) this connection's tools act for: its hello's `as`.
     pub acting: Option<String>,
@@ -292,6 +316,9 @@ pub(crate) struct Server {
     pub connections: BTreeMap<u64, Connection>,
     pub mesh: Mesh,
     pub access: Access,
+    pub operators: crate::operators::Operators,
+    pub profiles: crate::policy::Profiles,
+    pub presences: crate::presence::Presences,
     pub health: crate::health::Health,
     /// BaudeInternal#603's modules' own state (sign-ins, catalogues, telemetry): hostsetup.rs.
     pub setup: crate::hostsetup::Setup,
@@ -418,25 +445,35 @@ impl Server {
         self.next
     }
 
-    pub fn listing(&self, archived: bool) -> Vec<wire::Session> {
-        let mut listing: Vec<_> = self
-            .sessions
-            .values()
-            .filter(|s| !s.meta.ephemeral && (archived || !s.meta.archived))
-            .map(|s| crate::bot::listing(self, s))
-            .chain(crate::plain_chats::listings().into_iter().filter(|l| !self.sessions.contains_key(&l.id)))
-            .collect();
-        let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
-        listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
-        listing
+    /// A chat as it is for whoever's at a connection (None: they may not read it). One of the host's machine it only
+    /// lists (Claude Code's own) is read by whoever reads its files.
+    fn view_of(&self, conn: u64, id: &str) -> Option<crate::outbox::View> {
+        let origin = self.connections.get(&conn)?.origin.as_ref();
+        match self.sessions.get(id) {
+            Some(session) => self.view(conn, session),
+            None => (self.access.level(origin) >= Level::HostRead).then_some(crate::outbox::View { can: wire::SessionCan::Read, seen: None }),
+        }
     }
 
-    pub fn listing_for(&self, conn: u64, listing: &[wire::Session]) -> Vec<wire::Session> {
-        listing
-            .iter()
-            .filter(|v| self.allowed(conn, "manage_read", self.sessions.get(&v.id)))
-            .cloned()
-            .collect()
+    pub fn view(&self, conn: u64, session: &Session) -> Option<crate::outbox::View> {
+        let origin = self.connections.get(&conn)?.origin.as_ref();
+        let can = match self.access.right(origin, session) {
+            Right::None => return None,
+            Right::Read => wire::SessionCan::Read,
+            Right::Ask => wire::SessionCan::Ask,
+            Right::Write => wire::SessionCan::Write,
+        };
+        let who = access::operator_of(self, conn);
+        let seen = session.meta.seen_of(who.as_deref(), self.operators.own());
+        // (somebody else's chat that they've never opened isn't unread to them)
+        let theirs = who.is_some() && who != session.meta.operator && who.as_deref() != self.operators.own();
+        Some(crate::outbox::View { can, seen: seen.or_else(|| session.meta.ended.clone().filter(|_| theirs)) })
+    }
+
+    /// The chats a connection may see, each as it is for them (None: this machine's own user, who sees them all).
+    fn views(&self, conn: u64, listed: &[wire::Session]) -> Option<HashMap<String, crate::outbox::View>> {
+        self.connections.get(&conn)?.origin.as_ref()?;
+        Some(listed.iter().filter_map(|s| Some((s.id.clone(), self.view_of(conn, &s.id)?))).collect())
     }
 
     /// This host as a message's sender: kind, by name, of this host.
@@ -463,6 +500,7 @@ impl Server {
             key: Some(self.mesh.public_key()),
             addresses: Some(self.mesh.addresses()).filter(|a| !a.is_empty()),
             parts: Some(true),
+            operator: self.operators.card(self.id()),
         }
     }
 
@@ -516,6 +554,7 @@ impl Server {
         let init = self.identity.init.clone();
         wire::Info {
             id: self.id().to_owned(),
+            operator: Some(self.operators.own().map(str::to_owned)),
             name: Some(self.name().to_owned()),
             group: self.identity.group.clone(),
             groups: Some(groups.into_iter().map(str::to_owned).collect()),
@@ -593,9 +632,36 @@ impl Server {
             .collect()
     }
 
-    pub fn allowed(&self, conn: u64, name: &str, session: Option<&Session>) -> bool {
+    pub fn allowed(&self, conn: u64, needs: Level, session: Option<&Session>) -> bool {
         let origin = self.connections.get(&conn).and_then(|c| c.origin.as_ref());
-        self.access.allows(origin, name, session)
+        self.access.allows(origin, needs, session)
+    }
+
+    /// What a connection may do with a chat.
+    pub fn right(&self, conn: u64, session: &Session) -> Right {
+        self.access.right(self.connections.get(&conn).and_then(|c| c.origin.as_ref()), session)
+    }
+
+    /// What a connection may do on this host.
+    pub fn level(&self, conn: u64) -> Level {
+        self.access.level(self.connections.get(&conn).and_then(|c| c.origin.as_ref()))
+    }
+
+    /// Has a member Host Write here? What it keeps for every agent (Shared docs) is taken as this host's own, then: it
+    /// could write that here itself. Nobody else writes what agents here are told.
+    pub fn trusts(&self, member: &str) -> bool {
+        let origin = Origin {
+            member: member.to_owned(),
+            verified: self.mesh.pinned(member).is_some(),
+            operator: self.operators.of_member(member).map(str::to_owned),
+            ..Default::default()
+        };
+        member == self.id() || self.access.level(Some(&origin)) == Level::HostWrite
+    }
+
+    /// May a connection be told who's about: anybody with something here, by the host's level or a share?
+    pub fn sees_people(&self, conn: u64) -> bool {
+        self.level(conn) >= Level::BaudeRead || self.sessions.values().any(|s| self.allowed(conn, Level::BaudeRead, Some(s)))
     }
 
     fn remove_connection(&mut self, conn: u64, detach: bool) {
@@ -625,6 +691,7 @@ impl Server {
         crate::terminal::gone(self, conn);
         crate::phones::gone(self, conn);
         crate::emission::gone(self, conn);
+        crate::presence::gone(self, conn);
         if detach {
             self.expire_drafts();
         }
@@ -670,6 +737,7 @@ impl Server {
         sessions::rename_overdue(self);
         sessions::interrupts_overdue(self);
         crate::bot::archive_children(self);
+        crate::presence::tick(self);
         sessions::send_ready(self, ready);
         if self.inbox.woken || crate::inbox::due(self) {
             crate::inbox::deliver(self);
@@ -778,13 +846,7 @@ impl Server {
                     (false, false) => How::Info,
                 };
                 // (a member's head sees the chats its rules let it read; this machine's, every one)
-                let visible = (conn.origin.is_some() && how != How::Info).then(|| {
-                    self.last_sessions
-                        .iter()
-                        .filter(|v| self.allowed(id, "manage_read", self.sessions.get(&v.id)))
-                        .map(|v| v.id.clone())
-                        .collect()
-                });
+                let visible = (how != How::Info).then(|| self.views(id, &self.last_sessions)).flatten();
                 let shown = Shown { info: crate::selfupdate::info_shown(self, id, &info), chats: self.last_sessions.clone(), archived: conn.archived, visible };
                 to.push(PublishTo { tx: conn.tx.clone(), how, shown });
             }
@@ -889,47 +951,6 @@ impl Server {
     }
 }
 
-/// The capability a connection needs for a request, before it's taken (those of a chat's are its own module's: the
-/// chats' path, the Inbox's, notes' as they come).
-fn needs(request: &Request) -> Option<&'static str> {
-    use Request as R;
-    Some(match request {
-        R::Terminal(_) | R::TerminalIn(_) | R::TerminalResize(_) | R::TerminalClose(_) | R::Terminals(_) | R::Multiplex(_) => {
-            "shell"
-        }
-        R::EmissionWatch(w) if w.default == Some(true) => "browser_write",
-        R::EmissionWatch(_) | R::EmissionWatchSay(_) => "browser_read",
-        R::Emission(_) | R::EmissionServe(_) | R::EmissionAnswer(_) | R::BrowserOpen(_) => "browser_write",
-        R::Quit(_)
-        | R::Restart(_)
-        | R::Link(_)
-        | R::Unlink(_)
-        | R::Activate(_)
-        | R::Deactivate(_)
-        | R::UpdateNow(_)
-        | R::AccessSet(_)
-        | R::Feedback(_) => "access_write",
-        R::Start(_) | R::Circumvent(_) => "spawn",
-        R::ReadFile(_) => "manage_read",
-        R::Access(_) | R::UsageAlertDismiss(_) => "access_read",
-        R::Notes(n) if n.action.as_deref() == Some("write") => "manage_write",
-        R::Notes(_) | R::Edits(_) => "manage_read",
-        R::EditPropose(_) | R::EditRevise(_) | R::EditWithdraw(_) | R::EditDecide(_) | R::EditAdopt(_) => "manage_write",
-        R::Deciders(d)
-            if matches!(
-                d.what,
-                Some(wire::DecidersWhat::Add | wire::DecidersWhat::Remove | wire::DecidersWhat::Test)
-            ) =>
-        {
-            "access_write"
-        }
-        R::Deciders(_) | R::Decide(_) => "providers",
-        R::Fixes(f) if matches!(f.what, Some(wire::FixesWhat::List | wire::FixesWhat::Shot)) => "access_read",
-        R::Fixes(_) => "access_write",
-        _ => return None,
-    })
-}
-
 /// What a host answers a line that isn't a request it knows.
 /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
 fn not_a_request(message: &Value, not: &NotARequest) -> wire::Error {
@@ -963,18 +984,7 @@ pub(crate) fn refusal(req: Req, code: ErrorCode, description: &str, detail: impl
     wire::Error { req, error: description.into(), code: Some(code), detail: Some(detail.into()), ..Default::default() }
 }
 
-/// The request numbered req denied: what its asker isn't allowed (capability).
-pub(crate) fn denied(req: Req, capability: &str) -> wire::Error {
-    let title = access::label(capability);
-    wire::Error {
-        req,
-        error: "access denied".into(),
-        code: Some(ErrorCode::AccessDenied),
-        detail: Some(title.into()),
-        denied: serde_json::from_value(Value::String(capability.to_owned())).ok(),
-        ..Default::default()
-    }
-}
+pub(crate) use crate::access::denied;
 
 /// A chat's agent's message, as its watchers are sent it (the agent's own: passed on unread).
 pub(crate) fn claude(session: &str, msg: &Value) -> wire::Claude {
@@ -988,7 +998,8 @@ pub(crate) fn claude(session: &str, msg: &Value) -> wire::Claude {
 enum Dispatch {
     Continue,
     Join(wire::Join),
-    Relay(wire::Relay),
+    /// A tunnel to a member, for a chat's tools (who they act for) or an app here.
+    Relay(wire::Relay, Option<Origin>),
     Stop,
     /// A chat's removed worktree to make again (cwd, its transcript) before msg is taken: git runs off the lock.
     Restore(Value, Restoring),
@@ -1021,7 +1032,7 @@ fn restore_wanted(server: &Server, conn: u64, request: &Request) -> Option<Resto
         .get(sid)
         .filter(|s| runs && crate::state::is_id(sid) && s.deleting.is_none())?;
     let cwd = Some(session.meta.cwd.as_str()).filter(|c| !c.is_empty()).filter(|c| !Path::new(c).is_dir())?;
-    server.allowed(conn, "manage_write", Some(session)).then(|| Restoring {
+    server.allowed(conn, Level::BaudeWrite, Some(session)).then(|| Restoring {
         sid: sid.clone(),
         cwd: cwd.to_owned(),
         transcript: session.transcript(&server.dir),
@@ -1103,39 +1114,21 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             && server.connections[&conn].task.is_none()
         {
             // A task's script: its run's Bot's from now on, judged as the Bot's own tools are.
-            match crate::tasks::hello(&mut server, conn, task, req.clone()) {
-                Err(refusal) => {
-                    server.send(conn, refusal);
-                    return Dispatch::Continue;
-                }
-                Ok(started) => {
-                    if let Some(started) = started.filter(|s| crate::state::is_id(&s.id)) {
-                        let origin = Origin {
-                            member: started.id,
-                            verified: started.verified,
-                            sender: None,
-                        };
-                        server.connections.get_mut(&conn).unwrap().origin = Some(origin);
-                    }
-                }
+            if let Err(refusal) = crate::tasks::hello(&mut server, conn, task, req.clone()) {
+                server.send(conn, refusal);
+                return Dispatch::Continue;
             }
+            let bot = server.connections[&conn].task.as_ref().map(|t| t.bot.id.clone());
+            let origin = bot.and_then(|bot| crate::policy::acting(&server, &bot));
+            server.connections.get_mut(&conn).unwrap().origin = origin;
         } else if server.connections[&conn].task.is_none()
             && let Some(sid) = &hello_as
         {
-            server.connections.get_mut(&conn).unwrap().acting = Some(sid.clone());
-        }
-        if server.connections[&conn].task.is_none()
-            && let Some(started) = hello_as
-                .as_ref()
-                .and_then(|sid| server.sessions.get(sid))
-                .and_then(|s| s.meta.started_by.as_ref())
-        {
-            let origin = Origin {
-                member: started.id.clone(),
-                verified: started.verified,
-                sender: None,
-            };
-            server.connections.get_mut(&conn).unwrap().origin = Some(origin);
+            // A chat's own tools: they do what whoever started it may, and no more than its policy says.
+            let origin = crate::policy::acting(&server, sid);
+            let connection = server.connections.get_mut(&conn).unwrap();
+            connection.acting = Some(sid.clone());
+            connection.origin = origin;
         }
     }
     // A task's: its Bot's own browser and terminals, never another's.
@@ -1161,9 +1154,19 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             return Dispatch::Continue;
         }
     }
-    let cap = needs(&request);
-    if let Some(cap) = cap.filter(|cap| !server.allowed(conn, cap, None)) {
-        server.send(conn, denied(req_of(&msg), cap));
+    // (a chat's is judged with the chat, where its request is taken: sessions::session_request)
+    let refused = match crate::needs::needs(&request) {
+        Need::Host(level) => (!server.allowed(conn, level, None)).then_some(level),
+        Need::Here => server.connections[&conn].origin.is_some().then_some(Level::HostWrite),
+        Need::Nothing | Need::Itself | Need::Chat(_) | Need::Owner => None,
+    };
+    if let Some(level) = refused {
+        let refusal = denied(&server, req_of(&msg), level);
+        server.send(conn, refusal);
+        return Dispatch::Continue;
+    }
+    if let Some(answer) = crate::operators::handle(&mut server, conn, &request) {
+        server.send(conn, answer);
         return Dispatch::Continue;
     }
     // BaudeInternal#603's modules: accounts, providers, models, telemetry, themes, deps, updates (hostsetup.rs).
@@ -1183,11 +1186,17 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             server.remove_connection(conn, false);
             return Dispatch::Join(j.clone());
         }
+        // (one that came through the mesh would arrive there as this machine: a member goes on by itself)
+        Request::Relay(_) if server.connections[&conn].origin.as_ref().is_some_and(|o| !o.chat) => {
+            Some(denied(&server, req_of(&msg), Level::HostWrite).into())
+        }
         Request::Relay(r) => {
+            let acts = server.connections[&conn].origin.clone();
             server.remove_connection(conn, false);
-            return Dispatch::Relay(r.clone());
+            return Dispatch::Relay(r.clone(), acts);
         }
         Request::Hello(hello) => {
+            server.connections.get_mut(&conn).unwrap().client = hello.client.as_deref().map(|c| shorten(c, 40));
             let head = hello.client.as_deref().filter(|c| matches!(*c, "baude" | "record" | "baude-android"));
             if let Some(client) = head.filter(|_| hello.here == Some(true)) {
                 let commit = hello.commit.as_deref().filter(|c| is_commit(c));
@@ -1232,21 +1241,9 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 .filter(|s| !s.meta.ephemeral)
                 .map(|s| crate::bot::listing_snapshot(&server, s))
                 .collect();
-            // (a member's head: the host's chats its rules let it read by id, the others (listed only) as its rules
-            // say of a chat that's none of the host's: listing_for's)
-            type Visible = (std::collections::HashSet<String>, std::collections::HashSet<String>, bool);
-            let member = server.connections.get(&conn).is_some_and(|c| c.origin.is_some());
-            let may_see = move |server: &Server| -> Option<Visible> { member.then(|| {
-                let ours: std::collections::HashSet<String> = server.sessions.keys().cloned().collect();
-                let readable = server
-                    .sessions
-                    .values()
-                    .filter(|s| server.allowed(conn, "manage_read", Some(s)))
-                    .map(|s| s.session_id().to_owned())
-                    .collect();
-                (readable, ours, server.allowed(conn, "manage_read", None))
-            }) };
-            let visible = may_see(&server);
+            // (a member's head: the chats it may read, each as it is for whoever's at it. Judged under the lock, by the
+            // rules as they are as it's sent)
+            let may_see = move |server: &Server, chats: &[wire::Session]| server.views(conn, chats);
             // (its Info as the look last made it: one newer goes to every app subscribed at the next look anyway. Made
             // again for each subscribe (the mesh, the heads, every model), it was most of subscribe's time under the
             // lock: BaudeInternal#618)
@@ -1262,28 +1259,27 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
                     let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
                     listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
-                    let answer = |info: &Arc<wire::Info>, chats: &Arc<Vec<wire::Session>>, visible: &Option<Visible>| {
-                        let visible = visible.as_ref().map(|(readable, ours, others)| {
-                            let sees = |id: &String| if ours.contains(id) { readable.contains(id) } else { *others };
-                            chats.iter().map(|s| &s.id).filter(|id| sees(id)).cloned().collect()
-                        });
+                    type Visible = Option<HashMap<String, crate::outbox::View>>;
+                    let answer = |info: &Arc<wire::Info>, chats: &Arc<Vec<wire::Session>>, visible: Visible| {
                         let shown = Shown { info: info.clone(), chats: chats.clone(), archived, visible };
                         (Outgoing::from(wire::Sessions { req: req.clone(), ..shown.whole() }).to_json(), shown)
                     };
                     let mut listing = Arc::new(listing);
-                    let mut answered = answer(&shown_info, &listing, &visible);
+                    let visible = may_see(&host.lock().unwrap(), &listing);
+                    let mut answered = answer(&shown_info, &listing, visible);
                     // (sent and kept under the lock, as the look publishes: a look that's published a newer listing
                     // since (this head among those it told) answered with that, never this older one after it; and
                     // only what the rules let it see now, whatever they let it as this was made)
                     let mut server = host.lock().unwrap();
                     let info = server.last_info.as_ref().unwrap_or(&info);
-                    let now = (crate::selfupdate::info_shown(&server, conn, info), may_see(&server));
+                    let now_info = crate::selfupdate::info_shown(&server, conn, info);
                     let newer = !Arc::ptr_eq(&server.last_sessions, &seen);
                     if newer {
                         listing = server.last_sessions.clone();
                     }
-                    if newer || now.0 != shown_info || now.1 != visible {
-                        answered = answer(&now.0, &listing, &now.1);
+                    let now_visible = may_see(&server, &listing);
+                    if newer || now_info != shown_info || now_visible != answered.1.visible {
+                        answered = answer(&now_info, &listing, now_visible);
                     }
                     if !newer {
                         server.last_sessions = listing;
@@ -1302,7 +1298,16 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             }
             None
         }
-        Request::Access(_) | Request::AccessSet(_) => Some(access::handle(&mut server, conn, &request)),
+        Request::Access(_) | Request::AccessSet(_) | Request::AccessExplain(_) => Some(access::handle(&mut server, conn, &request)),
+        Request::PresenceSet(asked) => {
+            crate::presence::set(&mut server, conn, asked);
+            None
+        }
+        Request::AgentProfiles(asked) => Some(crate::policy::profiles(&mut server, req, asked)),
+        Request::OperatorJoin(asked) => {
+            crate::tailnet::use_invitation(host, conn, asked);
+            None
+        }
         Request::HealthSeen(seen) => {
             // A head's shown an OOM kill's report: it goes, and every head's light with it.
             if server.health.seen(seen.kind) {
@@ -1376,13 +1381,9 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::SearchChats(asked) => crate::search::op(host, &server, conn, asked),
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);
-            let cap = if autofix.on.is_none() {
-                "manage_read"
-            } else {
-                "manage_write"
-            };
-            if session.is_some_and(|s| !server.allowed(conn, cap, Some(s))) {
-                Some(denied(req_of(&msg), cap).into())
+            let level = if autofix.on.is_none() { Level::BaudeRead } else { Level::BaudeWrite };
+            if session.is_some_and(|s| !server.allowed(conn, level, Some(s))) {
+                Some(denied(&server, req_of(&msg), level).into())
             } else {
                 crate::autofix::op(host, &server, conn, autofix)
             }
@@ -1599,6 +1600,7 @@ where
                 changes: false,
                 shows_chats: false,
                 origin,
+                client: None,
                 head: None,
                 acting: None,
                 task: None,
@@ -1674,8 +1676,8 @@ where
     }
     host.lock().unwrap().remove_connection(conn, true);
     match handoff {
-        Some(Dispatch::Join(msg)) => Mesh::join(host, input, output, msg).await,
-        Some(Dispatch::Relay(msg)) => Mesh::relay(host, input, output, msg).await,
+        Some(Dispatch::Join(msg)) => Mesh::join(host, input, output, msg, true).await,
+        Some(Dispatch::Relay(msg, acts)) => Mesh::relay(host, input, output, msg, acts).await,
         _ => {}
     }
 }
@@ -1827,11 +1829,23 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     let mut sessions = load_sessions(&options.state);
     crate::rotate::settle(&options.state, &mut sessions);
     let inbox = crate::inbox::Inbox::load(&options.state, &sessions);
+    let mesh = Mesh::load(&options.state, options.isolated())?;
+    let mut operators = crate::operators::Operators::load(&options.state);
+    operators.begin(identity.id.as_deref().unwrap_or_default());
+    let known = mesh.known();
+    let (mut access, old_rules) = Access::load(&options.state, &known);
+    access.owner = operators.own().map(str::to_owned);
+    if let Some(old) = old_rules {
+        crate::access::shares_of_old_rules(&options.state, &mut sessions, &old, &known);
+    }
     let local = Arc::new(crate::ownwatch::ServerLock::new(Server {
         health: crate::health::Health::start(&options.state, &[]),
         setup: crate::hostsetup::Setup::default(),
-        mesh: Mesh::load(&options.state, options.isolated())?,
-        access: Access::load(&options.state),
+        mesh,
+        access,
+        operators,
+        profiles: crate::policy::Profiles::load(&options.state),
+        presences: Default::default(),
         sessions,
         inbox,
         shared: crate::shared::Shared::default(),

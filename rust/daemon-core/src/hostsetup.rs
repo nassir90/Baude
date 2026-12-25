@@ -8,27 +8,9 @@ use serde_json::Value;
 
 use baude_wire::{Outgoing, Request};
 
+use crate::access::Level;
+use crate::policy::Sandbox;
 use crate::server::{Host, Req, Sender, Server, denied, failed};
-
-/// The access rule a request's checked for.
-fn rule(request: &Request) -> Option<&'static str> {
-    Some(match request {
-        Request::TrustFolder(_) => "shell",
-        Request::Catalogue(_) => "manage_read",
-        Request::Infer(_) => "providers",
-        Request::Files(_) => "model_files",
-        Request::Agent(_) => "spawn",
-        Request::Accounts(a) if matches!(a.what, wire::AccountsWhat::List | wire::AccountsWhat::Usage) => {
-            "subscriptions_read"
-        }
-        Request::Accounts(_) | Request::Login(_) | Request::LoginCode(_) => "subscriptions_write",
-        Request::TelemetryRead(_) => "access_read",
-        Request::TelemetrySet(_) | Request::ThemeSave(_) | Request::ThemeRemove(_) | Request::UpdateNow(_) => {
-            "access_write"
-        }
-        _ => return None,
-    })
-}
 
 /// Whether a request is one of these modules'.
 fn takes(request: &Request) -> bool {
@@ -91,9 +73,6 @@ pub(crate) fn handle(
         return None;
     }
     let req = Some(request.req().cloned());
-    if let Some(cap) = rule(request).filter(|cap| !server.allowed(conn, cap, None)) {
-        return Some(Some(denied(req, cap).into()));
-    }
     let tx: Sender = server.connections[&conn].tx.clone();
     Some(match request {
         Request::Deps(_) => {
@@ -111,11 +90,9 @@ pub(crate) fn handle(
             Some(crate::themes::handle(request))
         }
         Request::Catalogue(asked) => {
-            // (a member's: in the folder of a chat it reads; on a blocking task of its own, as it waits to be made)
-            if server.connections[&conn].origin.is_some()
-                && !crate::hostops::managed_folder(server, conn, asked.cwd.as_deref())
-            {
-                return Some(Some(denied(req, "manage_read").into()));
+            // (on a blocking task of its own, as it waits to be made)
+            if crate::hostops::kept_from(server, conn, asked.cwd.as_deref()) {
+                return Some(Some(denied(server, req, Level::HostWrite).into()));
             }
             // (each chat's folder as it's written, resolved on disk off the lock: a path's every part looked up, for
             // every chat, held the host's lock up to 86 ms: BaudeInternal#618)
@@ -125,16 +102,12 @@ pub(crate) fn handle(
                 .map(|s| s.meta.cwd.clone())
                 .filter(|c| !c.is_empty())
                 .collect();
-            let (kube, dbs) = (
-                server.allowed(conn, "kube_read", None),
-                server.allowed(conn, "databases", None),
-            );
             let asked = asked.clone();
             later(tx, req.clone(), move || {
                 let folders: Vec<std::path::PathBuf> =
                     cwds.iter().map(|c| crate::state::real(std::path::Path::new(c))).collect();
                 let mut got =
-                    crate::catalogue::answer(asked.cwd.as_deref(), asked.wait == Some(true), &folders, kube, dbs);
+                    crate::catalogue::answer(asked.cwd.as_deref(), asked.wait == Some(true), &folders, true, true);
                 got.req = req;
                 Ok(got.into())
             });
@@ -152,6 +125,10 @@ pub(crate) fn handle(
         Request::Infer(asked) => {
             crate::infer::infer(tx, server.name().to_owned(), asked.clone());
             None
+        }
+        // (an app of somebody else's tells its own operator's host: here, only who's in front is, by presence_set)
+        Request::Telemetry(_) if !server.allowed(conn, Level::HostWrite, None) => {
+            Some(wire::TelemetryKept { req, ..Default::default() }.into())
         }
         Request::Telemetry(told) => {
             // (a head's telemetry kept off the lock (written to its files); the heads told again if that changed what
@@ -181,6 +158,12 @@ pub(crate) fn handle(
             None
         }
         Request::TelemetryRead(read) => {
+            // (what's been used, and by whom, is told whoever reads chats; events, errors and links say more)
+            let totals = read.what.iter().flatten().all(|w| *w == wire::TelemetryReadWhatItem::Usage);
+            let level = if totals { Level::BaudeRead } else { Level::HostRead };
+            if !server.allowed(conn, level, None) {
+                return Some(Some(denied(server, req, level).into()));
+            }
             let (telemetry, read) = (telemetry(server), read.clone());
             let host_id = server.id().to_owned();
             let chats = local_chats(server);
@@ -402,10 +385,10 @@ pub(crate) fn stop(host: &Host) {
 /// Info's telemetry and front: its state, and the chats in front on this machine.
 pub(crate) fn info(server: &Server) -> (wire::TelemetryState, Vec<wire::TelemetryFront>) {
     match &server.setup.telemetry {
-        Some(t) => (t.state(), t.front()),
+        Some(t) => (t.state(), t.front(server.operators.own())),
         None => {
             let t = crate::telemetry::Telemetry::new(&server.dir, server.commit.as_deref());
-            (t.state(), t.front())
+            (t.state(), t.front(server.operators.own()))
         }
     }
 }
@@ -425,6 +408,7 @@ pub(crate) fn turn_ended(
             session.meta.model.as_deref(),
             session.meta.effort.as_deref(),
             None,
+            session.meta.turn_by.clone(),
         );
     }
     // (its agent's own waits over with its turn: let go of, but those followed or to be sent: waits::drop_waits)
@@ -612,6 +596,7 @@ pub(crate) fn spawn_adapter(
     let model = session.meta.model.as_deref().filter(|s| !s.is_empty())
         .unwrap_or_default()
         .to_owned();
+    let contained = crate::policy::launch(server, session)?;
     let tools = crate::agenttools::agent_tools(server, session);
     match crate::sessions::program(session.meta.model.as_deref()) {
         "codex" => {
@@ -630,7 +615,8 @@ pub(crate) fn spawn_adapter(
                 model,
                 resume: cli_id.clone().filter(|_| !ephemeral),
                 ephemeral,
-                reads: !session.meta.app_tools.is_empty(),
+                reads: !session.meta.app_tools.is_empty() || contained == Sandbox::ReadOnly,
+                forced: contained != Sandbox::None,
                 catalog,
                 mode: crate::codex::mode(session.meta.mode.as_deref()).to_owned(),
                 recover_empty: cli_id.is_some() && codex_empty_thread(server, session),
@@ -665,7 +651,7 @@ pub(crate) fn spawn_adapter(
             };
             let (mut command, wire) = crate::codex::spawn(start, &session.environment)?;
             // (its tools as commands in its shell: shellmcp)
-            command.envs(tools.as_ref().map(|t| t.shell_env(&session.environment)).unwrap_or_default());
+            command.envs(tools.as_ref().filter(|_| contained == Sandbox::None).map(|t| t.shell_env(&session.environment)).unwrap_or_default());
             crate::agent::Agent::run(
                 command,
                 Box::new(wire),

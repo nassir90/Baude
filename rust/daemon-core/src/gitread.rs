@@ -50,6 +50,18 @@ macro_rules! regex {
     }};
 }
 
+/// git, to read a repository with: nothing the repository's own config names is run to do it (whoever may write in its
+/// folder may write that). What fetches or commits for its user is run as they'd run it.
+pub(crate) fn git_reader() -> Command {
+    let mut cmd = Command::new(git_exe());
+    let set = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("protocol.ext.allow", "never")];
+    cmd.env("GIT_CONFIG_COUNT", set.len().to_string()).env("GIT_OPTIONAL_LOCKS", "0");
+    for (i, (key, value)) in set.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
+    cmd
+}
+
 /// The git to run: on PATH, or macOS's developer tools' own rather than /usr/bin/git's stand-in.
 pub(crate) fn git_exe() -> String {
     static PATH: OnceLock<String> = OnceLock::new();
@@ -107,7 +119,7 @@ fn git_given(
         return None;
     }
     let out = procs::run(
-        Command::new(git_exe()).arg("-C").arg(cwd).args(args),
+        git_reader().arg("-C").arg(cwd).args(args),
         input,
         Some(Duration::from_secs(timeout)),
     )
@@ -317,7 +329,7 @@ fn co_authors(message: &str, author: &str) -> Vec<GitWho> {
 pub(crate) fn git_log(top: &str, revs: &[String], limit: usize, skip: usize, first_parent: bool) -> Vec<Commit> {
     let (max, skipped, format) =
         (format!("--max-count={limit}"), format!("--skip={skip}"), format!("--format={GIT_FMT}"));
-    let mut args: Vec<&str> = vec!["log", "--date-order", &max, &skipped, &format];
+    let mut args: Vec<&str> = vec!["log", "--no-ext-diff", "--no-textconv", "--date-order", &max, &skipped, &format];
     if first_parent {
         args.push("--first-parent");
     }
@@ -365,7 +377,7 @@ fn git_stats(top: &str, commits: &[Commit]) -> Vec<[i64; 3]> {
     let wanted: Vec<String> = commits.iter().map(sha).filter(|s| !known.contains_key(s)).collect();
     if !wanted.is_empty() {
         let merge_diff = "--diff-merges=first-parent";
-        let args = ["log", "--no-walk=unsorted", "--stdin", "--format=%x1e%H%x1f", "--shortstat", merge_diff];
+        let args = ["log", "--no-ext-diff", "--no-textconv", "--no-walk=unsorted", "--stdin", "--format=%x1e%H%x1f", "--shortstat", merge_diff];
         let out = git_given(top, &args, 60, Some(merge_diff), &[0], Some(wanted.join("\n").as_bytes()));
         if let Some(out) = out {
             for rec in records(&out) {
@@ -786,7 +798,7 @@ pub(crate) struct Card {
 pub(crate) fn git_commit_card(top: &str, sha: &str) -> Option<Card> {
     let merge_diff = "--diff-merges=first-parent";
     let format = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ct%x00%B%x00";
-    let info = text_of(git(top, &["show", format, "--numstat", "-z", "-M", merge_diff, sha, "--"], 20, Some(merge_diff)));
+    let info = text_of(git(top, &["show", "--no-ext-diff", "--no-textconv", format, "--numstat", "-z", "-M", merge_diff, sha, "--"], 20, Some(merge_diff)));
     let f: Vec<&str> = info.split('\0').collect();
     if f.len() < 9 {
         return None;
@@ -837,7 +849,7 @@ fn numstat<'a>(mut parts: impl Iterator<Item = &'a str>) -> Vec<FileChange> {
 
 /// What a file was called before a commit, if the commit renamed it.
 pub(crate) fn renamed_from(top: &str, sha: &str, path: &str) -> Option<String> {
-    let args = ["show", "--format=", "-M", "--diff-filter=R", "--name-status", "-z", "-m", "--first-parent", sha, "--"];
+    let args = ["show", "--no-ext-diff", "--no-textconv", "--format=", "-M", "--diff-filter=R", "--name-status", "-z", "-m", "--first-parent", sha, "--"];
     let out = git(top, &args, 20, None)?;
     // (how alike they are, the old name, the new one)
     let parts: Vec<&str> = out.trim_start_matches('\n').split('\0').collect();

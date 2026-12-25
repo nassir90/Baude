@@ -25,7 +25,13 @@ use tokio::{
     time::timeout,
 };
 
-use crate::{mesh::Mesh, meshlink::read_within, ownwatch::ServerLock, server::Host, state::new_id};
+use crate::{
+    mesh::Mesh,
+    meshlink::read_within,
+    ownwatch::ServerLock,
+    server::{Host, Server},
+    state::new_id,
+};
 
 /// Each step of a meeting has this long.
 const STEP: Duration = Duration::from_secs(10);
@@ -156,7 +162,7 @@ async fn accept(host: Weak<ServerLock>, listener: TcpListener) {
             match met(&host, BufReader::new(read), &mut write).await {
                 Ok((input, join)) => {
                     drop(seat);
-                    Mesh::join(host, input, write, join).await;
+                    Mesh::join(host, input, write, join, false).await;
                 }
                 Err(why) => {
                     let _ = say(&mut write, &Meeting { error: Some(why), ..Default::default() }).await;
@@ -171,6 +177,22 @@ async fn accept(host: Weak<ServerLock>, listener: TcpListener) {
 struct Meet {
     meet: String,
     nonce: String,
+    /// It isn't known there yet, and has an invitation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    invite: Option<Invited>,
+}
+
+/// An invitation, as the one who has it uses it: who they are, and that they have its secret.
+#[derive(Serialize, Deserialize)]
+struct Invited {
+    id: String,
+    host: wire::HostHello,
+    proof: String,
+}
+
+/// What an invitation's proof is of: who made it, who uses it, and this meeting (docs/operators-design.md).
+fn invite_said(inviter: &str, joiner: &str, key: &str, nonce: &str) -> Vec<u8> {
+    format!("baude invite 1\n{inviter}\n{joiner}\n{key}\n{nonce}").into_bytes()
 }
 
 /// The listener's answer: who it is, its proof, and what the dialer's to sign; or why not.
@@ -232,9 +254,12 @@ async fn met(
     }
     let nonce = new_id();
     let (answer, key, own) = {
-        let server = host.lock().unwrap();
-        let key = server.mesh.welcome(&server, &meet.meet)?;
+        let mut server = host.lock().unwrap();
         let own = server.id().to_owned();
+        let key = match &meet.invite {
+            Some(invite) => invited(&mut server, &meet, invite)?,
+            None => server.mesh.welcome(&server, &meet.meet)?,
+        };
         let sig = server.mesh.sign(&signed("listener", &own, &meet.meet, (&meet.nonce, &nonce)));
         (Meeting { host: Some(server.hello()), nonce: nonce.clone(), sig, error: None }, key, own)
     };
@@ -242,6 +267,9 @@ async fn met(
     let proof: Met = hear(&mut read).await.ok_or_else(no)?;
     if !crate::mesh::signed_by(&key, &signed("dialer", &own, &meet.meet, (&meet.nonce, &nonce)), &proof.sig) {
         return Err("it isn't the member it says it is".into());
+    }
+    if let Some(invite) = &meet.invite {
+        admitted(&mut host.lock().unwrap(), invite)?;
     }
     let mut input = LineReader::new(read);
     let join = read_within(&mut input, STEP).await.ok().flatten().ok_or_else(no)?;
@@ -253,12 +281,87 @@ async fn met(
     Ok((input, join))
 }
 
+/// An invitation's use, if its proof is right: the key it's used with (known here once it's proved to be theirs).
+fn invited(server: &mut Server, meet: &Meet, invite: &Invited) -> Result<String, String> {
+    let no = || crate::wording::say("operators.bad_code", &[]);
+    let key = invite.host.key.clone().filter(|_| invite.host.id == meet.meet).ok_or_else(no)?;
+    let said = invite_said(server.id(), &meet.meet, &key, &meet.nonce);
+    server.operators.invited(&invite.id, &said, &invite.proof).ok_or_else(no)?;
+    let known = server.mesh.pinned(&meet.meet).is_none_or(|had| had == key);
+    let card = invite.host.operator.as_ref().is_some_and(|card| crate::operators::checks(card, &meet.meet, &key));
+    (known && card && !server.mesh.isolated && !server.stopped).then_some(key).ok_or_else(no)
+}
+
+/// The one who used an invitation has proved the key's theirs: known here from now on, with the level it gives.
+fn admitted(server: &mut Server, invite: &Invited) -> Result<(), String> {
+    // (used by another meanwhile, by the same code)
+    let (level, by) = server.operators.used(&invite.id).ok_or_else(|| crate::wording::say("operators.bad_code", &[]))?;
+    Mesh::admit(server, &invite.host)?;
+    let operator = server.operators.of_member(&invite.host.id).map(str::to_owned);
+    if let Some(operator) = operator {
+        server.access.invited(&operator, level, by)?;
+    }
+    server.dirty = true;
+    server.info_dirty = true;
+    Ok(())
+}
+
+/// operator_join: the host an invitation is to, met with it, then linked to as any member straight from here is.
+pub(crate) fn use_invitation(host: &Host, conn: u64, asked: &wire::OperatorJoin) {
+    let (host, asked) = (host.clone(), asked.clone());
+    tokio::spawn(async move {
+        let answer: baude_wire::Outgoing = match meet_with(&host, &asked.code).await {
+            Ok(inviter) => {
+                let server = host.lock().unwrap();
+                let own = server.operators.own().unwrap_or_default();
+                let theirs = server.operators.of_member(&inviter).unwrap_or(own);
+                match server.operators.shown(theirs) {
+                    Some(operator) => wire::OperatorReply { req: asked.req, operator, ..Default::default() }.into(),
+                    None => crate::server::failed(asked.req, crate::wording::say("operators.unknown", &[])).into(),
+                }
+            }
+            Err(why) => crate::server::failed(asked.req, why).into(),
+        };
+        host.lock().unwrap().send(conn, answer);
+    });
+}
+
+async fn meet_with(host: &Host, code: &str) -> Result<String, String> {
+    let code = crate::operators::read_code(code).ok_or_else(|| crate::wording::say("operators.bad_code", &[]))?;
+    if host.lock().unwrap().operators.own().is_none() {
+        return Err(crate::wording::say("operators.none_yet", &[]));
+    }
+    Mesh::invited_to(&mut host.lock().unwrap(), &code.id, &code.key, code.name.clone(), &code.addresses)?;
+    let mut last = crate::wording::say("operators.bad_code", &[]);
+    for at in code.addresses.iter().filter_map(|a| valid(a)) {
+        match dial_with(host, at, &code.id, Some(&code)).await {
+            Ok((read, write, hello)) => {
+                // (linked to by this meeting; made again, if it drops, as any member's found before)
+                Mesh::take_link(host, read, write, hello).await?;
+                return Ok(code.id);
+            }
+            Err((why, _)) => last = why,
+        }
+    }
+    Err(crate::operators::not_joined(&last))
+}
+
 /// The dialer's side: a connection to member at an address, each end known to the other by its key. Its failure says
 /// whether a host process there answered.
 pub(crate) async fn dial(
     host: &Host,
     at: SocketAddr,
     member: &str,
+) -> Result<(OwnedReadHalf, OwnedWriteHalf, wire::HostHello), (String, bool)> {
+    dial_with(host, at, member, None).await
+}
+
+/// (code: an invitation, for a member that doesn't know this one yet)
+async fn dial_with(
+    host: &Host,
+    at: SocketAddr,
+    member: &str,
+    code: Option<&crate::operators::Code>,
 ) -> Result<(OwnedReadHalf, OwnedWriteHalf, wire::HostHello), (String, bool)> {
     let failed = |e: std::io::Error| (format!("{at}: {}", crate::state::os_text(&e, None)), false);
     let stream = timeout(STEP, TcpStream::connect(at))
@@ -269,8 +372,15 @@ pub(crate) async fn dial(
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let nonce = new_id();
-    let own = host.lock().unwrap().id().to_owned();
-    say(&mut write, &Meet { meet: own.clone(), nonce: nonce.clone() }).await.map_err(failed)?;
+    let (own, hello) = {
+        let server = host.lock().unwrap();
+        (server.id().to_owned(), server.hello())
+    };
+    let invite = code.and_then(|code| {
+        let said = invite_said(member, &own, hello.key.as_deref()?, &nonce);
+        Some(Invited { id: code.invite.clone(), proof: crate::operators::invite_proof(&code.secret, &said)?, host: hello })
+    });
+    say(&mut write, &Meet { meet: own.clone(), nonce: nonce.clone(), invite }).await.map_err(failed)?;
     let answer: Meeting = hear(&mut read).await.ok_or_else(|| (format!("{at}: it didn't answer"), false))?;
     if let Some(why) = answer.error {
         return Err((why, true));

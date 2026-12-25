@@ -22,6 +22,7 @@ use tokio::{
     sync::mpsc,
 };
 
+use crate::access::Level;
 use crate::{
     multiplex::{Failed, line_call},
     phones::Free,
@@ -749,7 +750,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
             // A profile owner's existing SSH destinations can only be used by a
             // peer already trusted for both browser_write (server::needs) and shell.
             if matches!(call_op.as_str(), Some("exit_node" | "exit_nodes"))
-                && (!own || !server.allowed(conn, "shell", None))
+                && (!own || !server.allowed(conn, Level::HostWrite, None))
             {
                 return Some(failed(req, "Exit Node requires shell and browser write access").into());
             }

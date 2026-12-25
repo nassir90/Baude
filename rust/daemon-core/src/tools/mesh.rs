@@ -655,6 +655,23 @@ struct OnHost {
     session: Option<String>,
 }
 
+/// access's arguments.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct AccessArgs {
+    #[serde(deserialize_with = "args::text")]
+    host: Option<String>,
+    #[serde(deserialize_with = "args::text")]
+    chat: Option<String>,
+    #[serde(deserialize_with = "args::text")]
+    who: Option<String>,
+    #[serde(deserialize_with = "args::text")]
+    level: Option<String>,
+    #[serde(deserialize_with = "args::text")]
+    share: Option<String>,
+    only: Option<bool>,
+}
+
 impl Mesh {
     pub fn new(
         me: Option<String>,
@@ -761,6 +778,46 @@ impl Mesh {
             error: Some("out of reach now (restarting, say)".into()),
         }));
         Ok(out)
+    }
+
+    /// Who may do what, or what a change would do (access_explain): said by the host from the rules it enforces.
+    fn access(&self, a: &AccessArgs) -> R<wire::AccessExplained> {
+        let place = self.where_(a.host.as_deref())?;
+        let session = a.chat.clone().map(Some);
+        let ask = |who: Option<String>, set: Option<wire::AccessTry>| -> R<wire::AccessExplained> {
+            let ask = wire::AccessExplain { session: session.clone(), who: who.map(Some), set, ..Default::default() };
+            self.request_as(&place, ask, 30.0)
+        };
+        let everybody = ask(None, None)?;
+        // (by name, as a person says it: one of those the host just listed)
+        let who = match a.who.as_deref().filter(|w| !w.is_empty()) {
+            None => None,
+            Some(who) if who == "operators" || who.contains(':') => Some(who.to_owned()),
+            Some(who) => {
+                let named: Vec<&wire::AccessWho> = everybody.people.iter().filter(|p| p.name.eq_ignore_ascii_case(who)).collect();
+                match named[..] {
+                    [one] => Some(one.who.clone()),
+                    [] => return Err(Error::value(format!("nobody known there is called {who:?}"))),
+                    _ => return Err(Error::value(format!("more than one is called {who:?}: give operator:<id> or machine:<id>"))),
+                }
+            }
+        };
+        let tries = a.level.is_some() || a.share.is_some() || a.only.is_some();
+        if !tries {
+            return if who.is_none() { Ok(everybody) } else { ask(who, None) };
+        }
+        fn word<T: DeserializeOwned>(given: &str) -> R<T> {
+            crate::access::of_text(given).ok_or_else(|| Error::value(format!("no level {given:?}")))
+        }
+        let share = |given: &str| if given == "none" { Ok(None) } else { word(given).map(Some) };
+        let set = wire::AccessTry {
+            session: session.clone(),
+            who,
+            level: a.level.as_deref().map(word).transpose()?,
+            share: a.share.as_deref().map(share).transpose()?,
+            only: a.only,
+        };
+        ask(None, Some(set))
     }
 
     fn subscriptions(&self, a: &OnHost) -> R<Vec<HostSubscriptions>> {
@@ -2169,6 +2226,7 @@ impl Mesh {
         match name {
             "hosts" => told(&self.hosts()?),
             "subscriptions" => told(&self.subscriptions(&a.read()?)?),
+            "access" => told(&self.access(&a.read()?)?),
             "start_session" => told(&self.start_session(&a.read()?)?),
             "chats" => told(&self.chats(&a.read()?)?),
             "bot_docs" => told(&self.bot_docs(&a.read()?)?),

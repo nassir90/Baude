@@ -67,6 +67,71 @@ impl From<&ProviderModel> for RawModel {
     }
 }
 
+impl RawModel {
+    /// Its name: what its host calls it, else as its id reads.
+    pub fn name(&self) -> String {
+        self.display_name.clone().filter(|n| !n.is_empty()).unwrap_or_else(|| unlisted_name(&self.value))
+    }
+}
+
+/// The model another host runs for this one (agent/<member>/<its value>): its value there.
+fn elsewhere(value: &str) -> Option<&str> {
+    value.strip_prefix("agent/")?.split_once('/').map(|(_, inner)| inner).filter(|inner| !inner.is_empty())
+}
+
+/// A model's id as it reads as a name (families.json's names): claude-opus-4-7 is "Opus 4.7", gpt-5.4-codex
+/// "GPT 5.4 codex"; None where none says.
+fn id_name(id: &str) -> Option<String> {
+    let (whole, said) = families().names.iter().find_map(|(whole, said)| Some((whole.captures(id)?, said)))?;
+    let mut out = said.clone();
+    for group in 1..whole.len() {
+        let part = whole.get(group).map_or("", |m| m.as_str()).replace(['-', '_'], " ");
+        let mut letters = part.chars();
+        let part: String = letters.next().into_iter().flat_map(char::to_uppercase).chain(letters).collect();
+        out = out.replace(&format!("{{{group}}}"), &part);
+    }
+    Some(out)
+}
+
+/// The name of a model no host lists: as its id reads, else its name to what serves it ("qwen3:4b" for
+/// "ollama/qwen3:4b"). The same in every place a model is named, so a value is never shown raw.
+pub fn unlisted_name(value: &str) -> String {
+    if let Some(inner) = elsewhere(value) {
+        return unlisted_name(inner);
+    }
+    match value {
+        "apple" => return crate::copy::say("programs.apple", &[]),
+        "codex/default" => return crate::copy::say("programs.codex", &[]),
+        "antigravity/default" => return crate::copy::say("programs.antigravity", &[]),
+        _ => {}
+    }
+    let id = slug(value);
+    id_name(value).or_else(|| id_name(id)).unwrap_or_else(|| id.to_owned())
+}
+
+/// What a model's called by what serves it: its value less where it runs ("qwen3:4b" of "ollama/qwen3:4b").
+pub fn slug(value: &str) -> &str {
+    let value = elsewhere(value).unwrap_or(value);
+    ["ollama/", "codex/", "antigravity/"]
+        .iter()
+        .find_map(|p| value.strip_prefix(p))
+        .or_else(|| value.strip_prefix("openai/")?.split_once('/').map(|(_, id)| id))
+        .filter(|id| !id.is_empty())
+        .unwrap_or(value)
+}
+
+/// A model's name as listed has it (by its value, else by what it resolves to), else as its id reads.
+pub fn name_among(value: &str, listed: &[RawModel]) -> String {
+    listed
+        .iter()
+        .find(|m| m.value == value)
+        // (not claude's "default", named for being it)
+        .or_else(|| listed.iter().find(|m| m.value != "default" && m.resolved_model.as_deref() == Some(value)))
+        .map(RawModel::name)
+        .or_else(|| elsewhere(value).map(|inner| name_among(inner, listed)))
+        .unwrap_or_else(|| unlisted_name(value))
+}
+
 /// Extract the `models` array from a host's `Info.init` (open JSON object from the agent's initialize reply).
 pub fn models_from_init(
     // Schema Info.json `init` is an open agent initialize object (`type: ["object", "null"]`).
@@ -118,10 +183,7 @@ impl ModelChoice {
         Some(Self {
             value: value.to_owned(),
             resolved: model.resolved_model.clone(),
-            label: model
-                .display_name
-                .clone()
-                .unwrap_or_else(|| value.to_owned()),
+            label: model.name(),
             efforts: (model.supports_effort != Some(false))
                 .then(|| model.supported_effort_levels.clone())
                 .flatten()
@@ -145,12 +207,12 @@ impl ModelChoice {
             }
     }
 
-    /// One the list doesn't have, named by its value.
-    fn unlisted(value: &str) -> Self {
+    /// One the list doesn't have, by the name it's given.
+    fn unlisted(value: &str, label: String) -> Self {
         Self {
             value: value.to_owned(),
             resolved: None,
-            label: value.to_owned(),
+            label,
             efforts: Vec::new(),
             default_effort: None,
             fast: false,
@@ -168,6 +230,11 @@ impl ModelChoice {
                 .resolved
                 .as_deref()
                 .is_some_and(|resolved| resolved.eq_ignore_ascii_case(model))
+    }
+
+    /// What its server or claude calls it: shown only where its name's hovered.
+    pub fn slug(&self) -> &str {
+        self.resolved.as_deref().unwrap_or_else(|| slug(&self.value))
     }
 
     /// The icon drawn beside it.
@@ -276,26 +343,21 @@ impl ModelChoices {
     }
 
     /// Every model the hosts offer, preferred's first: each one's claude (its initialize, else the catalog it last
-    /// heard) and its other providers'.
+    /// heard) and its other providers', then those of the hosts preferred reaches through its mesh.
     pub fn offered(app: &AppState, preferred: Option<&str>) -> Self {
-        let remotes = &app.hosts.remotes;
-        let hosts = preferred.and_then(|id| remotes.get(id)).into_iter().chain(
-            remotes
-                .iter()
-                .filter(|(id, _)| Some(id.as_str()) != preferred)
-                .map(|(_, host)| host),
-        );
-        let listed: Vec<RawModel> = hosts.filter_map(|host| host.info.as_ref()).flat_map(host_models).collect();
-        Self::new(&listed)
+        Self::offered_with(app, preferred, &[])
     }
 
     /// offered, and extra's models after them (a scene's: models no host here has).
     pub fn offered_with(app: &AppState, preferred: Option<&str>, extra: &[RawModel]) -> Self {
         let remotes = &app.hosts.remotes;
-        let hosts = preferred.and_then(|id| remotes.get(id)).into_iter().chain(
-            remotes.iter().filter(|(id, _)| Some(id.as_str()) != preferred).map(|(_, host)| host),
-        );
-        let mut listed: Vec<RawModel> = hosts.filter_map(|host| host.info.as_ref()).flat_map(host_models).collect();
+        let first = preferred.and_then(|id| remotes.get(id)).and_then(|host| host.info.as_ref());
+        let others = remotes
+            .iter()
+            .filter(|(id, _)| Some(id.as_str()) != preferred)
+            .filter_map(|(_, host)| host.info.as_ref());
+        let mut listed: Vec<RawModel> = first.into_iter().chain(others).flat_map(host_models).collect();
+        listed.extend(first.into_iter().flat_map(crate::provider_picker::elsewhere).map(|e| RawModel::from(e.model)));
         listed.extend(extra.iter().cloned());
         Self::new(&listed)
     }
@@ -342,6 +404,17 @@ impl ModelChoices {
             .map_or_else(|| value.to_owned(), |m| m.key.clone())
     }
 
+    /// The key of value's model among these with digest (one another host runs for a chat); None where it isn't told
+    /// apart by it.
+    pub fn key_with(&self, value: &str, digest: Option<&str>) -> Option<String> {
+        self.with_digest(value, digest).map(|m| m.key.clone())
+    }
+
+    /// The model of a value and digest: which of two hosts' models of one name.
+    pub fn with_digest(&self, value: &str, digest: Option<&str>) -> Option<&ModelChoice> {
+        self.models.iter().find(|m| m.value.eq_ignore_ascii_case(value) && m.digest.is_some() && m.digest.as_deref() == digest)
+    }
+
     /// The hosts (their keys) that offer value, preferred first if it does: where a new session on it can start.
     pub fn hosts_with(app: &AppState, value: &str, preferred: Option<&str>) -> Vec<String> {
         let mut out: Vec<String> = app
@@ -377,8 +450,18 @@ impl ModelChoices {
             .or_else(|| self.models.iter().find(|choice| choice.is(model)))
     }
 
+    /// A model's name: as these list it, else as its id reads (unlisted_name). One another host runs for this one
+    /// (agent/<member>/<its value>) goes by the name of the model itself.
+    pub fn name(&self, value: &str) -> String {
+        match (self.find(Some(value)), elsewhere(value)) {
+            (Some(listed), _) => listed.label.clone(),
+            (None, Some(inner)) => self.name(inner),
+            (None, None) => unlisted_name(value),
+        }
+    }
+
     /// The model shown picked: the one chosen (None or "default": what claude's default resolves to); one the list
-    /// doesn't have, by its value.
+    /// doesn't have, by its name.
     pub fn shown(&self, chosen: Option<&str>) -> Option<ModelChoice> {
         let want = chosen
             .filter(|c| *c != "default")
@@ -386,7 +469,7 @@ impl ModelChoices {
         Some(
             self.find(Some(want))
                 .cloned()
-                .unwrap_or_else(|| ModelChoice::unlisted(want)),
+                .unwrap_or_else(|| ModelChoice::unlisted(want, self.name(want))),
         )
     }
 }
@@ -405,6 +488,17 @@ struct FamilySpec {
     #[serde(rename = "match")]
     pattern: String,
     icon: String,
+    #[serde(default)]
+    names: Vec<NameSpec>,
+}
+
+/// How ids of a family read as names: as, its {n} each the match's group n.
+#[derive(Deserialize)]
+struct NameSpec {
+    #[serde(rename = "match")]
+    pattern: String,
+    #[serde(rename = "as")]
+    said: String,
 }
 
 #[derive(Deserialize)]
@@ -416,6 +510,8 @@ struct ProgramSpec {
 
 struct Families {
     families: Vec<(String, String, Regex)>,
+    /// (a whole id, how it reads), in the families' order.
+    names: Vec<(Regex, String)>,
     programs: Vec<ProgramSpec>,
 }
 
@@ -425,6 +521,12 @@ fn families() -> &'static Families {
         let doc: FamiliesDoc =
             serde_json::from_str(include_str!("../../../schema/icons/models/families.json"))
                 .expect("families.json is valid");
+        let names = doc
+            .families
+            .iter()
+            .flat_map(|f| &f.names)
+            .map(|n| (Regex::new(&format!("(?i)^(?:{})$", n.pattern)).expect("families.json's names"), n.said.clone()))
+            .collect();
         let families = doc
             .families
             .into_iter()
@@ -434,7 +536,7 @@ fn families() -> &'static Families {
             })
             .collect();
         let programs = doc.programs;
-        Families { families, programs }
+        Families { families, names, programs }
     })
 }
 
@@ -545,6 +647,11 @@ pub fn icon(value: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn an_alias_and_an_id_read_as_names() {
+        assert_eq!(["sonnet", "claude-opus-4-7", "ollama/qwen3:4b"].map(unlisted_name), ["Sonnet", "Opus 4.7", "qwen3:4b"]);
+    }
+
+    #[test]
     fn header_effort_is_always_a_supported_menu_level() {
         let mut model = ModelChoice::from_raw(&RawModel {
             value: "local/test".into(),
@@ -578,8 +685,8 @@ mod tests {
         let choices = ModelChoices::new(&listed);
         let coder: Vec<_> = choices.models.iter().filter(|m| m.value == "ollama/coder:latest").collect();
         assert_eq!(coder.len(), 2);
-        assert_eq!(coder[0].label, "ollama/coder:latest (b31e04f)");
-        assert_eq!(coder[1].label, "ollama/coder:latest (7f22595)");
+        assert_eq!(coder[0].label, "coder:latest (b31e04f)");
+        assert_eq!(coder[1].label, "coder:latest (7f22595)");
         assert_eq!(coder[0].key, "ollama/coder:latest@b31e04f");
         // (the same model on both: listed once, its name as it is)
         let qwen: Vec<_> = choices.models.iter().filter(|m| m.value == "ollama/qwen3:8b").collect();
@@ -644,7 +751,8 @@ mod tests {
         let haiku = choices.shown(Some("claude-haiku-4-5")).unwrap();
         assert!(haiku.efforts.is_empty() && !haiku.fast);
         let unlisted = choices.shown(Some("claude-fable-5-2")).unwrap();
-        assert_eq!(unlisted.label, "claude-fable-5-2");
+        assert_eq!(unlisted.label, "Fable 5.2");
+        assert_eq!(unlisted.slug(), "claude-fable-5-2");
         assert_eq!(choices.find(Some("claude-opus-5-5")).unwrap().value, "opus");
     }
 
@@ -699,6 +807,62 @@ mod tests {
         assert_eq!(family_label("ollama/llama", "Llama"), "Llama");
         assert_eq!(family_label("ollama/deepseek", "DeepSeek"), "DeepSeek");
         assert_eq!(family_label("unknown", "Unlisted"), crate::copy::say("common.other", &[]));
+    }
+
+    #[test]
+    fn a_model_no_host_lists_goes_by_the_name_its_id_reads_as() {
+        for (value, name) in [
+            ("claude-opus-4-7", "Opus 4.7"),
+            ("claude-opus-4-7[1m]", "Opus 4.7 (1M context)"),
+            ("claude-sonnet-4-20250514", "Sonnet 4"),
+            ("us.anthropic.claude-haiku-4-5-20251001-v1:0", "Haiku 4.5"),
+            ("claude-3-5-sonnet-20241022", "Sonnet 3.5"),
+            ("opus", "Opus"),
+            ("gpt-5.4-codex", "GPT 5.4 codex"),
+            ("codex/gpt-5.4-codex", "GPT 5.4 codex"),
+            ("codex/default", "Codex"),
+            ("ollama/qwen3:4b", "qwen3:4b"),
+            ("openai/desk/org/model", "org/model"),
+            ("agent/studio/ollama/qwen3:4b", "qwen3:4b"),
+            ("agent/studio/claude-opus-4-7", "Opus 4.7"),
+            ("mystery", "mystery"),
+        ] {
+            assert_eq!(unlisted_name(value), name, "{value}");
+        }
+        assert_eq!(slug("agent/studio/ollama/qwen3:4b"), "qwen3:4b");
+        assert_eq!(slug("claude-opus-4-7"), "claude-opus-4-7");
+    }
+
+    #[test]
+    fn models_the_chats_host_reaches_are_offered_whether_or_not_the_app_is_connected_there() {
+        let info: baude_wire::types::Info = serde_json::from_value(serde_json::json!({
+            "id": "here", "providers": [{"id": "ollama", "models": [{"value": "ollama/both", "digest": "a"}]}],
+            "mesh": {"members": [{"id": "studio", "providers": [{"id": "ollama", "http": true, "models": [
+                {"id": "both", "value": "ollama/both", "digest": "a"}, {"id": "big", "value": "ollama/big"}
+            ]}]}]}
+        })).unwrap();
+        let mut remote = crate::hosts::Remote::new(0, "here".into(), Default::default(), crate::hosts::FoundBy::Local);
+        remote.info = Some(info);
+        let mut app = AppState::default();
+        app.hosts.remotes.insert("here".into(), remote);
+        let values = |c: &ModelChoices| c.models.iter().map(|m| m.key.clone()).collect::<Vec<_>>();
+        assert_eq!(values(&ModelChoices::offered(&app, Some("here"))), ["ollama/both", "ollama/big"]);
+    }
+
+    #[test]
+    fn a_listed_model_goes_by_its_hosts_name_wherever_it_runs() {
+        let mut models = listed();
+        models.push(RawModel { value: "ollama/qwen3:4b".into(), display_name: Some("Qwen 3 4B".into()), ..RawModel::default() });
+        let choices = ModelChoices::new(&models);
+        for (value, name) in [
+            ("claude-opus-5-5", "Opus 5.5"),
+            ("agent/studio/ollama/qwen3:4b", "Qwen 3 4B"),
+            ("claude-opus-4-1", "Opus 4.1"),
+        ] {
+            assert_eq!(choices.name(value), name);
+            assert_eq!(name_among(value, &models), name);
+        }
+        assert_eq!(choices.shown(Some("agent/studio/ollama/qwen3:4b")).unwrap().label, "Qwen 3 4B");
     }
 
     #[test]

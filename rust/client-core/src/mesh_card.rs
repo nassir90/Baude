@@ -206,7 +206,7 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
             let model = given.model.clone().or_else(|| listed.as_ref().and_then(|(_, _, c)| c.model.clone().flatten()));
             if let Some(model) = &model {
                 let choices = ModelChoices::offered(app, listed.as_ref().map(|(k, _, _)| k.as_str()));
-                bits.push(choices.find(Some(model)).map_or_else(|| model.clone(), |c| c.label.clone()));
+                bits.push(choices.name(model));
             }
             (title, model)
         }
@@ -295,7 +295,7 @@ mod tests {
         assert_eq!(l.kind, Kind::Start);
         assert_eq!(l.mark, Mark::Done);
         assert_eq!(l.title, "Fix the build");
-        assert_eq!(l.sub, "cache · opus");
+        assert_eq!(l.sub, "cache · Opus");
         assert_eq!(l.answer, Some(("Done.".into(), true)));
         assert_eq!(l.tip.as_deref(), Some("This chat on cache isn't listed here yet"));
     }

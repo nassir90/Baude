@@ -1162,11 +1162,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let model_value = &options.model;
         let provider = self.provider_picker();
         let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
-        let selected = self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref()));
+        let selected = choice
+            .and_then(|c| self.frame.models.with_digest(&c.source, c.digest.as_deref()))
+            .or_else(|| self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref())));
         let model_name = selected.map(|m| m.label.clone())
             .or_else(|| choice.map(|c| c.label.clone()))
-            .or_else(|| model_value.clone())
+            .or_else(|| model_value.as_deref().map(|value| self.frame.models.name(value)))
             .unwrap_or_default();
+        // (what it's called where it runs, only on its button's hover)
+        let model_slug = selected.map(|m| m.slug().to_owned()).or_else(|| model_value.as_deref().map(|v| client_core::models::slug(v).to_owned())).filter(|slug| !slug.is_empty());
         // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
         let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
             .map(|i| super::prefs_kit::icon_path(&i))
@@ -1453,7 +1457,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     &model_look,
                     false,
                     label_button("model-button")
-                        .tooltip(say("common.model", &[]))
+                        .tooltip(model_slug.unwrap_or_else(|| say("common.model", &[])))
                         .child(
                             row()
                                 .gap(px(6.))
@@ -2632,6 +2636,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
                         let picked = self.frame.models.find(picked_model.as_deref()).map(|c| {
                             let value = c.value.clone();
+                            // (run on another host: its copy there, not its namesake here)
+                            let there = self.provider_picker().and_then(|p| {
+                                let run = &p.choices[p.picked];
+                                self.frame.models.key_with(&run.source, run.digest.as_deref())
+                            });
+                            if let Some(key) = there { return key; }
                             match &host {
                                 Some(host) => self.network.read(|app| self.frame.models.key_on(app, host, &value)),
                                 None => c.key.clone(),

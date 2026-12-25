@@ -94,11 +94,11 @@ pub(crate) fn start(
         })
         .map(|(n, s)| (n.clone(), s.clone()))
         .collect();
-    let host_tools = crate::tools::host::wanted(None);
+    // (Meta only reads there too)
+    let reads = session.meta.local_meta().then(|| crate::agenttools::READS.map(str::to_owned));
+    let host_tools = crate::tools::host::wanted(reads.as_ref().map(|r| r.as_slice()));
     let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("baude-daemon"));
-    servers.insert(
-        crate::tools::host::NAME.into(),
-        crate::codex::McpServerSpec {
+    let host_server = crate::codex::McpServerSpec {
             command: Some(exe.to_string_lossy().into_owned()),
             args: Some(vec![
                 "tools".into(),
@@ -108,8 +108,11 @@ pub(crate) fn start(
                 host_tools.join(","),
             ]),
             ..Default::default()
-        },
-    );
+        };
+    // (Apple's window is too small for them beside Meta's own: as here, it has the app's alone)
+    if !(program == "apple" && session.meta.local_meta()) {
+        servers.insert(crate::tools::host::NAME.into(), host_server);
+    }
     let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty())
         .unwrap_or(session.session_id())
         .to_owned();
@@ -121,7 +124,7 @@ pub(crate) fn start(
         mode: Some(Some("default".into())),
         effort: Some(effort),
         resume: Some(Some(sid.clone())),
-        system_prompt: Some(None),
+        system_prompt: Some(session.meta.options.system.clone().filter(|_| session.meta.local_meta())),
         persist: Some(true),
         append_system_prompt: Some(told),
         servers: Some(servers.keys().cloned().collect()),

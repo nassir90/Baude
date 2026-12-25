@@ -585,6 +585,7 @@ mod tests {
         let stream = Stream::peek(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
         let mut reader = stream.reader();
         assert_eq!(read(&mut reader, 10, 100).unwrap(), told(10, 100));
+        soon(|| asked.lock().unwrap().contains(&1)).await;
         assert_eq!(read(&mut reader, 1900 * PART, 100).unwrap(), told(1900 * PART, 100));
         soon(|| asked.lock().unwrap().contains(&1901)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;

@@ -61,6 +61,14 @@ pub fn after(scene: &[String]) -> Duration {
     Duration::from_secs(scene.iter().find_map(|s| s.strip_prefix("cycle-after:")?.parse().ok()).unwrap_or(2))
 }
 
+/// The app's memory now, in MB (0 where it isn't asked).
+fn footprint() -> u64 {
+    #[cfg(target_os = "macos")]
+    return frontend_gpui::large_blocks::footprint() >> 20;
+    #[cfg(not(target_os = "macos"))]
+    0
+}
+
 impl Shell {
     pub(super) fn cycle_chats(rounds: usize, scene: &[String], window: AnyWindowHandle, cx: &mut Context<Self>) {
         let (after, windows, watched) = (after(scene), windows(scene), rest(scene));
@@ -80,7 +88,7 @@ impl Shell {
                     let all = app.hosts.remotes.values().flat_map(|r| r.transcripts.values()).filter(|t| t.held().is_some());
                     all.fold((0, 0), |(n, bytes), t| (n + 1, bytes + t.weight()))
                 })).unwrap_or_default();
-                eprintln!("cycle-chats: round {round} of {rounds}, {listed} chats, {held} held ({} MB)", bytes >> 20);
+                eprintln!("cycle-chats: round {round} of {rounds}, {listed} chats, {held} held ({} MB), app {} MB", bytes >> 20, footprint());
             }
             // (cycle-windows:N: ⌘N's window opened on a chat, drawn and closed, N times; what's left of each said)
             for n in 1..=windows {
@@ -97,7 +105,7 @@ impl Shell {
                 through(&shell, other.into(), chat, cx).await;
                 let _ = other.update(cx, |_, window, _| window.remove_window());
                 cx.background_executor().timer(Duration::from_millis(600)).await;
-                eprintln!("cycle-windows: {n} of {windows} closed, its shell {}", if shell.upgrade().is_some() { "still held" } else { "gone" });
+                eprintln!("cycle-windows: {n} of {windows} closed, its shell {}, app {} MB", if shell.upgrade().is_some() { "still held" } else { "gone" }, footprint());
             }
             if let Some(watched) = watched {
                 rest_frames(window, watched, cx).await;
@@ -187,12 +195,20 @@ async fn rest_frames(window: AnyWindowHandle, watched: Duration, cx: &mut AsyncA
 
 /// One chat opened and scrolled from its end to its top. None: the window's gone.
 async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostItem, cx: &mut AsyncApp) -> Option<()> {
-    let draw = |cx: &mut AsyncApp| cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
+    // (the longest the window was held up: a frame, what came of a page being read with it)
+    let longest = std::cell::Cell::new(Duration::ZERO);
+    let draw = |cx: &mut AsyncApp| {
+        let since = Instant::now();
+        let drew = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
+        longest.set(longest.get().max(since.elapsed()));
+        drew
+    };
+    let since = Instant::now();
     cx.update_window(window, |_, window, cx| {
         let _ = weak.update(cx, |this, cx| this.open_chat(chat.clone(), window, cx));
     })
     .ok()?;
-    let since = Instant::now();
+    let opened = since.elapsed();
     while since.elapsed() < OPENED_IN {
         draw(cx)?;
         if weak.update(cx, |this, _| this.history_key.as_ref() == Some(&chat) && !this.shown.is_empty()).ok()? {
@@ -200,6 +216,19 @@ async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostIt
         }
         cx.background_executor().timer(PAGE).await;
     }
+    draw(cx)?;
+    let held = |this: &Shell| {
+        this.network.read(|app| app.hosts.remotes.get(&chat.host).and_then(|h| Some(h.transcripts.get(&chat.id)?.weight()))).unwrap_or(0) >> 10
+    };
+    eprintln!(
+        "cycle-chats: {} shown in {} ms ({:.1} the click, {:.1} the longest frame), {} KB read, app {} MB",
+        chat.id,
+        since.elapsed().as_millis(),
+        opened.as_secs_f64() * 1000.,
+        longest.replace(Duration::ZERO).as_secs_f64() * 1000.,
+        weak.update(cx, |this, _| held(this)).ok()?,
+        footprint(),
+    );
     // (at its top this many pages running, its first page in: an older one asked for as it got there would have come in in
     // front)
     let mut at_top = 0;
@@ -223,7 +252,13 @@ async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostIt
             break;
         }
     }
-    let blocks = weak.update(cx, |this, _| this.shown.len()).ok()?;
-    eprintln!("cycle-chats: {} {blocks} blocks, {} ms", chat.id, since.elapsed().as_millis());
+    let (blocks, read) = weak.update(cx, |this, _| (this.shown.len(), held(this))).ok()?;
+    eprintln!(
+        "cycle-chats: {} read to its start: {blocks} blocks, {read} KB, {} ms ({:.1} the longest frame), app {} MB",
+        chat.id,
+        since.elapsed().as_millis(),
+        longest.get().as_secs_f64() * 1000.,
+        footprint(),
+    );
     draw(cx)
 }

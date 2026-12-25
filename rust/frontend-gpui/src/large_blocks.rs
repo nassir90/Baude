@@ -101,19 +101,19 @@ unsafe impl GlobalAlloc for LargeBlocks {
     }
 }
 
+/// The app's memory as the system counts it (Activity Monitor's), in bytes. 0: it wouldn't say.
+pub fn footprint() -> u64 {
+    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
+    // SAFETY: proc_pid_rusage fills a rusage_info_v2 for RUSAGE_INFO_V2, and it's plain numbers.
+    unsafe {
+        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast());
+        info.assume_init().ri_phys_footprint
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The app's memory as the system counts it (Activity Monitor's).
-    fn footprint() -> u64 {
-        let mut info = std::mem::MaybeUninit::<libc::rusage_info_v2>::zeroed();
-        // SAFETY: proc_pid_rusage fills a rusage_info_v2 for RUSAGE_INFO_V2, and it's plain numbers.
-        unsafe {
-            assert_eq!(libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V2, info.as_mut_ptr().cast()), 0);
-            info.assume_init().ri_phys_footprint
-        }
-    }
 
     fn block(size: usize) -> Layout {
         Layout::from_size_align(size, 1).unwrap()

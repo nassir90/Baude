@@ -97,7 +97,9 @@ class Chat(hostId: String, sid: String) {
     val busy = mutableStateOf(false)
     val thinking = mutableStateOf(false)     // (at a turn, where its host doesn't list it: Meta's)
     var activityAt by mutableStateOf(0L)     // (elapsed time of the agent's last word, call, or task update)
-    val unacked = mutableStateMapOf<String, Boolean>() // (sent here, till its model first speaks or calls)
+    val unacked = mutableStateMapOf<String, Boolean>() // (sent here, till its model first speaks or calls, or
+    // its turn's over: one that failed before it said anything too)
+    internal var turnEnd: JSONObject? = null // (its last turn's result, till sayTurnFailed has looked at it)
     val said = mutableStateOf<String?>(null)
     val jump = mutableStateOf<String?>(null) // (a call to scroll to: Made by this chat, on the Git page)
     var reverting by mutableStateOf<Reverting?>(null) // (a revert asked, not made: the page for it may be left and come back to)
@@ -193,7 +195,7 @@ class Chat(hostId: String, sid: String) {
         if (type in setOf("stream_event", "assistant", "user") ||
             type == "system" && m.optString("subtype").startsWith("task_"))
             activityAt = android.os.SystemClock.elapsedRealtime()
-        if (type in setOf("stream_event", "assistant") && m.isNull("parent_tool_use_id")) unacked.clear()
+        if (type in setOf("stream_event", "assistant", "result") && m.isNull("parent_tool_use_id")) unacked.clear()
     }
 
     fun send(text: String, files: List<Picked>, uuid: String? = null, taken: (() -> Unit)? = null) =
@@ -1373,6 +1375,7 @@ object Mesh {
                 } else {
                     settle(chat.calls, session(chat.hostId, chat.sid)?.state)
                     settleTasks(chat)
+                    sayTurnFailed(chat)
                     chat.loaded.value = true
                     if (isOpen(chat) && conns[chat.hostId]?.state == "up" && chat.hostId in live && !isWorking(chat))
                         Queue.resend(chat) // (back, and caught up: what waited for it)

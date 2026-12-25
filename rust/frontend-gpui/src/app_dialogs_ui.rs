@@ -3,11 +3,17 @@
 //! Remove), and Restart Daemon (this machine's host restarted once nothing runs, said in a toast). What frames them,
 //! and how a rename, a removal or a restart's details are asked, is the window's own (AppDialogsHost).
 
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
+
 use client_core::{copy::say, mesh_versions, prefs, restart, restart_status, state::HostItem};
 use gpui::{
-    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, RenderImage, SharedString, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::menu::{DropdownMenu as _, PopupMenuItem};
 
 use crate::{
     prefs_kit::{self as kit, Look, Response},
@@ -30,13 +36,60 @@ pub trait AppDialogsHost: ResourcesHost {
     fn ad_restart_close(&mut self, cx: &mut Context<Self>);
     /// What's shown of hosts' restarts now, which are asked where they stand while it is (watch_restarts).
     fn ad_restarts_shown(&self) -> RestartsShown;
-    /// The watch_restarts going on now: one at a time, each opened taking the last's place.
-    fn ad_restarts_watch(&mut self) -> &mut u64;
+    /// What the window keeps of the restarts it shows.
+    fn ad_restarts(&mut self) -> &mut Restarts;
+    /// The restart of the host at key asked for: a pause this window keeps with no dialog open (a See Thread's) goes.
+    fn ad_unpause(&mut self, _key: &str) {}
     /// Whether the window opens chats: See Thread on the dialog's rows.
     fn ad_sees_chats(&self) -> bool {
         false
     }
+    /// A Bot's picture as the window has it already, by its chat and its picture's stamp.
+    fn ad_bot_picture(&self, _bot: &HostItem, _stamp: &str) -> Option<Arc<RenderImage>> {
+        None
+    }
     fn ad_see_chat(&mut self, _chat: HostItem, _window: &mut Window, _cx: &mut Context<Self>) {}
+}
+
+/// What a window keeps of the restarts it shows.
+#[derive(Default)]
+pub struct Restarts {
+    /// The watch_restarts going on now: one at a time, each opened taking the last's place.
+    watch: u64,
+    /// Hosts asked to update from Mesh whose restarts wait, theirs to be shown once the one up is closed.
+    next: VecDeque<String>,
+    /// Bots' pictures fetched for the rows, by the Bot's chat and its picture's stamp (None: being fetched, or none).
+    pictures: BTreeMap<(HostItem, String), Option<Arc<RenderImage>>>,
+}
+
+impl Restarts {
+    /// The host at key, asked to update while from was shown, says its restart waits, with shown up now: whether its
+    /// restart dialog opens now. Not over another host's, Update All's: it's next then; nor once what it was asked
+    /// from is closed (Mesh says it too).
+    fn waits(&mut self, key: &str, from: &RestartsShown, shown: &RestartsShown) -> bool {
+        match shown {
+            RestartsShown::Of(up) => {
+                if *from == RestartsShown::All && up != key && !self.next.iter().any(|k| k == key) {
+                    self.next.push_back(key.to_owned());
+                }
+                false
+            }
+            shown => shown == from,
+        }
+    }
+
+    /// The host whose restart dialog opens now, with shown up: the next waiting, once the last's is closed and Mesh is
+    /// back. None wait once Mesh is closed too.
+    fn next(&mut self, shown: &RestartsShown) -> Option<String> {
+        match shown {
+            RestartsShown::None => {
+                self.next.clear();
+                None
+            }
+            RestartsShown::All => self.next.pop_front(),
+            RestartsShown::Of(_) => None,
+        }
+    }
 }
 
 /// Whose restarts a window shows.
@@ -52,17 +105,22 @@ pub enum RestartsShown {
 /// The hosts whose restarts are shown asked where they stand (client_core::restart_status), now and every
 /// mesh_versions::LOOK_S till none is. Started as Mesh or a restart dialog opens or comes back to the front.
 pub fn watch_restarts<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
-    let watch = this.ad_restarts_watch();
-    *watch += 1;
-    let mine = *watch;
+    let restarts = this.ad_restarts();
+    restarts.watch += 1;
+    let mine = restarts.watch;
     cx.spawn(async move |weak, cx| {
         loop {
             let shown = weak.update(cx, |this, cx| {
-                if *this.ad_restarts_watch() != mine {
+                if this.ad_restarts().watch != mine {
+                    return false;
+                }
+                let shown = this.ad_restarts_shown();
+                if let Some(key) = this.ad_restarts().next(&shown) {
+                    this.ad_restart_host(key, cx);
                     return false;
                 }
                 let network = this.res_network().clone();
-                let keys = match this.ad_restarts_shown() {
+                let keys = match shown {
                     RestartsShown::None => return false,
                     RestartsShown::Of(key) => vec![key],
                     RestartsShown::All => network.read(restart_status::askable),
@@ -72,7 +130,10 @@ pub fn watch_restarts<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
                     let looked = this.res_runtime().spawn(async move { restart_status::look(&network, &key).await });
                     cx.spawn(async move |weak, cx| {
                         let _ = looked.await;
-                        let _ = weak.update(cx, |_, cx| cx.notify());
+                        let _ = weak.update(cx, |this, cx| {
+                            fetch_pictures(this, cx);
+                            cx.notify();
+                        });
                     })
                     .detach();
                 }
@@ -170,6 +231,33 @@ pub fn changelog_body<H: 'static>(
 
 // ---- Mesh
 
+/// The pictures of the Bots on the restart dialog's rows that the window hasn't, each asked of its Bot's own host.
+fn fetch_pictures<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
+    let RestartsShown::Of(key) = this.ad_restarts_shown() else { return };
+    let rows = this.res_network().read(|app| restart_status::dialog(app, &key)).rows.unwrap_or_default();
+    for bot in rows.into_iter().filter_map(|row| row.bot) {
+        let Some(stamp) = bot.picture else { continue };
+        if this.ad_bot_picture(&bot.chat, &stamp).is_some() {
+            continue;
+        }
+        let Some(client) = this.res_network().client(&bot.chat.host) else { continue };
+        let (at, id) = ((bot.chat.clone(), stamp), bot.chat.id);
+        if this.ad_restarts().pictures.contains_key(&at) {
+            continue;
+        }
+        this.ad_restarts().pictures.insert(at.clone(), None);
+        let fetched = this.res_runtime().spawn(async move { crate::skin::decode(&client.bot_picture(&id).await.ok().flatten()?) });
+        cx.spawn(async move |weak, cx| {
+            let picture = fetched.await.ok().flatten();
+            let _ = weak.update(cx, |this, cx| {
+                this.ad_restarts().pictures.insert(at, picture);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+}
+
 /// Mesh's body (each machine, its apps' versions, its Update, Rename… and Remove) and its header's end (Update All,
 /// while any can be updated).
 pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H>) -> (AnyElement, Vec<AnyElement>) {
@@ -196,18 +284,7 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
                     );
                 }
                 if let Some(key) = m.key.clone() {
-                    let (k1, k2) = (key.clone(), key.clone());
-                    let label = m.name.clone();
-                    suffix = suffix
-                        .child(
-                            kit::round_button(SharedString::from(format!("rename-{key}")), "✎")
-                                .on_click(cx.listener(move |this, _, window, cx| this.ad_rename_host(k1.clone(), window, cx))),
-                        )
-                        .child(
-                            kit::round_button(SharedString::from(format!("remove-{key}")), "🗑").on_click(cx.listener(
-                                move |this, _, window, cx| this.ad_remove_host(k2.clone(), label.clone(), window, cx),
-                            )),
-                        );
+                    suffix = suffix.child(host_menu(key, m.name.clone(), cx));
                 }
                 let rows: Vec<AnyElement> =
                     m.rows().into_iter().map(|(title, code)| version_row(&title, &code, &newest, look, cx)).collect();
@@ -247,6 +324,22 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
         .collect();
     let body = kit::column().id("mesh-body").overflow_y_scroll().px(px(32.)).py(px(24.)).gap(px(24.)).children(groups);
     (body.into_any_element(), end)
+}
+
+/// A host's ⋮: Rename, Remove (another machine's).
+fn host_menu<H: AppDialogsHost>(key: String, name: String, cx: &mut Context<H>) -> impl IntoElement + use<H> {
+    let owner = cx.entity().downgrade();
+    kit::icon_button(SharedString::from(format!("more-{key}")), "adwaita/view-more-symbolic.svg", say("chat_header.menu", &[]))
+        .dropdown_menu_with_anchor(gpui::Anchor::TopRight, move |menu, _, _| {
+            let (rename, remove) = (owner.clone(), owner.clone());
+            let (k1, k2, name) = (key.clone(), key.clone(), name.clone());
+            menu.item(PopupMenuItem::new(say("common.rename", &[])).on_click(move |_, window, cx| {
+                let _ = rename.update(cx, |this, cx| this.ad_rename_host(k1.clone(), window, cx));
+            }))
+            .item(PopupMenuItem::new(say("common.remove", &[])).on_click(move |_, window, cx| {
+                let _ = remove.update(cx, |this, cx| this.ad_remove_host(k2.clone(), name.clone(), window, cx));
+            }))
+        })
 }
 
 /// One app's version on a machine: its name, its commit (a link to the Changelog there), and how it stands.
@@ -301,12 +394,18 @@ pub fn update_host<H: AppDialogsHost>(this: &mut H, key: String, name: String, c
     this.res_call_host::<_, client_core::wire::types::Updating>(&key, mesh_versions::update_msg(), cx, move |this, reply, cx| {
         let (said, waits) = mesh_versions::update_said(&reply, &name);
         this.ad_toast(said, None, 6, cx);
-        // (not over another host's, Update All's, nor once what it was pressed in is closed: Mesh says it too)
-        let shown = this.ad_restarts_shown();
-        if waits && shown == from && !matches!(shown, RestartsShown::Of(_)) {
-            this.ad_restart_host(k.clone(), cx);
+        if waits {
+            update_waits(this, k.clone(), &from, cx);
         }
     });
+}
+
+/// The host at key, asked to update while from was shown, says its restart waits: its restart dialog, now or in turn.
+pub fn update_waits<H: AppDialogsHost>(this: &mut H, key: String, from: &RestartsShown, cx: &mut Context<H>) {
+    let shown = this.ad_restarts_shown();
+    if this.ad_restarts().waits(&key, from, &shown) {
+        this.ad_restart_host(key, cx);
+    }
 }
 
 // ---- A host's restart
@@ -316,13 +415,12 @@ pub fn update_host<H: AppDialogsHost>(this: &mut H, key: String, name: String, c
 /// client_core::restart_status, as Mesh's lines are.
 pub fn restart_dialog<H: AppDialogsHost>(this: &mut H, key: &str, look: Look, cx: &mut Context<H>) -> AnyElement {
     let dialog = this.res_network().read(|app| restart_status::dialog(app, key));
-    let sees = this.ad_sees_chats();
     let list = dialog.rows.map(|rows| {
         let rows: Vec<AnyElement> = if rows.is_empty() {
             let nothing = say("hosts.restart_nothing", &[]);
             vec![div().py(px(12.)).flex().justify_center().text_color(look.dim).child(nothing).into_any_element()]
         } else {
-            rows.into_iter().enumerate().map(|(i, b)| blocker_row(i, b, key, sees, look, cx)).collect()
+            rows.into_iter().enumerate().map(|(i, b)| blocker_row(this, i, b, key, look, cx)).collect()
         };
         div().id("wait-list").max_h(px(320.)).overflow_y_scroll().child(kit::boxed(rows, look))
     });
@@ -355,14 +453,27 @@ pub fn restart_dialog<H: AppDialogsHost>(this: &mut H, key: &str, look: Look, cx
 }
 
 /// One thing that holds a restart: its icon or its Bot's picture, its name (what it runs in its tooltip).
-fn blocker_row<H: AppDialogsHost>(i: usize, b: restart_status::Blocker, key: &str, sees: bool, look: Look, cx: &mut Context<H>) -> AnyElement {
+fn blocker_row<H: AppDialogsHost>(
+    this: &mut H,
+    i: usize,
+    b: restart_status::Blocker,
+    key: &str,
+    look: Look,
+    cx: &mut Context<H>,
+) -> AnyElement {
     let prefix = match &b.bot {
-        Some((_, _, name)) => crate::side_pages::git::avatar(name, None, 20.),
+        Some(bot) => {
+            let picture = bot.picture.as_ref().and_then(|stamp| {
+                let had = this.ad_bot_picture(&bot.chat, stamp);
+                had.or_else(|| this.ad_restarts().pictures.get(&(bot.chat.clone(), stamp.clone())).cloned().flatten())
+            });
+            crate::faces::bot_face(&bot.name, picture, 20.)
+        }
         None => kit::icon(kit::icon_path(b.icon), 16.)
             .text_color(if b.waiting { look.warning } else { look.fg })
             .into_any_element(),
     };
-    let see = b.session.filter(|_| sees).map(|id| {
+    let see = b.session.filter(|_| this.ad_sees_chats()).map(|id| {
         let chat = HostItem { host: b.host.unwrap_or_else(|| key.to_owned()), id };
         kit::text_button(SharedString::from(format!("see-{i}")), say("hosts.see_thread", &[]))
             .on_click(cx.listener(move |this, _, window, cx| this.ad_see_chat(chat.clone(), window, cx)))
@@ -378,14 +489,27 @@ fn blocker_row<H: AppDialogsHost>(i: usize, b: restart_status::Blocker, key: &st
         .into_any_element()
 }
 
+/// The name of the host at key, said where there's more than one.
+fn named<H: AppDialogsHost>(this: &H, key: &str) -> Option<String> {
+    this.res_network().read(|app| {
+        let remotes = &app.hosts.remotes;
+        (remotes.len() > 1).then(|| remotes.get(key).and_then(|r| r.label()).unwrap_or(key).to_owned())
+    })
+}
+
+/// What's said of the host at key, after its name where there's more than one.
+pub fn on_host<H: AppDialogsHost>(this: &H, key: &str, said: String) -> String {
+    match named(this, key) {
+        Some(host) => say("hosts.restart_on", &[("host", host.into()), ("said", said.into())]),
+        None => said,
+    }
+}
+
 /// The host at key asked to restart, now or once nothing's running: what it does said in a toast (what it waits for,
 /// with its Details), or why it won't. A busy one on older code, which keeps no restart, is asked again till it's idle.
 pub fn restart_host<H: AppDialogsHost>(this: &mut H, key: &str, now: bool, cx: &mut Context<H>) {
-    // (named where there's more than one)
-    let host = this.res_network().read(|app| {
-        let remotes = &app.hosts.remotes;
-        (remotes.len() > 1).then(|| remotes.get(key).and_then(|r| r.label()).unwrap_or(key).to_owned())
-    });
+    this.ad_unpause(key);
+    let host = named(this, key);
     let key = key.to_owned();
     cx.spawn(async move |weak, cx| {
         let mut said = false;
@@ -405,11 +529,7 @@ pub fn restart_host<H: AppDialogsHost>(this: &mut H, key: &str, now: bool, cx: &
                         Ok(took) => (took.said(host.as_deref()), matches!(took, restart::Took::Kept(_)).then(|| key.clone())),
                         Err(why) => {
                             let failed = say("hosts.restart_failed", &[("why", why.as_str().into())]);
-                            let failed = match &host {
-                                Some(host) => say("hosts.restart_on", &[("host", host.as_str().into()), ("said", failed.into())]),
-                                None => failed,
-                            };
-                            (failed, None)
+                            (on_host(this, &key, failed), None)
                         }
                     };
                     this.ad_toast(text, waits, 10, cx);
@@ -430,5 +550,31 @@ pub fn restart_daemon<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
     match this.res_network().read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) {
         Some(key) => restart_host(this, &key, false, cx),
         None => this.ad_toast(say("hosts.daemon_restarted", &[]), None, 3, cx),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_alls_restarts_open_one_after_another() {
+        let (mut r, mesh) = (Restarts::default(), RestartsShown::All);
+        let of = |k: &str| RestartsShown::Of(k.into());
+        assert!(r.waits("a", &mesh, &mesh));
+        assert!(!r.waits("b", &mesh, &of("a")));
+        assert!(!r.waits("b", &mesh, &of("a")));
+        assert!(!r.waits("c", &mesh, &of("a")));
+        assert_eq!(r.next(&of("a")), None);
+        assert_eq!(r.next(&mesh).as_deref(), Some("b"));
+        assert_eq!(r.next(&mesh).as_deref(), Some("c"));
+        assert_eq!(r.next(&mesh), None);
+        // (Mesh closed: the rest are let go)
+        assert!(!r.waits("b", &mesh, &of("a")));
+        assert_eq!(r.next(&RestartsShown::None), None);
+        assert_eq!(r.next(&mesh), None);
+        // (asked from Mesh, closed by the time it's answered; one host's own Update pressed outside Mesh)
+        assert!(!r.waits("a", &mesh, &RestartsShown::None));
+        assert!(r.waits("a", &RestartsShown::None, &RestartsShown::None));
     }
 }

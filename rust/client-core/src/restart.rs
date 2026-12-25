@@ -36,25 +36,6 @@ pub fn restart_msg(now: bool) -> Restart {
     }
 }
 
-pub fn pause_msg() -> Restart {
-    Restart {
-        op: RestartOp::Value,
-        req: None,
-        trace: None,
-        r#do: RestartDo::Pause,
-    }
-}
-
-/// This head's pause let go of (a restart of its own is never asked by it).
-pub fn free_msg() -> Restart {
-    Restart {
-        op: RestartOp::Value,
-        req: None,
-        trace: None,
-        r#do: RestartDo::Free,
-    }
-}
-
 /// A host on older code, which doesn't take restart: asked as it was then.
 pub fn older_msg(now: bool) -> Quit {
     Quit {

@@ -7,7 +7,7 @@ use gpui::{
     EntityInputHandler as _, Pixels, Render, Styled as _, TestAppContext, VisualTestContext, Window, div, point, px,
 };
 
-use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Search, Undo, state::{
+use super::{Copy, Input, InputState, LineSpans, MoveDown, MoveLeft, MoveRight, MoveUp, PageLine, Redo, Search, Undo, state::{
     Backspace, Delete, DeleteToBeginningOfLine, DeleteToEndOfLine, DeleteToPreviousWordStart, SelectToStartOfLine,
 }};
 use crate::actions::SelectRight;
@@ -528,6 +528,105 @@ fn a_review_is_applied_to_a_box_only_read(cx: &mut TestAppContext) {
     assert_eq!(value(&input, cx), "two more");
 }
 
+/// What another writes in the page meanwhile goes in without moving the caret off its words, and undo takes back only
+/// what was typed here.
+#[gpui::test]
+fn anothers_edits_go_in_round_whats_typed(cx: &mut TestAppContext) {
+    let (input, cx) = page("map\nTuesday\neight", &Spans::default(), cx);
+    act(&input, cx, |i, w, cx| {
+        i.replace_range(11..11, "!".to_owned(), w, cx);
+        i.history.break_group();
+        i.replace_range(0..3, "chart".to_owned(), w, cx);
+        i.set_cursor(14, w, cx);
+        i.put_elsewhere(&[(0..0, "one\n".to_owned()), (15..20, "nine".to_owned())], w, cx);
+    });
+    assert_eq!(value(&input, cx), "one\nchart\nTuesday!\nnine");
+    assert_eq!(caret(&input, cx), 18, "still after the !");
+    act(&input, cx, |i, w, cx| i.undo(&Undo, w, cx));
+    assert_eq!(value(&input, cx), "one\nmap\nTuesday!\nnine");
+    act(&input, cx, |i, w, cx| {
+        i.put_elsewhere(&[(4..4, "two\n".to_owned())], w, cx);
+        i.undo(&Undo, w, cx);
+    });
+    assert_eq!(value(&input, cx), "one\ntwo\nmap\nTuesday\nnine");
+    act(&input, cx, |i, w, cx| {
+        i.put_elsewhere(&[(0..8, String::new())], w, cx);
+        i.redo(&Redo, w, cx);
+        i.redo(&Redo, w, cx);
+    });
+    assert_eq!(value(&input, cx), "chart\nTuesday!\nnine");
+    // (what was typed, written over by another: not to be undone any more, nor what was typed before it)
+    act(&input, cx, |i, w, cx| {
+        i.put_elsewhere(&[(1..3, "oa".to_owned())], w, cx);
+        i.undo(&Undo, w, cx);
+    });
+    assert_eq!(value(&input, cx), "coart\nTuesday!\nnine");
+}
+
+/// The caret and a selection, with something put in right where they are.
+#[gpui::test]
+fn a_selection_stays_on_its_words(cx: &mut TestAppContext) {
+    let (input, cx) = page("one two", &Spans::default(), cx);
+    act(&input, cx, |i, w, cx| {
+        i.restore_selection(4..7, true, cx);
+        i.put_elsewhere(&[(4..4, "and ".to_owned()), (7..7, "s".to_owned())], w, cx);
+        assert_eq!(i.selection_range(), 8..11);
+        assert_eq!(i.cursor(), 8, "its active end too");
+        i.set_cursor(12, w, cx);
+        i.put_elsewhere(&[(12..12, "\nthree".to_owned())], w, cx);
+        assert_eq!(i.cursor(), 12, "lines put in after the one it ends");
+        i.set_cursor(0, w, cx);
+        i.put_elsewhere(&[(0..0, "zero\n".to_owned())], w, cx);
+        assert_eq!(i.cursor(), 5);
+    });
+}
+
+/// Whatever's typed and whatever another writes, in any order: undoing everything never takes what's another's or
+/// leaves half of it, and doing it all again gives the page as it was.
+#[gpui::test]
+fn undo_never_touches_whats_anothers(cx: &mut TestAppContext) {
+    let (input, cx) = page("", &Spans::default(), cx);
+    let mut seed = 7u64;
+    let mut roll = move |n: usize| {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize % n
+    };
+    for round in 0..200 {
+        act(&input, cx, |i, w, cx| {
+            i.set_value("aaaa\nbbbb\ncccc", w, cx);
+            i.forget_history();
+            let mut anothers = 0;
+            for _ in 0..12 {
+                let len = i.value().len();
+                let from = roll(len + 1);
+                if roll(3) > 0 {
+                    // (typed: lower case, or taken away; never of another's words, which are upper case)
+                    let to = (from + roll(3)).min(len);
+                    if !i.value()[from..to].contains('X') {
+                        i.history.break_group();
+                        i.replace_range(from..to, "typed"[..roll(6)].to_owned(), w, cx);
+                    }
+                } else {
+                    let far = (from + roll(4)).min(len);
+                    let mut edits = vec![(from..from, "X".to_owned())];
+                    if far > from { edits.push((far..far, "X".to_owned())); }
+                    anothers += edits.len();
+                    i.put_elsewhere(&edits, w, cx);
+                }
+                assert_eq!(i.value().matches('X').count(), anothers, "round {round}");
+            }
+            let last = i.value().to_string();
+            let undos = i.history.undos().len();
+            for _ in 0..undos {
+                i.undo(&Undo, w, cx);
+                assert_eq!(i.value().matches('X').count(), anothers, "round {round}: {last:?}");
+            }
+            for _ in 0..undos { i.redo(&Redo, w, cx); }
+            assert_eq!(i.value().as_ref(), last, "round {round}");
+        });
+    }
+}
+
 /// A page's box grows with its text and is scrolled by its page: the caret at its foot, or lines taken away, never
 /// scroll it in itself.
 #[gpui::test]
@@ -547,4 +646,90 @@ fn a_box_in_a_scrolled_page_never_scrolls_itself(cx: &mut TestAppContext) {
     act(&input, cx, |i, w, cx| i.replace_range(4..15, String::new(), w, cx));
     assert_eq!(at(&input, cx, 0), top);
     assert_eq!(input.read_with(cx, |i, _| i.scroll_handle.offset()), Default::default());
+}
+
+struct Message {
+    input: Entity<InputState>,
+}
+
+impl Render for Message {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let input = Input::new(&self.input).appearance(false).px_0().py_0().text_size(px(12.)).line_height(px(20.));
+        div().w(px(310.)).child(input.bottom_right(px(110.), px(20.)))
+    }
+}
+
+/// A message box formatted as a page is, with buttons in its corner: its last row, and only that, is wrapped round them
+/// by what it draws; it stops growing at its rows and scrolls.
+#[gpui::test]
+fn a_message_boxs_last_row_goes_round_its_buttons(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let mut made = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).auto_grow(1, 5).plain_tables().page_layout(|text, _, _| {
+                text.split('\n')
+                    .map(|line| {
+                        let scale = if line.starts_with('#') { 2. } else { 1. };
+                        let mut out = PageLine { above: 0.01, scale, ..Default::default() };
+                        line.match_indices("**").for_each(|(i, m)| out.spans.hide(i..i + m.len()));
+                        out
+                    })
+                    .collect()
+            })
+        });
+        made = Some(input.clone());
+        let page = cx.new(|_| Message { input });
+        crate::Root::new(page, window, cx)
+    });
+    let input = made.expect("made");
+    let widths = |cx: &mut VisualTestContext| -> Vec<f32> {
+        input.read_with(cx, |i, _| {
+            let layout = i.last_layout.as_ref().unwrap();
+            layout.lines.iter().flat_map(|l| l.wrapped_lines.iter().map(|r| f32::from(r.width))).collect()
+        })
+    };
+    let mut set = |text: &str, cx: &mut VisualTestContext| {
+        let text = text.to_owned();
+        input.update_in(cx, |i, w, cx| i.set_value(text, w, cx));
+        cx.run_until_parked();
+    };
+    // (its hidden **s take no room: the words fit beside the buttons with them, or not at all)
+    set("**aaa** **bbb** **ccc**", cx);
+    assert_eq!(widths(cx).len(), 1);
+    set("**aaa** bbb ccc ddd eee fff ggg hhh iii jjj kkk lll", cx);
+    let rows = widths(cx);
+    assert!(rows.len() > 1 && *rows.last().unwrap() <= 200. && rows[0] > 200., "{rows:?}");
+    // The rows are the text, end to end, in the source and as drawn, split or joined again.
+    let ends = |cx: &mut VisualTestContext| {
+        input.read_with(cx, |i, _| {
+            let line = &i.text_wrapper.lines[0];
+            assert!(line.wrapped_lines.windows(2).all(|w| w[0].end == w[1].start));
+            assert_eq!(line.wrapped_lines.last().unwrap().end, line.len());
+            assert_eq!(line.wrapped_lines.len(), line.lines_len());
+        })
+    };
+    ends(cx);
+    input.update_in(cx, |i, w, cx| i.replace_range(3..3, "x".to_owned(), w, cx));
+    cx.run_until_parked();
+    ends(cx);
+    set("1\n2\n3\n4\n5\n6\n7", cx);
+    let height = input.read_with(cx, |i, _| i.last_bounds.unwrap().size.height);
+    assert_eq!(height.round(), px(101.), "five rows of it");
+    // (a heading's row is one of them, as tall as it's drawn; and the caret's row is all in sight, wherever that is)
+    for (text, tall) in [("# 1\n2\n3\n4\n5\n6\n7", 121.), ("1\n2\n3\n4\n5\n6\n# 7", 101.)] {
+        set(text, cx);
+        input.update_in(cx, |i, w, cx| {
+            let end = i.text.len();
+            i.set_cursor(end, w, cx);
+        });
+        cx.run_until_parked();
+        input.read_with(cx, |i, _| {
+            let (height, all) = (i.last_bounds.unwrap().size.height, i.text_wrapper.page_height(px(20.), 1000));
+            assert_eq!(height.round(), px(tall), "{text}");
+            assert!((i.scroll_handle.offset().y + all - height).abs() < px(1.), "{text}: {:?} of {all}", i.scroll_handle.offset());
+        });
+    }
+    set("a | b\n--|--\n1 | 2", cx);
+    assert!(input.read_with(cx, |i, _| i.text_wrapper.tables.is_empty()));
 }

@@ -67,6 +67,8 @@ mod pending;
 mod passage_scene;
 #[cfg(feature = "snapshot")]
 mod reading_scene;
+#[cfg(feature = "snapshot")]
+mod typed_over_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -161,6 +163,9 @@ struct Note {
     page: String,
     title: Entity<InputState>,
     text: Entity<InputState>,
+    /// The page as its box was given it, or as it's been typed since: its notebook's is another while a change from
+    /// elsewhere hasn't reached the box.
+    given: String,
     /// What the edits waiting on it would replace, marked on it (edits.rs).
     marks: page_editor::Marks,
     /// Its links to pages with nothing on them yet, drawn grey (P150-1).
@@ -264,8 +269,6 @@ pub struct Record {
     terminal: Option<Entity<frontend_gpui::term_view::TermView>>,
     /// The notes open to be set again from their notebook (changed elsewhere), at the next draw (it wants the window).
     reread: bool,
-    /// Meta changed the pages: the note being typed in set again too (reread_notes).
-    reread_all: bool,
     /// The text's size, as Baude's window has it (frontend_gpui::theme::body_size), and the other sizes' scale.
     body: f32,
     scale: f32,
@@ -284,8 +287,8 @@ pub struct Record {
     menu_shut: Option<std::time::Instant>,
     /// ☰'s Changelog or Mesh over the window (frontend_gpui::app_dialogs_ui's, Baude's own: C-780).
     app_dialog: Option<AppDialog>,
-    /// app_dialogs_ui::watch_restarts' number.
-    restarts_watch: u64,
+    /// What's kept of the hosts' restarts shown.
+    restarts: frontend_gpui::app_dialogs_ui::Restarts,
     /// Maximise the Chat: the left bar and the right panel as they were before (None: not maximised).
     maximised: Option<(bool, bool)>,
     /// A page's title being typed: the page, and what's typed (its left bar row and tab show it till it's kept).
@@ -506,7 +509,6 @@ impl Record {
             _subscriptions: Vec::new(),
             terminal: None,
             reread: false,
-            reread_all: false,
             body: 12.,
             scale: 1.,
             base_metrics: Metrics::of(package),
@@ -516,7 +518,7 @@ impl Record {
             menu_open: false,
             menu_shut: None,
             app_dialog: None,
-            restarts_watch: 0,
+            restarts: Default::default(),
             maximised: None,
             title_live: None,
             menu_drop: None,
@@ -929,6 +931,8 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     "late-host" => this.late_host_scene(window,cx),
                     #[cfg(feature = "snapshot")]
+                    act if act.starts_with("typed-over:") => this.typed_over_scene(act["typed-over:".len()..].to_owned(), window, cx),
+                    #[cfg(feature = "snapshot")]
                     "page-decisions" => this.decision_scene(window, cx),
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("page-check-") => this.page_check(action[11..].to_string(), window, cx),
@@ -957,6 +961,14 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
+                    // (as ☰ → Restart Daemon asks it, its toast up; the host reached and its terminal open first)
+                    "restart-daemon" => {
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(3)).await;
+                            let _ = this.update(cx, |this, cx| frontend_gpui::app_dialogs_ui::restart_daemon(this, cx));
+                        })
+                        .detach();
+                    }
                     // (group-editor: Settings → Access, then a new host group's editor once its host's answered)
                     "group-editor" => {
                         use frontend_gpui::host_pages::HostPagesOps as _;
@@ -1285,6 +1297,7 @@ impl Record {
             n.pages.clear();
             self.hosted.known_empty(n);
         }
+        self.show_conflicts();
         self.reread = true;
         if std::mem::take(&mut self.open_first) {
             self.want_first = true;
@@ -1370,6 +1383,10 @@ impl Record {
                 }
                 Err(hosted::Failure::Local) => {}
                 Err(failure) => {
+                    // (what the host has there: read now, to be shown beside what's written here)
+                    if key == self.hosted.key && matches!(failure, hosted::Failure::Refused(..)) {
+                        self.read_once = false;
+                    }
                     let host = self.host_name(&key);
                     let (message, why) = match failure {
                         hosted::Failure::Refused(why, _) => ("hosts.pending_refused", why),
@@ -1539,6 +1556,7 @@ impl Record {
                     this.selected = this.selected.min(this.tabs.len().saturating_sub(1));
                     this.remember_reading(cx);
                 }
+                this.show_conflicts();
                 this.read_once = false;
                 this.save_failed.remove(&key);
                 this.keep_pending();
@@ -1653,6 +1671,7 @@ impl Record {
         // (another notebook's edits: its own read once its host's asked)
         if changed {
             self.edits.clear();
+            self.show_conflicts();
             self.review_at = None;
             if self.meta.passages.page.is_some() {
                 self.meta.passages = Default::default();
@@ -1744,22 +1763,19 @@ impl Record {
         );
     }
 
-    /// A name asked for in a dialog: heading, the text it starts with, its button; done(what's typed).
+    /// A name asked for in a dialog: heading, what the box says while it's empty, the text it starts with, its button; done(what's typed).
     fn ask_text(
         heading: String,
         body: String,
+        placeholder: String,
         text: String,
         doing: String,
         window: &mut Window,
         cx: &mut Context<Self>,
         done: impl Fn(&mut Self, String, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        let entry = cx.new(|cx| InputState::new(window, cx).default_value(text));
-        // (focused, what's there selected to type over, as a GTK entry given the focus: B-55)
-        entry.update(cx, |e, cx| {
-            e.focus(window, cx);
-            e.select_all_text(cx);
-        });
+        let entry = frontend_gpui::host_pages::rename_input(&placeholder, &text, window, cx);
+        let typed_in = entry.clone();
         let me = cx.entity().downgrade();
         let done = std::rc::Rc::new(done);
         window.open_dialog(cx, move |dialog, window, cx| {
@@ -1795,6 +1811,8 @@ impl Record {
                 }),
             )
         });
+        // (the dialog opened has taken the focus: the box's again)
+        typed_in.update(cx, |e, cx| e.focus(window, cx));
     }
 
     /// Something that can't be undone, asked first.
@@ -1860,6 +1878,7 @@ impl Record {
         };
         Self::ask_text(
             heading.into(),
+            String::new(),
             String::new(),
             name,
             doing.into(),
@@ -1992,24 +2011,7 @@ impl Record {
         let body = page_editor::new_input_marked(&text, &self.note_scroll, marks.clone(), empty.clone(), window, cx);
         self.attach_proofing(&body, cx);
         // (each change kept in its notebook as it's typed, saved a moment after)
-        let typed = page_editor::watch(&body, window, cx, |this: &mut Self, input, text, cx| {
-            let page = this.tabs.iter().find_map(|t| match t {
-                Tab::Note(n) if n.text == *input => Some(n.page.clone()),
-                _ => None,
-            });
-            if let (Some(page), Some(n)) = (page, this.notebook_mut())
-                && n.pages.get(&page) != Some(&text)
-            {
-                n.fresh = n.fresh && text.trim().is_empty();
-                let before = n.pages.insert(page.clone(), text.clone()).unwrap_or_default();
-                let delta = input.read(cx).page_delta(&before);
-                for e in this.edits.iter_mut().filter(|e| e.page == page) {
-                    client_core::record::meta::track_edit(e, &before, &text, delta.clone());
-                }
-                this.mark_edits();
-                this.save_soon(cx);
-            }
-        });
+        let typed = page_editor::watch(&body, window, cx, Self::note_typed);
         self._subscriptions.push(typed);
         let mut last = None;
         let mut staged = None;
@@ -2077,12 +2079,44 @@ impl Record {
             },
         );
         self._subscriptions.push(renamed);
-        self.tabs.push(Tab::Note(Note { page: name, title, text: body, marks, empty }));
+        self.tabs.push(Tab::Note(Note { page: name, title, text: body, given: text, marks, empty }));
         self.mark_edits();
         if select {
             self.selected = self.tabs.len() - 1;
         }
         self.keep_open(cx);
+    }
+
+    /// A note's box written in: its notebook's page made that.
+    fn note_typed(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
+        let note = self.tabs.iter_mut().find_map(|t| match t {
+            Tab::Note(n) if n.text == *input => Some(n),
+            _ => None,
+        });
+        let Some(note) = note else { return };
+        let text = page_editor::written_over(&note.given, &input.read(cx).value());
+        if text == note.given {
+            return;
+        }
+        let given = std::mem::replace(&mut note.given, text.clone());
+        let page = note.page.clone();
+        let Some(book) = self.notebook_mut() else { return };
+        book.fresh = book.fresh && text.trim().is_empty();
+        let before = book.pages.get(&page).cloned().unwrap_or_default();
+        let id = book.id.clone();
+        if self.hosted.has(&id) {
+            self.hosted.typed(&id, &page, &given, text.clone());
+        } else {
+            self.store.typed(&id, &page, &given, text.clone());
+        }
+        let now = self.notebook().and_then(|n| n.pages.get(&page)).cloned().unwrap_or_default();
+        self.reread |= now != text;
+        let delta = input.read(cx).page_delta(&given).filter(|_| before == given);
+        for e in self.edits.iter_mut().filter(|e| e.page == page) {
+            client_core::record::meta::track_edit(e, &before, &now, delta.clone());
+        }
+        self.show_conflicts();
+        self.save_soon(cx);
     }
 
     fn rename_from_title(
@@ -2111,16 +2145,14 @@ impl Record {
             }
             None => return,
         };
-        let pages = self.notebook().map(|n| n.pages.clone()).unwrap_or_default();
         for tab in &mut self.tabs {
-            if let Tab::Note(n) = tab {
-                if let Some(now) = moved.get(&n.page) {
-                    n.page = now.clone();
-                }
-                let text = pages.get(&n.page).cloned().unwrap_or_default();
-                page_editor::set_text(&n.text, &text, window, cx);
+            if let Tab::Note(n) = tab
+                && let Some(now) = moved.get(&n.page)
+            {
+                n.page = now.clone();
             }
         }
+        self.reread_notes(window, cx);
         self.move_edits(&moved);
         self.mark_edits();
         self.save_now();
@@ -2138,6 +2170,7 @@ impl Record {
         Self::ask_text(
             "New page".into(),
             body,
+            String::new(),
             String::new(),
             say("common.add", &[]),
             window,
@@ -2193,17 +2226,19 @@ impl Record {
         );
     }
 
-    /// Each note open set again from its notebook (changed elsewhere: another host, a Bot), but the one being typed in.
+    /// Each note open given what's changed in its notebook (elsewhere: another host, a Bot, Meta), the one being typed in
+    /// too: what's typed in it is in its notebook already. (One an input method's composing in, once that's done.)
     fn reread_notes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reread = false;
-        let all = std::mem::take(&mut self.reread_all);
         let pages = self.notebook().map(|n| n.pages.clone()).unwrap_or_default();
-        for tab in &self.tabs {
-            if let Tab::Note(n) = tab
-                && (all || !gpui::Focusable::focus_handle(n.text.read(cx), cx).is_focused(window))
-            {
+        for tab in &mut self.tabs {
+            if let Tab::Note(n) = tab {
                 let text = pages.get(&n.page).cloned().unwrap_or_default();
-                page_editor::set_text(&n.text, &text, window, cx);
+                if page_editor::change_text(&n.text, &text, window, cx) {
+                    n.given = text;
+                } else {
+                    self.reread = true;
+                }
             }
         }
     }
@@ -2491,6 +2526,7 @@ impl Record {
         let (path, title) = (c.chat.path.clone(), c.chat.title.clone());
         Self::ask_text(
             "Rename chat".into(),
+            String::new(),
             String::new(),
             title.clone(),
             say("common.rename", &[]),
@@ -3149,22 +3185,10 @@ impl Record {
             this.settings_open = false;
             cx.notify();
         }));
-        // (its pages switched across its header, as Baude's: General, then the host pages (frontend_gpui::host_pages))
-        let tabs = frontend_gpui::host_pages::HostPagesOps::page_tabs(self, look, cx);
-        let header = kit::header(vec![], tabs, vec![close.into_any_element()]);
+        // (its pages switched as Baude's: General, then the host pages (frontend_gpui::host_pages))
         if let Some(body) = frontend_gpui::host_pages::HostPagesOps::page_body(self, look, window, cx) {
-            let page = kit::column()
-                .id("record-settings-page")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .px(px(32.))
-                .py(px(24.))
-                .gap(px(24.))
-                .children(body);
-            let height = f32::from(window.viewport_size().height) - 48.;
-            return kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look)
-                .into_any_element();
+            let page = kit::column().id("record-settings-page").children(body);
+            return frontend_gpui::host_pages::HostPagesOps::settings_frame(self, "record-settings", close, page, look, window, cx);
         }
         // (a switch row, as Baude's switch_row)
         let switch_row = |id: &'static str, title: String, subtitle: Option<String>, on: bool, cx: &mut Context<Self>, set: fn(&mut Record, bool)| {
@@ -3249,20 +3273,13 @@ impl Record {
         let shared = frontend_gpui::settings_ui::shared_rows(self, false, look, cx);
         let page = kit::column()
             .id("record-settings-page")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .px(px(32.))
-            .py(px(24.))
-            .gap(px(24.))
             .child(meta)
             .child(kit::group(None, None, [full,check].into_iter().chain(shared).collect(), look))
             .child(kit::group(None, None, vec![version, backup], look))
             .child(kit::group(Some(say("window.size", &[]).into()), None, sizes, look))
             .child(kit::group(None, None, exports, look))
             .child(kit::group(None, None, feedback, look));
-        let height = f32::from(window.viewport_size().height) - 48.;
-        kit::dialog("record-settings", 820., Some(height.max(300.)), header, page.into_any_element(), look).into_any_element()
+        frontend_gpui::host_pages::HostPagesOps::settings_frame(self, "record-settings", close, page, look, window, cx)
     }
 
     // ---- drawing
@@ -4063,12 +4080,12 @@ impl Record {
                         Said::Assistant { text, .. } => {
                             let names = frontend_gpui::signal_ui::names(text, &weak, cx);
                             let body = TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).names(names).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(c.unexplained.of(i, text));
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
                         Said::Start { text, .. } => {
                             let said = TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone())
                                 .into_any_element();
                             let prompt = chat_marks::start_prompt(("start-prompt", i), Vec::new(), said, metrics.body, window, cx);
@@ -5070,12 +5087,32 @@ fn tab_menu(menu: PopupMenu, me: Entity<Record>, target: TabTarget<gpui::EntityI
     )
 }
 
-/// What a toast of Record's says, shown for 4 s (B-58).
+/// What a toast of Record's says, shown for 4 s (B-58), its ✕ beside it.
 fn toast_of(said: impl Into<SharedString>) -> Notification {
-    Notification::new().message(said).shown_for(std::time::Duration::from_secs(4))
+    Notification::new().message(said).shown_for(std::time::Duration::from_secs(4)).close_shown()
+}
+
+/// That toast with a button, which does act and puts the toast away.
+fn with_button(note: Notification, label: String, act: impl Fn(&mut App) + 'static) -> Notification {
+    let act = std::rc::Rc::new(act);
+    note.action(move |_, _, cx| {
+        let act = act.clone();
+        Button::new("toast-button").outline().label(label.clone()).on_click(cx.listener(move |note, _, window, cx| {
+            note.dismiss(window, cx);
+            act(cx);
+        }))
+    })
 }
 
 impl Record {
+    /// A toast shown in the window, once what asked for it is done.
+    fn push_toast(&self, note: Notification, cx: &mut Context<Self>) {
+        let Some(handle) = self.handle else { return };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
+        });
+    }
+
     /// ☰'s rows, Baude's ☰'s own (frontend_gpui::menu_ui), in Record's sections: the chat and the page, the view, the
     /// views over the window (each a split: its name on this machine's host, its caret another: P506-2), the chat's
     /// subscription's usage (P501-2), the notebooks' exports, Settings, the feedback, Restart.
@@ -5236,9 +5273,9 @@ impl Record {
 enum AppDialog {
     Changelog { log: frontend_gpui::app_dialogs_ui::Changelog, all: bool },
     Mesh,
-    /// A host's restart (its key): what it waits for, Restart and Force Restart; mesh: opened from Mesh, which it
-    /// closes to.
-    Restart { key: String, mesh: bool },
+    /// A host's restart: what it waits for, Restart and Force Restart, the restart paused meanwhile; mesh: opened from
+    /// Mesh, which it closes to.
+    Restart { shown: client_core::restart_status::Shown, mesh: bool },
 }
 
 impl Record {
@@ -5285,8 +5322,8 @@ impl Record {
                 let (body, end) = frontend_gpui::app_dialogs_ui::mesh_body(self, look, cx);
                 ("mesh", kit::heading(say("mesh_versions.title", &[])).into_any_element(), end, body)
             }
-            AppDialog::Restart { key, .. } => {
-                let key = key.clone();
+            AppDialog::Restart { shown, .. } => {
+                let key = shown.key().to_owned();
                 return Some(frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx));
             }
         };
@@ -5306,8 +5343,15 @@ impl Record {
 /// Record's window as ☰'s app dialogs' host (frontend_gpui::app_dialogs_ui, Baude's): its toasts, its own asks for a
 /// host's new name and its removal.
 impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
-    fn ad_toast(&mut self, said: String, _waiting: Option<String>, secs: u64, cx: &mut Context<Self>) {
-        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, secs.max(4), cx);
+    fn ad_toast(&mut self, said: String, waiting: Option<String>, secs: u64, cx: &mut Context<Self>) {
+        let mut note = toast_of(said).shown_for(std::time::Duration::from_secs(secs.max(4)));
+        if let Some(key) = waiting {
+            let me = cx.weak_entity();
+            note = with_button(note, say("hosts.restart_details", &[]), move |cx| {
+                let _ = me.update(cx, |this, cx| this.ad_restart_host(key.clone(), cx));
+            });
+        }
+        self.push_toast(note, cx);
     }
     fn ad_open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         self.app_dialog = Some(AppDialog::Changelog { log: frontend_gpui::app_dialogs_ui::Changelog::load(commit, cx), all: false });
@@ -5315,7 +5359,7 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
     }
     fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
         let mesh = matches!(self.app_dialog, Some(AppDialog::Mesh | AppDialog::Restart { mesh: true, .. }));
-        self.app_dialog = Some(AppDialog::Restart { key, mesh });
+        self.app_dialog = Some(AppDialog::Restart { shown: client_core::restart_status::Shown::new(&self.network, &key), mesh });
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
@@ -5324,14 +5368,14 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
-    fn ad_restarts_watch(&mut self) -> &mut u64 {
-        &mut self.restarts_watch
+    fn ad_restarts(&mut self) -> &mut frontend_gpui::app_dialogs_ui::Restarts {
+        &mut self.restarts
     }
     fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
         use frontend_gpui::app_dialogs_ui::RestartsShown;
         match &self.app_dialog {
             Some(AppDialog::Mesh) => RestartsShown::All,
-            Some(AppDialog::Restart { key, .. }) => RestartsShown::Of(key.clone()),
+            Some(AppDialog::Restart { shown, .. }) => RestartsShown::Of(shown.key().to_owned()),
             _ => RestartsShown::None,
         }
     }
@@ -5346,7 +5390,8 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
         });
         Self::ask_text(
             say("mesh_versions.rename_heading", &[("host", label.into())]),
-            say("mesh_versions.rename_body", &[("name", own.into())]),
+            say("mesh_versions.rename_body", &[("name", own.clone().into())]),
+            own,
             alias,
             say("common.rename", &[]),
             window,
@@ -5492,26 +5537,18 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Record {
         &mut self,
         said: String,
         link: Option<(String, frontend_gpui::feedback_ui::Link)>,
-        _secs: u64,
+        secs: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some(handle) = self.handle else { return };
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                let mut note = toast_of(said);
-                if let Some((label, to)) = link {
-                    let target = match to {
-                        frontend_gpui::feedback_ui::Link::Folder(folder) => format!("file://{}", folder.display()),
-                        frontend_gpui::feedback_ui::Link::Url(url) => url,
-                    };
-                    note = note.action(move |_, _, _| {
-                        let target = target.clone();
-                        Button::new("feedback-open").label(label.clone()).small().on_click(move |_, _, cx| cx.open_url(&target))
-                    });
-                }
-                window.push_notification(note, cx);
-            });
-        });
+        let mut note = toast_of(said).shown_for(std::time::Duration::from_secs(secs.max(4)));
+        if let Some((label, to)) = link {
+            let target = match to {
+                frontend_gpui::feedback_ui::Link::Folder(folder) => format!("file://{}", folder.display()),
+                frontend_gpui::feedback_ui::Link::Url(url) => url,
+            };
+            note = with_button(note, label, move |cx| cx.open_url(&target));
+        }
+        self.push_toast(note, cx);
     }
 }
 
@@ -5547,13 +5584,13 @@ impl frontend_gpui::fixes_ui::FixesHost for Record {
         Self::ask_first(heading, body, go, kind, window, cx, move |this, _, cx| frontend_gpui::fixes_ui::act(this, what, cx));
     }
 
-    fn fixes_open_picture(&mut self, data: std::sync::Arc<[u8]>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
+    fn fixes_open_picture(&mut self, data: std::sync::Arc<client_core::encoded::Encoded>, name: String, path: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
         // (a file here opened as it is; a round's, from the host, written to a temporary file first)
         let file = match path.filter(|p| std::path::Path::new(p).is_file()) {
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let file = std::env::temp_dir().join(format!("record-fix-{}", name.replace('/', "-")));
-                if std::fs::write(&file, &data).is_err() {
+                if std::fs::write(&file, &data[..]).is_err() {
                     return;
                 }
                 file

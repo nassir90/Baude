@@ -195,6 +195,13 @@ impl MetaPage {
         }
     }
 
+    /// A scene's blocks as its conversation.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn scene_blocks(&mut self, blocks: Rc<Vec<Arc<ChatBlock>>>) {
+        self.list.reset(blocks.len());
+        self.blocks = blocks;
+    }
+
     /// Its conversation's list (tool_cards::toggle measures a card in it again).
     pub fn list(&self) -> &ListState {
         &self.list
@@ -1339,7 +1346,7 @@ impl Shell{
                 shell.child(div().absolute().top_0().left_0().w_full().h(px(2.)).overflow_hidden()
                     .bg(theme.primary.opacity(0.12))
                     .child(div().absolute().h_full().w(relative(0.25)).bg(theme.primary)
-                        .with_animation("meta-shell-progress", Animation::new(std::time::Duration::from_millis(1500)).repeat(),
+                        .with_animation("meta-shell-progress", Animation::new(std::time::Duration::from_millis(1500)).repeat().with_max_fps(30.),
                             |bar, t| bar.left(relative(0.375 * (1. - (t * std::f32::consts::TAU).cos()))))))
             })
             .px(px(12.))

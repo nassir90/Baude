@@ -173,6 +173,11 @@ impl Hands<'_> {
 
     /// The middle of what's drawn in a colour, once there's that much of it.
     async fn spotted(&mut self, what: &str, colour: [u8; 3], least: u64) -> Point<gpui::Pixels> {
+        self.spotted_below(px(0.), what, colour, least).await
+    }
+
+    /// The same under a place in the window: past another of that colour drawn above it.
+    async fn spotted_below(&mut self, top: gpui::Pixels, what: &str, colour: [u8; 3], least: u64) -> Point<gpui::Pixels> {
         let start = Instant::now();
         loop {
             let _ = self.cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -183,12 +188,13 @@ impl Hands<'_> {
                 let (mut n, mut x, mut y) = (0u64, 0u64, 0u64);
                 // (the topmost of that colour: another lower down, as a link in the line over the message box, isn't it)
                 let mut first = None;
+                let scale = window.scale_factor();
+                let top = (f32::from(top) * scale) as u32;
                 for (px, py, p) in image.enumerate_pixels() {
-                    if near(p) && py <= *first.get_or_insert(py) + 100 {
+                    if py >= top && near(p) && py <= *first.get_or_insert(py) + 100 {
                         (n, x, y) = (n + 1, x + u64::from(px), y + u64::from(py));
                     }
                 }
-                let scale = window.scale_factor();
                 (n > least).then(|| gpui::point(px((x / n) as f32 / scale), px((y / n) as f32 / scale)))
             });
             if let Ok(Some(at)) = found {
@@ -630,9 +636,9 @@ impl Shell {
                 hands.until("the scrolling stopped", |shell, _, _| (f32::from(shell.list.scroll_px_offset_for_scrollbar().y) - stopped).abs() < 1.).await;
                 let mut read = (0, 0, 0);
                 hands
-                    .until(&format!("dragged to the {edge}, every message in it copied"), |shell, _, _| {
+                    .until(&format!("dragged to the {edge}, every message in it copied"), |shell, _, cx| {
                         let Some((a, b)) = shell.sel_span() else { return false };
-                        read = copied(&shell.chat_sel_text().unwrap_or_default());
+                        read = copied(&shell.chat_sel_text(cx).unwrap_or_default());
                         // (a question and its answer each a block; at an end, maybe only the words after its number)
                         let (first, last) = (a.0.min(b.0) / 2 + 1, a.0.max(b.0) / 2 + 1);
                         read.0.abs_diff(first) <= 1 && read.1.abs_diff(last) <= 1 && read.2 == read.1 + 1 - read.0
@@ -646,7 +652,7 @@ impl Shell {
                     shell.chat_select_all(cx);
                     true
                 }).await;
-                hands.until(&format!("all of it copied from block {at}"), |shell, _, _| copied(&shell.chat_sel_text().unwrap_or_default()) == (1, 60, 60)).await;
+                hands.until(&format!("all of it copied from block {at}"), |shell, _, cx| copied(&shell.chat_sel_text(cx).unwrap_or_default()) == (1, 60, 60)).await;
             }
             eprintln!("select-edge passed");
             let _ = hands.cx.update(|_, cx| cx.quit());
@@ -654,25 +660,66 @@ impl Shell {
         .detach();
     }
 
-    /// `copy-tools` and `copy-tools:frame` (#756), in a chat with one of each kind of card, some open and some folded, in
-    /// the Baude window or one of its own: what's copied of it is the same wherever it's scrolled to, all of it selected
-    /// or from the middle of one text to the middle of another.
+    /// `copy-tools`, `copy-tools:frame` (#756) and `copy-tools:meta`, with one of each kind of card, some open and some
+    /// folded, in the Baude window, one of its own, or on Meta's page: what's copied of it is the same wherever it's
+    /// scrolled to, all of it selected or from the middle of one text to the middle of another.
     pub(in crate::shell) fn scene_copy_tools(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = vec!["cat plan.txt\nls beds\nnorth\nsouth", "ls opened", "mcp__garden__beds", "    return 3", "− b = 2", "+ c = 4", "one = 1", "second line", "how deep", "Two are empty.", "then leeks", "+ same\n+ same", "carrot 1\n", "carrot 90", "exit status 1", "opened.txt", "only its output", "Weed it all.", "It's weeded.", "Row 12", "Thanks, noted.", "gets the sun", "The path is next.", "All 14 checks", "Leave the south one.", "Which bed first?", "Look after", "The hose"];
+        self.scene_copy("copy-tools", 80, words, &["kept shut", "never copied", "baude-sender"], &[("down", (0, 0.5), (1, 0.6)), ("up", (13, 0.7), (10, 0.4)), ("in one card", (13, 0.4), (13, 0.8)), ("within two messages", (2, 0.3), (5, 0.3)), ("past a long output", (45, 0.5), (47, 0.5)), ("out of a long output", (46, 0.4), (48, 0.5))], window, cx);
+    }
+
+    /// The same with pull requests' tags in what's said, on screen and out of sight (`copy-tags`, `:frame`, `:meta`).
+    pub(in crate::shell) fn scene_copy_tags(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let words = super::copied_text::TAGS_COPIED;
+        self.scene_copy("copy-tags", 40, words.to_vec(), &["PR #14", "[the hose]"], &[("down", (0, 0.5), (4, 0.6)), ("up", (13, 0.7), (7, 0.4))], window, cx);
+    }
+
+    /// On Meta's page: the scene's blocks as its conversation.
+    pub(in crate::shell) fn scene_copy_meta(&mut self, scene: fn(&mut Self, &mut Window, &mut Context<Self>), window: &mut Window, cx: &mut Context<Self>) {
+        let composer = self.composer.clone();
+        cx.spawn_in(window, async move |owner, cx| {
+            let mut hands = Hands { owner, composer, cx, sends_at: None };
+            hands.until("the scene's blocks", |shell, _, _| shell.shown.len() > 40 && shell.pull_place().is_some()).await;
+            hands.until("Meta's page", |shell, window, cx| {
+                shell.meta.scene_blocks(shell.shown.clone());
+                shell.aside = Some(super::Aside::Meta);
+                scene(shell, window, cx);
+                true
+            }).await;
+        })
+        .detach();
+    }
+
+    /// The conversation shown, `blocks` long or more, copied from all down it: with `words` in it and none of `without`;
+    /// and each of `parts`, from one place (a block, how far down it) to another.
+    fn scene_copy(
+        &mut self,
+        name: &'static str,
+        blocks: usize,
+        words: Vec<&'static str>,
+        without: &'static [&'static str],
+        parts: &'static [(&'static str, (usize, f32), (usize, f32))],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let composer = self.composer.clone();
         let main = self.window;
         cx.spawn_in(window, async move |owner, cx| {
             let mut hands = Hands { owner, composer, cx, sends_at: None };
-            hands.until("the chat's cards", |shell, _, _| shell.shown.len() > 80 && shell.list.viewport_bounds().size.height > px(300.)).await;
+            hands.until("the chat's cards", |shell, _, _| shell.pane_blocks().len() > blocks && shell.pane_list().viewport_bounds().size.height > px(300.)).await;
             hands.cx.background_executor().timer(Duration::from_secs(1)).await;
             if hands.framed(main) {
-                eprintln!("copy-tools: in a window of its own");
+                eprintln!("{name}: in a window of its own");
             }
-            let count = hands.owner.read_with(hands.cx, |shell, _| shell.shown.len()).unwrap_or(0);
+            let count = hands.owner.read_with(hands.cx, |shell, _| shell.pane_blocks().len()).unwrap_or(0);
             let mut first = String::new();
             for at in (0..count).step_by(3) {
                 hands.until("the whole chat selected", |shell, _, cx| {
-                    shell.list.set_follow_mode(gpui::FollowMode::Normal);
-                    shell.list.scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
+                    // (made-up pull requests of its folder's, for copy-tags; each time: the host may only now say it has none)
+                    let Some((host, folder)) = shell.pull_place() else { return false };
+                    client_core::pull_links::scene(&host, &folder, "acme/garden", &[(9, "merged"), (12, "open"), (14, "draft"), (15, "changes")]);
+                    shell.pane_list().set_follow_mode(gpui::FollowMode::Normal);
+                    shell.pane_list().scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
                     shell.chat_select_all(cx);
                     true
                 }).await;
@@ -681,7 +728,7 @@ impl Shell {
                     hands.until("drawn there", |_, _, cx| { cx.notify(); true }).await;
                 }
                 let mut read = String::new();
-                hands.until("copied", |shell, _, _| { read = shell.chat_sel_text().unwrap_or_default(); true }).await;
+                hands.until("copied", |shell, _, cx| { read = shell.chat_sel_text(cx).unwrap_or_default(); true }).await;
                 if at == 0 {
                     first = read;
                 } else if read != first {
@@ -691,32 +738,32 @@ impl Shell {
                     fail(&format!("the same copied from the top and from block {at}: {} lines and {}, at the top {:?}, there {:?}", a.len(), b.len(), near(&a), near(&b)), hands.cx);
                 }
             }
-            for word in ["cat plan.txt\nls beds\nnorth\nsouth", "ls opened", "mcp__garden__beds", "    return 3", "− b = 2", "+ c = 4", "one = 1", "second line", "how deep", "Two are empty.", "then leeks", "+ same\n+ same", "carrot 1\n", "carrot 90", "exit status 1", "opened.txt", "only its output", "Weed it all.", "It's weeded.", "Row 12", "Thanks, noted.", "gets the sun", "The path is next.", "All 14 checks", "Leave the south one.", "Which bed first?", "Look after", "The hose"] {
+            for word in words {
                 if !first.contains(word) {
                     fail(&format!("{word:?} copied"), hands.cx);
                 }
             }
-            for word in ["kept shut", "never copied", "baude-sender"] {
+            for word in without {
                 if first.contains(word) {
                     fail(&format!("{word:?} left out"), hands.cx);
                 }
             }
-            eprintln!("copy-tools: all {} lines, the same from {} places", first.lines().count(), count.div_ceil(3));
+            eprintln!("{name}: all {} lines, the same from {} places", first.lines().count(), count.div_ceil(3));
             // (from partway through a text to partway through another; back up; and both ends in one card)
-            for (what, a, b) in [("down", (0, 0.5), (1, 0.6)), ("up", (13, 0.7), (10, 0.4)), ("in one card", (13, 0.4), (13, 0.8)), ("within two messages", (2, 0.3), (5, 0.3)), ("past a long output", (45, 0.5), (47, 0.5)), ("out of a long output", (46, 0.4), (48, 0.5))] {
+            for (what, a, b) in parts.iter().copied() {
                 hands.until("scrolled to it", |shell, _, _| {
-                    shell.list.scroll_to(gpui::ListOffset { item_ix: a.0.min(b.0), offset_in_item: px(0.) });
+                    shell.pane_list().scroll_to(gpui::ListOffset { item_ix: a.0.min(b.0), offset_in_item: px(0.) });
                     true
                 }).await;
                 hands.until(&format!("selected {what}"), |shell, _, cx| {
-                    let place = |(ix, down): (usize, f32)| shell.list.bounds_for_item(ix).map(|b| gpui::point(b.center().x - px(200.).min(b.size.width / 2. - px(100.)), b.top() + b.size.height * down));
+                    let place = |(ix, down): (usize, f32)| shell.pane_list().bounds_for_item(ix).map(|b| gpui::point(b.center().x - px(200.).min(b.size.width / 2. - px(100.)), b.top() + b.size.height * down));
                     let (Some(from), Some(to)) = (place(a), place(b)) else { return false };
                     shell.chat_select_between(from, to, cx)
                 }).await;
                 hands.until("drawn", |_, _, _| true).await;
                 let (mut here, mut whole) = (String::new(), false);
-                hands.until("copied where it is", |shell, _, _| {
-                    here = shell.chat_sel_text().unwrap_or_default();
+                hands.until("copied where it is", |shell, _, cx| {
+                    here = shell.chat_sel_text(cx).unwrap_or_default();
                     whole = here.is_empty();
                     true
                 }).await;
@@ -726,24 +773,24 @@ impl Shell {
                 if what == "within two messages" && !(here.starts_with(|c: char| c != 'B') && here.contains("the front.") && !here.trim_end().ends_with("the front.")) {
                     fail(&format!("part of each message, not {here:?}"), hands.cx);
                 }
-                eprintln!("copy-tools: {what}, {} lines from {:?}", here.lines().count(), here.chars().take(60).collect::<String>());
+                eprintln!("{name}: {what}, {} lines from {:?}", here.lines().count(), here.chars().take(60).collect::<String>());
                 if what == "in one card" {
                     let _ = hands.cx.update(|window, cx| shoot("", window, cx));
                 }
                 for at in [count - 1, 30, 0] {
                     hands.until("scrolled away", |shell, _, _| {
-                        shell.list.scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
+                        shell.pane_list().scroll_to(gpui::ListOffset { item_ix: at, offset_in_item: px(0.) });
                         true
                     }).await;
                     hands.until("drawn there", |_, _, _| true).await;
                     let mut read = String::new();
-                    hands.until("copied", |shell, _, _| { read = shell.chat_sel_text().unwrap_or_default(); true }).await;
+                    hands.until("copied", |shell, _, cx| { read = shell.chat_sel_text(cx).unwrap_or_default(); true }).await;
                     if read != here {
                         fail(&format!("{what}, the same copied from block {at}: there {read:?}"), hands.cx);
                     }
                 }
             }
-            eprintln!("copy-tools passed");
+            eprintln!("{name} passed");
             let _ = hands.cx.update(|_, cx| cx.quit());
         })
         .detach();
@@ -995,7 +1042,8 @@ impl Shell {
             hands.until("the picture gone", |shell, _, _| shell.lightbox.is_none()).await;
             eprintln!("voice:frame-links: the web picture");
             let link = hands.cx.update(|_, cx| gpui::Rgba::from(gpui_kit::ActiveTheme::theme(&*cx).link)).expect("a theme");
-            let at = hands.spotted("the link", [link.r, link.g, link.b].map(|c| (c * 255.).round() as u8), 300).await;
+            // (under the picture: the line over it, its address, is a link that opens in the browser)
+            let at = hands.spotted_below(at.y, "the link", [link.r, link.g, link.b].map(|c| (c * 255.).round() as u8), 300).await;
             hands.press(at, MouseButton::Left).await;
             hands.until("the file opened in a dialog here", |shell, window, cx| shell.dialog_up(window, cx)).await;
             hands.cx.background_executor().timer(Duration::from_millis(700)).await;

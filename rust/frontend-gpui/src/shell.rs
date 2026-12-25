@@ -188,7 +188,7 @@ impl Launch {
                 }
                 "--scene" => result.scene.push(value("--scene")?),
                 "--open" => result.open = Some(value("--open")?),
-                "--snapshot" => result.snapshot = Some(value("--snapshot")?.into()),
+                "--snapshot" => result.snapshot = Some(frontend_gpui::snapshot::to(value("--snapshot")?)?),
                 "--size" => {
                     let text = value("--size")?;
                     let (w, h) = text.split_once('x').ok_or("--size is WIDTHxHEIGHT")?;
@@ -263,10 +263,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (wait:MS, as GTK's scene: the snapshot taken that much later than the window's settled)
             let wait = launch.scene.iter().find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok()).unwrap_or(0);
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
-            let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
+            let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
+                || cycle_probe::rest(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
-            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame");
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame" || s == "copy-tags:frame");
             let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
@@ -822,8 +823,10 @@ struct Shell {
     draft_put: Option<String>,
     draft_putting: Option<String>,
     draft_sent: Option<String>,
-    /// The type:TEXT scene: the box filled as typing would, 3 s after the chat's box is its host's (\n a new line).
+    /// The type:TEXT scene: the box filled as typing would, 3 s after the chat's box is its host's (\n a new line);
+    /// say:TEXT: the same, then sent.
     scene_type: Option<String>,
+    scene_say: bool,
     /// ⌘↵ / Ctrl+↵ held in a busy chat's box: since when (or, in the jump-hold scene, how far it's filled); let go
     /// early, queued as ⌘↵ does; held past review::HOLD_MS (Accept's and GTK's), sent now (queue_jump).
     jump_hold: Option<JumpHold>,
@@ -1176,7 +1179,7 @@ impl Shell {
                             Some("webp") => "image/webp",
                             _ => "image/png",
                         };
-                        Some(client_core::history::ToolImage { media_type: media_type.into(), data: std::fs::read(p).ok()?.into() })
+                        Some(client_core::history::ToolImage { media_type: media_type.into(), data: std::sync::Arc::new(std::fs::read(p).ok()?.into()) })
                     })
                     .collect();
                 (!sent.is_empty()).then(|| {
@@ -1199,10 +1202,12 @@ impl Shell {
                 return disclosure_probe::scene_blocks(&launch.scene).map(Rc::new);
                 #[cfg(not(feature = "snapshot"))]
                 None
-            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh" || s.starts_with("copy-tools")).map(|which| {
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh" || s.starts_with("copy-tools") || s.starts_with("copy-tags")).map(|which| {
                 let (blocks, open) = match which.as_str() {
                     #[cfg(feature = "snapshot")]
-                    "copy-tools" | "copy-tools:frame" => copied_text::scene_blocks(),
+                    s if s.starts_with("copy-tools") => copied_text::scene_blocks(),
+                    #[cfg(feature = "snapshot")]
+                    s if s.starts_with("copy-tags") => copied_text::scene_tags(),
                     "quiet" => tool_cards::quiet_blocks(),
                     "mesh" => tool_cards::mesh_blocks(),
                     _ => tool_cards::scene_blocks(),
@@ -1374,7 +1379,8 @@ impl Shell {
             draft_putting: None,
             draft_sent: None,
             scene_type_since: None,
-            scene_type: launch.scene.iter().find_map(|s| s.strip_prefix("type:")).map(|t| t.replace("\\n", "\n")),
+            scene_type: launch.scene.iter().find_map(|s| s.strip_prefix("type:").or_else(|| s.strip_prefix("say:"))).map(|t| t.replace("\\n", "\n")),
+            scene_say: launch.scene.iter().any(|s| s.starts_with("say:")),
             // (jump-hold:F: ⌘↵ held, filled F of the way, still)
             jump_hold: launch
                 .scene
@@ -1518,6 +1524,14 @@ impl Shell {
                 shell.scene_copy_tools(window, cx);
             } else if scene == "copy-tools:frame" {
                 shell.scene_in_frame(Self::scene_copy_tools, window, cx);
+            } else if scene == "copy-tools:meta" {
+                shell.scene_copy_meta(Self::scene_copy_tools, window, cx);
+            } else if scene == "copy-tags" {
+                shell.scene_copy_tags(window, cx);
+            } else if scene == "copy-tags:frame" {
+                shell.scene_in_frame(Self::scene_copy_tags, window, cx);
+            } else if scene == "copy-tags:meta" {
+                shell.scene_copy_meta(Self::scene_copy_tags, window, cx);
             } else if scene == "voice:files-picture" {
                 shell.scene_files_picture(window, cx);
             } else if scene == "voice:send-on" {
@@ -1728,7 +1742,7 @@ impl Shell {
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
-        if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
+        if let Some(rounds) = cycle_probe::rounds(&launch.scene).or(cycle_probe::rest(&launch.scene).map(|_| 0)) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
         // (the site looked at for a newer Baude, every 5 minutes; update-bar: one shown as ready, nothing downloaded)
@@ -1828,6 +1842,14 @@ impl Shell {
                 }
             })
             .detach();
+        }
+        // (draft:TEXT: TEXT in the chat's box, not sent, the caret at its end)
+        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("draft:")) {
+            let text = text.replace("\\n", "\n");
+            shell.composer.update(cx, |input, cx| {
+                input.set_value(text.clone(), window, cx);
+                input.set_cursor(text.len(), window, cx);
+            });
         }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {

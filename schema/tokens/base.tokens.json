@@ -556,7 +556,7 @@
     },
     "fetch-most": {
       "$type": "number",
-      "$description": "A file on another host is fetched unasked for its preview up to this many MB: past it, its icon until it's opened.",
+      "$description": "A file on another host is fetched unasked for its preview up to this many MB: past it, its icon until it's opened. Not a video: only its start and its index are read, however big it is.",
       "$value": 8
     }
   },

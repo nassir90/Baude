@@ -138,14 +138,14 @@ impl Shell {
         if self.aside == Some(super::Aside::Meta) { SelPane::Meta } else { SelPane::Chat }
     }
 
-    fn pane_list(&self) -> &gpui::ListState {
+    pub(super) fn pane_list(&self) -> &gpui::ListState {
         match self.pane() {
             SelPane::Meta => self.meta.list(),
             SelPane::Chat => &self.list,
         }
     }
 
-    fn pane_blocks(&self) -> &[std::sync::Arc<ChatBlock>] {
+    pub(super) fn pane_blocks(&self) -> &[std::sync::Arc<ChatBlock>] {
         match self.pane() {
             SelPane::Meta => &self.meta.blocks,
             SelPane::Chat => &self.shown,
@@ -466,7 +466,7 @@ impl Shell {
 
     /// What's selected, in reading order, a blank line between paragraphs: as the views drawn shaded it, and, of the
     /// blocks scrolled out of sight, their text (copied_text.rs), at its ends what was last seen selected.
-    pub(super) fn chat_sel_text(&self) -> Option<String> {
+    pub(super) fn chat_sel_text(&self, cx: &gpui::App) -> Option<String> {
         let (a, b) = self.sel_span()?;
         let sel = self.chat_sel.as_ref()?;
         let (from, to) = if a.0 <= b.0 { (a.0, b.0) } else { (b.0, a.0) };
@@ -474,8 +474,9 @@ impl Shell {
         parts.retain(|(ix, ..)| (from..=to).contains(ix));
         let asks = std::cell::LazyCell::new(|| match self.pane() {
             SelPane::Chat => self.chat_asks(),
-            SelPane::Meta => super::tool_cards::Asks::default(),
+            SelPane::Meta => self.meta_asks(),
         });
+        let place = self.pull_place();
         // (nothing drawn of it that's selected: out of sight, or an end that takes none of its text)
         let (kept, taken) = (sel.kept.borrow(), parts_taken(a, b));
         for ix in from..=to {
@@ -486,7 +487,7 @@ impl Shell {
             // (an end's block: the part of it that was selected, while it says what it did then)
             let end = [a.0, b.0].iter().position(|end| *end == ix).filter(|_| !sel.all);
             let part = end.and_then(|n| kept[n].as_ref().filter(|k| k.part == taken[n] && k.block == *block));
-            let pieces = part.map_or_else(|| super::copied_text::of(block, &self.disclosed, &asks), |k| k.pieces.clone());
+            let pieces = part.map_or_else(|| super::copied_text::of(block, &self.disclosed, &asks, &place, cx), |k| k.pieces.clone());
             parts.extend(pieces.into_iter().map(|(text, line)| (ix, text, line)));
         }
         // (stable: pieces of one block kept in the order they were drawn)
@@ -504,9 +505,17 @@ impl Shell {
         (!text.trim().is_empty()).then_some(text)
     }
 
+    /// Whether any text's selected: what's out of sight is read only if there's none in view.
+    pub(super) fn chat_sel_any(&self, cx: &gpui::App) -> bool {
+        let Some((a, b)) = self.sel_span() else { return false };
+        let span = a.0.min(b.0)..=a.0.max(b.0);
+        gpui_kit::text::shared_block_pieces(self.sel_window()).iter().any(|(ix, text, _)| span.contains(ix) && !text.trim().is_empty())
+            || self.chat_sel_text(cx).is_some()
+    }
+
     /// ⌘C / Ctrl+C with the chat's selection: it copied (true), else left to whatever has the focus.
     pub(super) fn chat_sel_copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.chat_sel_text() else { return false };
+        let Some(text) = self.chat_sel_text(cx) else { return false };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         true
     }

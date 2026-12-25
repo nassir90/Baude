@@ -1033,7 +1033,7 @@ impl Shell {
                 .child(div().flex().justify_end().w_full().child(
                     div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
                 ))
-                .child(super::outgoing::unanswered_line(&why, cx)));
+                .child(super::outgoing::unanswered_line(&why, &cx.weak_entity(), cx)));
         }
         if matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn) {
             // (done: how, when nothing was said to it (AskCard.done_summary): Withdrawn, Dismissed, or Dismissed without

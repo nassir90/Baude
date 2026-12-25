@@ -160,9 +160,9 @@ impl<T> Outbox<T> {
         Some(self.0.remove(at))
     }
 
-    /// Everything not given to its host yet (one that's having its new chat started too), the outbox let go of.
-    pub fn into_waiting(self) -> impl Iterator<Item = Message<T>> {
-        self.0.into_iter().filter(|m| m.waiting() || (m.to == To::New && m.stage == Stage::Going))
+    /// Everything its host hasn't said it has, the outbox let go of.
+    pub fn into_unsent(self) -> impl Iterator<Item = Message<T>> {
+        self.0.into_iter().filter(|m| !m.arrived())
     }
 
     /// A new chat's there: what was written for it (`its`) goes to it. One given to start it (Outbox::next) is its
@@ -265,8 +265,10 @@ mod tests {
         assert_eq!(outbox.next(&chat("made")).unwrap().text, "right");
         assert_eq!(outbox.next(&To::New).unwrap().text, "left");
         assert!(outbox.not_started(|page| *page == 2).is_empty());
-        // (being started as the app quits: still to be sent, unlike one its chat's host was given)
-        assert_eq!(outbox.into_waiting().map(|m| m.text).collect::<Vec<_>>(), ["left"]);
+        // (as the app quits: all but what its host has)
+        let id = outbox.iter().find(|m| m.text == "right").unwrap().id.clone();
+        outbox.gone(&id);
+        assert_eq!(outbox.into_unsent().map(|m| m.text).collect::<Vec<_>>(), ["left"]);
     }
 
     #[test]

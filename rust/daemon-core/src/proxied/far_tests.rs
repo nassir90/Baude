@@ -194,7 +194,7 @@ async fn a_host_that_wont_or_goes_is_said() {
 
 /// A notice of the program there (said) taken.
 fn take(pi: &mut PiSession, said: Value, owned: bool) -> bool {
-    pi.take(&said, owned)
+    given::read_as::<PiNotice>(&said).is_ok_and(|notice| pi.take(notice, owned))
 }
 
 #[test]

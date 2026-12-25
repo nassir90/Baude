@@ -108,7 +108,7 @@ pub(crate) struct Head {
 
 impl Line {
     /// (a line of the host's, any op: any JSON, read by its op)
-    fn of(raw: Value) -> Option<Line> {
+    pub fn of(raw: Value) -> Option<Line> {
         let head = Head::deserialize(&raw).ok()?;
         Some(Line { head, raw })
     }
@@ -121,6 +121,11 @@ impl Line {
     pub fn as_<T: DeserializeOwned>(&self) -> Result<T, Error> {
         T::deserialize(&self.raw)
             .map_err(|e| Error::value(format!("the host's answer wasn't as expected: {e}")))
+    }
+
+    /// The message as M, if that's what its op says it is (and its fields are M's).
+    pub fn msg<M: baude_wire::Message>(&self) -> Option<M> {
+        if self.is(M::OP) { M::deserialize(&self.raw).ok() } else { None }
     }
 
     /// The error it says, if it's an error reply.
@@ -146,18 +151,6 @@ pub(crate) fn said_of(e: &wire::Error) -> String {
         .into_iter()
         .flatten()
         .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(": ")
-}
-
-/// said_of for a reply held as JSON, by the host's own relays outside these tools (any reply: its error and detail
-/// read as they are, a non-string said as JSON).
-/// (a line of the host's, any op: any JSON, read by its op)
-pub(crate) fn said(reply: &Value) -> String {
-    ["error", "detail"]
-        .iter()
-        .filter(|k| crate::state::truthy(&reply[**k]))
-        .map(|k| crate::text::str_of(&reply[*k]))
         .collect::<Vec<_>>()
         .join(": ")
 }

@@ -10,11 +10,12 @@
 
 use std::io::Write;
 
+use baude_wire::{Message, types as wire};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value};
 use tokio::io::{AsyncBufReadExt, BufReader};
 
-use crate::cli::Line;
+use crate::{agentmsg::out::RpcId, cli, given::{self, Lenient}, tools::client};
 
 const MODES: &[&str] = &[
     "default",
@@ -46,7 +47,7 @@ struct Args {
     partial: bool,
     input: bool,
     ask_timeout: Option<f64>,
-    ask_default: Option<String>,
+    ask_default: Option<wire::StartAskDefault>,
 }
 
 const USAGE: &str = "usage: baude-oneshot [--host DEST | --member ID] [--group G] [--cwd DIR] [--model M] [--effort E] \
@@ -95,11 +96,11 @@ fn parse(given: &[String]) -> std::result::Result<Args, String> {
                 )
             }
             "--ask-default" => {
-                let d = value()?;
-                if d != "allow" && d != "deny" {
-                    return Err("--ask-default is allow or deny".into());
-                }
-                a.ask_default = Some(d);
+                a.ask_default = Some(match value()?.as_str() {
+                    "allow" => wire::StartAskDefault::Allow,
+                    "deny" => wire::StartAskDefault::Deny,
+                    _ => return Err("--ask-default is allow or deny".into()),
+                });
             }
             "-h" | "--help" => return Err(USAGE.into()),
             other if other.starts_with('-') => {
@@ -121,136 +122,153 @@ fn parse(given: &[String]) -> std::result::Result<Args, String> {
     Ok(a)
 }
 
-/// A task run's start carries its Bot (the chat nests under it) and, on the run's own host, the run itself.
-#[derive(Serialize)]
-struct TaskRun {
-    run: String,
-    token: String,
+/// A line of claude's stream-json, or one for it: its own, passed on as it came.
+/// (any JSON: what's read of it here is Said)
+type Raw = Map<String, Value>;
+
+/// What a line of claude's says that matters here.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Said {
+    #[serde(rename = "type", deserialize_with = "given::string")]
+    kind: Option<String>,
+    request_id: Option<RpcId>,
+    request: Lenient<Asked>,
+    is_error: Lenient<bool>,
 }
 
-#[derive(Serialize)]
-struct Start<'a> {
-    op: &'static str,
-    req: u64,
-    prompt: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cwd: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    model: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    effort: Option<&'a str>,
-    mode: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    group: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    title: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    system: Option<&'a str>,
-    add_dirs: Vec<String>,
-    allowed_tools: &'a [String],
-    disallowed_tools: &'a [String],
-    #[serde(skip_serializing_if = "Option::is_none")]
-    fork_from: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ask_timeout: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ask_default: Option<&'a str>,
-    attach: bool,
-    answers: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    spawned_by: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    task_run: Option<TaskRun>,
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Asked {
+    #[serde(deserialize_with = "given::string")]
+    subtype: Option<String>,
 }
 
-#[derive(Serialize)]
-struct Attach<'a> {
-    op: &'static str,
-    req: u64,
-    session: &'a str,
-    live: bool,
-    answers: bool,
+impl Said {
+    fn of(line: &Raw) -> Self {
+        Self::deserialize(line).unwrap_or_default()
+    }
+
+    fn is(&self, kind: &str) -> bool {
+        self.kind.as_deref() == Some(kind)
+    }
 }
 
-#[derive(Serialize)]
-struct Input<'a> {
-    op: &'static str,
-    req: u64,
-    session: &'a str,
-    msg: &'a Value,
-}
-
-#[derive(Serialize)]
-struct Detach<'a> {
-    op: &'static str,
-    session: &'a str,
-}
-
-/// What the host sends that matters here.
+/// A claude event: its line, its fields in the order they came.
 #[derive(Deserialize)]
-#[serde(tag = "op")]
-enum FromHost {
-    #[serde(rename = "error")]
-    Refused {
-        #[serde(default)]
-        req: Option<Value>,
-        #[serde(default)]
-        error: Option<String>,
-    },
-    #[serde(rename = "started")]
-    Started {
-        #[serde(default)]
-        req: Option<Value>,
-        #[serde(default)]
-        session: Value,
-        #[serde(default)]
-        asks: Vec<Ask>,
-    },
-    #[serde(rename = "attached")]
-    Attached {
-        #[serde(default)]
-        req: Option<Value>,
-        #[serde(default)]
-        session: Value,
-        #[serde(default)]
-        asks: Vec<Ask>,
-    },
-    #[serde(rename = "exited")]
-    Exited {
-        #[serde(default)]
-        session: Option<String>,
-        #[serde(default)]
-        code: Value,
-    },
-    #[serde(rename = "claude")]
-    Claude {
-        #[serde(default)]
-        session: Option<String>,
-        #[serde(default)]
-        msg: Value,
-    },
-    #[serde(rename = "hello")]
-    Hello {
-        #[serde(default)]
-        server: Option<HostInfo>,
-    },
-    #[serde(other)]
-    Other,
+struct Heard {
+    msg: Raw,
 }
 
+/// start's and attach's answer, as far as it's read here (the host may be of another version).
 #[derive(Deserialize)]
-struct HostInfo {
+struct Begun {
     #[serde(default)]
+    session: Lenient<Listed>,
+    #[serde(default, deserialize_with = "given::each")]
+    asks: Vec<Waiting>,
+}
+
+/// The chat as its host lists it: written out as it came.
+#[derive(Default, Deserialize, Serialize)]
+struct Listed {
     id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    state: Option<String>,
+    // (the rest of it, unread: any JSON)
+    #[serde(flatten)]
+    rest: Map<String, Value>,
+}
+
+/// A permission it's waiting on.
+#[derive(Deserialize)]
+struct Waiting {
+    // (claude's, a string or a number: said back to it as it came)
+    request_id: Option<RpcId>,
+}
+
+/// A hello's answer, as far as it's read here.
+#[derive(Deserialize)]
+struct Met {
     #[serde(default)]
+    server: Lenient<Host>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Host {
+    #[serde(deserialize_with = "given::string")]
+    id: Option<String>,
+    #[serde(deserialize_with = "given::string")]
     name: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Ask {
-    // (Claude Code's, a string or a number: said back to it as it came)
-    #[serde(default)]
-    request_id: Value,
+/// What it writes of its own, between claude's lines.
+#[derive(Serialize)]
+#[serde(tag = "type", rename = "baude")]
+struct Told {
+    #[serde(flatten)]
+    event: Event,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "event", rename_all = "lowercase")]
+enum Event {
+    Started(Chat),
+    Attached(Chat),
+    Exited { code: Option<i64> },
+}
+
+#[derive(Serialize)]
+struct Chat {
+    session: Listed,
+    host: Option<String>,
+    host_id: Option<String>,
+}
+
+/// What it says to claude of its own: a permission denied, or the prompt of a chat carried on.
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum ToClaude {
+    ControlResponse { response: Denied },
+    User { message: Prompt, parent_tool_use_id: Option<String>, session_id: &'static str },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "subtype", rename = "success")]
+struct Denied {
+    request_id: Option<RpcId>,
+    response: Denial,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "behavior", rename = "deny")]
+struct Denial {
+    message: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "role", rename = "user")]
+struct Prompt {
+    content: String,
+}
+
+impl ToClaude {
+    fn deny(request_id: Option<RpcId>) -> Self {
+        let message = "Nobody was there to ask (baude-oneshot, without --input).";
+        Self::ControlResponse { response: Denied { request_id, response: Denial { message } } }
+    }
+
+    fn prompt(content: String) -> Self {
+        Self::User { message: Prompt { content }, parent_tool_use_id: None, session_id: "" }
+    }
+}
+
+/// msg for the chat's claude.
+fn input(req: i64, session: &str, msg: &impl Serialize) -> std::io::Result<wire::Input> {
+    // (a line of claude's stream-json, any JSON to the wire)
+    let msg = serde_json::from_slice(&serde_json::to_vec(msg)?)?;
+    Ok(wire::Input { req: Some(Some(req.into())), session: session.to_owned(), msg: Some(msg), ..Default::default() })
 }
 
 /// Lines out; once nobody reads them (| head -1), none, but the turn's still seen to its end.
@@ -259,12 +277,13 @@ struct Out {
 }
 
 impl Out {
-    fn line(&mut self, v: &Value) {
+    fn line(&mut self, v: &impl Serialize) {
         if self.closed {
             return;
         }
+        let line = serde_json::to_string(v).unwrap_or_default();
         let mut stdout = std::io::stdout().lock();
-        if writeln!(stdout, "{v}")
+        if writeln!(stdout, "{line}")
             .and_then(|()| stdout.flush())
             .is_err()
         {
@@ -273,14 +292,14 @@ impl Out {
     }
 }
 
-fn from_task(here: bool) -> (Option<String>, Option<TaskRun>) {
+fn from_task(here: bool) -> (Option<String>, Option<wire::StartTaskRun>) {
     let get = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-    let Some(bot) = get("BAUDE_SPAWNED_BY").filter(|b| crate::state::id(&json!(b)).is_some())
+    let Some(bot) = get("BAUDE_SPAWNED_BY").filter(|b| crate::state::is_id(b))
     else {
         return (None, None);
     };
     let run = match (here, get("BAUDE_TASK_RUN"), get("BAUDE_TASK_TOKEN")) {
-        (true, Some(run), Some(token)) => Some(TaskRun { run, token }),
+        (true, Some(run), Some(token)) => Some(wire::StartTaskRun { run, token }),
         _ => None,
     };
     (Some(bot), run)
@@ -310,23 +329,23 @@ pub async fn run(given: &[String]) -> i32 {
 }
 
 async fn go(a: Args) -> std::io::Result<i32> {
-    let mut ch = Line::open(a.host.as_deref(), a.member.as_deref()).await?;
+    let mut ch = cli::Line::open(a.host.as_deref(), a.member.as_deref()).await?;
     // (hello first: its answer says which host this is, for the first line out)
-    ch.put(&json!({"op": "hello", "req": 0})).await?;
+    ch.put(&wire::Hello { req: Some(Some(0.into())), ..Default::default() }).await?;
     let mut out = Out { closed: false };
     let answers = a.input;
     let left_to_host = a.ask_timeout.is_some() && !a.input;
     let away = a.host.is_some() || a.member.is_some();
     let mut prompt = a.prompt.clone();
     let mut owed: u32 = 0;
-    let mut req: u64 = 1;
+    let mut req: i64 = 1;
     if let Some(resume) = &a.resume {
-        ch.put(&Attach {
-            op: "attach",
-            req: 1,
-            session: resume,
-            live: true,
-            answers,
+        ch.put(&wire::Attach {
+            req: Some(Some(1.into())),
+            session: resume.clone(),
+            live: Some(true),
+            answers: Some(answers),
+            ..Default::default()
         })
         .await?;
     } else {
@@ -340,46 +359,39 @@ async fn go(a: Args) -> std::io::Result<i32> {
         let (spawned_by, task_run) = from_task(!away);
         let text = prompt.take().unwrap_or_default();
         owed += u32::from(!text.trim().is_empty());
-        ch.put(&Start {
-            op: "start",
-            req: 1,
-            prompt: &text,
+        let folders = a.add_dirs.iter().map(|d| if away { d.clone() } else { absolute(d) }).collect();
+        ch.put(&wire::Start {
+            req: Some(Some(1.into())),
+            prompt: Some(text),
             cwd,
-            model: a.model.as_deref(),
-            effort: a.effort.as_deref(),
-            mode: a.mode.as_deref().unwrap_or("default"),
-            group: a.group.as_deref(),
-            title: a.title.as_deref(),
-            system: a.system.as_deref(),
-            add_dirs: a
-                .add_dirs
-                .iter()
-                .map(|d| if away { d.clone() } else { absolute(d) })
-                .collect(),
-            allowed_tools: &a.allow,
-            disallowed_tools: &a.deny,
-            fork_from: a.fork_from.as_deref(),
-            ask_timeout: a.ask_timeout,
-            ask_default: a.ask_default.as_deref(),
-            attach: true,
-            answers,
+            model: a.model.clone().map(Some),
+            effort: a.effort.clone().map(Some),
+            mode: Some(Some(a.mode.clone().unwrap_or_else(|| "default".into()))),
+            group: a.group.clone().map(Some),
+            title: a.title.clone().map(Some),
+            system: a.system.clone(),
+            add_dirs: Some(folders),
+            allowed_tools: Some(a.allow.clone()),
+            disallowed_tools: Some(a.deny.clone()),
+            fork_from: a.fork_from.clone(),
+            ask_timeout: a.ask_timeout.and_then(serde_json::Number::from_f64),
+            ask_default: a.ask_default.clone(),
+            attach: Some(true),
+            answers: Some(answers),
             spawned_by,
             task_run,
+            ..Default::default()
         })
         .await?;
     }
     let mut sid = a.resume.clone();
-    let mut host = (None::<String>, None::<String>);
+    let mut host = Host::default();
     let mut code: Option<i32> = None;
     let mut stdin = a.input.then(|| BufReader::new(tokio::io::stdin()).lines());
     let mut reading = false;
     let mut ping = tokio::time::interval(std::time::Duration::from_secs(
         baude_wire::constants::PING_S as u64,
     ));
-    let deny_msg = |request_id: &Value| {
-        json!({"type": "control_response", "response": {"subtype": "success", "request_id": request_id,
-               "response": {"behavior": "deny", "message": "Nobody was there to ask (baude-oneshot, without --input)."}}})
-    };
     let mut lost = true;
     loop {
         let from_stdin = async {
@@ -388,80 +400,81 @@ async fn go(a: Args) -> std::io::Result<i32> {
                 None => std::future::pending().await,
             }
         };
-        let to_send: Option<Value>;
+        let to_send: Raw;
         tokio::select! {
             got = ch.next() => {
                 let Some(text) = got? else { break };
-                let Ok(msg) = serde_json::from_str::<FromHost>(&text) else { continue };
-                match msg {
-                    FromHost::Hello { server: Some(info) } => { host = (info.id, info.name); continue; }
-                    FromHost::Refused { req: Some(r), error } if !r.is_null() => {
-                        eprintln!("baude-oneshot: {}", error.unwrap_or_else(|| "it refused".into()));
-                        code = Some(2);
-                        lost = false;
-                        break;
+                let Some(msg) = serde_json::from_str(&text).ok().and_then(client::Line::of) else { continue };
+                if msg.is(wire::HelloReply::OP) {
+                    if let Ok(met) = msg.as_::<Met>() {
+                        host = met.server.0;
                     }
-                    FromHost::Started { req: Some(r), session, asks } | FromHost::Attached { req: Some(r), session, asks }
-                        if r.as_u64() == Some(1) =>
-                    {
-                        let event = if a.resume.is_some() { "attached" } else { "started" };
-                        if sid.is_none() {
-                            sid = session["id"].as_str().map(str::to_owned);
-                        }
-                        if a.resume.is_some() && matches!(session["state"].as_str(), Some("working" | "waiting")) {
-                            owed += 1; // (a turn going on as it's attached: its result's not this one's)
-                        }
-                        let mut listed = session.clone();
-                        listed["id"] = json!(sid);
-                        out.line(&json!({"type": "baude", "event": event, "session": listed,
-                                         "host": host.1, "host_id": host.0}));
-                        let sid_now = sid.clone().unwrap_or_default();
-                        if !answers && !left_to_host {
-                            for ask in asks {
-                                req += 1;
-                                ch.put(&Input { op: "input", req, session: &sid_now, msg: &deny_msg(&ask.request_id) }).await?;
-                            }
-                        }
-                        if let Some(p) = prompt.take() {
-                            owed += 1;
-                            let m = json!({"type": "user", "message": {"role": "user", "content": p},
-                                           "parent_tool_use_id": null, "session_id": ""});
-                            req += 1;
-                            ch.put(&Input { op: "input", req, session: &sid_now, msg: &m }).await?;
-                        }
-                        reading = a.input;
-                        continue;
-                    }
-                    FromHost::Exited { session, code: c } if session.is_some() && session == sid => {
-                        out.line(&json!({"type": "baude", "event": "exited", "code": c}));
-                        code = Some(code.unwrap_or(1));
-                        lost = false;
-                        break;
-                    }
-                    FromHost::Claude { session, msg: m } if session.is_some() && session == sid => {
-                        if m["type"] != "stream_event" || a.partial {
-                            out.line(&m);
-                        }
-                        if m["type"] == "control_request" && m["request"]["subtype"] == "can_use_tool"
-                            && !answers && !left_to_host
-                        {
-                            to_send = Some(deny_msg(&m["request_id"]));
-                        } else {
-                            to_send = None;
-                        }
-                        if m["type"] == "result" {
-                            owed = owed.saturating_sub(1);
-                            if owed == 0 {
-                                code = Some(i32::from(m["is_error"] == true));
-                                if !a.follow {
-                                    lost = false;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    _ => continue,
+                    continue;
                 }
+                if let (Some(refused), Some(_)) = (msg.error(), msg.head.req) {
+                    let said = Some(refused.error).filter(|e| !e.is_empty());
+                    eprintln!("baude-oneshot: {}", said.unwrap_or_else(|| "it refused".into()));
+                    code = Some(2);
+                    lost = false;
+                    break;
+                }
+                if (msg.is(wire::Started::OP) || msg.is(wire::Attached::OP)) && msg.head.req == Some(1) {
+                    let Ok(Begun { session: Lenient(mut session), asks }) = msg.as_::<Begun>() else { continue };
+                    if sid.is_none() {
+                        sid = session.id.clone();
+                    }
+                    if a.resume.is_some() && matches!(session.state.as_deref(), Some("working" | "waiting")) {
+                        owed += 1; // (a turn going on as it's attached: its result's not this one's)
+                    }
+                    session.id = sid.clone();
+                    let chat = Chat { session, host: host.name.clone(), host_id: host.id.clone() };
+                    out.line(&Told { event: if a.resume.is_some() { Event::Attached(chat) } else { Event::Started(chat) } });
+                    let sid_now = sid.clone().unwrap_or_default();
+                    if !answers && !left_to_host {
+                        for ask in asks {
+                            req += 1;
+                            ch.put(&input(req, &sid_now, &ToClaude::deny(ask.request_id))?).await?;
+                        }
+                    }
+                    if let Some(p) = prompt.take() {
+                        owed += 1;
+                        req += 1;
+                        ch.put(&input(req, &sid_now, &ToClaude::prompt(p))?).await?;
+                    }
+                    reading = a.input;
+                    continue;
+                }
+                if msg.head.session.is_none() || msg.head.session != sid {
+                    continue;
+                }
+                if msg.is(wire::Exited::OP) {
+                    let gone = msg.msg::<wire::Exited>().and_then(|e| e.code.flatten()?.as_i64());
+                    out.line(&Told { event: Event::Exited { code: gone } });
+                    code = Some(code.unwrap_or(1));
+                    lost = false;
+                    break;
+                }
+                let Some(m) = msg.is(wire::Claude::OP).then(|| msg.as_::<Heard>().ok()).flatten().map(|h| h.msg) else { continue };
+                let said = Said::of(&m);
+                if !said.is("stream_event") || a.partial {
+                    out.line(&m);
+                }
+                if said.is("result") {
+                    owed = owed.saturating_sub(1);
+                    if owed == 0 {
+                        code = Some(i32::from(said.is_error.0));
+                        if !a.follow {
+                            lost = false;
+                            break;
+                        }
+                    }
+                }
+                let asks = said.is("control_request") && said.request.0.subtype.as_deref() == Some("can_use_tool");
+                if let (true, Some(sid)) = (asks && !answers && !left_to_host, sid.as_deref()) {
+                    req += 1;
+                    ch.put(&input(req, sid, &ToClaude::deny(said.request_id))?).await?;
+                }
+                continue;
             }
             got = from_stdin => {
                 match got? {
@@ -471,8 +484,8 @@ async fn go(a: Args) -> std::io::Result<i32> {
                         continue;
                     }
                     Some(line) if line.trim().is_empty() => continue,
-                    Some(line) => match serde_json::from_str::<Value>(line.trim()) {
-                        Ok(m) => to_send = Some(m),
+                    Some(line) => match serde_json::from_str::<Raw>(line.trim()) {
+                        Ok(m) => to_send = m,
                         Err(_) => {
                             eprintln!("baude-oneshot: not JSON: {}", line.chars().take(80).collect::<String>());
                             continue;
@@ -481,35 +494,24 @@ async fn go(a: Args) -> std::io::Result<i32> {
                 }
             }
             _ = ping.tick() => {
-                ch.put(&json!({"op": "ping"})).await?;
+                ch.put(&wire::Ping::default()).await?;
                 continue;
             }
         }
-        if let (Some(m), Some(s)) = (to_send, sid.as_deref()) {
-            if m["type"] == "user" {
+        if let Some(sid) = sid.as_deref() {
+            if Said::of(&to_send).is("user") {
                 owed += 1; // (a turn of its own, whose result's waited for)
             }
             req += 1;
-            ch.put(&Input {
-                op: "input",
-                req,
-                session: s,
-                msg: &m,
-            })
-            .await?;
+            ch.put(&input(req, sid, &to_send)?).await?;
         }
     }
     if lost && code.is_none() && !(a.follow && a.input) {
         eprintln!("baude-oneshot: lost the connection to the host before the turn ended");
         code = Some(3);
     }
-    if let Some(s) = sid.as_deref() {
-        let _ = ch
-            .put(&Detach {
-                op: "detach",
-                session: s,
-            })
-            .await;
+    if let Some(session) = sid {
+        let _ = ch.put(&wire::Detach { session, ..Default::default() }).await;
     }
     Ok(code.unwrap_or(0))
 }

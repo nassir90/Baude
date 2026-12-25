@@ -1272,15 +1272,20 @@ impl Part {
     }
 }
 
-/// The last 6000 bytes of a process's output, through its host (told::output_tail), else from this machine.
+/// The last 6000 bytes of a process's output, through its host (told::output_tail), else from this machine (a browser
+/// has no files of its own: nothing).
 pub async fn output_tail(client: Option<&Client>, session: &str, path: &str) -> String {
     let told = match client {
         Some(client) => super::told::output_tail(client, session, path).await,
         None => None,
     };
-    told.unwrap_or_else(|| local_tail(path, super::told::TAIL))
+    #[cfg(not(target_arch = "wasm32"))]
+    return told.unwrap_or_else(|| local_tail(path, super::told::TAIL));
+    #[cfg(target_arch = "wasm32")]
+    told.unwrap_or_default()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn local_tail(path: &str, limit: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else {

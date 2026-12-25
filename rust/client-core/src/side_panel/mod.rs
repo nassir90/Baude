@@ -22,7 +22,6 @@ pub mod side_questions;
 pub mod signal;
 pub mod tasks;
 pub mod told;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod work;
 
 #[cfg(not(target_arch = "wasm32"))]

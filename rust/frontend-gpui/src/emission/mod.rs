@@ -97,31 +97,74 @@ struct Tab {
 /// The window's pages and profile, as Control and the window both see them.
 impl Model {
     /// Whether its page is to be seen: not hidden (its pane closed, its own dialog up), not out of sight for not being
-    /// drawn, not covered by something its window draws over it.
+    /// drawn, not covered by something its window draws over it (or covered, its picture still to come).
     fn shows(&self) -> bool {
-        !self.hidden.get() && !self.unseen.get() && !self.covered.get()
+        !self.hidden.get() && !self.unseen.get() && (!self.covered.get() || self.owed.get())
     }
 
-    /// Covered: the tab in front's picture taken (asked for while it's still in sight), then the page put out of
-    /// sight, the picture shown in its place once it's in; a picture come back for a tab no longer in front, or once
-    /// uncovered, let go of.
-    fn freeze(&self) {
-        let Some(tab) = self.current() else { return };
-        let Some(view) = tab.web.view() else { return };
-        let shot = tab.web.snapshot();
-        let _ = view.set_visible(false);
-        self.frozen.borrow_mut().take();
-        let (me, id) = (self.weak.clone(), tab.id.clone());
-        let Some(cx) = self.cx.borrow().clone() else { return };
-        cx.spawn(async move |_| {
-            let picture = shot.await.ok();
-            let Some(me) = me.upgrade() else { return };
-            let front = me.current().is_some_and(|t| t.id == id);
-            if !me.covered.get() || !front {
-                return;
+    /// Something the window draws over it, or nothing now (BaudeInternal#573, #809: Send Feedback, a dialog, a menu
+    /// over Baude's Browser page left the native page drawn over them). Covered: a picture of the page in its place,
+    /// the page out of sight; uncovered: the page itself again.
+    /// Whether that's a change.
+    fn set_covered(&self, on: bool) -> bool {
+        if self.covered.replace(on) == on {
+            return false;
+        }
+        // (its own dialog's picture, if one's up, is its own, taken before the page was hidden)
+        let dialog = self.dialog.borrow().is_some();
+        if on {
+            if !dialog {
+                self.freeze();
             }
-            *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
-            me.refresh();
+            return true;
+        }
+        self.owed.set(false);
+        if !dialog {
+            self.frozen.borrow_mut().take();
+        }
+        if let Some(view) = self.current().and_then(|t| t.web.view()) {
+            let _ = view.set_visible(self.shows());
+        }
+        true
+    }
+
+    /// Covered: the tab in front's picture taken, then the page put out of sight as the picture's shown in its place.
+    /// Not in within FREEZE_MS (what's over the page mustn't wait for it): the page goes without it, and it's shown once
+    /// it is. A picture come back for a tab no longer in front, or once uncovered, let go of.
+    fn freeze(&self) {
+        /// Long enough for a page's picture as a rule: hidden before it, every menu and tooltip had the page blink.
+        const FREEZE_MS: u64 = 120;
+        self.frozen.borrow_mut().take();
+        let turn = self.freezes.get() + 1;
+        self.freezes.set(turn);
+        let (tab, cx) = (self.current(), self.cx.borrow().clone());
+        let view = tab.as_ref().and_then(|t| t.web.view());
+        self.owed.set(view.is_some() && cx.is_some());
+        if let Some(view) = &view {
+            let _ = view.set_visible(self.shows());
+        }
+        let (Some(tab), Some(cx), true) = (tab, cx, self.owed.get()) else { return };
+        let (shot, me, id) = (tab.web.snapshot(), self.weak.clone(), tab.id.clone());
+        cx.spawn(async move |cx| {
+            // (still covered, by the same turn, the same tab in front)
+            let still = || me.upgrade().filter(|me| me.covered.get() && me.freezes.get() == turn && me.current().is_some_and(|t| t.id == id));
+            let settle = |picture: Option<_>| {
+                let Some(me) = still() else { return };
+                *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
+                me.owed.set(false);
+                if let Some(view) = me.current().and_then(|t| t.web.view()) {
+                    let _ = view.set_visible(me.shows());
+                }
+                me.refresh();
+            };
+            let late = cx.background_executor().timer(Duration::from_millis(FREEZE_MS));
+            match futures::future::select(shot, late).await {
+                futures::future::Either::Left((picture, _)) => settle(picture.ok()),
+                futures::future::Either::Right((_, shot)) => {
+                    settle(None);
+                    settle(shot.await.ok());
+                }
+            }
         })
         .detach();
     }
@@ -154,6 +197,10 @@ pub struct Model {
     weak: std::rc::Weak<Self>,
     hosted: bool,
     hidden: Cell<bool>,
+    /// How many times something's covered it: a picture asked for in an earlier one isn't this one's.
+    freezes: Cell<u32>,
+    /// Covered, its picture still to come and not late yet: the page not hidden yet (freeze).
+    owed: Cell<bool>,
     /// Out of sight because its place isn't drawn this frame (a Bot's browser hosted in Baude, host.rs): shown again
     /// as it's drawn. Apart from hidden (a dialog over it, its pane closed), which a draw doesn't undo.
     unseen: Cell<bool>,
@@ -638,6 +685,8 @@ impl Model {
             covered: Cell::new(false),
             focus: cx.focus_handle(),
             unseen: Cell::new(false),
+            freezes: Cell::new(0),
+            owed: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
             controller: RefCell::default(),
@@ -1738,13 +1787,6 @@ impl Render for EmissionView {
         // Profile selector, matching the other toolbar labels.
         let owner = Rc::downgrade(&self.model);
         let pick = cx.entity().downgrade();
-        let visible = owner.clone();
-        let show_menu = move |open: bool| {
-            if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t| t.web.view()) {
-                let _ = view.set_visible(!open && m.shows());
-            }
-        };
-        let show_nodes = show_menu.clone();
         let standalone = !self.model.hosted && !self.model.agent;
         let route = self.model.routing.borrow().title("Exit Node");
         // (not drawn yet: as if there's room)
@@ -1768,7 +1810,6 @@ impl Render for EmissionView {
                 (items,selected)
             },
             move |key,_,cx| if let Some(me)=pick.upgrade(){me.update(cx,|this,cx|this.change_route(key,cx))},
-            move |open, _| show_nodes(open),
             cx,
         );
         let me_who = cx.entity().downgrade();
@@ -1793,8 +1834,7 @@ impl Render for EmissionView {
                     ),
             )
             .tooltip(profile.clone())
-            .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx))
-            .on_visibility_change(show_menu.clone());
+            .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx));
         let me = cx.entity().downgrade();
         let menu = crate::ui::browser_button("menu", "adwaita/open-menu-symbolic.svg")
             .tooltip(say("chat_header.menu", &[]))
@@ -1812,7 +1852,7 @@ impl Render for EmissionView {
                 .separator()
                 .item(PopupMenuItem::new("Clear history…").on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
                 .item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_,window,cx|{if let Some(me)=pdf.upgrade(){me.update(cx,|this,cx|this.ask_pdf(window,cx));}}))
-            }).on_visibility_change(show_menu);
+            });
         let bar = crate::header::Header::new()
             .width_to(self.bar_width.clone())
             .start(back)
@@ -1950,10 +1990,7 @@ impl Render for EmissionView {
             };
             return div().child(bar).children(Root::render_dialog_layer(window, cx)).into_any_element();
         }
-        // The native child sits above GPUI, even above an absolute suggestion list.
-        #[cfg(target_os = "macos")]
-        self.covered(!self.offers.is_empty() || window_overlay(window, cx));
-        let page = self.page();
+        let page = self.page(cfg!(target_os = "macos") && window_overlay(window, cx));
         let offers = (!self.offers.is_empty()).then(|| {
             let mut list = div()
                 .absolute()
@@ -2010,7 +2047,7 @@ impl Render for EmissionView {
                         }),
                 );
             }
-            list
+            gpui_kit::above::above(list)
         });
         let told = self.told.clone().map(|(title, path)| {
             div()
@@ -2185,17 +2222,17 @@ impl EmissionView {
         .detach();
     }
 
-    /// Personal browsers in a frame or split pane sit above GPUI unless
-    /// the native view yields to the window's dialog or sheet.
-    pub fn frame_page(view: &Entity<Self>, shell_overlay: bool, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
-        let over = window_overlay(window, cx) || shell_overlay;
-        let browser = view.read(cx);
-        browser.covered(over);
-        browser.page()
+    /// Its page where a pane of a window draws it: out of sight while something's over it (page).
+    pub fn frame_page(view: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<impl IntoElement + use<>> {
+        let over = window_overlay(window, cx);
+        view.read(cx).page(over)
     }
 
-    pub fn page(&self) -> Option<impl IntoElement + use<>> {
-        let drawn = Rc::clone(&self.model);
+    /// The page, laid over its place in the window. A native view: on a Mac it's drawn over all the window draws, so
+    /// a picture of it is there instead while over (a dialog, a sheet), or while anything that floats (a menu, a list,
+    /// a tooltip, a view over the window: gpui_kit::above) reaches over its place. The one place it's decided.
+    fn page(&self, over: bool) -> Option<impl IntoElement + use<>> {
+        let (drawn, painted) = (Rc::clone(&self.model), Rc::clone(&self.model));
         let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
             div().track_focus(&self.model.focus).flex_1().min_h_0().relative().children(frozen).child(
@@ -2217,7 +2254,13 @@ impl EmissionView {
                             )),
                         });
                     },
-                    |_, _, _, _| {},
+                    // (as it's painted: what floats is laid out after it)
+                    move |bounds, _, window, cx| {
+                        if painted.set_covered(over || cfg!(target_os = "macos") && gpui_kit::above::covers(window, bounds)) {
+                            // (drawn before it was known: its picture there or gone in the next)
+                            window.defer(cx, |window, _| window.refresh());
+                        }
+                    },
                 )
                 .size_full(),
             )
@@ -2284,26 +2327,9 @@ impl EmissionView {
         !self.model.hidden.get() && !self.model.unseen.get()
     }
 
-    /// Something the window draws over it, or nothing now (BaudeInternal#573: Send Feedback, a dialog, a sheet over
-    /// Baude's Browser page left the native page drawn over them, and a sliver of it over the note). Covered: a
-    /// picture of the page in its place, the page out of sight; uncovered: the page itself again.
+    /// Whether something's over it (Model::set_covered): told so where it's not drawn any more.
     pub fn covered(&self, on: bool) {
-        let model = &self.model;
-        if model.covered.replace(on) == on {
-            return;
-        }
-        if on {
-            model.freeze();
-            return;
-        }
-        // (its own dialog's picture, if one's up, is its own to let go of)
-        if model.dialog.borrow().is_none() {
-            model.frozen.borrow_mut().take();
-        }
-        if let Some(view) = model.current().and_then(|t| t.web.view()) {
-            let _ = view.set_visible(model.shows());
-        }
-        model.refresh();
+        self.model.set_covered(on);
     }
 
     /// Keep a window closing distinct from an idle timeout in the Bot's next reply.

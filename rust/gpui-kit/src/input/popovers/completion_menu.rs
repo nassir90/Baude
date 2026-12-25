@@ -417,7 +417,7 @@ impl Render for CompletionMenu {
             abs_pos.x + MAX_MENU_WIDTH + POPOVER_GAP + MAX_MENU_WIDTH + POPOVER_GAP
                 > window.bounds().size.width;
 
-        deferred(
+        deferred(crate::above::above(
             div()
                 .absolute()
                 .left(pos.x)
@@ -462,7 +462,7 @@ impl Render for CompletionMenu {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.hide(cx);
                 })),
-        )
+        ))
         .into_any_element()
     }
 }

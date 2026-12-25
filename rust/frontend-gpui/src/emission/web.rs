@@ -71,6 +71,16 @@ impl WryWeb {
         self.view.borrow().clone()
     }
 
+    /// Its picture to stand in for it, as it's showing now: a snapshot otherwise waits for the page's next drawing,
+    /// which one about to be out of sight may never get to.
+    pub fn stand_in(&self) -> Fut<Result<Picture, String>> {
+        #[cfg(target_os = "macos")]
+        if let Some(v) = self.view() {
+            return snapshot_mac(&v, None, true);
+        }
+        self.snapshot()
+    }
+
     pub fn close(&self) {
         let view = self.view.take();
         self.pending.borrow_mut().clear();
@@ -103,7 +113,7 @@ impl WryWeb {
     pub fn frame(&self, within: (u32, u32)) -> Fut<Result<Picture, String>> {
         #[cfg(target_os = "macos")]
         if let Some(v) = self.view() {
-            return snapshot_mac(&v, Some(within));
+            return snapshot_mac(&v, Some(within), false);
         }
         #[cfg(target_os = "linux")]
         if let Some(v) = self.view() {
@@ -332,7 +342,7 @@ impl Web for WryWeb {
     fn snapshot(&self) -> Fut<Result<Picture, String>> {
         #[cfg(target_os = "macos")]
         if let Some(v) = self.view() {
-            return snapshot_mac(&v, None);
+            return snapshot_mac(&v, None, false);
         }
         #[cfg(target_os = "linux")]
         if let Some(v) = self.view() {
@@ -423,7 +433,8 @@ impl Web for WryWeb {
 }
 
 #[cfg(target_os = "macos")]
-fn snapshot_mac(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Result<Picture, String>> {
+/// Its picture, no larger than within; as_is: what it shows now, not what its next drawing will.
+fn snapshot_mac(view: &wry::WebView, within: Option<(u32, u32)>, as_is: bool) -> Fut<Result<Picture, String>> {
     use block2::RcBlock;
     use objc2_app_kit::NSImage;
     use objc2_foundation::NSError;
@@ -452,16 +463,18 @@ fn snapshot_mac(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Result<P
         }
     });
     let page = view.webview();
-    let conf = within.zip(objc2::MainThreadMarker::new()).and_then(|((w, h), mtm)| {
+    // (never made bigger than it is; its width in points)
+    let width = within.and_then(|(w, h)| {
         let size = page.bounds().size;
         let dots = page.window().map_or(1.0, |w| w.backingScaleFactor());
         let fit = (f64::from(w) / (size.width * dots)).min(f64::from(h) / (size.height * dots));
-        // (never made bigger than it is; its width in points)
-        (fit < 1.0).then(|| unsafe {
-            let conf = objc2_web_kit::WKSnapshotConfiguration::new(mtm);
-            conf.setSnapshotWidth(Some(&objc2_foundation::NSNumber::new_f64((size.width * fit).floor())));
-            conf
-        })
+        (fit < 1.0).then(|| (size.width * fit).floor())
+    });
+    let conf = objc2::MainThreadMarker::new().filter(|_| as_is || width.is_some()).map(|mtm| unsafe {
+        let conf = objc2_web_kit::WKSnapshotConfiguration::new(mtm);
+        conf.setAfterScreenUpdates(!as_is);
+        conf.setSnapshotWidth(width.map(objc2_foundation::NSNumber::new_f64).as_deref());
+        conf
     });
     unsafe { page.takeSnapshotWithConfiguration_completionHandler(conf.as_deref(), &done) };
     Box::pin(async move { rx.await.unwrap_or_else(|_| Err("its tab's closed".into())) })

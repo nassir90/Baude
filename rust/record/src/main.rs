@@ -80,7 +80,6 @@ impl Launch {
 const PREVIOUS_BUILD: &str = "BAUDE_RECORD_PREVIOUS_BUILD";
 
 fn main() -> ExitCode {
-    baude_children::inherited();
     let previous_build = std::env::var(PREVIOUS_BUILD).ok();
     // SAFETY: startup is still single threaded. Children must not inherit a restart.
     unsafe { std::env::remove_var(PREVIOUS_BUILD) };
@@ -92,6 +91,7 @@ fn main() -> ExitCode {
         }
     };
     launch.previous_build = previous_build;
+    baude_children::inherited();
     if let Some(command) = launch.launcher {
         return command.exit_code("record");
     }

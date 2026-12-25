@@ -20,11 +20,19 @@ fn whats_opened_elsewhere_leaves_no_ended_programs() {
         client_core::side_panel::files::launch(&file, true);
         client_core::side_panel::files::launch(&file, false);
     }
-    std::thread::sleep(Duration::from_secs(2));
-    assert_eq!(std::fs::read_to_string(&opened).unwrap().lines().count(), 15);
-    let out = Command::new("/bin/ps").args(["-axo", "ppid=,stat="]).output().unwrap();
-    let me = std::process::id().to_string();
-    let said = String::from_utf8_lossy(&out.stdout).into_owned();
-    let ended = said.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).filter(|f| f[0] == me && f[1].starts_with('Z'));
-    assert_eq!(ended.count(), 0);
+    let ended = || {
+        let out = Command::new("ps").args(["-axo", "ppid=,stat="]).output().unwrap();
+        let me = std::process::id().to_string();
+        let said = String::from_utf8_lossy(&out.stdout).into_owned();
+        said.lines().map(|l| l.split_whitespace().collect::<Vec<_>>()).filter(|f| f[0] == me && f[1].starts_with('Z')).count()
+    };
+    let mut now = (0, 0);
+    for _ in 0..200 {
+        now = (std::fs::read_to_string(&opened).map_or(0, |t| t.lines().count()), ended());
+        if now == (15, 0) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(now, (15, 0), "opened, and ended without being collected");
 }

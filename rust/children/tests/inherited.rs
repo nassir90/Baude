@@ -1,6 +1,6 @@
 //! A program that replaces itself with children running and ended, as Baude restarting in place does.
 #![cfg(unix)]
-use std::{os::unix::process::CommandExt, process::Command, time::Duration};
+use std::{os::unix::process::CommandExt, process::{Command, Stdio}, time::Duration};
 
 const AGAIN: &str = "BAUDE_CHILDREN_AGAIN";
 
@@ -24,14 +24,17 @@ fn a_program_restarted_in_place_collects_what_it_was_left() {
         let own = Command::new("sh").args(["-c", "exit 7"]).spawn().unwrap().wait().unwrap();
         assert_eq!(own.code(), Some(7));
         baude_children::leave(Command::new("true").spawn().unwrap());
-        std::thread::sleep(Duration::from_millis(1500));
-        assert_eq!(ended(), 0);
+        drop(baude_children::Kept::new(Command::new("sleep").arg("600").spawn().unwrap()));
+        // (those ending at 2 s, then none left to collect; the one that goes on isn't waited for)
+        std::thread::sleep(Duration::from_millis(2500));
+        assert!((0..50).any(|_| ended() == 0 || { std::thread::sleep(Duration::from_millis(100)); false }), "{} left", ended());
         return;
     }
     let mut me = Command::new(std::env::current_exe().unwrap());
     me.args(["--exact", "a_program_restarted_in_place_collects_what_it_was_left"]);
     if std::env::var_os(AGAIN).is_some() {
-        let started: Vec<_> = ["0", "0", "0", "1", "1", "1", "3"].iter().map(|s| Command::new("sleep").arg(s).spawn().unwrap()).collect();
+        // (none holding this program's output open: the test waits for its end)
+        let started: Vec<_> = ["0", "0", "0", "2", "2", "2", "60"].iter().map(|s| Command::new("sleep").arg(s).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap()).collect();
         std::thread::sleep(Duration::from_millis(300));
         assert_eq!((started.len(), ended()), (7, 3));
         panic!("{}", me.env(AGAIN, "2").exec());

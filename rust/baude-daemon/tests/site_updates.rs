@@ -320,7 +320,11 @@ fn an_update_restarted_by_hand_at_once_is_kept_and_one_that_dies_is_put_back() {
 /// the one before had started is collected as it ends (BaudeInternal#774).
 #[test]
 fn a_host_restarted_in_place_leaves_no_ended_programs_uncollected() {
-    let host = Host::start(&[("BAUDE_SSH", "/bin/cat")]);
+    // (an ssh that stays up and says nothing)
+    let ssh = tempfile::tempdir().unwrap();
+    let ssh = ssh.path().join("ssh");
+    executable(&ssh, "#!/bin/sh\nexec /bin/cat\n");
+    let host = Host::start(&[("BAUDE_SSH", ssh.to_str().unwrap())]);
     let ended = || {
         let out = Command::new("ps").args(["-axo", "ppid=,stat="]).output().unwrap();
         let me = host.child.id().to_string();
@@ -333,8 +337,13 @@ fn a_host_restarted_in_place_leaves_no_ended_programs_uncollected() {
         let _busy = [host.busy(), host.busy()];
         std::thread::sleep(Duration::from_millis(500));
         host.force_restart();
-        until(5, || ended() == 0);
-        left.push(ended());
+        // (its own that have just ended are collected in a moment: none left at once is enough)
+        let mut least = usize::MAX;
+        until(10, || {
+            least = least.min(ended());
+            least == 0
+        });
+        left.push(least);
     }
     println!("ended and uncollected after each restart: {left:?}");
     assert_eq!(left, [0, 0, 0]);

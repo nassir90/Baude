@@ -9,6 +9,25 @@ pub fn leave(mut child: Child) {
     let _ = std::thread::Builder::new().name("child-wait".into()).stack_size(64 * 1024).spawn(move || child.wait());
 }
 
+/// A program run for as long as this is kept: killed once it's let go of, and collected without holding up whoever
+/// let go (one can take a while to be gone).
+pub struct Kept(Option<Child>);
+
+impl Kept {
+    pub fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+}
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            leave(child);
+        }
+    }
+}
+
 /// What the Baude this one replaced (exec: restarts in place keep the process, so its children too) had started, and
 /// knows nothing of now: collected as each ends. For the start of a program that restarts so, before it starts any of
 /// its own.

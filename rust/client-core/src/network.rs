@@ -301,7 +301,7 @@ impl Network {
     pub(crate) fn restart_shown(&self, slot: u64, shown: bool) {
         let mut inner = self.shared.lock();
         let Some(key) = inner.state.hosts.remotes.values().find(|r| r.slot == slot).map(|r| r.key.clone()) else { return };
-        let on = crate::restart_status::pausing(&inner.state, &key);
+        let older = crate::restart_status::pending(&inner.state, &key);
         let Some(remote) = inner.state.hosts.remotes.get_mut(&key) else { return };
         if shown {
             remote.restart.shown += 1;
@@ -311,11 +311,12 @@ impl Network {
         if remote.restart.shown > 0 {
             return;
         }
-        let client = remote.restart.paused_on.take().and(remote.client.clone()).filter(|_| on);
+        // (a pause goes with the connection it was asked on)
+        let client = remote.restart.paused_on.take().filter(|on| *on == remote.connection).and(remote.client.clone());
         drop(inner);
         if let Some(client) = client {
             let _home = self.shared.home.enter();
-            rt::detach(async move { crate::restart_status::let_go(client).await });
+            rt::detach(async move { crate::restart_status::let_go(client, older).await });
         }
     }
 

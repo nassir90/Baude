@@ -417,7 +417,8 @@ impl Shell {
 
     /// Shell layers are separate from gpui-kit's dialog and notification layers.
     pub(super) fn over_browser(&self) -> bool {
-        cfg!(target_os = "macos") && (!self.area.toasts.is_empty()
+        // (a paused restart's toast stays till it's dismissed: the page would be a still picture as long)
+        cfg!(target_os = "macos") && (self.area.toasts.iter().any(|t| t.pausing.is_none())
             || !self.area.overlays.is_empty()
             || self.menu.is_some()
             || self.palette.is_some()

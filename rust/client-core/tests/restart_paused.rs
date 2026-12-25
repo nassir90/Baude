@@ -23,18 +23,20 @@ const HOST: &str = "11111111-1111-4111-8111-111111111111";
 struct Host {
     pending: bool,
     asked: Vec<String>,
+    /// Paused, by this app's connection.
+    held: bool,
     /// Its connection to be dropped.
     drop: bool,
 }
 
 async fn serve(socket: UnixStream, host: Arc<Mutex<Host>>) {
     let mut channel = Framed::new(socket, LinesCodec::new());
-    let mut held = false;
     loop {
         let line = tokio::select! {
             line = channel.next() => line,
             () = tokio::time::sleep(Duration::from_millis(20)) => {
-                if std::mem::take(&mut host.lock().unwrap().drop) { return; }
+                let mut host = host.lock().unwrap();
+                if std::mem::take(&mut host.drop) { host.held = false; return; }
                 continue;
             }
         };
@@ -42,16 +44,18 @@ async fn serve(socket: UnixStream, host: Arc<Mutex<Host>>) {
         let Ok(asked) = serde_json::from_str::<Value>(&line) else { continue };
         let req = asked["req"].clone();
         let answer = match asked["op"].as_str() {
-            Some("hello") => json!({"op": "hello", "req": req, "server": {"id": HOST, "name": "Desk"}}),
+            Some("hello") => json!({"op": "hello", "req": req, "server": {"id": HOST, "name": "Desk", "restart": null}}),
             Some("subscribe") => json!({"op": "sessions", "req": req, "sessions": []}),
             Some("restart_status") => {
-                let pending = host.lock().unwrap().pending;
+                let (pending, held) = { let host = host.lock().unwrap(); (host.pending, host.held) };
                 json!({"op": "restart_status", "req": req, "commit": null, "to": null, "pending": pending, "paused": held, "may_restart": true, "blockers": [], "left": [], "cuts": 0})
             }
             Some("restart") => {
                 let to = asked["do"].as_str().unwrap().to_owned();
-                held = to == "pause";
-                host.lock().unwrap().asked.push(to);
+                let mut host = host.lock().unwrap();
+                host.held = to == "pause";
+                host.asked.push(to);
+                drop(host);
                 json!({"op": "restart_pending", "req": req, "restart": null})
             }
             _ => continue,
@@ -117,17 +121,24 @@ fn a_pending_restart_is_paused_while_its_dialog_is_open() {
         assert!(toast.pausing());
         assert_eq!(asked(), ["pause"]);
 
+        // The host's restart let go of elsewhere on this connection (☰ → Restart Daemon): paused again.
+        host.lock().unwrap().held = false;
+        restart_status::look(&network, HOST).await;
+        assert!(toast.pausing());
+        assert_eq!(asked(), ["pause", "pause"]);
+        host.lock().unwrap().asked.pop();
+
         // The connection lost and made again: paused again on the new one.
         host.lock().unwrap().drop = true;
-        till("the connection gone", || !toast.pausing()).await;
-        for _ in 0..100 {
+        for _ in 0..50 {
             restart_status::look(&network, HOST).await;
-            if toast.pausing() { break; }
+            assert!(toast.pausing(), "still said while it's away");
+            if asked().len() == 2 { break; }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert_eq!(asked(), ["pause", "pause"]);
 
-        // Closed: let go of.
+        // Closed: let go of. (The host's info, which comes after its answers, has said nothing of a restart yet.)
         drop(toast);
         till("let go of", || asked().len() == 3).await;
         assert_eq!(asked(), ["pause", "pause", "free"]);
@@ -137,6 +148,8 @@ fn a_pending_restart_is_paused_while_its_dialog_is_open() {
         restart_status::look(&network, HOST).await;
         assert_eq!(asked().len(), 4);
         host.lock().unwrap().pending = false;
+        restart_status::look(&network, HOST).await;
+        assert!(!shown.pausing());
         drop(shown);
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(asked(), ["pause", "pause", "free", "pause"]);

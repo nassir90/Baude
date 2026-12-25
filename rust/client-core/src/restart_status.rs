@@ -61,9 +61,17 @@ impl Shown {
         &self.key
     }
 
-    /// Whether the restart's paused by this app, and still pending.
+    /// Whether this app's pause of it holds a restart, as the host last said: one not reached now, or not asked since
+    /// it's back, may still have it pending (look pauses it again).
     pub fn pausing(&self) -> bool {
-        self.network.read(|app| pausing(app, &self.key))
+        self.network.read(|app| {
+            let paused = app.hosts.remotes.get(&self.key).is_some_and(|r| r.restart.paused_on.is_some());
+            paused
+                && match known(app, &self.key) {
+                    None | Some(Known::Unanswered(_)) => true,
+                    Some(_) => pending(app, &self.key),
+                }
+        })
     }
 }
 
@@ -75,23 +83,20 @@ impl Drop for Shown {
     }
 }
 
-pub(crate) fn pausing(app: &AppState, key: &str) -> bool {
-    app.hosts.remotes.get(key).is_some_and(|r| r.alive() && r.restart.paused_on == Some(r.connection) && pending(app, key))
-}
-
-/// Whether a restart is pending on the host at key: by its info, sent as it changes, else as it last answered.
-fn pending(app: &AppState, key: &str) -> bool {
-    let told = app.hosts.remotes.get(key).and_then(|r| r.info.as_ref()).and_then(|i| i.restart.as_ref());
-    told.map_or_else(|| status(app, key).is_some_and(|s| s.pending), Option::is_some)
+/// Whether a restart is pending on the host at key, as it last answered.
+pub(crate) fn pending(app: &AppState, key: &str) -> bool {
+    status(app, key).is_some_and(|s| s.pending)
 }
 
 /// Whether the restart of the host at key is to be paused now: shown, pending, this app's to change, and not paused
-/// on the connection there is (one made since the pause was asked needs it asked again).
+/// by it on the connection there is (one made since the pause was asked needs it asked again, as does a restart let go
+/// of or withdrawn since).
 pub(crate) fn to_pause(app: &AppState, key: &str) -> bool {
     let Some(remote) = app.hosts.remotes.get(key).filter(|r| r.alive()) else { return false };
     remote.restart.shown > 0
-        && remote.restart.paused_on != Some(remote.connection)
-        && status(app, key).is_some_and(|s| s.pending && s.may_restart)
+        && status(app, key).is_some_and(|s| {
+            s.pending && s.may_restart && (!s.paused || remote.restart.paused_on != Some(remote.connection))
+        })
 }
 
 /// A pending restart paused, or this app's pause of it let go of.
@@ -105,11 +110,11 @@ pub fn pause_msg() -> Restart {
 }
 
 /// This app's pause let go of, by the connection it was asked on. (The wire's "free" asks for a restart where none is
-/// pending: only said where the host says one still is, or is too old to say.)
-pub(crate) async fn let_go(client: Client) {
+/// pending: only said where the host says one still is; older: whether one was by its info, of one too old to ask.)
+pub(crate) async fn let_go(client: Client, older: bool) {
     if match ask(client.clone()).await {
         Known::Told(status) => status.pending,
-        Known::Older => true,
+        Known::Older => older,
         Known::Unanswered(_) => false,
     } {
         pause(client, false).await;
@@ -136,7 +141,7 @@ pub async fn look(network: &Network, key: &str) {
         let paused = pause(client.clone(), true).await;
         if network.restart_paused(slot, connection, paused) {
             // (closed while it was being asked)
-            let_go(client.clone()).await;
+            let_go(client.clone(), network.read(|app| pending(app, key))).await;
         }
         let known = ask(client).await;
         network.restart_known(slot, connection, known);

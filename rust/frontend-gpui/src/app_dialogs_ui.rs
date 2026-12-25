@@ -30,6 +30,8 @@ pub trait AppDialogsHost: ResourcesHost {
     fn ad_restart_close(&mut self, cx: &mut Context<Self>);
     /// What's shown of hosts' restarts now, which are asked where they stand while it is (watch_restarts).
     fn ad_restarts_shown(&self) -> RestartsShown;
+    /// The restart of the host at key asked for: a pause this window keeps with no dialog open (a See Thread's) goes.
+    fn ad_unpause(&mut self, _key: &str) {}
     /// The watch_restarts going on now: one at a time, each opened taking the last's place.
     fn ad_restarts_watch(&mut self) -> &mut u64;
     /// Whether the window opens chats: See Thread on the dialog's rows.
@@ -397,6 +399,7 @@ pub fn on_host<H: AppDialogsHost>(this: &H, key: &str, said: String) -> String {
 /// The host at key asked to restart, now or once nothing's running: what it does said in a toast (what it waits for,
 /// with its Details), or why it won't. A busy one on older code, which keeps no restart, is asked again till it's idle.
 pub fn restart_host<H: AppDialogsHost>(this: &mut H, key: &str, now: bool, cx: &mut Context<H>) {
+    this.ad_unpause(key);
     let host = named(this, key);
     let key = key.to_owned();
     cx.spawn(async move |weak, cx| {

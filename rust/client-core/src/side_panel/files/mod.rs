@@ -4,6 +4,7 @@
 //! loops; the thumbnails are the system's (thumbs).
 
 pub mod thumbs;
+pub mod watch;
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},

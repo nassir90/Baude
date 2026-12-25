@@ -28,4 +28,5 @@ baude-providers = { workspace = true, optional = true }
 baude-telemetry = { workspace = true, optional = true }
 
 [dev-dependencies]
+client-core.workspace = true
 tempfile = "3"

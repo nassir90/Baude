@@ -1741,6 +1741,7 @@ Whole lines of a session's transcript.
 | `session` | string | yes | The session's id. |
 | `offset` | integer |  | From here. |
 | `limit` | integer |  | This much at most. |
+| `exact` | boolean |  | Just that much, though it ends part way through a line: a long line (a picture's) read in pieces. (A host from before it sends on to the line's end.) |
 
 #### `trust_folder` (TrustFolder)
 

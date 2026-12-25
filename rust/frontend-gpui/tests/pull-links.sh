@@ -116,6 +116,8 @@ draw() {
 # (Record too: a host reads GitHub only for folders its chats are in)
 id=$("$seed" "$socket" "$sandbox/fixture.json" | sed -E 's/.*"totals":"([^"]+)".*/\1/')
 case $case in note-link*) at=350:223 ;; record-link*) at=450:156 ;; *) at=460:113 ;; esac
+case $case in note-link-picked) pick=400:252 ;; link-picked) pick=540:166 ;; *) pick= ;; esac
+: "${PICK:=$pick}"
 case $case in *link*) export BAUDE_POINTER="right@${AT:-$at} up wait=500${PICK:+ left@$PICK up wait=1500}" ;; esac
 case $case in
     note*)

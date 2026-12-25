@@ -368,6 +368,13 @@ impl Tables {
         index::read_at(self.runs.iter().copied(), sample) as i64 + after - self.zero
     }
 
+    /// When the next is shown after it. (Those read about when it is: with B-frames, not the next that's read.)
+    fn over(&self, sample: u32) -> Option<i64> {
+        let shown = self.shown(sample);
+        let last: u32 = self.runs.iter().map(|(count, _)| *count).sum();
+        (sample.saturating_sub(16).max(1)..=(sample + 16).min(last)).map(|n| self.shown(n)).filter(|at| *at > shown).min()
+    }
+
     /// The whole frames shown by ticks, the last first.
     fn whole_by(&self, ticks: i64) -> impl Iterator<Item = u32> {
         let at = index::sample_at(self.runs.iter().copied(), (ticks + self.zero).max(0) as u64);
@@ -441,8 +448,8 @@ pub(crate) fn h264_in_time(media: &Media, from: Duration, clock: &dyn Fn() -> Du
     while following <= samples {
         let mut i = following;
         let now = ticks(clock());
-        let mut late = tables.shown(i) + most < now;
-        if late && let Some(n) = tables.whole_by(now + most).next().filter(|n| *n > i && *n != not) {
+        let mut late = !tables.runs.is_empty() && tables.shown(i) + most < now;
+        if late && let Some(n) = tables.whole_by(now).next().filter(|n| *n > i && *n != not) {
             if mp4.read_sample(id, n).map_err(|e| e.to_string())?.is_some_and(|s| anew(&nal_units(&s.bytes))) {
                 (i, late) = (n, false);
             } else {
@@ -452,7 +459,7 @@ pub(crate) fn h264_in_time(media: &Media, from: Duration, clock: &dyn Fn() -> Du
         following = i + 1;
         let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
         let units = nal_units(&sample.bytes);
-        if units.is_empty() || late && spare(&units) {
+        if units.is_empty() || late && spare(&units) && tables.over(i).is_some_and(|at| at <= now) {
             continue;
         }
         let shown = sample.start_time as i64 + i64::from(sample.rendering_offset) - tables.zero;
@@ -523,11 +530,11 @@ fn anew(units: &[&[u8]]) -> bool {
     units.iter().any(|u| u.first().is_some_and(|b| b & 31 == 5))
 }
 
-/// Whether no other frame is made from this one.
+/// Whether no other frame is made from this one (nor from the parameter sets with it).
 #[cfg(any(test, not(target_os = "macos")))]
 fn spare(units: &[&[u8]]) -> bool {
-    let mut slices = units.iter().filter_map(|u| u.first()).filter(|b| (1..=5).contains(&(**b & 31))).peekable();
-    slices.peek().is_some() && slices.all(|b| b >> 5 & 3 == 0)
+    let mut kinds = units.iter().filter_map(|u| u.first()).map(|b| (b & 31, b >> 5 & 3)).filter(|(kind, _)| matches!(kind, 1..=5 | 7 | 8)).peekable();
+    kinds.peek().is_some() && kinds.all(|(_, used)| used == 0)
 }
 
 /// An MP4 sample's NAL units, each after its 4-byte length in it (avcC's usual).
@@ -636,7 +643,7 @@ pub(crate) mod tests {
 
     /// Three seconds of film, ten frames each, a whole one every second and two in three B-frames; each frame's a grey
     /// lighter than the one before it. usual; open: its whole frames but the first don't start anew; gap: its second
-    /// second's 4 s later; cut: from 1.5 s on, the half second before that still in it.
+    /// second's 4 s later; held: its frame at 0.8 s, which none's made from, is shown for 4 s; cut: from 1.5 s on, the half second before that still in it.
     fn b_frames(which: &str) -> Media {
         Media::Here(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/b-frames/{which}.mp4")))
     }
@@ -679,30 +686,39 @@ pub(crate) mod tests {
         assert_eq!(given(&b_frames("open"), 2500), all);
     }
 
-    #[test]
-    fn a_film_thats_late_passes_over_frames_and_goes_on_from_the_next_whole_one() {
-        // (its frames, once one's given and it's being played at ms)
-        let late = |ms| {
-            let count = std::cell::Cell::new(0);
-            let mut got = Vec::new();
-            h264_in_time(&b_frames("usual"), Duration::ZERO, &|| Duration::from_millis(if count.get() == 0 { 0 } else { ms }), &mut |at, yuv| {
-                got.push(((at.as_secs_f64() * 10.).round() as usize, picture(yuv).unwrap()[(80, 48)][0]));
-                count.set(got.len());
-                true
-            })
-            .unwrap();
-            got
-        };
-        let all = given(&b_frames("usual"), 0);
+    /// Its frames from from (ms) on once it's being played at at (ms), and those it doesn't give.
+    fn late(film: &str, from: u64, at: u64) -> (Vec<(usize, u8)>, Vec<usize>) {
+        let all = given(&b_frames(film), 0);
+        let mut got = Vec::new();
+        h264_in_time(&b_frames(film), Duration::from_millis(from), &|| Duration::from_millis(at), &mut |at, yuv| {
+            got.push(((at.as_secs_f64() * 10.).round() as usize, picture(yuv).unwrap()[(80, 48)][0]));
+            true
+        })
+        .unwrap();
         // (each it does give is as it should be, its time and its picture)
-        let right = |got: &[(usize, u8)]| got.iter().all(|f| all.contains(f)) && got.windows(2).all(|w| w[0].0 < w[1].0);
-        let got = late(2200);
-        assert!(right(&got) && got.ends_with(&all[20..]) && got.iter().all(|(n, _)| *n < 8 || *n >= 20), "{got:?}");
-        // (no whole frame due: only those none are made from passed over, till it's caught up)
-        let got = late(740);
-        let missing: Vec<usize> = (0..30).filter(|n| got.iter().all(|(given, _)| given != n)).collect();
-        assert!(right(&got) && !missing.is_empty() && missing.iter().all(|n| *n < 5 && n % 3 != 0), "{missing:?}");
-        assert_eq!(late(100), all);
+        assert!(got.iter().all(|f| all.contains(f)) && got.windows(2).all(|w| w[0].0 < w[1].0), "{got:?}");
+        let missing = all.iter().filter(|f| !got.contains(f)).map(|(n, _)| *n).collect();
+        (got, missing)
+    }
+
+    #[test]
+    fn a_film_thats_late_goes_on_from_the_last_whole_frame_thats_due() {
+        assert_eq!(late("usual", 0, 2200).1, (0..20).collect::<Vec<_>>());
+        assert!(late("usual", 0, 100).1.is_empty());
+    }
+
+    #[test]
+    fn a_film_thats_late_with_no_whole_frame_due_passes_over_those_none_is_made_from() {
+        // (0.95 s: the whole frame at 1 s isn't due, and what's shown now, the one at 0.9 s, is given)
+        for from in [0, 950] {
+            assert_eq!(late("usual", from, 950).1, [2, 5]);
+        }
+    }
+
+    #[test]
+    fn a_film_thats_late_gives_a_frame_thats_still_to_be_shown() {
+        // (the one at 0.8 s lasts till 4.9 s)
+        assert_eq!(late("held", 0, 2000).1, [2, 5]);
     }
 
     #[test]

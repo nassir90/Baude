@@ -238,7 +238,8 @@ mod tests {
         let lines = [asked("u1", "told: one"), answered("a1", "1"), asked("u2", "told: two"), answered("a2", "2")];
         let (first, whole) = (page(&lines[..2]), page(&lines));
         let (cut, end) = (first.len() as u64, whole.len() as u64);
-        transcript.seed_bytes(cut, end, whole[cut as usize..].to_vec());
+        // (from the end of the line before: that one's left out)
+        transcript.seed_bytes(cut - 1, end, whole[cut as usize - 1..].to_vec());
         read(&mut talk, &transcript);
         assert_eq!(talk.changed(), Some(true));
         let before = talk.shown(&mut None, &mut None, &[], true);

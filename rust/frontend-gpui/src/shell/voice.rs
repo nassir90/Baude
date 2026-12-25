@@ -173,6 +173,14 @@ impl Voice {
             self.cursor = 0;
         }
     }
+    /// old is new from now on (the same chat, its host known by another id): what's said in it goes on.
+    pub fn renamed(&mut self, old: &HostItem, new: &HostItem) {
+        for owner in [&mut self.owner, &mut self.dictation_owner] {
+            if owner.as_ref() == Some(old) {
+                *owner = Some(new.clone());
+            }
+        }
+    }
     pub fn bind_new(&mut self, chat: &HostItem, epoch: Option<u64>) {
         if self.dictation.is_some() && self.dictation_owner.is_none() {
             self.dictation_owner = Some(chat.clone());

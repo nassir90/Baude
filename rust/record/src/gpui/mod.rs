@@ -29,6 +29,7 @@ use client_core::{
 use frontend_gpui::{
     alert::{Alert, Kind as AlertKind},
     assets::Assets,
+    chat_marks,
     page_editor,
     side_pages::{
         self as right_panel, Frame, PanelHost, Tab as PanelTab,
@@ -84,6 +85,7 @@ pub fn run(launch: Launch) -> ExitCode {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            frontend_gpui::chat_find::bind_keys(cx);
             frontend_gpui::picture::init(cx);
             // (a chat's pictures from the web fetched, as Baude fetches them: only the web's own addresses)
             cx.set_http_client(frontend_gpui::http::Client::new());
@@ -187,6 +189,8 @@ fn bots_runtime() -> &'static tokio::runtime::Runtime {
 struct Chat {
     chat: OpenChat,
     records: Records,
+    /// The compactions' summaries opened (Said::id's; its place's, if it has none).
+    summaries: std::collections::BTreeSet<String>,
     unexplained: unexplained::Marks,
 }
 
@@ -239,6 +243,8 @@ pub struct Record {
     zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
+    /// Find in the chat read, while its bar's open: over the chat it was opened in.
+    chat_find: Option<(String, Entity<frontend_gpui::chat_find::ChatFind>)>,
     cited: Option<(String, String)>,
     project: Reading,
     catalogue_loading: Option<u64>,
@@ -483,6 +489,7 @@ impl Record {
             note_scroll: gpui::ScrollHandle::new(),
             zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
+            chat_find: None,
             cited: None,
             project: Reading::default(),
             catalogue_loading: None,
@@ -794,8 +801,9 @@ impl Record {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             me.sample_changes();
         }
-        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
-            me.meta_scene(text.to_owned(), window, cx);
+        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:"].iter().any(|p| s.starts_with(p))).cloned().collect();
+        if !steps.is_empty() {
+            me.meta_scene(steps, window, cx);
         }
         // (meta-tool:NAME:JSON, each in turn: Meta's tool run as its call is, once the notebook's open)
         #[cfg(feature = "snapshot")]
@@ -928,6 +936,24 @@ impl Record {
                     act if act.starts_with("unexplained") => this.unexplained_scene(act.strip_prefix("unexplained:").map(str::to_owned), cx),
                     #[cfg(feature = "snapshot")]
                     "reading-folders" => this.reading_scene(window,cx),
+                    // (summary:PX: the chat's compaction's summary opened, the chat scrolled PX past its mark)
+                    #[cfg(feature = "snapshot")]
+                    act if act.starts_with("summary:") => {
+                        let past = act["summary:".len()..].parse().unwrap_or(0.);
+                        let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) else { return };
+                        let Some((i, key)) = c.records.items.iter().enumerate().find_map(|(i, it)| matches!(it, Said::Compact { .. }).then(|| (i, summary_key(it, i)))) else { return };
+                        c.summaries.insert(key);
+                        cx.notify();
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_millis(500)).await;
+                            let _ = this.update(cx, |this, cx| {
+                                let Some(at) = this.chat_scroll.bounds_for_item(i) else { return };
+                                let top = this.chat_scroll.bounds().top() + this.chat_scroll.offset().y;
+                                this.chat_scroll.set_offset(gpui::point(px(0.), -(at.top() - top + px(past))));
+                                cx.notify();
+                            });
+                        }).detach();
+                    }
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
@@ -967,6 +993,12 @@ impl Record {
                             });
                         })
                         .detach();
+                    }
+                    // (find:WORDS: the chat read's find bar open, the words in it)
+                    act if act.starts_with("find:") => {
+                        if let Some(find) = this.find_in_chat(window, cx) {
+                            find.update(cx, |find, cx| find.look_for(&act["find:".len()..], window, cx));
+                        }
                     }
                     // (palette[:WORDS]: ⌘K open, the words typed in its search)
                     act if act == "palette" || act.starts_with("palette:") => {
@@ -1140,7 +1172,9 @@ impl Record {
         if key == HERE_HOST {
             return None;
         }
-        let name = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map_or(key.clone(), |(_, n, _)| n);
+        let name = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map(|(_, n, _)| n)
+            .or_else(|| self.network.read(|app| app.hosts.name_of(&key).map(str::to_owned)))
+            .unwrap_or_else(|| say("hosts.these_notebooks", &[]));
         self.network.read(|app| hosted::host_said(app.hosts.remotes.get(&key), &name))
     }
 
@@ -2294,6 +2328,7 @@ impl Record {
         self.tabs.push(Tab::Chat(Chat {
             chat,
             records,
+            summaries: Default::default(),
             unexplained: Default::default(),
         }));
         self.mark_unexplained_soon(&path, cx);
@@ -2721,7 +2756,7 @@ impl Record {
                     self.card_epoch += 1;
                     return;
                 }
-                let (items, _) = self.at_space();
+                let (items, _) = self.names_space();
                 if let Some(item) = items.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) {
                     self.card_epoch += 1;
                     self.name_card = Some((item, at));
@@ -2749,7 +2784,7 @@ impl Record {
     /// The folder of the chat read's GitHub issues and pull requests asked of this machine's host (its catalogue), once
     /// for that folder, off the window's thread; #'s list searched again once they're in.
     fn ask_issues(&mut self, cx: &mut Context<Self>) {
-        use client_core::wire::types::{Catalogue, CatalogueOp, CatalogueReply};
+        use client_core::wire::types::{Catalogue, CatalogueReply};
         use frontend_gpui::resources::ResourcesHost;
         let Some(folder) = self.project.folder.clone() else { return };
         if self.issues_asked.as_deref() == Some(folder.as_str()) {
@@ -2759,7 +2794,7 @@ impl Record {
         let selection = self.project.selection;
         self.issues_asked = Some(folder.clone());
         let client = self.network.client(&host);
-        let request = Catalogue { op: CatalogueOp::Value, req: None, trace: None, cwd: Some(folder.clone()), wait: None };
+        let request = client_core::side_panel::signal::live::catalogue_request(&folder, false);
         let task = bots_runtime().spawn(async move { client_core::host_ask::call::<Catalogue, CatalogueReply>(client, &request).await });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(reply)) = task.await else { return };
@@ -2814,7 +2849,7 @@ impl Record {
             let it = &c.records.items[at];
             // (its words: any white space one space, the words before it found so too)
             let passage = plain_words(&passage);
-            let text = plain_words(&it.text());
+            let text = plain_words(it.passages());
             let before = text.find(&passage).map(|at| text[..at].to_string()).unwrap_or_default();
             let session = Path::new(&c.chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
             Some(citation_link(&session, it.id().unwrap_or(""), &before, &passage))
@@ -3600,35 +3635,69 @@ impl Record {
             self.issues = None;
         }
         self.refresh_pickers(cx);
-        if self.palette.is_none() && !self.at_list.as_ref().is_some_and(|l| l.mark == '@') { return; }
+        if !self.names_asked() { return; }
         if self.catalogue_loading.is_some() { return; }
-        self.load_catalogue(cx);
+        self.load_catalogue(None, cx);
     }
 
-    fn load_catalogue(&mut self, cx: &mut Context<Self>) {
+    /// The names the folder's host has of it: what it has at once, then the rest (since: when the first were asked for).
+    fn load_catalogue(&mut self, since: Option<std::time::Instant>, cx: &mut Context<Self>) {
         use frontend_gpui::resources::ResourcesHost;
-        let (Some(folder), Some(place), Some(host)) = (self.project.folder.clone(), self.project.place.clone(), self.res_local()) else { return };
-        let Some(client) = self.network.client(&host) else { return };
+        let (folder, place, host) = (self.project.folder.clone(), self.project.place.clone(), self.res_local());
+        let client = host.as_ref().and_then(|h| self.network.client(h));
+        let (Some(folder), Some(place), Some(host), Some(client)) = (folder, place, host, client) else {
+            self.catalogue_loading = None;
+            return;
+        };
         let connection = client_core::side_panel::signal::live::Host { client, runtime: self.res_runtime() };
         let generation = self.project.generation;
-        self.catalogue_loading = Some(generation);
-        let task = self.res_runtime().spawn_blocking(move || client_core::record::reading::live_names(&folder, place, &host, connection));
+        if self.catalogue_loading.replace(generation).is_none() {
+            frontend_gpui::ui::tick_dots_while(cx, |this: &Self| this.catalogue_loading.is_some());
+        }
+        let first = since.is_none();
+        let since = since.unwrap_or_else(std::time::Instant::now);
+        let task = self.res_runtime().spawn_blocking(move || client_core::folder_names::live_names(&folder, place, &host, connection, first));
         cx.spawn(async move |weak, cx| {
-            let names = task.await;
-            let _ = weak.update(cx, |this, cx| {
-                this.catalogue_loading = None;
+            let (names, more) = task.await.unwrap_or_default();
+            let on = weak.update(cx, |this, cx| {
+                cx.notify();
                 if this.project.generation != generation {
-                    if !this.project.loading && (this.palette.is_some() || this.at_list.as_ref().is_some_and(|l| l.mark == '@')) {
-                        this.load_catalogue(cx);
+                    if !this.project.loading && this.names_asked() {
+                        this.load_catalogue(None, cx);
                     }
-                    return;
+                    return false;
                 }
-                if let Ok(names) = names && names != this.project.names {
+                if !names.is_empty() && names != this.project.names {
                     this.project.names = names;
                     this.refresh_pickers(cx);
                 }
+                more == Some(true) && since.elapsed() < client_core::folder_names::PATIENCE
+            }).unwrap_or(false);
+            if on && !first {
+                cx.background_executor().timer(client_core::folder_names::AGAIN).await;
+            }
+            let _ = weak.update(cx, |this, cx| {
+                // (the folder changed meanwhile: its own ask is on)
+                if this.catalogue_loading != Some(generation) { return; }
+                if on && this.names_asked() {
+                    return this.load_catalogue(Some(since), cx);
+                }
+                this.catalogue_loading = None;
+                cx.notify();
             });
         }).detach();
+    }
+
+    /// The chats and the folder's names, as @ finds them.
+    fn names_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
+        let (mut items, host) = self.network.read(|app| client_core::ref_search::chats_space(app, None));
+        items.extend(self.project.names.iter().cloned());
+        (items, host)
+    }
+
+    /// Whether a list of names is up.
+    fn names_asked(&self) -> bool {
+        self.palette.is_some() || self.at_list.as_ref().is_some_and(|l| l.mark == '@')
     }
 
     fn refresh_pickers(&mut self, cx: &mut Context<Self>) {
@@ -3951,6 +4020,19 @@ impl Record {
                 .into_any_element(),
             Some(Tab::Chat(c)) => {
                 let (weak, metrics) = (cx.entity().downgrade(), self.metrics.zoomed(self.reading_zoom()));
+                // (its find bar, told what the chat says as it's drawn; another chat's let go of)
+                let find = self.chat_find.as_ref().filter(|(path, _)| *path == c.chat.path).map(|(_, find)| find.clone());
+                if let Some(find) = &find {
+                    let said = c.records.items.iter().enumerate().map(|(i, it)| match it {
+                        Said::User { text, .. } | Said::Assistant { text, .. } | Said::Start { text, .. }
+                        | Said::Note { text, .. } => text.as_str().into(),
+                        // (its summary's, while it's open)
+                        Said::Compact { summary: Some(summary), .. } if c.summaries.contains(&summary_key(it, i)) => summary.as_str().into(),
+                        Said::Compact { .. } => "".into(),
+                    });
+                    let scroller = frontend_gpui::chat_find::Scroller::Page(self.chat_scroll.clone());
+                    find.update(cx, |find, cx| find.read(scroller, said, false, window, cx));
+                }
                 let marks = (self.right_open && self.right_page == 0).then(|| self.meta.marks.clone());
                 self.meta.marks.begin_frame();
                 let items: Vec<gpui::AnyElement> = c
@@ -3990,15 +4072,14 @@ impl Record {
                             });
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
-                        Said::Start { text, .. } => div()
-                            .px(px(2.))
-                            .py_1()
-                            .child(
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                    .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
-                                    .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()),
-                            )
-                            .into_any_element(),
+                        Said::Start { text, .. } => {
+                            let said = TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
+                                .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone())
+                                .into_any_element();
+                            let prompt = chat_marks::start_prompt(("start-prompt", i), Vec::new(), said, metrics.body, window, cx);
+                            div().px(px(2.)).py_1().child(prompt).into_any_element()
+                        }
                         Said::Note { text, failed, .. } => div()
                             .text_sm()
                             .text_color(if *failed {
@@ -4006,16 +4087,51 @@ impl Record {
                             } else {
                                 theme.muted_foreground
                             })
-                            .child(text.clone())
+                            .child(gpui_kit::text::findable(said_id(c, i), text.clone()))
                             .into_any_element(),
-                        Said::Compact { text, .. } => div()
-                            .text_sm()
-                            .text_center()
-                            .text_color(theme.muted_foreground)
-                            .child(text.clone())
-                            .into_any_element(),
+                        Said::Compact { text, summary, tools, .. } => {
+                            let key = summary_key(it, i);
+                            let open = c.summaries.contains(&key);
+                            let tools = client_core::history::tools_said(tools);
+                            let summary = summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
+                                let toggled = key.clone();
+                                let head = chat_marks::summary_heading(SharedString::from(format!("summary:{key}")), open, tools.clone(), metrics.body, cx)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) && !c.summaries.remove(&toggled) {
+                                            c.summaries.insert(toggled.clone());
+                                        }
+                                        cx.notify();
+                                    }));
+                                div().relative().w_full().flex().flex_col().child(head).when(open, |el| {
+                                    let said = TextView::markdown(said_id(c, i), summary.clone(), window, cx)
+                                        .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone());
+                                    el.child(div().pl(px(18.)).pb(px(6.)).child(said)).child(chat_marks::note_open(key.clone(), i, tools.clone()))
+                                })
+                            });
+                            div()
+                                .id(("compact", i))
+                                .w_full()
+                                .px(px(2.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .py(px(6.))
+                                .when(!text.is_empty(), |el| {
+                                    el.child(chat_marks::compact_line(text.clone(), false, false, metrics.body, cx).id(("compact-line", i))
+                                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx)))
+                                })
+                                .children(summary)
+                                .into_any_element()
+                        }
                     })
                     .collect();
+                let items: Vec<gpui::AnyElement> = match &find {
+                    Some(find) => {
+                        let find = find.read(cx);
+                        items.into_iter().enumerate().map(|(i, item)| find.mark(i, item, cx)).collect()
+                    }
+                    None => items,
+                };
                 // (nothing said in it yet: said so, as GTK's reader's status page)
                 if items.is_empty() {
                     return div()
@@ -4031,13 +4147,31 @@ impl Record {
                 }
                 // (each message a child of what scrolls, so a citation's can be scrolled to: as wide as the column)
                 // (only in its own chat; its message at the top of the view, not just in it; read and not there: let go)
-                if self.cited.as_ref().is_some_and(|(path, _)| *path == c.chat.path)
-                    && let Some((_, message)) = self.cited.take()
-                    && let Some(ix) = c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
-                {
-                    self.chat_scroll.scroll_to_top_of_item(ix);
+                // (a compaction's: its summary opened first, the passage is in it)
+                let cited = self.cited.as_ref().filter(|(path, _)| *path == c.chat.path).map(|(_, message)| {
+                    c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
+                });
+                let folded = cited.flatten().map(|ix| (&c.records.items[ix], ix))
+                    .filter(|(it, _)| matches!(it, Said::Compact { summary: Some(_), .. }))
+                    .map(|(it, ix)| summary_key(it, ix))
+                    .filter(|key| !c.summaries.contains(key));
+                if let Some(key) = folded {
+                    let me = weak.clone();
+                    cx.defer(move |cx| {
+                        let _ = me.update(cx, |this, cx| {
+                            if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) {
+                                c.summaries.insert(key);
+                            }
+                            cx.notify();
+                        });
+                    });
+                } else if let Some(found) = cited {
+                    self.cited = None;
+                    if let Some(ix) = found {
+                        self.chat_scroll.scroll_to_top_of_item(ix);
+                    }
                 }
-                div()
+                let chat = div()
                     .id("chat")
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
                         this.meta.reading = Some(ev.position);
@@ -4047,7 +4181,9 @@ impl Record {
                     .capture_any_mouse_up(cx.listener(Self::quote_selected))
                     .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(Self::quote_selected))
                     .text_size(px(metrics.body))
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .overflow_y_scroll()
                     .track_scroll(&self.chat_scroll)
                     .flex()
@@ -4064,7 +4200,21 @@ impl Record {
                             move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
                         ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
                     }))
-                    .into_any_element()
+                    .into_any_element();
+                // (folded from there: its mark at the top)
+                let chat = chat_marks::pinned(chat, theme.list, metrics.body, move |open, _, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) {
+                            c.summaries.remove(&open.key);
+                        }
+                        this.chat_scroll.scroll_to_top_of_item(open.index);
+                        cx.notify();
+                    });
+                })
+                .w_full()
+                .flex_1()
+                .min_h_0();
+                div().size_full().flex().flex_col().children(find).child(chat).into_any_element()
             }
             None => div()
                 .size_full()
@@ -4153,7 +4303,7 @@ impl Render for Record {
         if let Some(at) = self.scene.iter().position(|s| s.starts_with("card:")) {
             use frontend_gpui::ref_list::AtHost;
             let name = self.scene[at]["card:".len()..].to_owned();
-            if let Some(item) = self.at_space().0.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) {
+            if let Some(item) = self.names_space().0.into_iter().find(|i| i.surface.eq_ignore_ascii_case(&name)) {
                 self.scene.remove(at);
                 self.name_card = Some((item, gpui::point(px(460.), px(300.))));
             }
@@ -4545,6 +4695,9 @@ impl Render for Record {
                         };
                         this.zoom_reading(step, cx);
                     }
+                    // (find in the conversation with the keys: Meta's, else the chat read; a page's or a file's own
+                    // is its view's)
+                    ("f", false) if this.find_here(window, cx) => {}
                     ("n", false) => this.new_notebook(window, cx),
                     // (⌘K: every name, the notes' too, opened where it is)
                     ("k", false) => frontend_gpui::palette::PaletteOps::open_palette(this, "", window, cx),
@@ -4578,6 +4731,15 @@ impl Render for Record {
                     _ => return,
                 }
                 cx.stop_propagation();
+            }))
+            // (Esc, once what has the keys has had it)
+            .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" && ev.keystroke.modifiers == gpui::Modifiers::default() && !ev.is_held
+                    && !gpui_kit::WindowExt::has_active_dialog(window, cx)
+                    && this.escape_conversation(window, cx)
+                {
+                    cx.stop_propagation();
+                }
             }))
             .flex()
             .flex_col()
@@ -4642,6 +4804,44 @@ impl Render for Record {
 }
 
 impl Record {
+    /// ⌘F in a conversation: Meta's if it has the keys, else the chat read's. false: neither's here.
+    fn find_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.right_open && self.right_page == 0 && self.meta.focus.contains_focused(window, cx) {
+            self.meta_find(window, cx);
+            return true;
+        }
+        self.find_in_chat(window, cx).is_some()
+    }
+
+    /// The chat read's find bar opened.
+    fn find_in_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<frontend_gpui::chat_find::ChatFind>> {
+        use frontend_gpui::chat_find::{ChatFind, Scroller};
+        let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else { return None };
+        let path = c.chat.path.clone();
+        let open = self.chat_find.as_ref().filter(|(of, _)| *of == path).map(|(_, find)| find);
+        let selected = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx).map(|(_, text)| text);
+        let find = ChatFind::open(open, Scroller::Page(self.chat_scroll.clone()), selected, window, cx, |this: &mut Self, gone| {
+            this.chat_find.take_if(|(_, find)| find == gone);
+        });
+        self.chat_find = Some((path, find.clone()));
+        Some(find)
+    }
+
+    /// Esc in a conversation: Meta's find or its revert, else the chat read's find.
+    fn escape_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let in_meta = self.meta.focus.contains_focused(window, cx);
+        let find = if in_meta { self.meta.find.clone() } else {
+            // (the chat shown's only: another tab's isn't seen)
+            let shown = match self.tabs.get(self.selected) { Some(Tab::Chat(c)) => Some(&c.chat.path), _ => None };
+            self.chat_find.as_ref().filter(|(path, _)| Some(path) == shown).map(|(_, find)| find.clone())
+        };
+        if let Some(find) = find {
+            find.update(cx, |find, cx| find.close(window, cx));
+            return true;
+        }
+        in_meta && self.meta_cancel_revert(window, cx)
+    }
+
     /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
     fn show_link_menu(&mut self, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::menu::PopupMenuItem;
@@ -4787,6 +4987,11 @@ fn unused(_: ClickEvent, _: PathBuf) {}
 fn said_view(view: &str, chat: &Chat, index: usize) -> bool {
     let key = said_id(chat, index).to_string();
     view == key || view.strip_prefix(&key).is_some_and(|suffix| suffix.starts_with('-'))
+}
+
+/// What a compaction's summary is kept open by (Chat::summaries).
+fn summary_key(it: &Said, i: usize) -> String {
+    it.id().map_or_else(|| i.to_string(), str::to_owned)
 }
 
 fn said_id(chat: &Chat, i: usize) -> gpui::ElementId {
@@ -5483,10 +5688,15 @@ impl frontend_gpui::ref_list::AtHost for Record {
         }
     }
 
-    fn at_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        let (mut items, host) = self.network.read(|app| client_core::ref_search::space(app, None));
-        items.extend(self.project.names.iter().cloned());
-        (items, host)
+    fn at_search(&self, query: &str, limit: usize) -> (Vec<client_core::ref_search::RefItem>, usize, usize) {
+        let (chats, host) = self.network.read(|app| client_core::ref_search::chats_space(app, None));
+        let names = &self.project.names;
+        let (found, matched) = client_core::ref_search::search(chats.iter().chain(names), query, limit, &host);
+        (found, matched, chats.len() + names.len())
+    }
+
+    fn names_loading(&self) -> bool {
+        self.project.loading || self.catalogue_loading.is_some()
     }
 }
 
@@ -5508,10 +5718,9 @@ impl frontend_gpui::palette::PaletteHost for Record {
     }
 
     fn palette_space(&self) -> (Vec<client_core::ref_search::RefItem>, String) {
-        let (mut items, host, _) = self.network.read(|app| client_core::ref_search::initial_space(app, None));
+        let (mut items, host) = self.names_space();
         let books: Vec<&Notebook> = self.store.notebooks.iter().collect();
         items.extend(client_core::record::pages::notes_items(&books, self.current.as_deref()));
-        items.extend(self.project.names.iter().cloned());
         (items, host)
     }
 

@@ -96,8 +96,15 @@ pub mod model_palette;
 pub mod pick_list;
 /// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
 pub mod host_pages;
+/// Find in a conversation (⌘F), Baude's and Record's.
+pub mod chat_find;
+/// A message of yours with its ⟳.
+pub mod own_turn;
 
 pub mod meta_forms;
+/// The prompt a chat was started with and where it was compacted, in Baude's chats, Meta's and Record's.
+#[cfg(feature = "gpui")]
+pub mod chat_marks;
 /// ⌘K, Baude's and Record's.
 pub mod palette;
 /// What the apps' pictures from the web are fetched with.

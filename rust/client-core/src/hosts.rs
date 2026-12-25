@@ -753,6 +753,17 @@ impl HostBook {
         }
     }
 
+    /// The host known by key, or that was: one whose data was made again comes back with another id, at the same place.
+    pub fn known(&self, key: &str) -> Option<&Remote> {
+        self.remotes.get(key).or_else(|| self.remotes.values().find(|remote| remote.was.contains(key)))
+    }
+
+    /// What the host at key is called, there now or not: its name, else where it is; None for one only its id's
+    /// known of, which says nothing to anyone.
+    pub fn name_of<'a>(&'a self, key: &'a str) -> Option<&'a str> {
+        self.known(key).and_then(Remote::label).or_else(|| Some(key).filter(|key| !is_id(key)))
+    }
+
     /// A host removed here: it is not reached, listed or kept from now on, even while the mesh reaches it through
     /// another member, until it is added again by hand. Nothing on the host changes. Returns what this machine's
     /// host process should let go of.
@@ -1150,6 +1161,23 @@ impl HostBook {
 #[cfg(test)]
 mod stopping_tests {
     use super::*;
+
+    #[test]
+    fn a_host_back_with_a_new_id_is_known_by_the_old_one_too() {
+        let (old, new) = ("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f", "7f6e5d4c-3b2a-4f10-8e6d-7c1b2e6f9a0d");
+        let mut book = HostBook::default();
+        book.add(ssh_where("den").unwrap(), true);
+        let slot = book.remotes["ssh:den"].slot;
+        assert!(book.rekey(slot, old));
+        assert_eq!(book.name_of(old), Some("den"));
+        assert!(book.rekey(slot, new));
+        assert_eq!((book.known(old).unwrap().key.as_str(), book.name_of(old)), (new, Some("den")));
+        // (another host there by that id: it, not the one that had it)
+        book.remotes.insert(old.into(), Remote::new(99, old.into(), ssh_where("attic").unwrap(), FoundBy::Hand));
+        assert_eq!(book.name_of(old), Some("attic"));
+        // (an id nothing's known of is no name; where a host is, is)
+        assert_eq!((book.name_of("11111111-2222-4333-8444-555555555555"), book.name_of("ssh:loft")), (None, Some("ssh:loft")));
+    }
 
     #[test]
     fn a_host_stopping_says_how_far_along_it_is() {

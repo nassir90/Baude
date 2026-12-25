@@ -10,6 +10,7 @@
   "code": [
     "client_core::linked_media",
     "client_core::host_files",
+    "client_core::host_stream",
     "frontend_gpui::shell::linked_media",
     "LinkedMedia.kt",
     "HostMedia.kt"
@@ -74,7 +75,33 @@
       "actions": [
         {
           "by": "click",
-          "does": "Opens the large view, playing."
+          "does": "Opens the large view, playing. One on another host plays as it comes: about 32 MB is fetched ahead of where it is, what's far behind let go of; its bar is filled as far as it's played, then grey as far as it's here. Moved to a place that isn't here, it's fetched from there.",
+          "phone": {
+            "does": "It plays as it comes too, its parts kept in a file; the bar doesn't show how much is here.",
+            "why": "Desktop first",
+            "decided": "2026-12-25"
+          }
+        }
+      ],
+      "copy": [
+        "linked_media.buffering",
+        "linked_media.stopped",
+        "linked_media.lost",
+        "linked_media.changed",
+        "linked_media.fetching_whole"
+      ],
+      "states": [
+        {
+          "name": "buffering",
+          "shows": "A spinner over the frame it's on, once it's waited 0.3 s for what isn't here."
+        },
+        {
+          "name": "stopped",
+          "shows": "Its last frame dimmed, and why no more came; ▶ in its bar goes on from where it was."
+        },
+        {
+          "name": "fetched whole",
+          "shows": "Its host can't send part of a file: that's said, with how much of it has come."
         }
       ]
     },

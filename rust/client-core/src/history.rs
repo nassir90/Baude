@@ -24,8 +24,8 @@ fn stopped_mark(text: &str) -> bool {
 pub enum ChatBlock {
     User(String),
     /// What a chat started from outside (another chat, a Bot, a script, the desktop app) was first asked: at its
-    /// top under "Started with this prompt", not as yours.
-    StartPrompt(String),
+    /// top under "Started with this prompt", not as yours. With the pictures sent with it.
+    StartPrompt { text: String, images: Vec<ToolImage> },
     Reply(String),
     Thinking(String),
     Tool(ToolCall),
@@ -152,6 +152,18 @@ pub fn inbox_asks_by_call(blocks: &[std::sync::Arc<ChatBlock>]) -> std::collecti
         }
     }
     latest.into_iter().map(|(ask, call)| (call.clone(), ask)).collect()
+}
+
+/// Which of the blocks shown are messages of yours that can be reverted, and by which uuid (user_uuids: each of yours in
+/// order, those shown the same ones however the calls between them are folded).
+pub fn revert_targets<'a>(uuids: &[Option<String>], shown: impl IntoIterator<Item = &'a ChatBlock>) -> BTreeMap<usize, String> {
+    let visible = shown.into_iter().enumerate().filter_map(|(i, b)| match b {
+        ChatBlock::User(text) => Some((i, text)),
+        _ => None,
+    });
+    uuids.iter().zip(visible).filter_map(|(uuid, (row, text))| {
+        crate::sender::said_by(text).is_none().then(|| Some((row, uuid.clone()?))).flatten()
+    }).collect()
 }
 
 /// blocks as they're drawn: two or more tool calls in a row, with nothing said between
@@ -455,6 +467,8 @@ pub enum CompactState {
     Running(Option<u64>),
     #[default]
     Done,
+    /// Only its summary's known: where it happened isn't read (yet).
+    Unmarked,
     /// Failed, and claude's compact_error if it gave one.
     Failed(Option<String>),
     /// Its status ended with no result: none made (a PreCompact hook stopped it; nothing to do).
@@ -475,7 +489,7 @@ pub struct CompactMeta {
 }
 
 impl Compaction {
-    /// What its line says: "Conversation compacted automatically ·
+    /// What its line says (nothing: it has none): "Conversation compacted automatically ·
     /// 167k tokens of context → 18k · 41s"; "Compacting the conversation"; "Compaction failed: …".
     pub fn line(&self) -> String {
         match &self.state {
@@ -486,6 +500,7 @@ impl Compaction {
             CompactState::Failed(Some(error)) => say("compaction.failed_because", &[("error", error.as_str().into())]),
             CompactState::Failed(None) => say("compaction.failed", &[]),
             CompactState::Unfinished => say("compaction.unfinished", &[]),
+            CompactState::Unmarked => String::new(),
             CompactState::Done => {
                 let meta = &self.meta;
                 let mut parts = vec![say(
@@ -891,6 +906,9 @@ pub struct ChatHistory {
     tools: BTreeMap<String, usize>,
     /// Where each record's blocks end (its uuid's): a revert keeping it cuts the chat back to there.
     ends: std::collections::HashMap<String, usize>,
+    /// Where the transcript's last record read ends: a record of its this window was never told live, showing nothing,
+    /// ends there too, not after the live messages already shown.
+    written: Option<usize>,
     /// Your messages' records: each User block's index, the uuid of the user record that put it there (a revert names it).
     user_marks: std::collections::HashMap<usize, String>,
     /// The calls of the turn going on (their blocks), till it ends: what a turn's end, or a stop, ends.
@@ -924,6 +942,13 @@ pub struct ChatHistory {
     /// its record's uuid (user_marks), so it can be reverted as one taken in from the transcript can (BaudeInternal#698:
     /// a message sent in this window had no ⟳ till the chat was read again).
     said_at: std::collections::HashMap<String, usize>,
+    /// Those said before the turn going on began (`answering`): it takes them in, so its end commits them (the host
+    /// tells an attached window nothing of the transcript's copy of a message: only a reading of it does). One said
+    /// while it goes on waits for the next's.
+    in_turn: Vec<String>,
+    answering: bool,
+    /// How many turns have ended since the window was attached.
+    pub ended: usize,
     /// The texts of the messages said here with no uuid their host knows (a Send now's run of several, `_local`) that
     /// the transcript hasn't yet: its copy of one, and its host's word of it, are left out by their text.
     local_said: Vec<(String, Option<usize>)>,
@@ -971,22 +996,13 @@ impl ChatHistory {
     /// Revert buttons belong to committed user rows. Grouping tools changes
     /// row indices but preserves user order, including uncommitted echoes.
     pub fn revert_targets(&self, shown: &[std::sync::Arc<ChatBlock>]) -> BTreeMap<usize, String> {
-        let users = self.blocks.iter().enumerate().filter(|(_, b)| matches!(b, ChatBlock::User(_)));
-        let visible = shown.iter().enumerate().filter_map(|(i, b)| match b.as_ref() {
-            ChatBlock::User(text) => Some((i, text)),
-            _ => None,
-        });
-        users.zip(visible).filter_map(|((at, _), (row, text))| {
-            let uuid = self.user_marks.get(&at)?;
-            crate::sender::said_by(text).is_none().then(|| (row, uuid.clone()))
-        }).collect()
+        revert_targets(&self.user_uuids(), shown.iter().map(|b| b.as_ref()))
     }
 
     pub fn has_user_turn(&self, uuid: &str) -> bool {
         self.user_marks.values().any(|id| id == uuid)
     }
 
-    #[cfg(test)]
     /// Each of the chat's User blocks' record uuid, in order (None: one not kept by one, a message only shown): what a
     /// revert names to take it and all after it back.
     pub fn user_uuids(&self) -> Vec<Option<String>> {
@@ -1328,7 +1344,7 @@ impl ChatHistory {
                 c.summary = Some(text);
                 c.tools = tools;
             }
-            None => self.blocks.push(ChatBlock::Compaction(Compaction { summary: Some(text), tools, ..Compaction::default() })),
+            None => self.blocks.push(ChatBlock::Compaction(Compaction { state: CompactState::Unmarked, summary: Some(text), tools, ..Compaction::default() })),
         }
         true
     }
@@ -1485,9 +1501,16 @@ impl ChatHistory {
         }
         // (where it was first taken: a copy of it later (a message shown as sent, then its transcript's) doesn't move it
         // past what came between)
+        let end = self.blocks.len();
+        let shows = end != before;
         if let Some(id) = id {
-            let end = self.blocks.len();
-            self.ends.entry(id).or_insert(end);
+            let end = if live || shows { end } else { self.written.unwrap_or(end) };
+            let end = *self.ends.entry(id).or_insert(end);
+            if !live {
+                self.written = Some(end);
+            }
+        } else if !live && shows {
+            self.written = Some(end);
         }
     }
 
@@ -1507,10 +1530,11 @@ impl ChatHistory {
         }
         self.blocks.truncate(to);
         std::sync::Arc::make_mut(&mut self.publications).retain(|at, _| *at < to);
-        self.prompted = self.blocks.iter().any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::StartPrompt(_)));
+        self.prompted = self.blocks.iter().any(|b| matches!(b, ChatBlock::User(_) | ChatBlock::StartPrompt { .. }));
         self.tools.retain(|_, at| *at < to);
         self.open.retain(|&at| at < to);
         self.ends.retain(|_, end| *end <= to);
+        self.written = self.written.map(|end| end.min(to));
         self.user_marks.retain(|at, _| *at < to);
         self.said_at.retain(|_, at| *at < to);
         self.local_said.retain(|(_, at)| at.is_none_or(|at| at < to));
@@ -1590,6 +1614,9 @@ impl ChatHistory {
                 return;
             }
             self.said.push(uuid.clone());
+            if !self.answering {
+                self.in_turn.push(uuid.clone());
+            }
             // (said here: the chat's first prompt is this one, not one that comes later)
             self.prompted = true;
             // (its pictures with it: the transcript's copy, left out as it comes, won't bring them; a block of their own,
@@ -1605,6 +1632,9 @@ impl ChatHistory {
                 self.blocks.push(ChatBlock::User(text));
             }
             return;
+        }
+        if live && row.parent_tool_use_id.is_none() && matches!(row.kind.as_str(), "stream_event" | "assistant") {
+            self.answering = true;
         }
         if row.kind == "stream_event" {
             if let Some(event) = row.event {
@@ -1717,6 +1747,14 @@ impl ChatHistory {
         if role == "result" || prompt {
             self.end_open(stop);
         }
+        if role == "result" {
+            self.ended += 1;
+            self.answering = false;
+            for uuid in std::mem::take(&mut self.in_turn) {
+                self.commit_echo(&uuid);
+            }
+            self.in_turn = self.said.clone();
+        }
         // (a turn that failed, not stopped: why, in a quiet line, unless it only repeats the reply it ended on)
         if role == "result"
             && row.is_error == Some(true)
@@ -1794,13 +1832,23 @@ impl ChatHistory {
         }
         if user && self.blocks[before..].iter().any(|b| matches!(b, ChatBlock::User(_))) {
             if outside {
-                for b in &mut self.blocks[before..] {
-                    // (one its host says another sent (a Bot, a chat): drawn as theirs, who it's from on top)
-                    if let ChatBlock::User(text) = b
-                        && crate::sender::said_by(text).is_none()
-                    {
-                        *b = ChatBlock::StartPrompt(std::mem::take(text));
+                // (one its host says another sent (a Bot, a chat): drawn as theirs, who it's from on top)
+                let ours = |b: &ChatBlock| matches!(b, ChatBlock::User(t) if crate::sender::said_by(t).is_none());
+                if self.blocks[before..].iter().any(ours) {
+                    let (mut texts, mut images, mut rest) = (Vec::new(), Vec::new(), Vec::new());
+                    for b in self.blocks.drain(before..) {
+                        match b {
+                            ChatBlock::Pictures(sent) => images.extend(sent),
+                            b if ours(&b) => {
+                                if let ChatBlock::User(text) = b {
+                                    texts.push(text);
+                                }
+                            }
+                            b => rest.push(b),
+                        }
                     }
+                    self.blocks.push(ChatBlock::StartPrompt { text: texts.join("\n\n"), images });
+                    self.blocks.append(&mut rest);
                 }
             }
             self.prompted = true;
@@ -2443,8 +2491,18 @@ mod tests {
         transcript.size = first.next;
         transcript.chunks.insert(0, first);
         let history = ChatHistory::read(&transcript);
-        assert_eq!(history.blocks[0], ChatBlock::StartPrompt("look into the build".into()));
+        assert_eq!(history.blocks[0], ChatBlock::StartPrompt { text: "look into the build".into(), images: vec![] });
         assert_eq!(history.blocks[2], ChatBlock::User("and the tests".into()));
+        // (with a picture, and said in two pieces after a reminder: one prompt, its picture in it)
+        let pictured = [
+            r#"{"type":"user","uuid":"1","turnOrigin":"peer","message":{"content":[{"type":"text","text":"<system-reminder>x</system-reminder>look at this"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AQID"}},{"type":"text","text":"and say"}]}}"#,
+        ];
+        let mut transcript = Transcript::default();
+        let first = page(0, &pictured);
+        transcript.size = first.next;
+        transcript.chunks.insert(0, first);
+        let history = ChatHistory::read(&transcript);
+        assert!(matches!(&history.blocks[..], [ChatBlock::StartPrompt { text, images }] if text == "look at this\n\nand say" && images.len() == 1), "{:?}", history.blocks);
         // (a typed first prompt, in a terminal ("human") or through Baude ("sdk"): yours)
         let typed = [r#"{"type":"user","uuid":"1","turnOrigin":"sdk","message":{"content":"hi"}}"#];
         let mut transcript = Transcript::default();
@@ -2869,6 +2927,33 @@ mod turn_tests {
     }
 
     #[test]
+    fn a_revert_to_a_record_never_told_live_cuts_where_its_written() {
+        let mut transcript = Transcript::default();
+        let first = [
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"first"}}"#,
+            r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"one"}]}}"#,
+        ];
+        let second = [
+            r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"second"}}"#,
+            r#"{"type":"assistant","uuid":"a2","message":{"role":"assistant","id":"m2","content":[{"type":"text","text":"two"}]}}"#,
+        ];
+        for row in first.iter().chain(&second) {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+        }
+        let mut history = ChatHistory::default();
+        history.update(&transcript);
+        // (then its transcript: a record of the turn's own between the two, and the revert back to it)
+        let written = [&first[..], &[r#"{"type":"system","subtype":"turn_duration","uuid":"s1"}"#], &second[..],
+            &[r#"{"type":"last-prompt","rewound":true,"leafUuid":"s1"}"#]].concat().join("\n") + "\n";
+        let size = written.len() as u64;
+        transcript.size = size;
+        transcript.chunks.insert(0, crate::state::TranscriptChunk { offset: 0, next: size, size, bytes: written.into_bytes().into() });
+        history.update(&transcript);
+        let said: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::User(t) | ChatBlock::Reply(t) => Some(t.as_str()), _ => None }).collect();
+        assert_eq!(said, ["first", "one"]);
+    }
+
+    #[test]
     fn an_untrusted_folder_is_said_with_its_trust() {
         let line = "Ignoring 2 permissions.allow entries from /p/.claude/settings.json: this workspace has not been trusted. Set projects[\"/p\"].hasTrustDialogAccepted: true in /Users/n/.claude.json.";
         assert_eq!(untrusted(line), Some(("/p".into(), "/Users/n/.claude.json".into(), 2)));
@@ -3069,6 +3154,26 @@ mod turn_tests {
         transcript.push_live(serde_json::from_str(r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"said here"}}"#).unwrap());
         transcript.push_live(serde_json::from_str(r#"{"type":"user","uuid":"h2","message":{"role":"user","content":"one\n\ntwo"}}"#).unwrap());
         assert_eq!(ChatHistory::read(&transcript).user_uuids(), [Some("u0".into()), Some("u1".into()), Some("h2".into())]);
+    }
+
+    #[test]
+    fn a_message_said_here_can_be_reverted_once_its_turns_over() {
+        let mut transcript = Transcript::default();
+        let mut after = |row: &str| {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+            ChatHistory::read(&transcript)
+        };
+        assert_eq!(after(r#"{"type":"_said","uuid":"u1","message":{"role":"user","content":"first"}}"#).user_uuids(), [None]);
+        after(r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","role":"assistant","content":[{"type":"text","text":"ok"}]}}"#);
+        // (said while it's answered: not known to be in the transcript till the turn that takes it is over)
+        after(r#"{"type":"_said","uuid":"u2","message":{"role":"user","content":"second"}}"#);
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"result":"ok"}"#;
+        assert_eq!(after(result).user_uuids(), [Some("u1".into()), None]);
+        let over = after(result);
+        assert_eq!(over.user_uuids(), [Some("u1".into()), Some("u2".into())]);
+        // (its transcript's copy, come later, isn't shown again)
+        let copied = after(r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"second"}}"#);
+        assert_eq!((copied.blocks.len(), copied.ended), (over.blocks.len(), 2));
     }
 
     #[test]

@@ -1,0 +1,8 @@
+{
+  "id": "768-line-buttons-one-size",
+  "rows": [],
+  "feature": "The buttons of the lines by the message box are one size",
+  "check": "Given a chat a restart cut short (\"Cut short by a restart\", Continue) while the daemon is older than the app (\"Daemon is older than Baude\", Restart Daemon), when both lines are over the message box, then Restart Daemon and Continue are the same height, with the same text size and the same edge; only the width follows the words. The same goes for Cancel on \"Resumes at …\", and for Restart Baude, Restart Both, Restart It, Dismiss, New chat and Subscriptions wherever that line has them. In the restart dialog, in Baude and in Record, Cancel, Force Restart and Restart are the same size. In the Inbox, an ask with a proposed answer has two Dismiss buttons, the proposal's and the ask's own: both are the same size, and in a narrow window the proposal's reason wraps beside its Dismiss.",
+  "gtk": "",
+  "gpui": "rust/scenes/scenes.sh SHOT=chat EXTRA=\"--scene chat-line:apart --scene end-lines\"; the dialog: EXTRA=\"--open waiting-for:restart\"; the Inbox: --open inbox --scene ask-proposal. Rendered: fix-shots restart-buttons/"
+}

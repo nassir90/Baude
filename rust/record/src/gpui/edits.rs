@@ -367,6 +367,28 @@ impl Record {
         result
     }
 
+    /// The edits with these ids, still waiting, rejected: the message they were proposed after was taken back. One in a
+    /// notebook that isn't open too, on whichever host has it.
+    pub(super) fn take_back_edits(&mut self, ids: std::collections::BTreeSet<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let (open, elsewhere): (Vec<_>, Vec<_>) = ids.into_iter().partition(|id| self.edits.iter().any(|e| e.id == *id));
+        for edit in self.edits.iter().filter(|e| open.contains(&e.id)).cloned().collect::<Vec<_>>() {
+            self.decide_edit(&edit, false, window, cx);
+        }
+        if elsewhere.is_empty() {
+            return;
+        }
+        let clients: Vec<_> = self.network.read(|app| app.hosts.remotes.values().filter_map(|r| r.client.clone()).collect());
+        for client in clients {
+            let ids = elsewhere.clone();
+            bots_runtime().spawn(async move {
+                let Ok(all) = call::<_, EditsReply>(Some(client.clone()), &Edits::default()).await else { return };
+                for edit in all.edits.iter().filter(|e| e.status == EditStatus::Pending && ids.contains(&e.id)) {
+                    let _ = call::<_, EditReply>(Some(client.clone()), &record_meta::decide(&edit.notebook, &edit.id, false)).await;
+                }
+            });
+        }
+    }
+
     /// An edit accepted (what it puts in made in the page where its passage is now, saved, sent first) or rejected
     /// (the page left as it is); either way it goes from the page and its host is told.
     pub(super) fn decide_edit(&mut self, edit: &Edit, accept: bool, window: &mut gpui::Window, cx: &mut Context<Self>) {

@@ -56,7 +56,7 @@
     },
     "sessions": {
       "type": "object",
-      "additionalProperties": {},
+      "additionalProperties": {"type": "string"},
       "description": "pi's session's files, for pi to take it up from."
     }
   },

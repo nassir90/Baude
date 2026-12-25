@@ -919,7 +919,7 @@ impl Shell {
 
     /// What's not been taken by its host yet as the app restarts: one given to it, for the next process to send again
     /// as itself (it may have it: resume_unanswered); one that isn't, for its box to hold, as nothing's left here to
-    /// send it. (Meta's box and an ask's own aren't kept over a restart.)
+    /// send it. (Those for Meta's box or an ask's own: keep_unsent_elsewhere.)
     pub(super) fn keep_unsent(&self, drafts: &mut client_core::restart::RestartDrafts) {
         let back = self.coming_back.iter().map(|b| &b.message);
         for m in back.chain(self.outbox.iter().filter(|m| !m.arrived())) {
@@ -936,6 +936,24 @@ impl Shell {
             drafts.unsent(chat.clone(), &m.text, seen);
             drafts.attached.extend(m.with.attachments.iter().map(|h| (chat.clone(), h.attached().into())));
         }
+    }
+
+    /// Those with no chat's box to go back to: Meta's, before what's in its box, and replies their asks' hosts might
+    /// take twice, in their own boxes.
+    pub(super) fn keep_unsent_elsewhere(&self, kept: &mut client_core::restart::Unfinished) {
+        let mut meta = Vec::new();
+        for m in self.coming_back.iter().map(|b| &b.message).chain(self.outbox.iter().filter(|m| !m.arrived())) {
+            match &m.to {
+                // (a call's turns aren't: it's over)
+                To::Meta if !self.voice.meta => meta.push(m.text.clone()),
+                To::Ask(ask) if m.with.reply.is_none() && !((m.going() || m.again) && self.asked_again(m).is_some()) => {
+                    kept.replies.push((ask.clone(), m.text.clone()));
+                    kept.reply_files.extend(m.with.attachments.iter().map(|h| (ask.clone(), h.attached().into())));
+                }
+                _ => {}
+            }
+        }
+        kept.meta = client_core::revert::joined(meta.iter().chain([&kept.meta]).map(String::as_str));
     }
 
     fn takes_once(&self, host: &str) -> bool {

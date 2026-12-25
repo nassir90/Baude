@@ -1225,7 +1225,7 @@ impl Shell {
                 }
                 let peaks = linked_media::peaks(shown.media.as_ref()?);
                 let body = match playing.read(cx).drawn() {
-                    Some(frame) => at(to).child(frame),
+                    Some(frame) => at(to).child(frame).when(why.is_some(), |el| el.child(div().absolute().inset_0().bg(gpui::black().opacity(0.65)))),
                     None => poster(to, if why.is_some() { 0.35 } else { 1. }),
                 };
                 let mut els = vec![body];
@@ -1336,7 +1336,7 @@ mod tests {
     fn a_picture_read_on_another_host_is_that_hosts() {
         let tool = |input| ToolCall {
             id: "a".into(), name: "Read".into(), input, description: String::new(), body: String::new(), output: None,
-            images: Vec::new(), failed: false, ended: true, interrupted: false,
+            images: Vec::new(), failed: false, ended: true, interrupted: false, background: None,
         };
         let image = ToolImage { media_type: "image/png".into(), data: Arc::from(vec![1u8]) };
         let read = tool(serde_json::json!({"file_path": "/tmp/shot.png"}));

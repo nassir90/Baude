@@ -73,6 +73,8 @@ pub struct Playing {
     stream: Option<Stream>,
     /// Where it had got to as it failed: gone on from there, tried again.
     left: Duration,
+    /// What played it till then, stopped: its last frame's still drawn.
+    was: Option<Box<dyn Plays>>,
     /// Since when it's been opening, or waiting for what isn't here yet.
     since: Option<Instant>,
     /// Where along its bar the pointer's dragged it, not let go yet.
@@ -123,6 +125,7 @@ impl Playing {
             told,
             stream: None,
             left: Duration::ZERO,
+            was: None,
             since: None,
             dragged: None,
             track: Bounds::default(),
@@ -185,7 +188,7 @@ impl Playing {
     pub fn drawn(&self) -> Option<AnyElement> {
         match &self.state {
             State::Open(p) => p.drawn(),
-            _ => None,
+            _ => self.was.as_ref()?.drawn(),
         }
     }
 
@@ -320,6 +323,7 @@ impl Playing {
                             ready.play();
                         }
                         this.state = State::Open(ready);
+                        this.was = None;
                         this.follow(cx);
                     }
                     Err(why) => this.fail(&why, None),
@@ -341,7 +345,7 @@ impl Playing {
     /// said: why, if it's not that it can't be played (or its host's file stopped coming).
     fn fail(&mut self, why: &str, said: Option<String>) {
         eprintln!("a linked file not played: {why}");
-        self.left = self.at();
+        (self.left, self.told) = (self.at(), self.length());
         self.on = false;
         self.since = None;
         self.turn += 1;
@@ -350,7 +354,10 @@ impl Playing {
             s.close();
             why
         });
-        self.state = State::Failed(said.or(stopped));
+        if let State::Open(mut p) = std::mem::replace(&mut self.state, State::Failed(said.or(stopped))) {
+            p.pause();
+            self.was = Some(p);
+        }
     }
 
     /// Drawn again as it moves on, while it plays (a video's frames as they come; a sound's place a few times a second);

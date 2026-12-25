@@ -53,6 +53,9 @@ hayro = { version = "0.10", optional = true }
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 baude-bundled-themes = { path = "../bundled-themes" }
+# (the player used off macOS, checked there too: media::own_video)
+mp4 = "0.14"
+openh264 = "0.9"
 tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -62,6 +62,8 @@ if [ "$(uname)" = Linux ]; then
     pids+=($!)
     export DISPLAY=$display
     unset WAYLAND_DISPLAY
+    # (GTK's file service would mount itself in the sandbox, which then can't be removed)
+    export GVFS_DISABLE_FUSE=1
     run=(dbus-run-session --)
 fi
 # (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)

@@ -17,7 +17,7 @@ use std::{
 
 use gpui::{App, EntityId, RenderImage, Window};
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(test, not(target_os = "macos")))]
 use crate::media::Media;
 
 /// The looping GIF drawn for a video: at most this wide, this many frames a second, this long.
@@ -323,7 +323,7 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
     .map(drop)
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(test, not(target_os = "macos")))]
 pub(crate) fn picture(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<image::RgbaImage> {
     use openh264::formats::YUVSource as _;
     let (w, h) = yuv.dimensions();
@@ -335,7 +335,7 @@ pub(crate) fn picture(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<image::
 /// The H.264 video in the MP4 at path decoded from the last whole frame at or before from, each frame given with its
 /// time till frame says to stop; the video's length. (A frame it can't read is skipped, as a player does; said only if
 /// none could be.)
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(test, not(target_os = "macos")))]
 pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration, &openh264::decoder::DecodedYUV<'_>) -> bool) -> Result<Duration, String> {
     let video = media.path();
     let (bytes, size) = media.bytes()?;
@@ -391,7 +391,7 @@ pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(test, not(target_os = "macos")))]
 fn h264_track<R>(mp4: &mp4::Mp4Reader<R>) -> Option<&mp4::Mp4Track>
 where
     R: std::io::Read + std::io::Seek,
@@ -400,7 +400,7 @@ where
 }
 
 /// Where in the file each stretch of the video's frames starts, and when it's played.
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(test, not(target_os = "macos")))]
 pub(crate) fn places(media: &Media) -> Option<Vec<(u64, Duration)>> {
     let (bytes, size) = media.bytes().ok()?;
     let mp4 = mp4::Mp4Reader::read_header(bytes, size).ok()?;
@@ -417,7 +417,7 @@ pub(crate) fn places(media: &Media) -> Option<Vec<(u64, Duration)>> {
 }
 
 /// NAL units, each after a start code (OpenH264 reads Annex B).
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(test, not(target_os = "macos")))]
 fn annex_b(nals: &[&[u8]]) -> Vec<u8> {
     nals.iter().flat_map(|n| [0, 0, 0, 1].iter().chain(n.iter()).copied()).collect()
 }

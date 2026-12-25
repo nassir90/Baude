@@ -15,6 +15,11 @@ mod sound;
 mod video;
 #[cfg(not(target_os = "macos"))]
 mod video;
+// (the player where the system has none, checked on a Mac too)
+#[cfg(all(test, target_os = "macos"))]
+#[path = "video.rs"]
+#[allow(dead_code)]
+mod own_video;
 
 use std::{
     path::{Path, PathBuf},

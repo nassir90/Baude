@@ -21,6 +21,8 @@ pub struct View {
     pub stage: Option<Rect>,
     pub frost: Vec<Pane>,
     pub items: Vec<Item>,
+    /// The system set to reduce motion: a still frame.
+    pub still: bool,
 }
 
 /// What goes to the scene's thread.
@@ -123,9 +125,8 @@ fn run(
     };
     let mut items = None;
     let mut hovered: Option<String> = None;
-    // (still where the GL's the CPU's or animations are off, or once five frames in a row took over SLOW)
-    let calm = !animations();
-    scene.set_still(scene.software() || calm);
+    // (still where the GL's the CPU's or the system reduces motion, or once five frames in a row took over SLOW)
+    let mut slow = scene.software();
     let mut took: Vec<Duration> = Vec::new();
     loop {
         // (what's asked, against the frame last drawn; a still scene drawn, and settled, waits for a change)
@@ -182,6 +183,7 @@ fn run(
             }
             items = Some(view.items.clone());
         }
+        scene.set_still(slow || view.still);
         scene.set_stage(view.stage);
         scene.set_frost(view.frost.clone());
         let begun = Instant::now();
@@ -205,7 +207,7 @@ fn run(
                 eprintln!(
                     "baude: the theme's scene draws a still frame here (frames of {mean} ms)"
                 );
-                scene.set_still(true);
+                slow = true;
             }
         }
         if let Some(rest) = FRAME.checked_sub(spent) {
@@ -216,15 +218,3 @@ fn run(
 
 /// A frame taking longer than this, five in a row: still frames instead.
 const SLOW: Duration = Duration::from_millis(60);
-
-/// Whether the desktop animates (GNOME's enable-animations, as GTK's gtk-enable-animations): yes where it can't say.
-fn animations() -> bool {
-    !cfg!(target_os = "linux")
-        || std::process::Command::new("gsettings")
-            .args(["get", "org.gnome.desktop.interface", "enable-animations"])
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|out| out.status.success())
-            .is_none_or(|out| String::from_utf8_lossy(&out.stdout).trim() != "false")
-}

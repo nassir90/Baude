@@ -247,6 +247,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 frontend_gpui::notices::identify(&frontend_gpui::notices::BAUDE, cx);
             }
             gpui_kit::init(cx);
+            gpui_kit::motion::follow(cx);
             frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(frontend_gpui::http::Client::new());
@@ -764,6 +765,8 @@ struct Shell {
     sidebar_width: f32,
     /// The left bar sliding open or shut: the width drawn meanwhile.
     sidebar_slide: Option<client_core::side_panel::slide::Slide>,
+    /// Dragged shut: the width it opens at next, taken once it's out of sight.
+    sidebar_after: Option<f32>,
     sidebar_drag: Option<(f32, f32)>,
     /// Words to go back in a chat's box (a message refused, a call hung up with words not sent) as the window's next
     /// drawn, in whichever well shows it.
@@ -1349,6 +1352,7 @@ impl Shell {
             drawing_well: wells::MAIN,
             sidebar_width: view::SIDEBAR_WIDTH,
             sidebar_slide: None,
+            sidebar_after: None,
             sidebar_drag: None,
             put_in_box: Vec::new(),
             coming_back: Vec::new(),

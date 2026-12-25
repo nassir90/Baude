@@ -271,9 +271,11 @@ pub(crate) fn start(host: &Host, socket: &std::path::Path) {
     crate::ownwatch::started(&telemetry, &dir);
     crate::ownwatch::profile(&telemetry);
     // (this machine's providers: looked at now, and again whenever what's found changes)
-    let weak = std::sync::Arc::downgrade(host);
+    // (from the look's own thread, which isn't one of the runtime's)
+    let (weak, runtime) = (std::sync::Arc::downgrade(host), tokio::runtime::Handle::current());
     crate::providers::on_change(move || {
         if let Some(host) = weak.upgrade() {
+            let _inside = runtime.enter();
             refresh_providers(&host);
         }
     });

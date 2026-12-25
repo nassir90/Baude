@@ -350,6 +350,7 @@ pub(crate) fn hub_snapshot(path: &Path) -> Option<PathBuf> {
             .into_iter()
             .flatten()
             .filter_map(Result::ok)
+            .filter(|e| !e.file_name().to_string_lossy().starts_with('.'))
             .map(|e| e.path())
             .filter(|p| p.is_dir())
             .max_by_key(|p| {
@@ -474,7 +475,7 @@ pub(crate) fn downloaded() -> Vec<Downloaded> {
     found.as_ref().unwrap().2.clone()
 }
 
-fn slug(s: &str) -> String {
+pub(crate) fn slug(s: &str) -> String {
     let re = regex::Regex::new(r"[^a-z0-9.]+").unwrap();
     format!(
         "mlx-{}",
@@ -563,7 +564,7 @@ pub(crate) fn mlx_port() -> u16 {
         .unwrap_or(48151)
 }
 
-fn which(name: &str) -> Option<PathBuf> {
+pub(crate) fn which(name: &str) -> Option<PathBuf> {
     which::which(name).ok()
 }
 

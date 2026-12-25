@@ -81,7 +81,7 @@ pub fn run(launch: Launch) -> ExitCode {
     let theme_path = launch.theme.clone().or_else(|| {
         client_core::state::Settings::load_default().ok().and_then(|s| client_core::themes::picked_in(&s))
     });
-    let package = match gpui_theme::load(theme_path.as_deref()) {
+    let package = match gpui_theme::load_at_start(theme_path.as_deref(), "record") {
         Ok(package) => package,
         Err(error) => {
             eprintln!("record: the theme: {error}");

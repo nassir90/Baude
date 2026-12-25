@@ -270,6 +270,42 @@ impl meta::Env for GpuiEnv {
         done
     }
 
+    fn previewed(&self) -> Option<String> {
+        self.cx.update(|cx| {
+            let shell = self.shell.upgrade()?;
+            let picked = shell.read(cx).area.settings.theme.clone();
+            frontend_gpui::theme::previewed(picked.as_deref(), cx)
+        })
+    }
+
+    fn preview_theme(&self, name: Option<&str>) -> Result<(), String> {
+        // (read first: one that can't be drawn is Meta's to hear of, not the window's)
+        if let Some(name) = name {
+            let path = client_core::themes::kept(name).ok_or_else(|| format!("There's no theme {name} here."))?;
+            frontend_gpui::theme::load_picked(Some(&path))?;
+        }
+        self.cx.update(|cx| {
+            let shell = self.shell.upgrade().ok_or("Window closed")?;
+            let picked = shell.read(cx).area.settings.theme.clone();
+            frontend_gpui::theme::preview(name, picked.as_deref(), cx);
+            Ok(())
+        })
+    }
+
+    fn theme_written(&self, name: &str) {
+        self.cx.update(|cx| {
+            let Some(shell) = self.shell.upgrade() else { return };
+            let picked = shell.read(cx).area.settings.theme.clone();
+            // (one shown for a look and taken away since: Settings' again)
+            if client_core::themes::kept(name).is_none() && frontend_gpui::theme::previewed(picked.as_deref(), cx).as_deref() == Some(name) {
+                frontend_gpui::theme::preview(None, None, cx);
+            }
+            if frontend_gpui::theme::drawn(picked.as_deref(), cx).name.as_deref() == Some(name) {
+                frontend_gpui::theme::written(cx);
+            }
+        });
+    }
+
     fn highlight(&self, chats: &[HostItem]) {
         let (shell, chats) = (self.shell.clone(), chats.to_vec());
         let _ = self.cx.update(|cx| {

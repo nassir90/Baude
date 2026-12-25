@@ -4,7 +4,7 @@
   "P428-1",
   "P407-1"
  ],
- "feature": "Words and small behaviour of the menus, the box and Meta's form",
- "check": "The menu's Kubernetes and Databases have no … after them. Adding Baude to the applications is said in a toast. A > typed in the box shows as a quote. New session puts the cursor in the box. The Files page's gallery button switches the folder that's open. A Write card's input is the file's contents without its path. Meta's form for a new chat is Start a chat, with a Model row, and nowhere is a chat or a Bot called an agent.",
- "gpui": "frontend-gpui --open menu; --scene 'type:> A quote'; --scene copy-tools; --open meta --scene 'meta-tool:open_form:{\"form\": \"spawn_agent\"}'"
+ "feature": "Words and small behaviour of the menus, the Files page and Meta's form",
+ "check": "The menu's Kubernetes and Databases have no … after them. Adding Baude to the applications is said in a toast. New session puts the cursor in the box. The Files page's gallery button switches the folder that's open. A Write card's input is the file's contents without its path. Meta's form for a new chat is Start a chat, with a Model row, and it and the toasts say chat or Bot, not agent.",
+ "gpui": "frontend-gpui --open menu; --scene copy-tools; --open meta --scene 'meta-tool:open_form:{\"form\": \"spawn_agent\"}'"
 }

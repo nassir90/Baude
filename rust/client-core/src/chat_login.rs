@@ -17,6 +17,13 @@ pub fn login_of(app: &AppState, item: &HostItem) -> Option<ChatLogin> {
     app.hosts.remotes.get(&item.host)?.attached.get(&item.id)?.login.clone().flatten()
 }
 
+/// The subscription a chat's on, as its host lists it: its program, and the account's id (None: the CLI's own sign-in).
+/// A sign-in, and its card, is one subscription's: not shown once the chat's moved to another.
+pub fn subscription_of(app: &AppState, item: &HostItem) -> Option<(&'static str, Option<String>)> {
+    let chat = app.hosts.remotes.get(&item.host)?.chats.iter().find(|c| c.id == item.id)?;
+    Some((crate::models::program(chat.model.as_deref().unwrap_or_default()), chat.account.clone().flatten().map(|a| a.id)))
+}
+
 /// The host reports the first sentence of the sign-in error, capped at
 /// 200 characters. Keep unrelated errors and all earlier turns visible.
 pub fn replaces_error(last: Option<&crate::history::ChatBlock>, reason: Option<&str>) -> bool {

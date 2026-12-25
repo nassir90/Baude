@@ -1962,6 +1962,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         agent
     });
     session.tools_changed = false;
+    crate::accounts::agent_started(server, session);
     server
         .updated
         .insert(session.session_id().to_owned(), Instant::now());
@@ -2285,6 +2286,10 @@ fn input(
                 );
             }
             session.save(&server.dir)?;
+            if kind == "set_model" {
+                // (another program's model: on another subscription)
+                crate::accounts::tell(server, session);
+            }
             if kind == "rewind_conversation" {
                 session.queue_held = session.busy;
                 ensure(server, session)?;

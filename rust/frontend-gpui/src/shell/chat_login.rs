@@ -24,6 +24,8 @@ use super::Shell;
 /// This window's own sign-in: the chat it's for, its connection (dropped: stopped), what its card says.
 pub(super) struct Running {
     item: HostItem,
+    /// The subscription the chat was on as it began: its card's hidden while the chat's on another.
+    on: Option<(&'static str, Option<String>)>,
     sign_in: Option<Arc<chat_login::ChatSignIn>>,
     // Cancel callbacks when this attempt is cancelled or replaced, even
     // when the next attempt belongs to the same chat.
@@ -56,8 +58,14 @@ impl Login {
 impl Shell {
     /// Whether the open chat's sign-in is at its page or waits for its code (one left for another chat isn't waited on).
     pub(super) fn signing_in(&self) -> bool {
-        let open = self.view.selected_chat.as_ref();
-        self.login.running.as_ref().is_some_and(|r| !r.card.done && !r.card.again && Some(&r.item) == open)
+        self.own_sign_in().is_some_and(|r| !r.card.done && !r.card.again)
+    }
+
+    /// This window's sign-in for the open chat, if the chat's still on the subscription it was begun for.
+    fn own_sign_in(&self) -> Option<&Running> {
+        let open = self.view.selected_chat.as_ref()?;
+        let running = self.login.running.as_ref().filter(|r| &r.item == open)?;
+        (self.network.read(|app| chat_login::subscription_of(app, open)) == running.on).then_some(running)
     }
 
     /// /login (args: claude auth login's), or Sign in: claude auth login run on the open chat's host, for it.
@@ -70,6 +78,7 @@ impl Shell {
             .network
             .read(|app| chat_login::login_of(app, &item))
             .is_some_and(|l| l.state == client_core::wire::types::ChatLoginState::Needed);
+        let on = self.network.read(|app| chat_login::subscription_of(app, &item));
         let owner = item.clone();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let started = self.runtime.spawn(chat_login::ChatSignIn::start(address, Some(item.id.clone()), args, tx));
@@ -120,6 +129,7 @@ impl Shell {
         });
         self.login.running = Some(Running {
             item: owner,
+            on,
             sign_in: None,
             _watch: watch,
             card: SignInCard::code("sign_in.signing_in"),
@@ -208,11 +218,10 @@ impl Shell {
         .detach();
     }
 
-    /// As the window's drawn: one of this window's sign-ins that's over, for a chat no longer open, let go of (its
-    /// host's say from then on); the code's box made once one asks for it.
+    /// As the window's drawn: one of this window's sign-ins that's over, for a chat no longer open or moved to another
+    /// subscription, let go of (its host's say from then on); the code's box made once one asks for it.
     pub(super) fn login_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let item = self.view.selected_chat.clone();
-        if self.login.running.as_ref().is_some_and(|r| (r.card.done || r.card.again) && Some(&r.item) != item.as_ref()) {
+        if self.login.running.as_ref().is_some_and(|r| r.card.done || r.card.again) && self.own_sign_in().is_none() {
             self.login.running = None;
         }
         let wants_code = self.login.scene.as_deref() == Some("page") || self.login.running.as_ref().is_some_and(|r| r.card.code_box);
@@ -237,7 +246,7 @@ impl Shell {
         let (card, cancel, again) = if let Some(scene) = self.login.scene.clone() {
             let card = scene_card(&scene);
             (card.clone(), card.cancel, card.done)
-        } else if let Some(r) = self.login.running.as_ref().filter(|r| Some(&r.item) == item.as_ref()) {
+        } else if let Some(r) = self.own_sign_in() {
             (r.card.clone(), r.card.cancel, r.card.done && r.retry)
         } else {
             let item = item?;

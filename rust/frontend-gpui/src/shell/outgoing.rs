@@ -748,7 +748,7 @@ impl Shell {
         let uuid = id.clone();
         let task = self.runtime.spawn(async move {
             let sent = Sent { host: &item.host, id: &uuid, again, needs_once: true };
-            let (text, sent) = files_first(&network, &asked.unwrap_or_default(), sent, text, &files).await.map_err(|e| e.to_string())?;
+            let (text, sent) = files_first(&network, asked.as_ref().unwrap_or(&item), sent, text, &files).await.map_err(|e| e.to_string())?;
             let _ = there.send(());
             let given = Arc::new((item.id.clone(), uuid.clone(), text, attached));
             network.answered(sent, |client, once| {

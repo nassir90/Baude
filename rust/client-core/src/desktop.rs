@@ -8,6 +8,7 @@ use std::{
 
 use crate::{
     copy::say,
+    size::{self, Bytes},
     state::{AppState, HostItem, SidebarGrouping, ViewState},
     when,
     wire::types::{HealthItem, HealthItemKind, Session},
@@ -324,7 +325,7 @@ pub fn health_item_label(item: &HealthItem) -> String {
                 .at
                 .as_ref()
                 .and_then(|n| n.as_ref()?.as_f64())
-                .map(crate::when::clock_time)
+                .map(|at| crate::when::clock_when(at, crate::when::now()))
                 .unwrap_or_default();
             say("health.oom", &[("time", time.into())])
         }
@@ -349,7 +350,7 @@ pub fn health_rows(health: &crate::wire::types::Health) -> Vec<HealthRow> {
             let disk = item.kind == HealthItemKind::Disk;
             let sub = disk.then(|| {
                 let free = item.free.clone().flatten().and_then(|n| n.as_i64()).map(|n| n as f64);
-                say("health.disk_free", &[("free", crate::kube_view::fmt_bytes(free).into())])
+                say("health.disk_free", &[("free", size::said(free, Bytes::Memory).into())])
             });
             HealthRow { icon: if disk { "drive-harddisk-symbolic" } else { "dialog-warning-symbolic" }, title: health_item_label(item), sub }
         })
@@ -374,7 +375,7 @@ pub fn health_memory_line(health: &crate::wire::types::Health) -> Option<String>
     let mem = &health.memory;
     let n = |v: &Option<Option<baude_wire::Integer>>| v.clone().flatten().and_then(|i| i.as_i64());
     let total = n(&mem.total)?;
-    let b = |n: Option<i64>| crate::kube_view::fmt_bytes(n.map(|n| n as f64));
+    let b = |n: Option<i64>| size::said(n.map(|n| n as f64), Bytes::Memory);
     Some(say(
         "health.memory_line",
         &[("host", b(n(&mem.host)).into()), ("agents", b(n(&mem.agents)).into()), ("total", b(Some(total)).into())],

@@ -144,10 +144,20 @@ pub fn form(name: &str, app: &AppState, values: &Values) -> Option<Form> {
 /// A form's values as it opens: what Meta gave, the rest as the form starts (a choice's first, a folder its host's
 /// home); a choice given by its label taken as its value.
 pub fn start_values(name: &str, app: &AppState, given: &Values) -> Values {
+    let mut values = settled(given, |values| form(name, app, values));
+    if name == "spawn_agent" && values.get("folder").is_none_or(String::is_empty) {
+        let host = values.get("host").cloned().unwrap_or_default();
+        values.insert("folder".into(), home(app, &host));
+    }
+    values
+}
+
+/// The values given of the fields a form has, each choice one of its own (the first where it's none of them).
+pub fn settled(given: &Values, form: impl Fn(&Values) -> Option<Form>) -> Values {
     let mut values = given.clone();
     // (the host first: what the rest offer follows it)
     for pass in 0..2 {
-        let Some(form) = form(name, app, &values) else { return values };
+        let Some(form) = form(&values) else { return values };
         for field in &form.fields {
             if pass == 0 && field.name != "host" {
                 continue;
@@ -165,11 +175,70 @@ pub fn start_values(name: &str, app: &AppState, given: &Values) -> Values {
             }
         }
     }
-    if name == "spawn_agent" && values.get("folder").is_none_or(String::is_empty) {
-        let host = values.get("host").cloned().unwrap_or_default();
-        values.insert("folder".into(), home(app, &host));
-    }
     values
+}
+
+/// Values given to a form's fields: with another host, what it offers and its home follow it unless they're given too.
+pub fn give(values: &mut Values, form: &Form, given: &Values) {
+    if given.get("host").is_some_and(|h| values.get("host") != Some(h)) {
+        for k in ["agent", "folder"] {
+            values.remove(k);
+        }
+    }
+    values.extend(given.iter().filter(|(k, _)| form.fields.iter().any(|f| f.name == k.as_str())).map(|(k, v)| (k.clone(), v.clone())));
+}
+
+/// What open_form (form, values) and fill_form (id, values) are called with.
+#[derive(Default, serde::Deserialize)]
+#[serde(default)]
+pub struct Call {
+    pub form: String,
+    pub id: String,
+    /// (any JSON: a number for a text field is its text)
+    pub values: BTreeMap<String, Value>,
+}
+
+/// A tool call's values as text, whatever JSON each came as.
+pub fn given(values: &BTreeMap<String, Value>) -> Values {
+    values.iter().map(|(k, v)| (k.clone(), v.as_str().map_or_else(|| v.to_string(), str::to_owned))).collect()
+}
+
+/// A new form's id, as Meta names it.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()[..6].to_owned()
+}
+
+/// The form an open_form call brought up, by what it answered (opened_said).
+pub fn opened_by(call: &crate::history::ToolCall) -> Option<&str> {
+    let said = (call.name.rsplit("__").next() == Some("open_form")).then_some(call.output.as_deref()?)?;
+    said.strip_prefix("Form ")?.split_whitespace().next()
+}
+
+fn state_said(problem: Option<&str>) -> String {
+    problem.map_or_else(|| "It's ready for the user to submit.".into(), |p| format!("Still wrong: {p}"))
+}
+
+/// What open_form answers Meta.
+pub fn opened_said(id: &str, form: &Form, values: &Values, problem: Option<&str>) -> String {
+    format!(
+        "Form {id} ({}) is up for the user to finish and submit; you don't submit it. Its fields: {}. {}",
+        form.heading,
+        described(form, values),
+        state_said(problem)
+    )
+}
+
+/// What fill_form answers Meta.
+pub fn filled_said(problem: Option<&str>) -> String {
+    format!("Filled. {}", state_said(problem))
+}
+
+/// What Meta's told, with the next message, of a form the user submitted (what came of it) or cancelled (None).
+pub fn over_said(id: &str, heading: &str, done: Option<&str>) -> String {
+    match done {
+        Some(done) => format!("(The user submitted the form {id}, {heading}: {done})"),
+        None => format!("(The user cancelled the form {id}, {heading}.)"),
+    }
 }
 
 /// What's still wrong with a form's values, if anything (what its button's off for).

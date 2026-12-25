@@ -874,13 +874,7 @@ pub fn describe(task: &Task, status: &str) -> String {
         ));
     }
     if usage.duration_ms > 0 {
-        bits.push(say(
-            "time.seconds",
-            &[(
-                "seconds",
-                format!("{:.1}", usage.duration_ms as f64 / 1000.).into(),
-            )],
-        ));
+        bits.push(crate::when::span((usage.duration_ms as f64 / 1000.).max(1.)));
     }
     if status == "running"
         && let Some(activity) = task.activity.as_ref().filter(|a| !a.is_empty())

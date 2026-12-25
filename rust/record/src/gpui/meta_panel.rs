@@ -9,9 +9,11 @@ use client_core::{
     copy::say,
     history::{ChatBlock, ChatHistory},
     meta::{self, Link, LinkOut},
-    record::meta::{self as record_meta, Ask, PagesChange, Ran},
+    meta_forms::{Form, Values},
+    record::meta::{self as record_meta, Ask, Making, PagesChange, Ran},
     state::HostItem,
 };
+use frontend_gpui::meta_forms::{MetaForm, MetaFormsHost, MetaFormsOps as _};
 use gpui::{Context, Entity, Window, div, prelude::*, px};
 use gpui_kit::{
     ActiveTheme, Sizable,
@@ -77,6 +79,10 @@ pub(super) struct MetaPanel {
     /// The host picked when the conversation began: the notebooks it's about (its tools change no other host's).
     about: Option<String>,
     notebook: record_meta::NotebookContext,
+    /// The forms Meta brought up, open and done.
+    forms: Vec<MetaForm>,
+    /// What the user did that it's told of with the next message: a form submitted, a turn undone.
+    told: Vec<String>,
 }
 
 impl MetaPanel {
@@ -123,6 +129,8 @@ impl MetaPanel {
             scroll: gpui::ScrollHandle::new(),
             about: None,
             notebook: Default::default(),
+            forms: Vec::new(),
+            told: Vec::new(),
         }
     }
 
@@ -188,19 +196,19 @@ impl Record {
     }
 
     /// The relayed tool lines listened to (Meta's calls answered here), and the window drawn again as its chat goes on.
-    pub(super) fn meta_connect(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn meta_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut lines = self.network.app_tools();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             loop {
                 let (host, event) = match lines.recv().await {
                     Ok(got) => got,
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
-                let alive = weak.update(cx, |this, cx| {
+                let alive = weak.update_in(cx, |this, window, cx| {
                     let link = Rc::clone(&this.meta.link);
                     for out in this.network.read(|app| link.take(app, &host, &event)) {
-                        this.meta_run(out, cx);
+                        this.meta_run(out, window, cx);
                     }
                 });
                 if alive.is_err() {
@@ -225,7 +233,7 @@ impl Record {
         .detach();
     }
 
-    fn meta_run(&mut self, out: LinkOut, cx: &mut Context<Self>) {
+    fn meta_run(&mut self, out: LinkOut, window: &mut Window, cx: &mut Context<Self>) {
         let network = self.network.clone();
         match out {
             LinkOut::Send { host, conn, line } => {
@@ -234,7 +242,7 @@ impl Record {
                 });
             }
             LinkOut::Call { host, conn, id, tool, args } => {
-                let result = match self.meta_call(&tool, args, cx) {
+                let result = match self.meta_call(&tool, args, window, cx) {
                     Ok(Ok(said)) => meta::text(said),
                     Err(why) => meta::error(why),
                     // (asked of the notebook's host: answered once it has)
@@ -251,7 +259,7 @@ impl Record {
 
     /// A call of Meta's run on the picked host's notebooks: what to answer it with now, or an edit to ask of the
     /// notebook's host (answered once it has).
-    fn meta_call(&mut self, tool: &str, args: serde_json::Value, cx: &mut Context<Self>) -> Result<Result<String, Ask>, String> {
+    fn meta_call(&mut self, tool: &str, args: serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> Result<Result<String, Ask>, String> {
         // (a host named that isn't the picked one: its notebooks aren't listed here)
         if let Some(named) = ["host", "from_host", "to_host"].iter().find_map(|k| args.get(*k)?.as_str()).filter(|h| !h.trim().is_empty()) {
             let picked = self.note_hosts().into_iter().find(|(k, _, _)| *k == self.store.host).map(|(_, n, _)| n).unwrap_or_default();
@@ -265,6 +273,9 @@ impl Record {
             return Err(format!(
                 "The user has picked another host since this conversation began: its notebooks aren't {name}'s. Ask them to pick {name} again, or to say clear for a new conversation about this one."
             ));
+        }
+        if matches!(tool, "open_form" | "fill_form") {
+            return self.meta_form_call(tool, args, window, cx).map(Ok);
         }
         let action = format!("a{}", self.meta.actions + 1);
         let open = self.current.clone();
@@ -404,6 +415,8 @@ impl Record {
             return;
         }
         let here = self.here();
+        let labels: Vec<&str> = self.meta.turn.iter().map(Done::label).collect();
+        self.meta.told.push(format!("(The user undid your changes: {}.)", labels.join("; ")));
         for done in std::mem::take(&mut self.meta.turn).into_iter().rev() {
             match done {
                 Done::Pages { change, .. } => {
@@ -471,6 +484,8 @@ impl Record {
             self.meta.undone = false;
             self.meta.about = None;
             self.meta.notebook = Default::default();
+            self.meta.forms.clear();
+            self.meta.told.clear();
             self.meta.lit.clear();
             self.meta.note = None;
             return cx.notify();
@@ -548,6 +563,8 @@ impl Record {
             }
             outgoing = prompt;
         }
+        let told = std::mem::take(&mut self.meta.told);
+        outgoing = meta::with_told(&outgoing, &told);
         let network = self.network.clone();
         let task = bots_runtime().spawn(client_core::meta::say_to(network, host.clone(), None, start, chat, outgoing));
         cx.spawn_in(window, async move |weak, cx| {
@@ -565,6 +582,7 @@ impl Record {
                         this.meta.failed.push((source, passages, question, marks, source_chat));
                     }
                     this.meta.notebook = previous_notebook;
+                    this.meta.told.splice(0..0, told);
                 }
                 if !matches!(&done, Ok(Ok(_))) && this.meta.turn.is_empty() {
                     this.meta.turn = previous;
@@ -652,6 +670,12 @@ impl Record {
         true
     }
 
+    /// A call's card, for one that has one: a form that's done, an edit.
+    fn meta_call_card(&self, call: &client_core::history::ToolCall, edits: &mut record_meta::EditCards, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let form = client_core::meta_forms::opened_by(call).and_then(|id| self.meta_form_done_card(id, cx));
+        form.or_else(|| self.meta_edit_card(call, edits, cx))
+    }
+
     fn meta_edit_card(&self, call: &client_core::history::ToolCall, edits: &mut record_meta::EditCards, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let card = edits.read(call, &self.edits)?;
         let theme = cx.theme().clone();
@@ -701,12 +725,12 @@ impl Record {
                 ChatBlock::Reply(text) => {
                     div().py_1().child(TextView::markdown(id, text.clone(), window, cx).selectable(true)).into_any_element()
                 }
-                ChatBlock::Tool(call) => self.meta_edit_card(call, &mut edits, cx).unwrap_or_else(|| quiet(&theme, tool_line(call))),
+                ChatBlock::Tool(call) => self.meta_call_card(call, &mut edits, cx).unwrap_or_else(|| quiet(&theme, tool_line(call))),
                 ChatBlock::Tools(run) => {
                     let mut group = div().flex().flex_col().gap(px(6.));
                     let mut names = Vec::new();
                     for call in run.calls() {
-                        if let Some(card) = self.meta_edit_card(call, &mut edits, cx) {
+                        if let Some(card) = self.meta_call_card(call, &mut edits, cx) {
                             if !names.is_empty() {
                                 group = group.child(quiet(&theme, client_core::history::tools_said(&names)));
                                 names.clear();
@@ -781,6 +805,7 @@ impl Record {
                     )
                 })
         });
+        let forms = self.meta_forms_pinned(cx);
         let note = self.meta.note.clone().map(|n| div().px(px(12.)).text_sm().text_color(theme.danger).child(n));
         div()
             .size_full()
@@ -789,6 +814,10 @@ impl Record {
             .child(conversation)
             .children(changes)
             .children(note)
+            // (the forms Meta brought up and still open, over its box; as tall as there's room for)
+            .children((!forms.is_empty()).then(|| {
+                div().id("meta-forms").flex_none().max_h(gpui::relative(0.6)).overflow_y_scroll().px(px(10.)).pt(px(6.)).text_size(reading_size).children(forms)
+            }))
             .when(!self.edits.is_empty(), |el| {
                 let count = self.edits.len();
                 let label = if count == 1 { say("edit_review.one_pending",&[]) }
@@ -845,6 +874,103 @@ impl Record {
                     .into_any_element(),
             }))
             .into_any_element()
+    }
+}
+
+impl Record {
+    /// The picked host's notebooks.
+    fn meta_books(&self) -> Vec<&client_core::record::store::Notebook> {
+        self.hosted.books.iter().chain(self.here().then_some(&self.store.notebooks).into_iter().flatten()).collect()
+    }
+
+    fn meta_form_call(&mut self, tool: &str, args: serde_json::Value, window: &mut Window, cx: &mut Context<Self>) -> Result<String, String> {
+        let a: client_core::meta_forms::Call = serde_json::from_value(args).map_err(|e| format!("Its arguments: {e}"))?;
+        let given = client_core::meta_forms::given(&a.values);
+        if tool == "fill_form" {
+            let (name, values) = self.meta_form_fill(a.id.trim(), &given, window, cx)?;
+            return Ok(client_core::meta_forms::filled_said(self.form_wrong(&name, &values).as_deref()));
+        }
+        let (id, name) = (client_core::meta_forms::new_id(), a.form.trim());
+        let values = self.meta_form_open(&id, name, &given, window, cx)?;
+        let form = self.form_of(name, &values).ok_or_else(|| format!("No form {name}"))?;
+        Ok(client_core::meta_forms::opened_said(&id, &form, &values, self.form_wrong(name, &values).as_deref()))
+    }
+
+    /// A tool of Meta's run as its call is (a scene's: no agent asks for it), what it answers said on stderr; submit,
+    /// the user's press on the form that's up.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn meta_tool_scene(&mut self, tool: &str, args: &str, window: &mut Window, cx: &mut Context<Self>) {
+        (self.right_open, self.right_page) = (true, 0);
+        if tool == "submit" {
+            if let Some(id) = self.meta.forms.iter().rev().find(|f| f.over.is_none()).map(|f| f.id.clone()) {
+                self.meta_form_submit(&id, window, cx);
+                eprintln!("submit: {:?}, told {:?}", self.meta.forms.iter().find(|f| f.id == id).map(|f| (&f.over, &f.problem)), self.meta.told);
+            }
+            return;
+        }
+        self.meta.notebook.sent(self.current.clone());
+        let said = self.meta_call(tool, serde_json::from_str(args).unwrap_or_default(), window, cx);
+        eprintln!("{tool}: {}", match said {
+            Ok(Ok(said)) => said,
+            Ok(Err(_)) => "(asked of the notebook's host)".into(),
+            Err(why) => format!("refused: {why}"),
+        });
+    }
+}
+
+impl MetaFormsHost for Record {
+    fn forms(&self) -> &Vec<MetaForm> {
+        &self.meta.forms
+    }
+
+    fn forms_mut(&mut self) -> &mut Vec<MetaForm> {
+        &mut self.meta.forms
+    }
+
+    fn form_of(&self, name: &str, values: &Values) -> Option<Form> {
+        record_meta::form(name, values, &self.meta_books())
+    }
+
+    fn form_opened(&self, name: &str, given: &Values) -> Result<Values, String> {
+        record_meta::form_opened(name, given, &self.store.host, self.meta.notebook.target(self.current.as_deref()), &self.meta_books())
+    }
+
+    fn form_settled(&self, name: &str, values: &Values) -> Values {
+        client_core::meta_forms::settled(values, |v| self.form_of(name, v))
+    }
+
+    fn form_wrong(&self, name: &str, values: &Values) -> Option<String> {
+        record_meta::form_makes(name, values, &self.store.host, &self.meta_books()).err()
+    }
+
+    fn form_submit(&mut self, _id: &str, name: &str, values: &Values, window: &mut Window, cx: &mut Context<Self>) -> Result<Option<String>, String> {
+        let made = match record_meta::form_makes(name, values, &self.store.host, &self.meta_books())? {
+            Making::Page { notebook, page, text } => {
+                let here = self.here();
+                let book = if self.hosted.has(&notebook) { self.hosted.find_mut(&notebook) } else if here { self.store.find_mut(&notebook) } else { None };
+                record_meta::add_page(book.ok_or_else(|| say("record_meta.book_gone", &[]))?, &page, &text)?;
+                if self.current.as_deref() == Some(notebook.as_str()) {
+                    // (the page there but empty, open and being typed in: its box takes the text too)
+                    self.reread_all = true;
+                    self.open_note(&page, true, window, cx);
+                }
+                page
+            }
+            Making::Notebook(name) => {
+                let book = record_meta::made_book(&name);
+                let id = book.id.clone();
+                let books = if self.here() { &mut self.store.notebooks } else { &mut self.hosted.books };
+                books.insert(0, book);
+                self.show(Some(&id), window, cx);
+                name
+            }
+        };
+        self.pages_changed_by_meta(cx);
+        Ok(Some(say("record_meta.made", &[("name", made.as_str().into())])))
+    }
+
+    fn form_over(&mut self, told: String, _cx: &mut Context<Self>) {
+        self.meta.told.push(told);
     }
 }
 

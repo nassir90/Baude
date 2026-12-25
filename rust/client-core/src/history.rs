@@ -507,7 +507,7 @@ impl Compaction {
                     });
                 }
                 if let Some(ms) = meta.duration_ms.filter(|ms| *ms >= 1000.0) {
-                    parts.push(crate::telemetry_page::span(ms / 1000.0));
+                    parts.push(crate::when::span(ms / 1000.0));
                 }
                 parts.join(" · ")
             }

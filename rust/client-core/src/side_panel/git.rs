@@ -654,7 +654,7 @@ impl PullView {
     /// into.
     pub fn about(&self) -> String {
         let page = self.page.as_ref().and_then(|p| p.as_ref().ok());
-        let opened = page.filter(|p| p.at > 0).map(|p| text::time_ago(p.at, text::now()));
+        let opened = page.filter(|p| p.at > 0).map(|p| crate::when::time_ago(p.at as f64));
         // (a fork's has no branch of this repository's to name)
         let into = page.filter(|p| !p.base.is_empty()).map(|p| match self.pull.head.as_deref() {
             Some(head) => say("git.pull_into", &[("head", head.into()), ("base", p.base.as_str().into())]),
@@ -1767,12 +1767,12 @@ impl GitView {
         {
             return Arc::clone(log);
         }
-        let log = Arc::new(self.lay_out(now));
+        let log = Arc::new(self.lay_out());
         self.log = Some((now / 60, Arc::clone(&log)));
         log
     }
 
-    fn lay_out(&self, now: i64) -> Log {
+    fn lay_out(&self) -> Log {
         let lanes = lanes::lanes(self.shown_rows().map(|(c, parents, _)| (c.sha.as_str(), parents)));
         let cols = lanes::columns(&lanes);
         let page = self.page.as_ref();
@@ -1792,7 +1792,7 @@ impl GitView {
                     number,
                     title,
                     refs: text::marks(c, &heads, repo),
-                    when: text::time_short(c.at, now),
+                    when: crate::when::time_short(c.at as f64),
                     tip: text::commit_tip(c, made.as_ref()),
                     opened: merge && self.opened.contains_key(&c.sha),
                     dim: theirs.contains(c.sha.as_str()),

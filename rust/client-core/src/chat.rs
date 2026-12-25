@@ -1403,11 +1403,12 @@ impl Client {
         Ok(())
     }
 
-    /// Moved to the trash on its host (its agent stopped first): the paths moved.
-    pub async fn trash_chat(&self, session: &str) -> Result<Vec<String>, Error> {
+    /// Moved to the trash on its host (its agent stopped first): the folder it went to instead, if there was no trash
+    /// there to take it.
+    pub async fn trash_chat(&self, session: &str) -> Result<Option<String>, Error> {
         let trashed: baude_wire::types::Deleted =
             self.call(&baude_wire::types::Delete { session: session.to_owned(), ..Default::default() }).await?;
-        Ok(trashed.trashed.unwrap_or_default())
+        Ok(trashed.kept_in)
     }
 
     /// A chat made a Bot, its name and picture changed, or (None) turned back into a chat: its host's answer.

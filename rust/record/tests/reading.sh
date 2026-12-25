@@ -1,11 +1,13 @@
 set -eu
-sandbox=$(mktemp -d /private/tmp/read26.XXXXXX)
+sandbox=$(mktemp -d "${TMPDIR:-/tmp}/read26.XXXXXX")
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data
 export XDG_STATE_HOME=$sandbox/state XDG_CACHE_HOME=$sandbox/cache XDG_RUNTIME_DIR=$sandbox/run
 export BAUDE_RUNTIME_DIR=$sandbox/r CLAUDE_CONFIG_DIR=$sandbox/claude
 export BAUDE_LAUNCHERS=$sandbox/Applications BAUDE_BINS=$sandbox/bin
 export KUBECONFIG=$sandbox/no-kubeconfig DOCKER_HOST=unix://$sandbox/no-docker.sock
 export BAUDE_SSH=false BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1
+# (on Linux: on the display it's given, xvfb-run's, not a Wayland session's)
+unset WAYLAND_DISPLAY
 mkdir -p "$HOME" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
 mkdir -p "$HOME/projects/sample"
 echo "{}" > "$XDG_CONFIG_HOME/baude/settings.json"
@@ -17,7 +19,7 @@ from pathlib import Path
 import json,sqlite3
 schema=Path('rust/client-core/src/side_panel/signal/glossary.rs').read_text().split('pub const SCHEMA: &str = "')[1].split('";')[0]
 for folder,word in [('Studio','Lighthouse'),('Garden','Sunflower')]:
- assert str(Path.home()).startswith('/private/tmp/read26.')
+ assert Path.home().parent.name.startswith('read26.')
  project=Path.home()/'projects'/folder
  repo=project/'.baude'
  repo.mkdir(parents=True)

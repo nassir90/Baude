@@ -319,7 +319,7 @@ impl Record {
             eprintln!("table {table:?} gap {gap:?} line {:?}",at.size.height);
             assert!(table.size.height > px(60.) && gap>=px(-1.) && gap<=at.size.height*1.6);
             if matches!(mode.as_str(), "web" | "mail" | "tel" | "rightlink") {
-                let position=table.origin+gpui::point(px(26.),px(47.));
+                let position=table.origin+gpui::point(px(26.),table.size.height/2.);
                 let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
                 let calls=std::rc::Rc::new(std::cell::Cell::new(0));
                 let count=calls.clone();
@@ -341,26 +341,29 @@ impl Record {
                 assert_eq!(calls.get(),usize::from(button==B::Left));
                 assert!(cx.update(|_,c|input.read(c).table_preview_at(start)).unwrap());
             } else if mode=="links" {
+                // (the middle of the head and of each of its two rows, however tall this font has them)
+                let row=f32::from(table.size.height)/3.;
+                let [head,first,second]=[row/2.,row*1.5,row*2.5];
                 let hit=|dy:f32, cx: &mut gpui::AsyncWindowContext| {
                     let p=table.origin+gpui::point(px(26.),px(dy));
                     cx.update(|_,c| input.read(c).index_for_mouse_position(p)).unwrap()
                 };
-                let padding=table.origin+gpui::point(px(2.),px(47.));
+                let padding=table.origin+gpui::point(px(2.),px(first));
                 assert!(cx.update(|_,c| input.read(c).page_hit(padding).is_none()).unwrap());
-                let padding_hits = cx.update(|_,c| [17.,47.,78.].map(|dy| {
+                let padding_hits = cx.update(|_,c| [head,first,second].map(|dy| {
                     input.read(c).index_for_mouse_position(table.origin + gpui::point(px(2.),px(dy)))
                 })).unwrap();
                 assert!(padding_hits.windows(2).all(|pair|pair[0]<pair[1]),"{padding_hits:?}");
                 let x=(8..240).find(|x| {
-                    let p=table.origin+gpui::point(px(*x as f32),px(47.));
+                    let p=table.origin+gpui::point(px(*x as f32),px(first));
                     cx.update(|_,c| input.read(c).page_hit(p).is_some_and(|i|raw[i..].starts_with("Maps"))).unwrap()
                 }).expect("mixed-format Maps link");
                 let home=raw.find("Maps").unwrap();
-                let name=hit(78., cx);
+                let name=hit(second, cx);
                 eprintln!("cell offsets {home} {name}");
                 assert!(frontend_gpui::page_editor::link_at(&raw,home).is_some());
                 assert_eq!(client_core::record::markdown::ref_at(&raw,name).as_deref(),Some("Rain"));
-                let position=table.origin+gpui::point(px(x as f32),px(47.));
+                let position=table.origin+gpui::point(px(x as f32),px(first));
                 let modifiers=gpui::Modifiers{platform:cfg!(target_os="macos"),control:!cfg!(target_os="macos"),..Default::default()};
                 for event in [
                     E::MouseMove(gpui::MouseMoveEvent{position,modifiers,..Default::default()}),

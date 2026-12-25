@@ -943,11 +943,6 @@ pub(crate) fn kube_seconds_at(ts: Option<&str>, now: f64) -> Option<f64> {
     Some((now - when as f64).max(0.0))
 }
 
-/// An age, closer the younger it is: 45s, 3m05s, 42m, 5h07m, then 3d.
-pub(crate) fn kube_fmt_age(s: Option<f64>) -> String {
-    s.map_or_else(String::new, crate::lookup::fmt_age)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,7 +974,6 @@ mod tests {
         assert!(kube_local(Some("https://127.0.0.1:6443")));
         assert!(kube_local(Some("https://[::1]:6443")));
         assert!(!kube_local(Some("https://k3d-dev.local:6443")));
-        assert_eq!(kube_fmt_age(Some(185.0)), "3m05s");
         assert_eq!(
             kube_seconds(Some(&json!("1970-01-01T00:01:00Z")), 120.0),
             Some(60.0)

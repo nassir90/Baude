@@ -730,6 +730,8 @@ fn main() {
         turns += 1;
         fake.messages += 1;
         let text = text_of(&msg["message"]["content"], true);
+        // (what was asked, not what the app told it with it: Meta's index names every chat)
+        let text = text.split("\n\n<app_index>").next().unwrap_or_default().to_owned();
         if has("--no-session-persistence") {
             // (a side question: a short answer, no tools)
             let question = text.rsplit("\n\n").next().unwrap_or_default().to_owned();

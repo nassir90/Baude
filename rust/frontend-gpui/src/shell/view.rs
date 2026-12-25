@@ -962,6 +962,7 @@ impl Shell {
     fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
+        let sidebar_w = self.sidebar_shown().then(|| self.sidebar_drawn());
 let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let Some(backdrop) = self.backdrop.as_mut() else {
             return;
@@ -998,12 +999,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let mut frost = Vec::new();
         // (a skin that draws the chats on cards of their own stands them on the scene itself, as GTK's: the column
         // frosted whole was a slab behind them)
-        if self.sidebar_shown() && !self.skin.look.paper() {
+        if let Some(sidebar_w) = sidebar_w.filter(|_| !self.skin.look.paper()) {
             frost.push(baude_scene::Pane {
                 // (a full-height sidebar's from the window's top, beside the bar)
                 rect: {
                     let top = if sidebar_full { 0. } else { metrics.bar };
-                    rect(0., top, self.sidebar_drawn(), h - top)
+                    rect(0., top, sidebar_w, h - top)
                 },
                 radius: 0.,
             });

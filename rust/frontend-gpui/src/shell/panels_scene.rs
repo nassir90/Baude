@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use client_core::side_panel::RunningTask;
-use gpui::{AnyWindowHandle, AsyncApp, Context, WeakEntity};
+use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Context, WeakEntity};
 
 use super::Shell;
 

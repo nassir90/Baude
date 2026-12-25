@@ -163,6 +163,7 @@ struct Launch {
     inbox: Option<client_core::restart::InboxState>,
     /// A restart's dictation, begun again once its chat's box is back (voice_restart.rs).
     dictation: Option<client_core::restart::DictationState>,
+    /// What a restart found written or picked in it and not sent (unfinished.rs).
     unfinished: client_core::restart::Unfinished,
 }
 
@@ -497,7 +498,6 @@ fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gp
     if kept.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
 }
 
-/// A Baude window: its shell over the network every window of the app shares.
 /// Whether this process is a scene's that restarts the app (dictation_restart_scene.rs, unfinished_scene.rs).
 fn scene_restarts() -> bool {
     #[cfg(feature = "snapshot")]
@@ -506,6 +506,7 @@ fn scene_restarts() -> bool {
     false
 }
 
+/// A Baude window: its shell over the network every window of the app shares.
 fn open_shell(
     launch: Launch,
     package: Theme,

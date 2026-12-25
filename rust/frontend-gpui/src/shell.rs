@@ -42,6 +42,7 @@ mod account_menu;
 mod app_dialogs;
 mod app_update;
 mod area;
+mod leaving;
 #[cfg(feature = "snapshot")]
 mod attach_scene;
 mod attachments;
@@ -209,23 +210,6 @@ impl Launch {
     }
 }
 
-/// The app quitting: once it's done all it does as it goes, its process ends there, its libraries not taken down first.
-/// The speech recogniser's threads may still be at work or letting go of their models (a dictation going, or just
-/// over), and crash once its library's own statics are gone (BaudeInternal#796). Asked for only now, as what's asked
-/// for last goes first, before those statics.
-fn leave_at_exit() {
-    // SAFETY: the C library's, on every system.
-    unsafe extern "C" {
-        fn atexit(run: extern "C" fn()) -> std::ffi::c_int;
-        safe fn _exit(status: std::ffi::c_int) -> !;
-    }
-    extern "C" fn leave() {
-        _exit(0)
-    }
-    // SAFETY: a function that's there as long as the process.
-    unsafe { atexit(leave) };
-}
-
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // (every panic logged and told to the host's telemetry, a task's the app goes on without too: crash.rs)
     client_core::crash::install("baude");
@@ -272,11 +256,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             gpui_kit::init(cx);
             gpui_kit::motion::follow(cx);
             frontend_gpui::picture::init(cx);
-            cx.on_app_quit(|_| {
-                leave_at_exit();
-                async {}
-            })
-            .detach();
+            leaving::without_teardown(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(frontend_gpui::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);

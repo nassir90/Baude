@@ -29,8 +29,10 @@ bins=$sandbox/bins
 mkdir -p "$bins"
 export BAUDE_SCENE_BIN=$bins
 status=0
-for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking rebuilt-meta menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on late-on missing-on failed-on failed-frame}; do
+for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking rebuilt-meta menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on quit-late-off quit-held-off late-on missing-on failed-on failed-frame}; do
     how=${case%%-*} state=${case#*-}
+    # (quit-late-off, quit-held-off: nothing dictated, a stand-in for the crash: macOS only for held)
+    case $case in quit-late-* | quit-held-*) how=${case%-*} state=${case##*-} ;; esac
     for n in $(seq "${RUNS:-1}"); do
         name=$case-$n
         # (new files: macOS kills one written over after it's been run)

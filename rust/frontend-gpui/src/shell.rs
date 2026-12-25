@@ -78,6 +78,8 @@ mod model_palette;
 #[cfg(feature = "snapshot")]
 mod new_host_scene;
 #[cfg(feature = "snapshot")]
+mod names_scene;
+#[cfg(feature = "snapshot")]
 mod notes_scene;
 mod permission_mode;
 mod markdown_input;
@@ -1537,6 +1539,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {
             shell.scene_new_host(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(step) = launch.scene.iter().find_map(|s| s.strip_prefix("names:")) {
+            shell.scene_names(step.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(steps) = launch.scene.iter().find_map(|s| s.strip_prefix("notes:")) {

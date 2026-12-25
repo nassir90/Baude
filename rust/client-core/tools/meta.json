@@ -587,5 +587,56 @@
    "type": "object",
    "properties": {}
   }
+ },
+ {
+  "name": "create_theme",
+  "description": "Make a theme, or replace one's files (undone as your other actions are). tokens: its colours, for every app, the phone's too: a resolver document setting tokens of the libadwaita and baude groups only, e.g. {\"modifiers\": {\"theme\": {\"contexts\": {\"light\": [{\"libadwaita\": {\"window_fg_color\": {\"$value\": {\"hex\": \"#3b3225\"}}}, \"baude\": {\"frame\": {\"$value\": {\"hex\": \"#eee0c0\"}}, \"inside\": {\"$value\": {\"hex\": \"#fffaf0\"}}}}], \"dark\": [...]}}}}. The desktop draws window_fg_color on baude's frame (the bars and side lists) and inside (where chats and pages are read): set all three, light and dark, or it's refused as unreadable. More of baude: rule (edges), raised (code blocks); of libadwaita: window_bg_color, view_bg_color, view_fg_color, card_bg_color, dialog_bg_color, accent_bg_color, accent_fg_color, accent_color, borders. css: the desktop's shapes, rules on headerbar, .baude-sidebar, .chat-row, .user-bubble and .tool-card (background, color, border, border-radius, box-shadow; a rule with no background may not show). What isn't given of a theme that's there is kept. Changing Claude, IceWM or XP drops its pictures and fonts: make a new one instead. preview_theme shows it.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "name"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "tokens": {
+     "type": "object"
+    },
+    "css": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "install_theme",
+  "description": "Install a theme from a folder on this machine (its theme.css, its tokens.json or both) or a .css file. name: as it's listed (the folder's or file's, if not given). Undone as your other actions are.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "path"
+   ],
+   "properties": {
+    "path": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    }
+   }
+  }
+ },
+ {
+  "name": "preview_theme",
+  "description": "Show an installed theme in this app's windows for the user to look at, Settings left as it is (no name: Settings' theme again). The Theme row under your reply opens Settings, where they pick it to keep it.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "name": {
+     "type": "string"
+    }
+   }
+  }
  }
 ]

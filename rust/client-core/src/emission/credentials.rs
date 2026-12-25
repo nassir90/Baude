@@ -1,4 +1,5 @@
 //! Local browser discovery reads metadata only. Decryption starts after explicit import.
+use crate::copy::say;
 use super::{import, import_crypto::ChromeKey, passwords};
 use std::{
     collections::BTreeMap,
@@ -192,11 +193,11 @@ fn chromium_passwords(
     let db =
         rusqlite::Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .map_err(
-                |_| "Cannot open the browser's saved passwords. Close the browser and retry.",
+                |_| say("emission.passwords_unopened", &[]),
             )?;
     db.busy_timeout(std::time::Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
-    let mut stmt=db.prepare("SELECT origin_url, username_value, password_value FROM logins WHERE blacklisted_by_user = 0").map_err(|_|"Unsupported browser password database")?;
+    let mut stmt=db.prepare("SELECT origin_url, username_value, password_value FROM logins WHERE blacklisted_by_user = 0").map_err(|_|say("emission.passwords_unsupported", &[]))?;
     let rows = stmt
         .query_map([], |r| {
             Ok((
@@ -205,10 +206,10 @@ fn chromium_passwords(
                 r.get::<_, Vec<u8>>(2)?,
             ))
         })
-        .map_err(|_| "Cannot read browser passwords")?;
+        .map_err(|_| say("emission.passwords_unread", &[]))?;
     let mut vault = passwords::Vault::new();
     for row in rows {
-        let (url, user, encrypted) = row.map_err(|_| "Cannot read a saved password")?;
+        let (url, user, encrypted) = row.map_err(|_| say("emission.password_unread", &[]))?;
         let Some(site) = passwords::origin(&url) else {
             continue;
         };
@@ -217,7 +218,7 @@ fn chromium_passwords(
         }
         let plain = zeroize::Zeroizing::new(decrypt(&encrypted)?);
         let password = std::str::from_utf8(&plain)
-            .map_err(|_| "Invalid saved password text")?
+            .map_err(|_| say("emission.password_bad_text", &[]))?
             .to_string();
         vault.entry(site).or_default().insert(user, password);
     }
@@ -238,17 +239,17 @@ fn firefox_passwords(profile: &Path) -> Result<passwords::Vault, String> {
     static NSS_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = NSS_LOCK
         .lock()
-        .map_err(|_| "Firefox password import is busy")?;
+        .map_err(|_| say("emission.firefox_busy", &[]))?;
     let logins = profile.join("logins.json");
     if !logins.exists() {
         return Ok(BTreeMap::new());
     }
     let data: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(logins).map_err(|_| "Cannot read Firefox logins")?)
-            .map_err(|_| "Invalid Firefox logins file")?;
+        serde_json::from_slice(&std::fs::read(logins).map_err(|_| say("emission.firefox_unread", &[]))?)
+            .map_err(|_| say("emission.firefox_bad_file", &[]))?;
     let rows = data["logins"]
         .as_array()
-        .ok_or("Invalid Firefox logins file")?;
+        .ok_or_else(|| say("emission.firefox_bad_file", &[]))?;
     if rows.is_empty() {
         return Ok(BTreeMap::new());
     }
@@ -273,49 +274,49 @@ fn firefox_passwords(profile: &Path) -> Result<passwords::Vault, String> {
         let _glue =
             libloading::Library::new("/Applications/Firefox.app/Contents/MacOS/libmozglue.dylib")
                 .ok();
-        let lib=paths.iter().find_map(|p|libloading::Library::new(p).ok()).ok_or("Firefox password import needs Firefox's NSS library. Install Firefox or use a password CSV export.")?;
+        let lib=paths.iter().find_map(|p|libloading::Library::new(p).ok()).ok_or_else(|| say("emission.firefox_no_nss", &[]))?;
         let init: libloading::Symbol<unsafe extern "C" fn(*const c_char) -> c_int> = lib
             .get(b"NSS_Init\0")
-            .map_err(|_| "NSS_Init is unavailable")?;
+            .map_err(|_| say("emission.nss_missing", &[("part", "NSS_Init".into())]))?;
         let active: libloading::Symbol<unsafe extern "C" fn() -> c_int> = lib
             .get(b"NSS_IsInitialized\0")
-            .map_err(|_| "NSS_IsInitialized is unavailable")?;
+            .map_err(|_| say("emission.nss_missing", &[("part", "NSS_IsInitialized".into())]))?;
         let shutdown: libloading::Symbol<unsafe extern "C" fn() -> c_int> = lib
             .get(b"NSS_Shutdown\0")
-            .map_err(|_| "NSS_Shutdown is unavailable")?;
+            .map_err(|_| say("emission.nss_missing", &[("part", "NSS_Shutdown".into())]))?;
         let decrypt: libloading::Symbol<
             unsafe extern "C" fn(*mut Item, *mut Item, *mut c_void) -> c_int,
         > = lib
             .get(b"PK11SDR_Decrypt\0")
-            .map_err(|_| "NSS decryption is unavailable")?;
+            .map_err(|_| say("emission.nss_missing", &[("part", "NSS decryption".into())]))?;
         let free: libloading::Symbol<unsafe extern "C" fn(*mut Item, c_int)> = lib
             .get(b"SECITEM_ZfreeItem\0")
-            .map_err(|_| "NSS item cleanup is unavailable")?;
+            .map_err(|_| say("emission.nss_missing", &[("part", "NSS item cleanup".into())]))?;
         if active() != 0 {
             return Err(
-                "Firefox password import is already in use. Retry in a standalone Emission window."
+                say("emission.firefox_in_use", &[])
                     .into(),
             );
         }
         let folder = CString::new(format!("sql:{}", profile.display()))
-            .map_err(|_| "Invalid Firefox profile path")?;
+            .map_err(|_| say("emission.firefox_bad_path", &[]))?;
         if init(folder.as_ptr()) != 0 {
             return Err(
-                "Cannot unlock the Firefox password database. Close Firefox and retry.".into(),
+                say("emission.firefox_not_unlocked", &[]),
             );
         }
         let result = (|| {
             let decode = |field: &str| -> Result<String, String> {
                 let mut bytes = base64::engine::general_purpose::STANDARD
                     .decode(field)
-                    .map_err(|_| "Invalid Firefox encrypted login")?;
+                    .map_err(|_| say("emission.firefox_bad_login", &[]))?;
                 let mut input = Item {
                     kind: 0,
                     data: bytes.as_mut_ptr(),
                     len: bytes
                         .len()
                         .try_into()
-                        .map_err(|_| "Firefox login is too large")?,
+                        .map_err(|_| say("emission.firefox_too_large", &[]))?,
                 };
                 let mut output = Item {
                     kind: 0,
@@ -324,7 +325,7 @@ fn firefox_passwords(profile: &Path) -> Result<passwords::Vault, String> {
                 };
                 let status = decrypt(&mut input, &mut output, std::ptr::null_mut());
                 let text = if status != 0 {
-                    Err("Firefox passwords are locked. Use a password CSV export for a profile protected by a Primary Password.".into())
+                    Err(say("emission.firefox_locked", &[]))
                 } else if output.data.is_null() {
                     Ok(String::new())
                 } else {
@@ -333,7 +334,7 @@ fn firefox_passwords(profile: &Path) -> Result<passwords::Vault, String> {
                         output.len as usize,
                     ))
                     .map(str::to_owned)
-                    .map_err(|_| "Invalid Firefox password text".into())
+                    .map_err(|_| say("emission.firefox_bad_text", &[]))
                 };
                 free(&mut output, 0);
                 text
@@ -346,12 +347,12 @@ fn firefox_passwords(profile: &Path) -> Result<passwords::Vault, String> {
                 let user = decode(
                     row["encryptedUsername"]
                         .as_str()
-                        .ok_or("Missing Firefox username")?,
+                        .ok_or_else(|| say("emission.firefox_no_user", &[]))?,
                 )?;
                 let password = decode(
                     row["encryptedPassword"]
                         .as_str()
-                        .ok_or("Missing Firefox password")?,
+                        .ok_or_else(|| say("emission.firefox_no_password", &[]))?,
                 )?;
                 vault.entry(site).or_default().insert(user, password);
             }

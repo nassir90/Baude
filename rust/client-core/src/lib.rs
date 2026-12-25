@@ -138,6 +138,8 @@ pub mod meta_forms;
 pub mod meta_talk;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_models;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod meta_themes;
 pub mod meta_settings;
 pub mod models;
 pub mod provider_picker;
@@ -148,6 +150,7 @@ pub mod panes;
 pub mod queue;
 pub mod held;
 pub mod reach;
+pub mod reader;
 pub mod resend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unsent;

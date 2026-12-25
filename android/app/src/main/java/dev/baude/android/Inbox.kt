@@ -990,7 +990,7 @@ internal fun GroupHead(text: String, folded: Boolean? = null, small: Boolean = f
         verticalAlignment = Alignment.CenterVertically) {
         Text(text, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1,
             modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).padding(start = Gap.inside + 14.dp)) // (where the cards' text starts)
-        if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
+        if (folded != null) Box(Modifier.size(24.dp).alpha(if (folded || skin != null) 0.75f else 0.4f).overScene(skin), contentAlignment = Alignment.Center) {
             Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                 if (folded) Wording.Common.expand else Wording.Common.collapse, tint = skin?.headerInk ?: c.fg, modifier = Modifier.size(16.dp.icon))
         }
@@ -1686,7 +1686,7 @@ private fun PictureButton(host: String, id: String, version: Int, v: Msg.InboxVe
                     AskMedia(got, alt, ContentScale.Fit, Modifier.fillMaxSize())
                     Box(Modifier.align(Alignment.TopEnd).padding(6.dp).clip(CircleShape).background(Color.Black.copy(alpha = 0.55f))
                         .padding(4.dp)) {
-                        Icon(Adwaita.SystemSearch, null, tint = Color.White, modifier = Modifier.size(14.dp))
+                        Icon(Adwaita.SystemSearch, null, tint = Color.White, modifier = Modifier.size(14.dp.icon))
                     }
                 }
             }
@@ -1771,7 +1771,7 @@ private fun Proposal(host: String, id: String, p: Msg.InboxProposal, v: Msg.Inbo
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         when (p.status) {
             "answering" -> Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                CircularProgressIndicator(Modifier.size(16.dp), color = c.fg.copy(alpha = 0.55f), strokeWidth = 2.dp)
+                CircularProgressIndicator(Modifier.size(16.dp.icon), color = c.fg.copy(alpha = 0.55f), strokeWidth = 2.dp)
                 Text(Wording.Inbox.modelAnswering(model = name), style = Type.body, color = c.fg)
             }
             "ready" -> {
@@ -1835,7 +1835,7 @@ fun ReplyBar(chat: Chat) {
     }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, end = 2.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp))
+        Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp.icon))
         Text(to.subject, style = Type.caption.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
             color = c.fg.copy(alpha = c.fg.alpha * 0.82f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         IconButton(Adwaita.WindowClose, Wording.Inbox.replyOff, tint = c.dim, side = 28.dp) { Replying.stop(chat) }
@@ -1865,7 +1865,7 @@ fun AskInChat(id: String) {
             Row(Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = Wording.Inbox.replyTip) { Replying.start(h, a) }
                 .padding(horizontal = 6.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) { // (answered in words from the chat's box, #499)
-                Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(16.dp))
+                Icon(Adwaita.MailReplySender, null, tint = c.dim, modifier = Modifier.size(14.dp.icon))
                 Text(Wording.Inbox.reply, style = Type.caption, color = c.dim)
             }
         }

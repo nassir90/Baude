@@ -324,7 +324,7 @@ impl Signal {
             return None;
         }
         Some(
-            "Known as: ".to_owned()
+            crate::copy::say("signal.known_as", &[]) + " "
                 + &entry
                     .sources
                     .iter()

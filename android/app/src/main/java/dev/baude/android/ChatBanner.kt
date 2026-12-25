@@ -117,8 +117,9 @@ fun subscriptionOff(chat: Chat): Boolean = Mesh.session(chat.hostId, chat.sid)?.
  * that's ahead), as when it resets (null where not known); null where it isn't. */
 class Exhausted(val resets: Double?)
 
-fun subscriptionExhausted(chat: Chat): Exhausted? {
-    val s = Mesh.session(chat.hostId, chat.sid)
+fun subscriptionExhausted(chat: Chat): Exhausted? = subscriptionExhausted(Mesh.session(chat.hostId, chat.sid))
+
+fun subscriptionExhausted(s: Msg.Session?): Exhausted? {
     if (s?.accountExhausted != true) return null
     val at = s.accountResets?.toDouble() ?: return Exhausted(null)
     return if (at > System.currentTimeMillis() / 1000.0) Exhausted(at) else null

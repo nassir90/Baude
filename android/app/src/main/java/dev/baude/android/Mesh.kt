@@ -52,6 +52,8 @@ data class Line(val kind: String, val text: String, val uuid: String? = null, va
                 val model: String? = null, val said: JSONObject? = null, val pictures: List<HeldPicture> = emptyList()) {
     /** Its row's in a list (drawn): no other line's. */
     val key: Long = made.incrementAndGet()
+    /** Where its record starts in the bytes it was read from. */
+    var from = 0
 
     private companion object { val made = java.util.concurrent.atomic.AtomicLong() }
 }
@@ -78,8 +80,11 @@ class Ask(val rid: String, val tool: String, val input: JSONObject, val toolUseI
 }
 
 /** A chat open: its lines, read from its transcript on its host (more read as it grows), what's sent to it. hostId:
- * the connection it's on (a member's, till that machine's reached as a host of yours: then that host's). */
-class Chat(hostId: String, sid: String) {
+ * the connection it's on (a member's, till that machine's reached as a host of yours: then that host's). agent: one of
+ * its subagents, whose own transcript this is instead (Mesh.agentPage): read as a chat's is, nothing's sent to it. */
+class Chat(hostId: String, sid: String, val agent: Subagent? = null) {
+    /** Its transcript's file, where it's a subagent's (a SubagentFile's name), once its id is known. */
+    val agentFile get() = agent?.agentId?.value?.ifBlank { null }?.let { "agent-$it.jsonl" }
     var sid by mutableStateOf(sid)
     var hostId by mutableStateOf(hostId)
     var inView = true // (its chat page on screen in some pane: not another page swiped to; Mesh.tellSeen)
@@ -97,7 +102,11 @@ class Chat(hostId: String, sid: String) {
     val busy = mutableStateOf(false)
     val thinking = mutableStateOf(false)     // (at a turn, where its host doesn't list it: Meta's)
     var activityAt by mutableStateOf(0L)     // (elapsed time of the agent's last word, call, or task update)
-    val unacked = mutableStateMapOf<String, Boolean>() // (sent here, till its model first speaks or calls)
+    val unacked = mutableStateMapOf<String, Boolean>() // (sent here, till its model first speaks or calls, or
+    // its turn's over: one that failed before it said anything too)
+    internal val turnEnds = ArrayList<FailedTurn>() // (turns that failed, till sayTurnsFailed says why)
+    internal var endedAt: Msg.TurnEnd? = null // (where its last turn ended, told before its result is)
+    internal var stopped = false             // (what's read of it since you last wrote says the turn was stopped)
     val said = mutableStateOf<String?>(null)
     val jump = mutableStateOf<String?>(null) // (a call to scroll to: Made by this chat, on the Git page)
     var reverting by mutableStateOf<Reverting?>(null) // (a revert asked, not made: the page for it may be left and come back to)
@@ -114,19 +123,22 @@ class Chat(hostId: String, sid: String) {
     var fetchingSenders = false
     val artifacts = mutableStateListOf<Artifact>() // (what it published, newest first: the Artifacts page)
     val agents = mutableStateListOf<Subagent>()    // (the subagents it started, newest first: the Subagents page)
+    internal var agentMetas = AgentMetas()         // (what its host's said of those they started)
     val btw = mutableStateListOf<SideQuestion>()   // (its side questions, newest first, while it's open)
     val siteTitles = HashMap<String, String>()     // (the ChatGPT Sites it made: each one's slug, its title)
     val uses = HashMap<String, JSONObject>()       // (an Artifact or Agent call's id: the call, till its result's read)
     var rotated: Double? = null              // (when its Bot last rotated, as listed as it was first read: one since, and
     var rotatedKnown = false                 // it's read anew, whether the phone was connected then or not)
     var offset = -1L
+    var told: Line? = null                   // (a subagent's prompt as it's drawn: agentLines)
     var start = -1L                          // (where what's read of its transcript starts: what's before is read as
     val earlier = mutableStateOf(false)      // it's scrolled up to, readEarlier; earlier: there's some)
     var readingEarlier by mutableStateOf(false) // (asked for, or asked again soon: the spinner's up meanwhile)
     val rewound = HashSet<String>()          // (records a rewind went back to, before what's read: cut there once read)
     val orphans = ArrayList<Line>()          // (results whose calls are before what's read: given them once read)
     var prepended: ((Int, Boolean) -> Unit)? = null // (items drawn before the first, and whether earlier was: its list kept where it was)
-    var reading = false
+    var reading by mutableStateOf(false)
+    var came = false // (the last that was asked of its transcript was read: not refused, nor its link gone)
     var restoring = false // (what LinkCache kept being read in, off the main thread: read from its host once it's in)
     var era = 0 // (read again from nothing this many times (Mesh.restart): what was asked before it, let go of)
     val loaded = mutableStateOf(false) // (its transcript read to its end once: where it was left can be found)
@@ -181,7 +193,10 @@ class Chat(hostId: String, sid: String) {
         orphans.clear()
         rewound.clear()
         stream.clear()
+        turnEnds.clear()
+        stopped = false
         agents.clear()
+        agentMetas = AgentMetas()
         artifacts.clear()
         siteTitles.clear()
         senders.clear()
@@ -195,7 +210,7 @@ class Chat(hostId: String, sid: String) {
         if (type in setOf("stream_event", "assistant", "user") ||
             type == "system" && m.optString("subtype").startsWith("task_"))
             activityAt = android.os.SystemClock.elapsedRealtime()
-        if (type in setOf("stream_event", "assistant") && m.isNull("parent_tool_use_id")) unacked.clear()
+        if (type in setOf("stream_event", "assistant", "result") && m.isNull("parent_tool_use_id")) unacked.clear()
     }
 
     fun send(text: String, files: List<Picked>, uuid: String? = null, taken: (() -> Unit)? = null) =
@@ -240,7 +255,29 @@ object Mesh {
     var front by mutableStateOf<Chat?>(null)
     val open: Chat? get() = front?.takeIf { it in opened } ?: opened.lastOrNull()
     private fun opened(hostId: String) = opened.filter { it.hostId == hostId }
-    fun isOpen(chat: Chat) = opened.any { it === chat }
+    fun isOpen(chat: Chat) = opened.any { it === chat } || agentPages.any { it === chat }
+
+    private val agentPages = ArrayList<Chat>() // (the subagents' transcripts shown)
+
+    /** The transcript of one of chat's subagents, to be shown: read as a chat's is (read, readEarlier), till it's left. */
+    fun agentPage(chat: Chat, agent: Subagent) = Chat(chat.hostId, chat.sid, agent).also { agentPages.add(it) }
+
+    fun leaveAgentPage(page: Chat) {
+        agentPages.removeAll { it === page }
+        page.empty()
+    }
+
+    /** How the chat stands, for its calls that go on (settle): a subagent over is as a chat between turns. */
+    private fun standing(chat: Chat) = if (chat.agent == null) session(chat.hostId, chat.sid)?.state
+        else if (agentStatus(opened.firstOrNull { it.hostId == chat.hostId && it.sid == chat.sid } ?: chat, chat.agent) == "running") null
+        else "idle"
+
+    /** What goes on of what's read of a chat (or a subagent: calls, lines), as its host lists it now. */
+    private fun asListed(chat: Chat, calls: ChatCalls = chat.calls, lines: List<Line> = chat.lines) {
+        settle(calls, standing(chat))
+        settleTasks(calls, if (isWorking(chat)) lines else emptyList(), session(chat.hostId, chat.sid))
+    }
+
     var lastOpen by mutableStateOf<Pair<String, String>?>(null) // (host, session: the chat last opened, kept as it's
     // closed: the chat list keeps it, archived, where it was, greyed, BaudeInternal#406)
     var shown = false // (the app in front: no notification for the chat open)
@@ -327,7 +364,7 @@ object Mesh {
 
     /** Is why a reason a link goes and comes back (the network, the host's machine asleep or restarting), not one that
      * needs you (null: none said yet)? */
-    private fun passing(why: String?): Boolean = why == null || listOf("authorized_keys", "couldn't sign", "Baude commands",
+    private fun passing(why: String?): Boolean = why == null || listOf(Wording.Link.keyNotListed, Wording.Link.keyNotSigned(why = ""), "authorized_keys", "Baude commands",
         "key").none { why.contains(it) }
 
     // ---- hosts
@@ -534,7 +571,7 @@ object Mesh {
         Shares.look()
     }
 
-    /** Hosts whose key you've said not to trust ("host id fingerprint"), this run: not asked again till you tap one. */
+    /** Hosts whose key you've said not to trust ("host id fingerprint"), this run: not asked again till the app starts again. */
     val declined = mutableStateListOf<String>()
 
     /** The key a host showed trusted (you've compared its fingerprint), and the host tried again. */
@@ -589,7 +626,7 @@ object Mesh {
     fun ask(hostId: String, msg: JSONObject, answered: (JSONObject) -> Unit) {
         val c = conns[hostId]
         if (c == null) {
-            PhoneErrors.watching(msg, answered)(Msg.Error(error = "the server isn't there").json())
+            PhoneErrors.watching(msg, answered)(Msg.Error(error = Wording.Hosts.notThere).json())
             return
         }
         c.request(msg) { r -> main.post { answered(r) } }
@@ -609,6 +646,10 @@ object Mesh {
 
     /** A session as its host lists it, or null. */
     fun session(hostId: String, sid: String): Msg.Session? = sessions[hostId]?.firstOrNull { it.id == sid }
+
+    /** A session wherever it's listed, as (its connection, it): one on host at, if it's on several. */
+    fun listed(sid: String, at: String? = null): Pair<String, Msg.Session>? =
+        at?.let { h -> session(h, sid)?.let { h to it } } ?: sessions.firstNotNullOfOrNull { (h, l) -> l.firstOrNull { it.id == sid }?.let { h to it } }
 
     /** Every host and member of the mesh known here, up or not (as Baude's New session dropdown lists them), that takes
      * op if it's given and it's up (takes): (id, label, whether it's up), your hosts first. */
@@ -682,6 +723,7 @@ object Mesh {
                             meshed()
                         }
                     }
+                    val said = { sid: String -> coming?.says(sid) != false } // (a part: its chats alone)
                     if (coming == null) {
                         if (catchUp.remove(c.id) && before != null) missed(c, before, now)
                         endedEarly.remove(c.id)?.forEach { ended(c, it) }
@@ -690,12 +732,13 @@ object Mesh {
                         withdrawSeen(c.id, now)
                         listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
                     }
-                    for (it in opened(c.id).filter { coming?.says(it.sid) != false }) {
+                    for (page in agentPages) if (page.hostId == c.id && said(page.sid)) asListed(page)
+                    for (it in opened(c.id).filter { said(it.sid) }) {
                         val listed = now.firstOrNull { s -> s.id == it.sid }
-                        if (listed != null) {
-                            listed(it.calls, it.lines, working = isWorking(it))
-                            rotated(it, listed)
-                        } // (not listed now: nothing to go by)
+                        if (listed != null) listed(it.calls, it.lines, working = isWorking(it))
+                        asListed(it)
+                        if (it.loaded.value) runningListed(it, listed)
+                        if (listed != null) rotated(it, listed) // (not listed now: nothing to go by)
                         Logins.follow(it)
                         senders(it) // (who its messages from others are from, if its host's store is newer)
                         read(it) // (its first read, or what it missed)
@@ -818,7 +861,7 @@ object Mesh {
             }
         }
         sendAnswer(chat.hostId, chat.sid, ask.rid, response) { r ->
-            chat.said.value = "Couldn't answer: " + Msg.Error.from(r).said.orEmpty()
+            chat.said.value = Wording.Asks.notAnswered(why = Msg.Error.from(r).said.orEmpty())
             if (isOpen(chat) && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
         }
     }
@@ -846,7 +889,7 @@ object Mesh {
     fun sendAnswer(hostId: String, sid: String, rid: String, response: JSONObject, refused: (JSONObject) -> Unit = {}) {
         val c = conns[hostId]
         if (c == null) {
-            main.post { refused(Msg.Error(error = "the server isn't there").json()) }
+            main.post { refused(Msg.Error(error = Wording.Hosts.notThere).json()) }
             return
         }
         val msg = JSONObject().put("type", "control_response").put("response", JSONObject().put("subtype", "success")
@@ -951,6 +994,7 @@ object Mesh {
             chat.draftEpoch = d.epoch
             chat.draftTypedIn = d.epoch
             chat.draftBase = d.base
+            chat.sync.before = d.before
             chat.files.addAll(d.files)
             chat.queued.addAll(d.queue) // (its queue under it again; its ↑ and stop for the turn going on, if one is)
             if (isWorking(chat)) {
@@ -973,8 +1017,7 @@ object Mesh {
                     chat.earlier.value = from > 0
                     chat.offset = from + bytes.size
                     take(chat, lines!!)
-                    settle(chat.calls, session(hostId, sid)?.state)
-                    settleTasks(chat)
+                    asListed(chat)
                 }
                 if (isOpen(chat)) read(chat) // (before it's loaded: its end may be read in place of what was kept)
                 if (chat.offset >= 0) chat.loaded.value = true
@@ -1017,12 +1060,19 @@ object Mesh {
         starting.remove("$hostId/$sid")
     }
 
+    /** text put after what's in chat's box, not by typing. */
+    fun putAfter(chat: Chat, text: String) {
+        if (text.isBlank()) return
+        chat.sync.added(boxMarkdown(chat))
+        chat.draft.value = listOfNotNull(chat.draft.value, text).joinToString("\n")
+    }
+
     /** What's written and attached in old's box made new's, after what's in its own; a file still being read goes there
      * too (BaudeInternal#815). Not a message being edited: that's of the chat it's in. */
     private fun carryBox(old: Chat, new: Chat) {
         if (new === old || old.reverting != null) return
         val text = Queue.merged(old.draft.value.orEmpty(), old.boxText.value ?: old.typed)
-        if (text.isNotBlank()) new.draft.value = listOfNotNull(new.draft.value, text).joinToString("\n")
+        putAfter(new, text)
         new.files.addAll(old.files)
         for (t in old.taking) t.chat = new
         new.taking.addAll(old.taking)
@@ -1358,23 +1408,26 @@ object Mesh {
             return
         }
         val c = conns[chat.hostId] ?: return
-        val now = maxOf(size, session(chat.hostId, chat.sid)?.size?.toLong() ?: 0)
+        val agent = chat.agentFile
+        if (chat.agent != null && agent == null) return // (its file not known yet)
+        val now = maxOf(size, if (agent != null) 0 else session(chat.hostId, chat.sid)?.size?.toLong() ?: 0)
         val behind = chat.offset >= 0 && now - chat.offset > BEHIND && (chat.atEnd || !chat.loaded.value) &&
             chat.sent.isEmpty() && chat.queued.none { it.tried }
         val anew = chat.offset < 0 || behind
-        val from = if (anew) (now - TAIL).coerceAtLeast(0) else chat.offset
-        if (chat.offset < 0 && (sessions[chat.hostId] == null ||
+        // (a subagent's size isn't listed: its end asked for as that, its host having agent_pages)
+        val from = if (!anew) chat.offset else if (agent != null) -NEWEST else (now - TAIL).coerceAtLeast(0)
+        if (chat.offset < 0 && agent == null && (sessions[chat.hostId] == null ||
                 chat.hostId in listingFrom && session(chat.hostId, chat.sid) == null)) return // (its size not known yet: read once it is)
         chat.reading = true
         val era = chat.era
-        c.request(Msg.Transcript(session = chat.sid, offset = from).json()) { r ->
+        c.request(Msg.Transcript(session = chat.sid, agent = agent, offset = from).json()) { r ->
             val bytes = carried(r)
             val got = Msg.TranscriptReply.from(r)
-            val at = got.offset?.toLong() ?: from // (where it read from: the start, if from's past its end)
+            val at = got.offset?.toLong() ?: from.coerceAtLeast(0) // (where it read from: the start, if from's past its end)
             val next = got.next?.toLong() ?: at
             val more = next > at && next < (got.size?.toLong() ?: next) // (none read: its last line's still being written)
             val ok = r.optString("op") == Op.TRANSCRIPT // (r itself, its base64, not held till the main thread has its turn)
-            val lines = parse(bytes, cutFirst = anew && at > 0)
+            val lines = parse(bytes, cutFirst = anew && at > 0, sidechain = agent != null)
             val first = if (at == 0L) 0L else bytes.indexOf('\n'.code.toByte()).let { if (it < 0) next else at + it + 1 }
             main.post {
                 if (!isOpen(chat)) return@post // (closed as it was read: the rest of it not asked for)
@@ -1384,31 +1437,41 @@ object Mesh {
                     read(chat)
                     return@post
                 }
-                if (ok && behind) restart(chat) // (its last part in place of what's here, in one go)
+                if (ok && behind) { // (its last part in place of what's here, in one go)
+                    val failed = chat.turnEnds.filter { it.size == null || it.size > at } // (those in it still to say)
+                    restart(chat)
+                    chat.turnEnds.addAll(failed)
+                }
                 if (ok && chat.offset > 0 && chat.offset == from && at != from) {
                     restart(chat) // (its transcript's shorter than what's read: made anew on its host, read anew)
                     chat.reading = false
                     read(chat)
                     return@post
                 }
-                if (ok && (chat.offset < 0 || chat.offset == from)) {
+                // (a subagent's last line, longer than what was read, still being written: read once it's whole)
+                val cut = chat.offset < 0 && at > 0 && next == at && chat.agent?.status?.value == "running"
+                if (ok && !cut && (chat.offset < 0 || chat.offset == from)) {
                     val fresh = chat.start < 0
                     if (fresh) {
                         chat.start = first
                         chat.earlier.value = first > 0
                     }
-                    LinkCache.keep(chat.hostId, chat.sid, if (fresh) first else at, bytes, if (fresh) (first - at).toInt() else 0, fresh)
+                    if (agent == null)
+                        LinkCache.keep(chat.hostId, chat.sid, if (fresh) first else at, bytes, if (fresh) (first - at).toInt() else 0, fresh)
                     chat.offset = next
-                    take(chat, lines)
+                    take(chat, lines, at)
                 }
                 chat.reading = false
+                chat.came = ok
                 if (more || chat.again) {
                     chat.again = false
                     read(chat, got.size?.toLong() ?: 0)
                 } else {
-                    settle(chat.calls, session(chat.hostId, chat.sid)?.state)
-                    settleTasks(chat)
+                    asListed(chat)
+                    if (chat.agent == null) runningListed(chat, session(chat.hostId, chat.sid))
                     chat.loaded.value = true
+                    if (chat.agent != null) return@post
+                    if (ok) sayTurnsFailed(chat, chat.offset, last = true) // (not read: said once it is)
                     if (isOpen(chat) && conns[chat.hostId]?.state == "up" && chat.hostId in live && !isWorking(chat))
                         Queue.resend(chat) // (back, and caught up: what waited for it)
                     tellSeen(chat)
@@ -1420,6 +1483,8 @@ object Mesh {
     /** A chat read again from nothing: what was read of it let go of. */
     private fun restart(chat: Chat) {
         chat.stream.clear()
+        chat.turnEnds.clear()
+        chat.stopped = false
         chat.era++ // (what's before it, being read: let go of, as it's of the transcript as it was)
         chat.readingEarlier = false
         chat.lines.clear()
@@ -1433,12 +1498,15 @@ object Mesh {
         chat.earlier.value = false
     }
 
-    /** Lines of the chat's transcript, in order, taken into what it shows and keeps. */
-    internal fun take(chat: Chat, lines: List<Line>) {
+    /** Lines of the chat's transcript, in order, taken into what it shows and keeps. at: where in it they were read from. */
+    internal fun take(chat: Chat, lines: List<Line>, at: Long = 0) {
         for (line in lines) {
             when (line.kind) {
                 "cost" -> line.text.toDoubleOrNull()?.let { chat.chrome.cost.value = it; chat.chrome.costSeen = it }
-                "call", "stopped" -> took(chat.calls, chat.lines, line)
+                "call", "stopped" -> {
+                    if (line.kind == "stopped") chat.stopped = true
+                    took(chat.calls, chat.lines, line)
+                }
                 "result", "task" -> {
                     if (chat.start > 0) { // (its call before what's read: kept for it)
                         val id = line.said?.optString(if (line.kind == "result") "id" else "tool_use_id").orEmpty()
@@ -1463,6 +1531,8 @@ object Mesh {
                 }
                 else -> {
                     if (line.kind == "you") {
+                        sayTurnsFailed(chat, at + line.from) // (a turn that failed before it: said before it)
+                        chat.stopped = false
                         overtaken(chat.calls, chat.lines)
                         for (f in line.files) f.picture?.away()
                         chat.sent.removeAll { it.id == line.uuid }
@@ -1487,6 +1557,7 @@ object Mesh {
     fun readEarlier(chat: Chat, window: Long = TAIL, tries: Int = 0) {
         if (chat.readingEarlier || chat.start <= 0) return
         val c = conns[chat.hostId] ?: return
+        if (chat.agent != null && c.info?.agentPages != true) return // (an older one now)
         chat.readingEarlier = true
         val era = chat.era
         val until = chat.start
@@ -1494,7 +1565,7 @@ object Mesh {
         var got = ByteArray(0)
         fun then(what: () -> Unit) = main.post { if (chat.era == era) what() }
         fun read(begin: Long, bytes: ByteArray, cutFirst: Boolean) { // (its whole lines start at begin; off the main thread)
-            val lines = parse(bytes, cutFirst)
+            val lines = parse(bytes, cutFirst, sidechain = chat.agent != null)
             then { earlierRead(chat, begin, lines) }
         }
         fun again(wait: Long) { // (not read: asked again once its host is up, later each time it fails while up)
@@ -1508,7 +1579,7 @@ object Mesh {
             }, wait)
         }
         fun step(at: Long) {
-            c.request(Msg.Transcript(session = chat.sid, offset = at, limit = until - at).json()) { r ->
+            c.request(Msg.Transcript(session = chat.sid, agent = chat.agentFile, offset = at, limit = until - at).json()) { r ->
                 if (chat.era != era) return@request
                 val ok = r.optString("op") == Op.TRANSCRIPT
                 val bytes = if (ok) carried(r) else ByteArray(0)
@@ -1525,13 +1596,14 @@ object Mesh {
                         readEarlier(chat, window * 4)
                     }
                     else -> {
-                        LinkCache.keepBefore(chat.hostId, chat.sid, from + skip, got, skip)
+                        if (chat.agent == null) LinkCache.keepBefore(chat.hostId, chat.sid, from + skip, got, skip)
                         read(from + skip, got, cutFirst = from > 0)
                     }
                 }
             }
         }
-        LinkCache.chat(chat.hostId, chat.sid, window, until) { kept -> // (read here before: not asked for again)
+        if (chat.agent != null) step(from)
+        else LinkCache.chat(chat.hostId, chat.sid, window, until) { kept -> // (read here before: not asked for again)
             if (chat.era != era) return@chat
             if (kept != null) read(kept.first, kept.second, cutFirst = false) else step(from)
         }
@@ -1541,7 +1613,7 @@ object Mesh {
      * take it, then put before them, with what was waiting on it (a rewind's cut, a result's call) settled. */
     private fun earlierRead(chat: Chat, begin: Long, lines: List<Line>) {
         chat.readingEarlier = false
-        val part = Chat(chat.hostId, chat.sid)
+        val part = Chat(chat.hostId, chat.sid, chat.agent)
         part.start = begin // (its own results and rewinds that go back before it kept, as the chat's are)
         take(part, lines)
         if (chat.rewound.isNotEmpty()) { // (a rewind after it back into it, or before it: what's after its record goes)
@@ -1562,7 +1634,7 @@ object Mesh {
         chat.rewound.addAll(part.rewound) // (what's still waiting, settled by the parts before it)
         chat.orphans.addAll(part.orphans)
         if (chat.lines.any { it.kind == "you" }) overtaken(part.calls, part.lines)
-        settle(part.calls, session(chat.hostId, chat.sid)?.state)
+        asListed(chat, part.calls, if (chat.lines.any { it.kind == "you" }) emptyList() else part.lines)
         val before = itemIndex(chat, chat.lines.size - 1) + 1
         val n = part.lines.size
         chat.calls.byId.putAll(part.calls.byId)
@@ -1581,10 +1653,10 @@ object Mesh {
         for ((i, a) in chat.artifacts.toList().withIndex()) if (a.title == unnamedArtifact(a.url))
             (part.artifacts.firstOrNull { it.url == a.url }?.title ?: siteTitle(chat.siteTitles, a.url))
                 ?.let { chat.artifacts[i] = a.copy(title = it) }
+        for ((id, t) in part.chrome.tasks) chat.chrome.tasks[id]?.let { startedAs(chat.chrome, id, t) }
         val heard = part.chrome.taskOrder.filter { it !in chat.chrome.tasks } // (its background tasks, heard first)
         for (id in heard) chat.chrome.tasks[id] = part.chrome.tasks[id]!!
         chat.chrome.taskOrder.addAll(0, heard)
-        if (heard.isNotEmpty()) settleTasks(chat)
         chat.start = begin
         val had = chat.earlier.value
         chat.earlier.value = begin > 0
@@ -1721,9 +1793,10 @@ object Mesh {
 
     /** A chat's draft: what's written, its files, and its queue (Queue.draftOf). */
     class Draft(val text: String, val files: List<Picked>, val queue: List<Queued> = emptyList(), val upto: Int? = null,
-                val hold: Boolean = false, val dirty: Boolean = false, val epoch: Long = 0L, val base: String = "") {
+                val hold: Boolean = false, val dirty: Boolean = false, val epoch: Long = 0L, val base: String = "",
+                val before: String? = null) {
         // (dirty: its text written here, its host's answer to its save not come as it was left; epoch: the epoch it
-        // was written in, base: what its host had in it as the typing began (Mesh.afterSend))
+        // was written in, base: what its host had in it as the typing began (Mesh.afterSend); before: HostDraft.before)
         val empty get() = text.isBlank() && files.isEmpty() && queue.isEmpty()
     }
     val drafts = HashMap<String, Draft>() // (a chat left, "host/session": what was written and queued there, as it has them again)
@@ -1927,19 +2000,22 @@ object Mesh {
         val turn = Msg.TurnEnded.from(msg)
         val sid = turn.session.orEmpty()
         val here = opened.filter { it.hostId == c.id && it.sid == sid }
-        here.forEach { read(it) }
+        val at = turn.size?.let { Msg.TurnEnd(uuid = turn.uuid, size = it) }
+        here.forEach {
+            it.endedAt = at
+            read(it)
+        }
         if (here.isNotEmpty() && shown) return // (on screen in a pane: no notification)
         val contact = contact(c.id, sid)
         if (contact == null && c.id in listingFrom && session(c.id, sid) == null) endedEarly.getOrPut(c.id) { ArrayList() }.add(msg)
         contact ?: return
         val result = turn.result.orEmpty().trim()
-        val end = turn.size?.let { Msg.TurnEnd(uuid = turn.uuid, size = it) }
         when {
-            turn.isError == true -> notify(contact, Wording.Meta.endedError(error = result.ifEmpty { Wording.Meta.errorUnknown }), end)
-            result.isNotEmpty() -> notify(contact, result, end)
+            turn.isError == true -> notify(contact, Wording.Meta.endedError(error = result.ifEmpty { Wording.Meta.errorUnknown }), at)
+            result.isNotEmpty() -> notify(contact, result, at)
             else -> main.postDelayed({ // (no result said: its transcript's end, once its new size is listed)
                 val size = session(c.id, sid)?.size?.toLong() ?: 0
-                last(c, sid, size, end)
+                last(c, sid, size, at)
             }, 1_200)
         }
     }
@@ -2136,6 +2212,7 @@ object Mesh {
     const val LINKED = "linked"
     private const val BEHIND = 1L shl 20 // (as much of a transcript as a host says in one reply)
     private const val TAIL = 400_000L // (a chat's transcript read from its last this much, the first time)
+    private const val NEWEST = 32L shl 10 // (a subagent's: its newest shown at once, the TAIL before it as there's room for it)
     val IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/gif", "image/webp")
 }
 
@@ -2172,7 +2249,7 @@ fun parse(bytes: ByteArray, cutFirst: Boolean = false, sidechain: Boolean = fals
     val out = ArrayList<Line>()
     val from = if (cutFirst) bytes.indexOf(JsonBytes.NL).let { if (it < 0) bytes.size else it + 1 } else 0
     fun ends(uuid: String) = out.add(Line("record", "", uuid)) // (where it ends: a revert to it cuts there)
-    TranscriptRows.each(bytes, from, whole = whole@{ o ->
+    TranscriptRows.each(bytes, from, whole = whole@{ o, at ->
         val type = o.optString("type")
         if (type == "last-prompt" && o.optBoolean("rewound")) {
             out.add(Line("rewind", "", if (o.isNull("leafUuid")) null else o.optString("leafUuid")))
@@ -2183,8 +2260,10 @@ fun parse(bytes: ByteArray, cutFirst: Boolean = false, sidechain: Boolean = fals
             return@whole
         }
         val uuid = if (o.isNull("uuid")) null else o.optString("uuid").ifBlank { null }
+        val had = out.size
         if (!sidechain) queued(o, type)?.let { out.add(it) } // (a message sent while a turn ran)
         record(o, type, uuid, out, sidechain)
+        for (i in had until out.size) out[i].from = at
         if (uuid != null) ends(uuid)
     }, headOnly = { if (it.uuid.isNotBlank()) ends(it.uuid) })
     return out

@@ -265,6 +265,41 @@ if [ "${SCENES:-}" = panes ]; then
     wait "${drawing[@]}"
     exit 0
 fi
+if [ "${SCENES:-}" = meta-themes ]; then
+    # (Meta's theme tools: a theme made and shown for a look, Settings left at Default; the look undone; the theme made
+    # again in other colours while it's shown, then that undone; one installed from a folder; and one shown whose making
+    # is undone. What each tool answered is in the log)
+    colours() {  # window words inside frame
+        printf '{"libadwaita": {"window_bg_color": {"$value": {"hex": "%s"}}, "window_fg_color": {"$value": {"hex": "%s"}}, "view_fg_color": {"$value": {"hex": "%s"}}, "view_bg_color": {"$value": {"hex": "%s"}}}, "baude": {"inside": {"$value": {"hex": "%s"}}, "frame": {"$value": {"hex": "%s"}}}}' "$1" "$2" "$2" "$3" "$3" "$4"
+    }
+    tokens() { printf '{"modifiers": {"theme": {"contexts": {"light": [%s], "dark": [%s]}}}}' "$1" "$2"; }
+    sepia=$(tokens "$(colours '#fdf6e3' '#3b3225' '#fffaf0' '#eee0c0')" "$(colours '#2b2418' '#eadfc8' '#332b1d' '#1f1a11')")
+    forest=$(tokens "$(colours '#e8f3e8' '#17301d' '#f6fbf6' '#cfe3cf')" "$(colours '#142018' '#d8ead9' '#1a2a1f' '#0e1811')")
+    make="meta-tool:create_theme:{\"name\": \"Sepia\", \"tokens\": $sepia, \"css\": \".user-bubble { border-radius: 2px; }\"}"
+    again="meta-tool:create_theme:{\"name\": \"Sepia\", \"tokens\": $forest}"
+    look='meta-tool:preview_theme:{"name": "Sepia"}' undo='meta-tool:undo:{"action": "last"}'
+    install="meta-tool:install_theme:{\"path\": \"$sandbox/themes/Forest\"}"
+    mkdir -p "$sandbox/themes/Forest" && printf '%s' "$forest" >"$sandbox/themes/Forest/tokens.json"
+    for mode in ${MODES:-light dark}; do
+        for scene in ${ONLY:-shown undone remade remade-undone installed gone older-undone looks-undone}; do
+            rm -rf "$XDG_DATA_HOME/baude/themes/Sepia" "$XDG_DATA_HOME/baude/themes/Forest"
+            case $scene in
+                shown) steps=("$make" "$look") ;;
+                undone) steps=("$make" "$look" "$undo") ;;
+                remade) steps=("$make" "$look" "$again") ;;
+                remade-undone) steps=("$make" "$look" "$again" "$undo") ;;
+                installed) steps=("$install" 'meta-tool:preview_theme:{"name": "Forest"}') ;;
+                # (the first making undone: the second stays; two looks undone, the first one first: Settings' again)
+                older-undone) steps=("$make" "$look" "$again" 'meta-tool:undo:{"action": "a1"}') ;;
+                looks-undone) steps=("$make" "$install" "$look" 'meta-tool:preview_theme:{"name": "Forest"}' 'meta-tool:undo:{"action": "a3"}' 'meta-tool:undo:{"action": "a4"}') ;;
+                gone) steps=("$make" "$look" 'meta-tool:undo:{"action": "a1"}' 'meta-tool:preview_theme:{"name": "Sepia"}') ;;
+            esac
+            args=(); for step in "${steps[@]}"; do args+=(--scene "$step"); done
+            shot "meta-theme-$scene" default "$mode" --session "$(id login)" --open meta "${args[@]}" --scene "wait:${WAIT:-4000}"
+        done
+    done
+    exit 0
+fi
 if [ "${SCENES:-}" = meta ]; then
     # (Meta's page: a command it asks to run, as one of Claude's models with Run commands on; a form it brought up and
     # filled in; who may use a host's shell, narrowed by it on one of two hosts (its widening refused, in the log); and

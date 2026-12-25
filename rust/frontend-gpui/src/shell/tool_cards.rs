@@ -16,7 +16,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
 use frontend_gpui::link_menu::LinkMenu as _;
-use gpui_kit::{ActiveTheme, Sizable};
+use gpui_kit::ActiveTheme;
 
 use super::{
     Shell,
@@ -225,7 +225,7 @@ pub(super) fn toggle(shell: &gpui::WeakEntity<Shell>, key: (String, bool), index
         if index < list.item_count() {
             // Keep the clicked row in place as its contents grow. GPUI resumes
             // tail following when the reader scrolls back to the bottom.
-            if opening && this.aside != Some(super::Aside::Meta) {
+            if opening {
                 list.pause_following_tail();
             }
             // Reserve at most the old row height until the shorter row has
@@ -292,7 +292,7 @@ pub(super) fn run_view(run: &ToolRun, c: &Ctx, window: &mut Window, cx: &mut App
             .pr(px(6.))
             .py(px(2.)),
         )
-        .when(running, |el| el.child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)))
+        .when(running, |el| el.child(frontend_gpui::working::spinner(cx)))
         .when(!open, |el| el.child(div().flex_1()).children(thumbs));
     column()
         .w_full()
@@ -453,7 +453,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
             )
         })
         .when((output.is_none() || tool.in_background()) && !interrupted && tool.running(), |el| {
-            el.child(div().flex_1()).child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground))
+            el.child(div().flex_1()).child(frontend_gpui::working::spinner(cx))
         })
         // (a Meta call that changed things: Keep and Undo for what it changed, on its line)
         .children(super::meta_page::batch_slot(tool, c.shell, cx));
@@ -1424,7 +1424,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         );
     }
     let mark = match line.mark {
-        Mark::Running => gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground).into_any_element(),
+        Mark::Running => frontend_gpui::working::spinner(cx),
         Mark::Interrupted => icon("adwaita/process-stop-symbolic.svg").text_color(theme.muted_foreground).into_any_element(),
         Mark::Error => icon("adwaita/window-close-symbolic.svg").text_color(theme.danger).into_any_element(),
         Mark::Done => icon("adwaita/object-select-symbolic.svg").text_color(theme.success).into_any_element(),

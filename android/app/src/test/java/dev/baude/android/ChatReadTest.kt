@@ -26,7 +26,10 @@ class ChatReadTest {
 
     private val host = object : Connection(RuntimeEnvironment.getApplication(), Place.Direct(Host(id = "h", name = "shop", user = "dev", address = "shop.example")),
         identify = { _, _ -> }, route = { null }, heard = { _, _ -> }, changed = {}) {
-        init { state = "up" }
+        init {
+            state = "up"
+            info = Msg.Info(agentPages = true)
+        }
         override fun start() {}
         override fun stop() {}
         override fun send(msg: JSONObject) = true
@@ -50,7 +53,7 @@ class ChatReadTest {
     private fun answer() {
         val (msg, then) = asked.last { it.first.optString("op") == "transcript" }
         answered = asked.size
-        val at = msg.optInt("offset").let { if (it > transcript.size) 0 else it }
+        val at = msg.optInt("offset").let { if (it < 0) maxOf(0, transcript.size + it) else if (it > transcript.size) 0 else it }
         val limit = msg.optInt("limit", 1 shl 20)
         var most = at
         var end = at
@@ -238,5 +241,123 @@ class ChatReadTest {
         assertEquals(listOf(0, 1, 1, 2, 3, 4, 5), chat.lines.indices.map { itemIndex(chat, it) })
         assertEquals(1 to "a", itemOf(chat.lines, chat.calls, "b"))
         assertEquals(3 to null, itemOf(chat.lines, chat.calls, "c"))
+    }
+
+    /** A subagent's lines, as its own transcript has them (a side chain's). */
+    private fun agentRows(from: Int, to: Int) = String(rows(from, to)).replace("{\"type\":\"assistant\"", "{\"isSidechain\":true,\"type\":\"assistant\"").toByteArray()
+
+    @Test fun aSubagentsTranscriptIsReadFromItsEndAndBackAsItsScrolledUpTo() {
+        transcript = agentRows(0, 2_000)
+        val a = Subagent("toolu_1", "Look around", "Explore", "Look around the shop").apply { agentId.value = "a1"; status.value = "running" }
+        val chat = Mesh.openChat("h", "s")
+        asked.clear()
+        val page = Mesh.agentPage(chat, a)
+        Mesh.read(page)
+        assertEquals("agent-a1.jsonl", asked.last().first.optString("agent"))
+        assertTrue(reads().last() < 0)
+        answer()
+        assertTrue(page.came)
+        assertEquals(1_999, shown(page).last())
+        assertTrue(shown(page).size in 10..60) // (a screenful or more, not all of it)
+        assertEquals(shown(page), agentLines(page).map { it.text.split(" ")[1].toInt() }) // (its prompt's before what's read)
+        assertTrue(chat.lines.isEmpty())
+
+        transcript += agentRows(2_000, 2_005) // (it goes on)
+        Mesh.read(page)
+        answer()
+        assertEquals(2_004, shown(page).last())
+
+        page.prepended = { _, _ -> }
+        while (page.earlier.value) {
+            val had = shown(page).first()
+            Mesh.readEarlier(page)
+            assertEquals("agent-a1.jsonl", asked.last().first.optString("agent"))
+            answer()
+            assertTrue(shown(page).first() < had)
+        }
+        assertEquals((0 until 2_005).toList(), shown(page))
+        assertEquals("Look around the shop", agentLines(page).first().text)
+        Mesh.leaveAgentPage(page)
+        assertTrue(page.lines.isEmpty())
+    }
+
+    @Test fun aSubagentsTranscriptWrittenAnewIsReadAnew() {
+        transcript = agentRows(0, 200)
+        val page = Mesh.agentPage(Mesh.openChat("h", "s"), Subagent("toolu_1", "Look", "", "").apply { agentId.value = "a1" })
+        Mesh.read(page)
+        answer()
+        transcript = agentRows(500, 510)
+        Mesh.read(page)
+        answer()
+        answer()
+        assertEquals((500 until 510).toList(), shown(page))
+        Mesh.leaveAgentPage(page)
+    }
+
+    @Test fun aLinkGoneAsASubagentsReadIsntTakenForItsEnd() {
+        transcript = agentRows(0, 20)
+        val page = Mesh.agentPage(Mesh.openChat("h", "s"), Subagent("toolu_1", "Look", "", "").apply { agentId.value = "a1"; status.value = "completed" })
+        Mesh.read(page)
+        asked.last().second(Msg.Error(error = Connection.WENT).json())
+        shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(page.came || page.reading)
+        Mesh.read(page)
+        answer()
+        assertTrue(page.came)
+        assertEquals((0 until 20).toList(), shown(page))
+        Mesh.leaveAgentPage(page)
+    }
+
+    @Test fun aSubagentsLongLineStillBeingWrittenIsReadOnceItsWhole() {
+        val line = String(agentRows(3, 4)).replace("Line 3 ", "Line 3 " + "y".repeat(60_000))
+        transcript = agentRows(0, 3) + line.dropLast(10).toByteArray()
+        val page = Mesh.agentPage(Mesh.openChat("h", "s"), Subagent("toolu_1", "Look", "", "").apply { agentId.value = "a1" })
+        page.prepended = { _, _ -> }
+        Mesh.read(page)
+        answer()
+        transcript = agentRows(0, 3) + line.toByteArray()
+        Mesh.read(page)
+        answer()
+        while (page.earlier.value) {
+            Mesh.readEarlier(page)
+            answer()
+        }
+        assertEquals((0 until 4).toList(), shown(page))
+        Mesh.leaveAgentPage(page)
+    }
+
+    @Test fun aSubagentsPageIsReadAnewFromAHostThatsBackAsAnOlderOne() = kotlinx.coroutines.runBlocking {
+        transcript = agentRows(0, 200)
+        val a = Subagent("toolu_1", "Look", "", "").apply { agentId.value = "a1" }
+        val page = Mesh.agentPage(Mesh.openChat("h", "s"), a)
+        val feed = SubagentFeed(a, page)
+        Mesh.read(page)
+        answer()
+        assertTrue(page.earlier.value)
+        page.readingEarlier = true
+        assertFalse(feed.request("s").getJSONObject("have").has("agent-a1.jsonl"))
+        feed.take(Msg.SubagentsReply(session = "s", more = false, files = listOf(Msg.SubagentFile(name = "agent-a1.jsonl", size = transcript.size,
+            mtime = 1, offset = 0, next = transcript.size, data = Base64.getEncoder().encodeToString(transcript)))))
+        assertEquals((0 until 200).toList(), shown(page))
+        assertFalse(page.earlier.value || page.readingEarlier)
+        assertEquals(transcript.size, feed.request("s").getJSONObject("have").getJSONArray("agent-a1.jsonl").getInt(0))
+        Mesh.leaveAgentPage(page)
+    }
+
+    @Test fun whyATurnFailedWaitsForAReadThatWorked() {
+        transcript = rows(0, 3)
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        answer()
+        transcript += rows(3, 4)
+        chat.turnEnds.add(FailedTurn(JSONObject().put("is_error", true).put("result", "no room"), transcript.size.toLong()))
+        Mesh.read(chat)
+        asked.last().second(JSONObject().put("op", "error").put("error", "went"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(3, chat.lines.size)
+        Mesh.read(chat)
+        answer()
+        assertEquals(5, chat.lines.size)
+        assertEquals(Wording.ChatNotes.turnError(why = "no room"), chat.lines.last().text)
     }
 }

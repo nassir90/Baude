@@ -270,7 +270,7 @@ pub fn run(launch: Launch) -> ExitCode {
         libc::sigemptyset(&mut none);
         libc::pthread_sigmask(libc::SIG_SETMASK, &none, std::ptr::null_mut());
     }
-    let package = match gpui_theme::load(launch.theme.as_deref()) {
+    let package = match gpui_theme::load_at_start(launch.theme.as_deref(), "emission") {
         Ok(package) => package,
         Err(error) => {
             eprintln!("emission: the theme: {error}");
@@ -488,8 +488,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         if head.op == "exit_node" {
                             let key = asked.parse::<serde_json::Value>().ok()
                                 .and_then(|v| v.get("node")?.as_str().map(str::to_owned));
-                            let Some(key) = key else { asked.fail("Missing Exit Node"); continue };
-                            if model.routing.borrow().pending { asked.fail("Already connecting"); continue; }
+                            let Some(key) = key else { asked.fail(say("emission.exit_node_missing", &[])); continue };
+                            if model.routing.borrow().pending { asked.fail(say("emission.exit_node_busy", &[])); continue; }
                             model.routing.borrow_mut().pending = true;
                             let worker = cx.background_spawn(async move { route::Route::connect(key) });
                             let target = model.clone();
@@ -658,7 +658,7 @@ impl Model {
                             .and_then(|t| t.web.view())
                             .and_then(|v| v.webview().context())
                             .and_then(|c| c.website_data_manager())
-                            .ok_or("No active browser session")?;
+                            .ok_or_else(|| say("emission.no_session", &[]))?;
                         if let Some(port) = port {
                             let mut config =
                                 NetworkProxySettings::new(Some(&format!("socks5://127.0.0.1:{port}")), &[]);
@@ -669,7 +669,7 @@ impl Model {
                         Ok(())
                     }
                     #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-                    Err("Routing unavailable on this platform".into())
+                    Err(say("emission.no_routing", &[]))
         })?;
 
         if let Some(t) = self.current() { t.web.reload(); }
@@ -970,8 +970,8 @@ impl Model {
                 // (failed with nowhere to show for it: said, by the name its address gives)
                 if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
                     let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
-                    let why = "the download failed".to_string();
-                    *m.said.borrow_mut() = Some((format!("Couldn't download {name}: {why}"), None));
+                    let why = say("emission.download_failed", &[]);
+                    *m.said.borrow_mut() = Some((say("file_view.download_failed", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None));
                     m.downloads.borrow_mut().push(DownloadInfo { name, path: None, error: Some(why) });
                     m.refresh();
                     return;
@@ -980,10 +980,10 @@ impl Model {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     // (said in the banner, its Show opening its folder; kept for
                     // the tools)
-                    let why = (!ok).then(|| "the download failed".to_string());
+                    let why = (!ok).then(|| say("emission.download_failed", &[]));
                     *m.said.borrow_mut() = Some(match &why {
-                        None => (format!("Saved {name} to Downloads"), Some(path.clone())),
-                        Some(why) => (format!("Couldn't download {name}: {why}"), None),
+                        None => (say("emission.download_saved", &[("name", name.to_string().into())]), Some(path.clone())),
+                        Some(why) => (say("file_view.download_failed", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None),
                     });
                     m.downloads.borrow_mut().push(DownloadInfo {
                         name,
@@ -1320,7 +1320,7 @@ impl Browser for Model {
     fn cookies(&self) -> Fut<Result<Vec<client_core::emission::protocol::Cookie>, String>> {
         let view = self.current().and_then(|tab| tab.web.view());
         Box::pin(async move {
-            let view = view.ok_or("Open a tab before reading this profile")?;
+            let view = view.ok_or_else(|| say("emission.open_to_read", &[]))?;
             view.cookies().map_err(|error| error.to_string()).map(|cookies| {
                 cookies.into_iter().map(|cookie| client_core::emission::protocol::Cookie {
                     name: cookie.name().to_owned(),
@@ -1339,7 +1339,7 @@ impl Browser for Model {
     fn add_cookies(&self, cookies: Vec<client_core::emission::protocol::Cookie>) -> Fut<Result<usize, String>> {
         let view = self.current().and_then(|tab| tab.web.view());
         Box::pin(async move {
-            let view = view.ok_or("Open a tab before importing this profile")?;
+            let view = view.ok_or_else(|| say("emission.open_to_import", &[]))?;
             let mut added = 0;
             for cookie in cookies {
                 let mut builder = wry::cookie::Cookie::build((cookie.name, cookie.value))
@@ -1349,7 +1349,7 @@ impl Browser for Model {
                     .http_only(cookie.http_only);
                 if let Some(expires) = cookie.expires {
                     let date = wry::cookie::time::OffsetDateTime::from_unix_timestamp(expires)
-                        .map_err(|_| "Cookie expiry is outside the supported range")?;
+                        .map_err(|_| say("emission.cookie_expiry", &[]))?;
                     builder = builder.expires(date);
                 }
                 if let Some(policy) = cookie.same_site {
@@ -1357,7 +1357,7 @@ impl Browser for Model {
                         "strict" => wry::cookie::SameSite::Strict,
                         "lax" => wry::cookie::SameSite::Lax,
                         "none" => wry::cookie::SameSite::None,
-                        _ => return Err("Unrecognized cookie SameSite policy".into()),
+                        _ => return Err(say("emission.cookie_same_site", &[])),
                     };
                     builder = builder.same_site(policy);
                 }
@@ -1528,7 +1528,7 @@ impl EmissionView {
 
     fn take_theme(&mut self, path: Option<&std::path::Path>, window: &mut Window, cx: &mut Context<Self>) {
         let mode = gpui_theme::asked_mode(cx);
-        let taken = gpui_theme::load(path).map_err(|e| e.to_string()).and_then(|package| {
+        let taken = gpui_theme::load_picked(path).and_then(|package| {
             gpui_theme::apply(&package, mode, Some(window), cx).map_err(|e| e.to_string())?;
             Ok(package)
         });
@@ -1566,12 +1566,12 @@ impl EmissionView {
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let profile=self.model.profile.borrow().clone();
         cx.spawn_in(window, async move |this,cx| {
-            let answer=cx.prompt(gpui::PromptLevel::Warning, &format!("Clear history for {profile}?"), Some("Remove this profile's browsing history and address suggestions. Cookies and saved passwords are kept. Open tabs and their back/forward lists remain."), &["Cancel", "Clear history"]).await;
+            let answer=cx.prompt(gpui::PromptLevel::Warning, &say("emission.clear_history_ask", &[("profile", profile.to_string().into())]), Some(&say("emission.clear_history_body", &[])), &[say("common.cancel", &[]).as_str(), &say("emission.clear_history", &[])]).await;
             if answer != Ok(1) {return;}
             let _=this.update(cx, |this,cx| {
                 let result=this.model.history.borrow_mut().clear();
                 this.offers.clear();
-                this.told=Some((match result {Ok(())=>"Browsing history cleared".into(),Err(e)=>format!("Could not clear history: {e}")},None));
+                this.told=Some((match result {Ok(())=>say("emission.history_cleared", &[]),Err(e)=>say("emission.history_not_cleared", &[("why", e.to_string().into())])},None));
                 cx.notify();
             });
         }).detach();
@@ -1583,7 +1583,7 @@ impl EmissionView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import passwords".into()),
+            prompt: Some(say("emission.import_passwords", &[]).into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -1619,13 +1619,13 @@ impl EmissionView {
                 Ok(c) => c,
             };
             let labels = choices.labels();
-            let mut buttons = labels.iter().map(String::as_str).collect::<Vec<_>>();
-            buttons.push("Cancel");
+            let cancel = say("common.cancel", &[]);
+            let buttons = labels.iter().chain([&cancel]).map(String::as_str).collect::<Vec<_>>();
             let Ok(i) = cx
                 .prompt(
                     gpui::PromptLevel::Warning,
-                    &format!("Fill on {}?", choices.site),
-                    Some(passwords::WARNING),
+                    &say("emission.fill_ask", &[("site", choices.site.to_string().into())]),
+                    Some(&say("emission.fill_warning", &[])),
                     &buttons,
                 )
                 .await
@@ -1644,7 +1644,7 @@ impl EmissionView {
             }
             if tab.web.run_js(js, false).await.as_deref() != Ok("true") {
                 let _ = this.update(cx, |this, cx| {
-                    this.told = Some(("No matching login form".into(), None));
+                    this.told = Some((say("emission.no_login_form", &[]), None));
                     cx.notify()
                 });
             }
@@ -1788,7 +1788,7 @@ impl Render for EmissionView {
         let owner = Rc::downgrade(&self.model);
         let pick = cx.entity().downgrade();
         let standalone = !self.model.hosted && !self.model.agent;
-        let route = self.model.routing.borrow().title("Exit Node");
+        let route = self.model.routing.borrow().title(&say("emission.exit_node", &[]));
         // (not drawn yet: as if there's room)
         let bar_width = match self.bar_width.get() {
             0. => f32::INFINITY,
@@ -1844,13 +1844,13 @@ impl Render for EmissionView {
                 let csv=me.clone();
                 let clear=me.clone();
                 let pdf=me.clone();
-                menu.item(PopupMenuItem::new("Import Credentials").on_click(move |_,window,cx| {
+                menu.item(PopupMenuItem::new(say("emission.import_title", &[])).on_click(move |_,window,cx| {
                     if let Some(me)=import.upgrade(){let model=me.read(cx).model.clone();credentials::open(model,window,cx);}
                 }))
-                .item(PopupMenuItem::new(passwords::FILL).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
-                .item(PopupMenuItem::new("Import password CSV…").on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
+                .item(PopupMenuItem::new(say("emission.fill_menu", &[])).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
+                .item(PopupMenuItem::new(say("emission.import_csv", &[])).on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
                 .separator()
-                .item(PopupMenuItem::new("Clear history…").on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
+                .item(PopupMenuItem::new(say("emission.clear_history_menu", &[])).on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
                 .item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_,window,cx|{if let Some(me)=pdf.upgrade(){me.update(cx,|this,cx|this.ask_pdf(window,cx));}}))
             });
         let bar = crate::header::Header::new()
@@ -1881,7 +1881,7 @@ impl Render for EmissionView {
                         cx.stop_propagation();
                         cx.notify();
                     }))
-                    .child(crate::fields::search_field(Input::new(&self.address), cx)),
+                    .child(crate::fields::address_field(Input::new(&self.address), self.dress.address.as_ref(), cx)),
             )
             .end(new_tab)
             .end(who)
@@ -1928,12 +1928,9 @@ impl Render for EmissionView {
                         .items_center()
                         .justify_center()
                         .relative()
-                        .rounded(px(6.))
                         .px(px(28.))
                         .text_size(cx.theme().font_size)
-                        .text_color(ink)
-                        .when(picked, |el| el.bg(ink.opacity(0.1)))
-                        .hover(|el| el.bg(ink.opacity(0.07)))
+                        .map(|el| crate::art::tab(el, self.dress.tabs.as_ref(), picked, ink))
                         .when(glowing, |el| {
                             el.shadow(vec![
                                 gpui::BoxShadow {
@@ -1968,7 +1965,7 @@ impl Render for EmissionView {
                         .child(div().truncate().child(SharedString::from(label)))
                         // (× on the tab in front only, as libadwaita's tab bar)
                         .when(picked, |el| {
-                            el.child(crate::tab_strip::close_button(("close", i), ink, move |_| m2.close_tab(&id2)))
+                            el.child(crate::tab_strip::close_button(("close", i), crate::art::tab_ink(self.dress.tabs.as_ref(), true, ink), move |_| m2.close_tab(&id2)))
                         })
                         .on_click(move |_, _, _| m1.select(&id1)),
                 );
@@ -1983,7 +1980,7 @@ impl Render for EmissionView {
                         .flex_row()
                         .items_center()
                         .gap(px(8.))
-                        .child(div().flex_1().min_w_0().child(crate::fields::search_field(Input::new(&self.address), cx)))
+                        .child(div().flex_1().min_w_0().child(crate::fields::address_field(Input::new(&self.address), self.dress.address.as_ref(), cx)))
                         .child(div().flex_1().min_w_0().child(tabs)),
                 ),
                 None => bar,
@@ -2303,7 +2300,7 @@ impl EmissionView {
         }
         let pid = profile_id(&profile).unwrap_or_else(|| add_profile(&profile));
         if !lock_profile(&pid) {
-            return Err("Emission profile in use".into());
+            return Err(say("emission.profile_in_use", &[]));
         }
         Ok(Self::host_in(profile, pid, false, url, window, cx))
     }

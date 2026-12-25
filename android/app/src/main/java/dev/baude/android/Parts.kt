@@ -1,5 +1,10 @@
 package dev.baude.android
 
+import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
@@ -195,19 +200,20 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
     val c = LocalBaude.current
     val over = LocalOverScene.current // (over a theme's scene: see-through, its title the skin's, white)
     val skin = LocalSkin.current
+    val shade = Modifier.overScene(skin.takeIf { over }) // (its buttons with the title's shadow)
     val bar = Modifier.fillMaxWidth().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame)
         .statusBarsPadding().height(Gap.bar).padding(horizontal = 6.dp)
     val titleStyle = if (over) Type.title.skinned(skin, 1.5f).overScene(skin) else Type.title
     if (lead == null && !left) { // (in the middle of the bar, as Adw.HeaderBar's; an end too wide for that: pushed
                                  // aside, between the two ends)
         androidx.compose.ui.layout.Layout({
-            Row(verticalAlignment = Alignment.CenterVertically) { if (start != null) start() }
+            Row(shade, verticalAlignment = Alignment.CenterVertically) { if (start != null) start() }
             Column(Modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(title, style = titleStyle, color = if (over) titleStyle.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) Text(subtitle, style = Type.caption, color = c.dim, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) { if (end != null) end() }
+            Row(shade, verticalAlignment = Alignment.CenterVertically) { if (end != null) end() }
         }, bar) { (s, m, e), k ->
             val loose = k.copy(minWidth = 0, minHeight = 0)
             val sp = s.measure(loose)
@@ -223,7 +229,7 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
         return
     }
     Row(bar, verticalAlignment = Alignment.CenterVertically) {
-        if (start != null) start()
+        if (start != null) Row(shade, verticalAlignment = Alignment.CenterVertically) { start() }
         Row(Modifier.weight(1f).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (lead == null && !left) Arrangement.Center else Arrangement.Start) {
             if (lead != null) {
@@ -236,7 +242,7 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
                     overflow = TextOverflow.Ellipsis)
             }
         }
-        if (end != null) end()
+        if (end != null) Row(shade, verticalAlignment = Alignment.CenterVertically) { end() }
     }
 }
 
@@ -394,6 +400,15 @@ fun Modifier.treeStem(x: Dp, color: Color, under: DrawScope.() -> Float): Modifi
     val top = under() + 1.dp.toPx()
     if (top < size.height) drawRect(color, Offset(x.toPx(), top), Size(1.dp.toPx(), size.height - top))
 }
+
+/** For a row that scrolls sideways over pages a swipe turns: what's left of a swipe that has scrolled it to its end goes
+ * no further, so reaching for its last button doesn't turn the page. (One with all of it in view leaves swipes alone.) */
+fun Modifier.keepsSwipes(row: ScrollState): Modifier = nestedScroll(object : NestedScrollConnection {
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        if (row.maxValue > 0) Offset(available.x, 0f) else Offset.Zero
+    override suspend fun onPostFling(consumed: Velocity, available: Velocity) =
+        if (row.maxValue > 0) Velocity(available.x, 0f) else Velocity.Zero
+})
 
 /** A sheet over the screen (the Meta shell's, Open in Other Pane's): rounded at the top, on the dialogs' ground with a
  * shadow and an edge, so it stands off the page under it. */

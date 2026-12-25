@@ -44,6 +44,7 @@
     "doc_removed": "Page removed",
     "doc_moved": "Page moved",
     "doc_moved_from": "Page moved from {$path}",
-    "doc_edited": "Page edited"
+    "doc_edited": "Page edited",
+    "saved_once_back": "{$offline} Your changes are saved once it's back."
   }
 }

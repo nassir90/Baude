@@ -41,6 +41,8 @@ private fun mark(line: String, open: String, close: String): String {
 
 /** One line made another, word by word. */
 private fun wordLineDiff(old: String, new: String): String {
+    if (old.isBlank()) return mark(new, INS_OPEN, INS_CLOSE) // (nothing there before, or after: a whole line, its # its own)
+    if (new.isBlank()) return mark(old, DEL_OPEN, DEL_CLOSE)
     val p = PREFIX.find(new)?.value.orEmpty()
     val q = PREFIX.find(old)?.value.orEmpty()
     val head = if (p == q) p else ""

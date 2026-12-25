@@ -1,0 +1,11 @@
+{
+  "id": "725-trace-once-up",
+  "rows": [
+    "P725-1"
+  ],
+  "feature": "A request is traced only once its link is up and that link's hello takes traces",
+  "check": "Given a host whose hello says it takes traces, and a member reached through one that doesn't, when the phone opens the member's link, then the relay request that opens it has no trace. Given a host whose hello took traces, when it's gone back to an older version and the link's made again, then nothing sent before or after its new hello has one.",
+  "gtk": "",
+  "gpui": "",
+  "android": "Wire.kt Connection.send; Traces.onto; TraceTest, ReconnectTest"
+}

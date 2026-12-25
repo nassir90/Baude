@@ -363,14 +363,14 @@ private class Calls(val hostId: String, val bot: Msg.BotRef?, val went: (String)
                 if (nodes != null) {
                     exits = (0 until nodes.length()).mapNotNull { i ->
                         val entry = nodes.optJSONArray(i) ?: return@mapNotNull null
-                        HostItem(entry.optString(0), if (i == 0) "Profile host" else entry.optString(1), Adwaita.NetworkServer)
+                        HostItem(entry.optString(0), if (i == 0) Wording.Emission.profileHost else entry.optString(1), Adwaita.NetworkServer)
                     }
                     chosen = result.optString("exit_node")
                 } else if (op == "exit_nodes") exits = emptyList()
             }
-            if (error != null && op != "exit_nodes") failed(if (error in setOf("the server isn't there", "the server's gone", "not connected"))
-                Wording.BotBrowser.cantConnect else c.optString("op").let {
-                    if (it == "resize") "Couldn't resize the page." else Wording.BotBrowser.couldntDo(op = it) })
+            // (a page not fitted to the screen isn't said, as Baude's browser pane doesn't)
+            if (error != null && op != "exit_nodes" && op != "resize") failed(if (error in setOf(Wording.Hosts.notThere, Wording.Hosts.gone, "not connected"))
+                Wording.BotBrowser.cantConnect else Wording.BotBrowser.couldntDo(op = op))
             else if (error == null) went(op)
             next()
         }
@@ -387,7 +387,7 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
     var shared by remember(hostId, sid, profile?.id) { mutableStateOf(false) }
     val bot = remember(sid, name, profile?.id) { profile ?: Msg.BotRef(id = sid, name = name) }
     androidx.compose.runtime.key(owner, shared, bot.id, sid) {
-        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { "Chat" }, connect) { node, default ->
+        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { Wording.Chats.chat }, connect) { node, default ->
             owner = node
             shared = default
         }
@@ -461,15 +461,15 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
                 Modifier.weight(1f), enabled = on || idle)
             Box {
                 var open by remember { mutableStateOf(false) }
-                IconButton(Adwaita.WebBrowser, "Profile · " + Mesh.label(hostId)) { open = true }
+                IconButton(Adwaita.WebBrowser, Wording.Emission.profileOn(host = Mesh.label(hostId))) { open = true }
                 Popover(open, { open = false }) {
                     val nodes = Mesh.reached("emission_watch")
                     val items = nodes.flatMap { (id, label) ->
                         listOf(HostItem("chat/$id", "$chatName · $label", Adwaita.NetworkServer),
-                            HostItem("default/$id", "Default · $label", Adwaita.NetworkServer))
+                            HostItem("default/$id", Wording.Emission.defaultOn(host = label), Adwaita.NetworkServer))
                     }
                     val picked = if (bot == null) "default/$hostId" else "chat/$hostId"
-                    Text("Profile", style = Type.bold, modifier = Modifier.padding(10.dp))
+                    Text(Wording.Emission.profile, style = Type.bold, modifier = Modifier.padding(10.dp))
                     HostList(items, setOf(picked), several = false) { key, _ ->
                         open = false
                         select(key.substringAfter('/'), key.startsWith("default/"))
@@ -478,10 +478,10 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
             }
             if (calls.exits.isNotEmpty()) Box {
                 var open by remember { mutableStateOf(false) }
-                val selected = calls.exits.find { it.key == calls.chosen }?.name.orEmpty()
-                IconButton(Adwaita.NetworkServer, "Exit Node · $selected", enabled = on) { open = true }
+                val selected = calls.exits.find { it.key == calls.chosen }?.name
+                IconButton(Adwaita.NetworkServer, selected?.let { Wording.Emission.exitNodeNamed(name = it) } ?: Wording.Emission.exitNode, enabled = on) { open = true }
                 Popover(open, { open = false }) {
-                    Text("Exit Node", style = Type.bold, modifier = Modifier.padding(10.dp))
+                    Text(Wording.Emission.exitNode, style = Type.bold, modifier = Modifier.padding(10.dp))
                     HostList(calls.exits, setOf(calls.chosen), several = false) { key, _ ->
                         open = false
                         calls.call(JSONObject().put("op", "exit_node").put("node", key))
@@ -489,7 +489,7 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
                 }
             }
             IconButton(Adwaita.ListAdd, Wording.Browser.newTab, enabled = on) { call(JSONObject().put("op", "new_tab").put("url", "about:blank")) }
-            IconButton(Adwaita.InputKeyboard, "Type into the page", enabled = on,
+            IconButton(Adwaita.InputKeyboard, Wording.BotBrowser.typeInto, enabled = on,
                 background = if (typing) c.fg.copy(alpha = 0.10f) else null) { typing = !typing }
             IconButton(if (readOnly) Adwaita.ChangesPrevent else Adwaita.ChangesAllow, Wording.BotBrowser.readOnly,
                 background = if (readOnly) c.fg.copy(alpha = 0.10f) else null) {
@@ -629,7 +629,7 @@ private fun TypeRow(enabled: Boolean, call: (JSONObject) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
             .padding(horizontal = 8.dp, vertical = 7.dp)) {
-            if (text.isEmpty()) Text("Type into the page", style = Type.body, color = c.dim)
+            if (text.isEmpty()) Text(Wording.BotBrowser.typeInto, style = Type.body, color = c.dim)
             BasicTextField(text, { now ->
                 val same = text.commonPrefixWith(now).length // (a correction: what changed taken back, then typed)
                 repeat(text.length - same) { call(JSONObject().put("op", "key").put("keys", "Backspace")) }
@@ -642,8 +642,8 @@ private fun TypeRow(enabled: Boolean, call: (JSONObject) -> Unit) {
                 keyboardActions = KeyboardActions(onSend = { call(JSONObject().put("op", "key").put("keys", "Enter")); text = "" }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus))
         }
-        IconButton(Adwaita.EditClear, "Backspace", enabled = enabled) { call(JSONObject().put("op", "key").put("keys", "Backspace")) }
-        IconButton(Adwaita.Return, "Enter", enabled = enabled) {
+        IconButton(Adwaita.EditClear, Wording.PhoneKeys.backspace, enabled = enabled) { call(JSONObject().put("op", "key").put("keys", "Backspace")) }
+        IconButton(Adwaita.Return, Wording.PhoneKeys.enter, enabled = enabled) {
             call(JSONObject().put("op", "key").put("keys", "Enter")); text = "" }
     }
 }

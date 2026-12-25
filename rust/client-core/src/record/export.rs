@@ -2,6 +2,7 @@
 //! backup every 10 minutes. notes/<notebook>/<page>.md for every page with something on it, conversations/<notebook>.md;
 //! with the chats, chats/<notebook>/<chat> (<id>).md for each chat its notes cite or name. Written whole or not at all.
 
+use crate::copy::say;
 use std::{
     collections::{BTreeMap, HashSet},
     io::Write,
@@ -121,11 +122,7 @@ pub fn zip_entries(notebooks: &[Notebook], extras: bool) -> Vec<(String, String)
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or_default();
-                let title_part = file_part(if title.is_empty() {
-                    "Untitled chat"
-                } else {
-                    title
-                });
+                let title_part = if title.is_empty() { file_part(&say("record.untitled_chat", &[])) } else { file_part(title) };
                 let text = texts
                     .entry(path.clone())
                     .or_insert_with(|| chat_text(path, title, cwd))

@@ -56,7 +56,7 @@ fun PhoneScreen(back: () -> Unit, open: (String) -> Unit) {
         Bar(Wording.ThisPhone.title, start = { IconButton(Adwaita.GoPrevious, Wording.Browser.back, onClick = back) })
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Panel(rows = true) {
+            Group(rows = true) {
                 ActionRow(Wording.Common.name, null, onClick = { renaming = true }, suffix = {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(PhoneHost.name, style = Type.body, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -75,7 +75,7 @@ fun PhoneScreen(back: () -> Unit, open: (String) -> Unit) {
             for ((heading, rows) in listOf(Wording.Common.bots to bots, Wording.ThisPhone.chats to plain)) {
                 if (rows.isEmpty()) continue
                 PanelHeading(heading)
-                Panel(rows = true) {
+                Group(rows = true) {
                     rows.forEachIndexed { i, s ->
                         if (i > 0) Rule()
                         val name = s.bot?.name?.ifBlank { null } ?: s.title?.ifBlank { null } // (a Bot: its name alone)
@@ -101,7 +101,7 @@ fun PhoneScreen(back: () -> Unit, open: (String) -> Unit) {
             val bin = PhoneHost.trashed()
             if (bin.isNotEmpty()) {
                 PanelHeading(Wording.ThisPhone.trash)
-                Panel(rows = true) {
+                Group(rows = true) {
                     bin.forEachIndexed { i, m ->
                         if (i > 0) Rule()
                         Row(Modifier.fillMaxWidth().padding(start = 12.dp, top = 6.dp, bottom = 6.dp, end = 8.dp),
@@ -118,7 +118,7 @@ fun PhoneScreen(back: () -> Unit, open: (String) -> Unit) {
     }
     if (renaming) RenamePhone { renaming = false }
     deleting?.let { s ->
-        val name = s.bot?.name?.ifBlank { null } ?: Wording.Trash.thisSession
+        val name = chatName(s) ?: Wording.Trash.thisSession
         AlertDialog(onDismissRequest = { deleting = null }, title = { Text(Wording.Trash.heading(title = name)) },
             text = { Text(Wording.ThisPhone.trashBody) },
             confirmButton = {
@@ -159,7 +159,7 @@ private fun KeyMaterial() {
     var renewing by remember { mutableStateOf(false) }
     val key = Mesh.key.value
     val error = Mesh.keyError.value
-    Panel {
+    Group {
         if (key == null && error != null) {
             Text(error, style = Type.body, color = c.destructive)
             Row { Button(Wording.Common.tryAgain) { Mesh.readKey() } }
@@ -209,14 +209,19 @@ private fun PanelHeading(text: String) {
     Text(text, style = Type.folder, color = c.dim, modifier = Modifier.padding(start = 4.dp, top = 4.dp))
 }
 
-/** A rounded group on the frame, as Hosts and the Inbox's asks have them (rows: its rows each pad themselves, with
- * rules between). */
+/** A group on This phone's page: libadwaita's card (adwCard), as every boxed list's (rows: its rows each pad themselves,
+ * with rules between). */
 @Composable
-internal fun Panel(rows: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
-    val c = LocalBaude.current
-    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(c.inside)
-        .then(if (rows) Modifier else Modifier.padding(12.dp)),
+private fun Group(rows: Boolean = false, content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().adwCard(LocalBaude.current).then(if (rows) Modifier else Modifier.padding(12.dp)),
         verticalArrangement = if (rows) Arrangement.Top else Arrangement.spacedBy(8.dp), content = content)
+}
+
+/** An ask's card in the Inbox: in the inside colour on the frame, flat (Inbox.page's decision: no card colour of its own). */
+@Composable
+internal fun Panel(content: @Composable ColumnScope.() -> Unit) {
+    Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(LocalBaude.current.inside).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp), content = content)
 }
 
 @Composable

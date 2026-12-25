@@ -75,7 +75,7 @@ object Shares {
 
     /** What's shared put in the chat: its text after what's in the box, its files read and attached. */
     fun put(ctx: Context, chat: Chat, shared: Shared) {
-        shared.text?.let { chat.draft.value = listOfNotNull(chat.draft.value, it).joinToString("\n") }
+        shared.text?.let { Mesh.putAfter(chat, it) }
         if (shared.uris.isNotEmpty()) take(ctx, chat, shared.uris)
     }
 
@@ -173,7 +173,7 @@ object Shares {
             ShortcutManagerCompat.removeLongLivedShortcuts(app, dropped + over)
             (dropped + over).forEach { published.remove(it) }
         }
-        if (off.isNotEmpty()) ShortcutManagerCompat.disableShortcuts(app, off, "This Bot isn't there any more")
+        if (off.isNotEmpty()) ShortcutManagerCompat.disableShortcuts(app, off, Wording.Sidebar.botGone)
         hosts.edit().apply { off.forEach(::remove) }.apply()
         val disabled = ShortcutManagerCompat.getShortcuts(app, ShortcutManagerCompat.FLAG_MATCH_PINNED)
             .filter { !it.isEnabled }.map { it.id }.toSet()

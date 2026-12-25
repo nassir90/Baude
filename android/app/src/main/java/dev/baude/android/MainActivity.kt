@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
         Inbox.openChat = { h, s -> go(listOf("chat", h, s)) } // (an ask's From line: its chat)
         ThemeScene.open = { h, s -> go(listOf("chat", h, s)) } // (a present under the theme's tree, tapped: its chat)
         setContent {
-            BaudeTheme {
+            BaudeTheme(overScene = { ThemeScene.shot.value != null }) {
                 val now = screen.value
                 SideEffect { Telemetry.screen = now } // (the screen shown, for Telemetry: a chat's, its host and session)
                 SideEffect { Telemetry.other = Panes.second.value } // (and the other pane's: its chat in front too)
@@ -92,8 +92,9 @@ class MainActivity : ComponentActivity() {
                 }
                 Box(Modifier.fillMaxSize()) {
                 VoiceHost() // (a voice call's page and its chat followed: the app's, whatever screen is up)
-                // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up)
-                SideEffect { ThemeScene.shot.value = when (now[0]) { "contacts" -> "home"; "inbox", "ask" -> "inbox"; "chat" -> "chat"; else -> null } }
+                // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up, and not behind two panes, whose frame covers it)
+                val shot = if (Panes.second.value == null) ThemeScene.shotOf(now) else null
+                SideEffect { ThemeScene.shot.value = shot }
                 SceneBackdrop()
                 Panes.main = { screen.value }
                 Panes.setMain = { screen.value = it }
@@ -111,9 +112,9 @@ class MainActivity : ComponentActivity() {
                     if (Dictating.pending != null) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).navigationBarsPadding(),
                             verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.Text("Dictation paused · Open a chat to continue",
+                            androidx.compose.material3.Text(Wording.Speech.pausedOpenChat,
                                 Modifier.weight(1f), style = Type.caption, color = LocalBaude.current.dim)
-                            Button("Stop dictating") { Dictating.cancel() }
+                            Button(Wording.Speech.stop) { Dictating.cancel() }
                         }
                     }
                     if (shell) MetaShellDrawer(chatHost = if (now[0] == "chat") now[1] else null) { go(listOf("meta")) }

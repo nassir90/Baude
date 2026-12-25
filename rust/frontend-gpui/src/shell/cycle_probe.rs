@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 use client_core::state::HostItem;
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Context, WeakEntity, px};
 
+pub(super) use frontend_gpui::app_window::worked;
+
 use super::Shell;
 
 /// How long a chat's given to be read from its host, and each page of it to be drawn (its pictures decoded).
@@ -27,7 +29,7 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
 
 /// Whether the scene only measures: its window's never shown.
 pub fn hidden(scene: &[String]) -> bool {
-    rounds(scene).is_some() || super::switch_probe::rounds(scene).is_some() || super::meta_long_probe::turns(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || super::bar_probe::step(scene).is_some() || scene.iter().any(|s| s == OTHER)
+    rounds(scene).is_some() || super::switch_probe::rounds(scene).is_some() || super::meta_long_probe::turns(scene).is_some() || super::meta_long_probe::opens(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || super::bar_probe::step(scene).is_some() || scene.iter().any(|s| s == OTHER)
 }
 
 /// The scroll-cost:PX scene's step a frame: the chat it opened read to its start, then scrolled down and up again by PX
@@ -155,19 +157,6 @@ impl Shell {
     pub(super) fn listed_chats(&self) -> Vec<HostItem> {
         self.frame.groups.iter().flat_map(|g| g.rows.iter()).map(|r| r.item()).collect()
     }
-}
-
-/// How long this thread's been at work since it started.
-#[cfg(unix)]
-pub(super) fn worked() -> Duration {
-    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a clock every Unix here has, written into a value of ours.
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
-    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
-}
-#[cfg(not(unix))]
-pub(super) fn worked() -> Duration {
-    Duration::ZERO
 }
 
 /// Whether something in the window changed since it was drawn, asked as its screen's next frame would: what was put off

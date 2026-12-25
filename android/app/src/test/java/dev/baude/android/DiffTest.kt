@@ -23,5 +23,7 @@ class DiffTest {
     @Test fun linesPutInAndTakenOut() {
         assertEquals("a\n- ${INS_OPEN}new item${INS_CLOSE}", diffMarkdown("a", "a\n- new item"))
         assertEquals("a\n${DEL_OPEN}gone${DEL_CLOSE}", diffMarkdown("a\ngone", "a"))
+        assertEquals("# ${INS_OPEN}Rowan${INS_CLOSE}", diffMarkdown("", "# Rowan")) // (a page's first words: a heading, not its #)
+        assertEquals("# ${DEL_OPEN}Rowan${DEL_CLOSE}", diffMarkdown("# Rowan", ""))
     }
 }

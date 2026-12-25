@@ -5,7 +5,6 @@
 
 use std::{
     cell::Cell as StdCell,
-    sync::atomic::{AtomicBool, Ordering},
     path::PathBuf,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -37,17 +36,6 @@ use gpui::{
 use gpui_kit::ActiveTheme;
 
 use crate::wheel_glide::Glide;
-
-static THEMED: AtomicBool = AtomicBool::new(false);
-
-/// A theme other than Default is drawn (its window colours are the terminals' then).
-pub fn themed() -> bool {
-    THEMED.load(Ordering::Relaxed)
-}
-
-pub fn set_themed(themed: bool) {
-    THEMED.store(themed, Ordering::Relaxed);
-}
 
 /// Where a terminal's program runs: here, or on a host (its host process runs it: a new one, or one there attached
 /// to), as GTK's terminal::Run.
@@ -947,9 +935,9 @@ impl Render for Terminal {
         }
         let theme = cx.theme();
         let dark = theme.mode.is_dark();
-        let themed = themed();
-        let palette = if themed {
-            Palette { fg: theme.foreground, bg: theme.background }
+        // (a theme's: the colours it names for terminals, else its window's)
+        let palette = if let Some((fg, bg)) = crate::theme::terminal(cx) {
+            Palette { fg, bg }
         } else if dark {
             Palette { fg: rgb(0xe8e6e3).into(), bg: rgb(0x1e1e1e).into() }
         } else {

@@ -114,8 +114,8 @@ object Outbox {
     fun send(id: String, host: String, then: (JSONObject) -> Unit) {
         val f = java.io.File(dir(), "$id.json")
         val o = try { JSONObject(f.readText()) } catch (_: Exception) {
-            return then(Msg.Error(error = "it isn't kept here any more").json()) }
-        if (!going.add(id)) return then(Msg.Error(error = "it's being sent already").json())
+            return then(Msg.Error(error = Wording.Feedback.gone).json()) }
+        if (!going.add(id)) return then(Msg.Error(error = Wording.Feedback.beingSent).json())
         o.put("host", host).put("tried", System.currentTimeMillis())
         f.writeText(o.toString())
         Mesh.ask(host, Msg.Feedback(note = id, text = o.optString("text"), context = o.optJSONArray("context").strings(),
@@ -238,8 +238,8 @@ fun FeedbackScreen(context: List<String>, back: () -> Unit, capture: () -> Unit 
                     val d = voice.active?.takeIf { it.listening }
                     if (d != null) DictatingMic(d)
                     else HoldSend(voice, voice.active == null, c.dim, c.dim.copy(alpha = 0.14f),
-                        label = "Dictate feedback", icon = Adwaita.AudioInputMicrophone) { if (!Dictating.justOver()) voice.request(Hold.Dictate) }
-                    IconButton(Adwaita.ListAdd, Wording.Feedback.addCapture, enabled = FeedbackDraft.captures.size < 4) {
+                        label = Wording.Feedback.dictate, icon = Adwaita.AudioInputMicrophone) { if (!Dictating.justOver()) voice.request(Hold.Dictate) }
+                    IconButton(Adwaita.ListAdd, Wording.Feedback.addCapture, side = Gap.composerButton, enabled = FeedbackDraft.captures.size < 4) {
                         FeedbackDraft.text = text
                         capture()
                     }

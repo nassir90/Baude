@@ -496,8 +496,8 @@ fn watch<H: SignalHost>(signal: &Arc<Signal>, cx: &mut Context<H>) {
 // ---------------------------------------------------------------------------------------------- the header --
 
 /// The header's Signal button: lit while Signal runs for the chat, its tooltip what it's doing, a click its popover
-/// of this chat's two switches (signal_menu). size: the header's buttons'.
-pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, size: f32, cx: &mut Context<H>) -> AnyElement {
+/// of this chat's two switches (signal_menu). shadow: under its icon, over a scene; size: the header's buttons'.
+pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, shadow: Option<gpui::Hsla>, size: f32, cx: &mut Context<H>) -> AnyElement {
     let theme = cx.theme().clone();
     let (on, links, signal, open) = with(|w| (w.on, w.links, w.signal.clone(), w.menu));
     let (tip, css) = core::button_state(signal.as_deref(), on, links);
@@ -515,7 +515,7 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, size: f32, c
         .size(px(size))
         .px_0()
         .tooltip(tip)
-        .child(icon("adwaita/insert-link-symbolic.svg").text_color(ink))
+        .child(crate::scene::shadowed_icon("adwaita/insert-link-symbolic.svg", ink, shadow))
         .opens_on_press(open, cx.listener(|_, _, _, cx| {
             with(|w| {
                 let just_closed = w.menu_closed.take().is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(250));
@@ -1163,7 +1163,7 @@ fn names_popover_of<H: SignalHost>(
             icon_btn(
                 "pop-kube",
                 "links/k8s.svg",
-                "Open this cluster in the Kubernetes view".into(),
+                say("signal.open_cluster", &[]),
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 with(|w| w.pop = None);
@@ -1180,7 +1180,7 @@ fn names_popover_of<H: SignalHost>(
                 icon_btn(
                     "pop-db",
                     "links/db.svg",
-                    "Show it in its database's schema diagram".into(),
+                    say("signal.show_in_schema", &[]),
                 )
                 .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     with(|w| w.pop = None);
@@ -1381,7 +1381,7 @@ fn open_saved_location<H: SignalHost>(shell: &mut H, root: String, loc: core::Lo
 fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_was: bool, cx: &mut Context<H>) {
     if as_it_was {
         shell.signal_state().toast = Some((
-            "That version of the file wasn't kept".into(),
+            say("signal.version_not_kept", &[]),
             false,
             std::time::Instant::now(),
         ));
@@ -1403,7 +1403,7 @@ fn open_place<H: SignalHost>(shell: &mut H, surface: &str, index: usize, as_it_w
         }
         None => {
             shell.signal_state().toast = Some((
-                "The code there changed and this couldn't be found again".into(),
+                say("signal.not_found_again", &[]),
                 false,
                 std::time::Instant::now(),
             ))
@@ -2060,8 +2060,8 @@ fn card_view<H: SignalHost>(
                 let s = surface.to_owned();
                 line = line.child(
                     flat(SharedString::from(format!("was:{i}")))
-                        .label("As it was")
-                        .tooltip("Open the version that was read when it was looked up")
+                        .label(say("signal.as_it_was", &[]))
+                        .tooltip(say("signal.as_it_was_tip", &[]))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             open_place(this, &s, index, true, cx);
                             cx.notify();

@@ -20,6 +20,8 @@
     "model_note": "Model → {$name}",
     "model_note_new": "Model → {$name}: a new conversation",
     "effort_note": "Thinking effort → {$label}",
-    "mode_note": "Permission mode → {$mode}"
+    "mode_note": "Permission mode → {$mode}",
+    "effort_not_changed": "Couldn't change the effort: {$why}",
+    "model_not_changed": "Couldn't change the model: {$why}"
   }
 }

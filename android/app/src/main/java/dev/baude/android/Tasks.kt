@@ -154,8 +154,10 @@ object TaskLinks {
 /** The chat a message is from (on host, its session), opened; a task's run (run: its run, of task), its Bot's chat
  * on its Tasks page, at that run, its task's page under it. */
 fun openSender(host: String, session: String, task: String?, run: String?) {
-    if (!run.isNullOrBlank()) TaskLinks.pending = listOf(host, session, task.orEmpty(), run)
-    Meta.opener(host, session)
+    val on = Mesh.connOfHost(host) // (host: its own id, not the connection's here; none, it's switched off: as last listed)
+    val at = Mesh.listed(session, on)?.first ?: return toast(notListed(on?.let { Mesh.label(it) }))
+    if (!run.isNullOrBlank()) TaskLinks.pending = listOf(at, session, task.orEmpty(), run)
+    Meta.opener(at, session)
 }
 
 /** Has every chat the run started said how its first turn finished, or is the run over long

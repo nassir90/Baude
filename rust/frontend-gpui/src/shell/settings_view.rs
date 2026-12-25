@@ -111,17 +111,32 @@ impl Shell {
             self.skin = std::rc::Rc::new(frontend_gpui::skin::Skin::new_picked(&self.package, &super::side_panel::icons(&self.skin_pages), picked));
             cx.notify();
         }
-        let theme = self.area.settings.theme().map(str::to_owned);
+        let picked = self.area.settings.theme();
+        let kept = || self.area.file.as_ref().and_then(|_| client_core::state::Settings::load_default().ok()).map_or_else(|| self.area.settings.theme.clone(), |s| s.theme);
+        frontend_gpui::theme::preview_over(picked, kept, cx);
+        let theme = frontend_gpui::theme::drawn(picked, cx);
         if theme != self.applied_theme {
-            self.applied_theme = theme;
             // (an installed theme is a folder holding its package, or the folder unpacked: BaudeInternal#1043)
-            let path = client_core::themes::picked_in(&self.area.settings);
-            match frontend_gpui::theme::load(path.as_deref()) {
+            let path = match frontend_gpui::theme::previewed(picked, cx) {
+                Some(name) => client_core::themes::kept(&name),
+                // (the one it was started in, till another's picked)
+                None => match &self.launch_theme {
+                    Some((path, over)) if over.as_deref() == picked => Some(path.clone()),
+                    _ => client_core::themes::picked_in(&self.area.settings),
+                },
+            };
+            self.applied_theme = theme;
+            match frontend_gpui::theme::load_picked(path.as_deref()) {
                 Ok(package) => {
                     self.pending_theme = Some(package);
                     self.pending_scene = Some(path);
                 }
-                Err(error) => self.failure = Some(error.to_string()),
+                Err(why) => {
+                    let said = frontend_gpui::theme::refused(self.applied_theme.name.as_deref().unwrap_or_default(), &why);
+                    self.toast_with(said, None, 8, cx);
+                    self.pending_theme = frontend_gpui::theme::load(None).ok();
+                    self.pending_scene = Some(None);
+                }
             }
             cx.notify();
         }

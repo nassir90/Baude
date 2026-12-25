@@ -1,5 +1,7 @@
 //! How the suite's windows open: Baude's, Record's, Emission's and Multiplex's, and those moved out of them.
 
+use std::time::Duration;
+
 use client_core::restart::{Place, placed};
 use gpui::{AnyWindowHandle, App, Bounds, Pixels, Window, WindowBounds, WindowDecorations, WindowOptions, point, px, size};
 
@@ -91,6 +93,19 @@ pub fn options(bounds: Bounds<Pixels>, app_id: Option<&str>) -> WindowOptions {
         focus: !client_core::dock::kept_off(),
         ..Default::default()
     }
+}
+
+/// How long this thread's been at work since it started.
+#[cfg(unix)]
+pub fn worked() -> Duration {
+    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: a clock every Unix here has, written into a value of ours.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
+    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
+}
+#[cfg(not(unix))]
+pub fn worked() -> Duration {
+    Duration::ZERO
 }
 
 /// Each of the suite's programs is made by application, so none started by a test gets a tile on the Dock.

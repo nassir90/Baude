@@ -1,0 +1,11 @@
+{
+  "id": "421-memory-opens-editable",
+  "rows": [
+    "P755-1"
+  ],
+  "feature": "A Bot's Memory opens ready to be changed, the Bot's own changes in place",
+  "check": "Given a Bot's memory, when its page is opened on the phone, then it can be typed in at once: no Edit button, and no keyboard till it's tapped. While it's still being read the page is empty, not said to be a memory with nothing in it. Given changes the Bot made that aren't reviewed, then each is among the text where it was made, what went and what came marked, with Accept and Reject below, and the text around them can still be typed in. When one's accepted or rejected, then only it is settled, and the host's file says so.",
+  "gtk": "",
+  "gpui": "",
+  "android": "Memory.kt MemoryText, ReviewText"
+}

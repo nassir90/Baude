@@ -1,6 +1,7 @@
 //! Read a browser's cookie database without modifying its profile.
 //! Partitioned cookies stay in their source browser because the portable cookie
 //! interface cannot preserve their isolation boundaries.
+use crate::copy::say;
 use super::protocol::Cookie;
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
@@ -12,7 +13,7 @@ pub struct ImportedCookies {
 
 fn database(path: &Path) -> Result<Connection, String> {
     let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|_| "Cannot open the selected browser's cookie database")?;
+        .map_err(|_| say("emission.cookies_unopened", &[]))?;
     db.busy_timeout(std::time::Duration::from_secs(3))
         .map_err(|e| e.to_string())?;
     Ok(db)
@@ -32,7 +33,7 @@ fn same_site(value: i64) -> Option<String> {
 pub fn firefox(profile: &Path) -> Result<ImportedCookies, String> {
     let db = database(&profile.join("cookies.sqlite"))?;
     let mut query = db.prepare("SELECT name, value, host, path, expiry, isSecure, isHttpOnly, sameSite, originAttributes FROM moz_cookies")
-        .map_err(|_| "Unsupported Firefox cookie database")?;
+        .map_err(|_| say("emission.firefox_cookies_unsupported", &[]))?;
     let rows = query
         .query_map([], |row| {
             Ok((
@@ -55,7 +56,7 @@ pub fn firefox(profile: &Path) -> Result<ImportedCookies, String> {
         skipped: 0,
     };
     for row in rows {
-        let (cookie, attributes) = row.map_err(|_| "Cannot read a Firefox cookie")?;
+        let (cookie, attributes) = row.map_err(|_| say("emission.firefox_cookie_unread", &[]))?;
         if attributes.is_empty() {
             imported.cookies.push(cookie);
         } else {
@@ -86,14 +87,12 @@ pub fn chrome(
             [],
             |row| row.get(0),
         )
-        .map_err(|_| "Cannot read Chrome's cookie database version")?;
+        .map_err(|_| say("emission.chrome_version_unread", &[]))?;
     if version != 24 {
-        return Err(format!(
-            "Unsupported Chrome cookie database version {version}"
-        ));
+        return Err(say("emission.chrome_version_unsupported", &[("version", version.to_string().into())]));
     }
     let mut query = db.prepare("SELECT name, value, host_key, path, expires_utc, is_secure, is_httponly, samesite, encrypted_value, top_frame_site_key, has_expires FROM cookies")
-        .map_err(|_| "Unsupported Chrome cookie database")?;
+        .map_err(|_| say("emission.chrome_cookies_unsupported", &[]))?;
     let rows = query
         .query_map([], |row| {
             let expires: i64 = row.get(4)?;
@@ -120,7 +119,7 @@ pub fn chrome(
         skipped: 0,
     };
     for row in rows {
-        let (mut cookie, encrypted, partition) = row.map_err(|_| "Cannot read a Chrome cookie")?;
+        let (mut cookie, encrypted, partition) = row.map_err(|_| say("emission.chrome_cookie_unread", &[]))?;
         if !partition.is_empty() {
             imported.skipped += 1;
             continue;
@@ -130,12 +129,12 @@ pub fn chrome(
             let plain = decrypt(&encrypted)?;
             let (domain, value) = plain
                 .split_at_checked(32)
-                .ok_or("Invalid encrypted Chrome cookie")?;
+                .ok_or_else(|| say("emission.chrome_cookie_bad", &[]))?;
             if domain != Sha256::digest(cookie.domain.as_bytes()).as_slice() {
-                return Err("Chrome cookie belongs to a different domain".into());
+                return Err(say("emission.chrome_cookie_domain", &[]));
             }
             cookie.value =
-                String::from_utf8(value.to_vec()).map_err(|_| "Invalid Chrome cookie text")?;
+                String::from_utf8(value.to_vec()).map_err(|_| say("emission.chrome_cookie_bad_text", &[]))?;
         }
         imported.cookies.push(cookie);
     }

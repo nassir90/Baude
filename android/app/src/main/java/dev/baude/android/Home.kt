@@ -440,7 +440,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         // (the top: over a theme's scene it scrolls with the list, under the stage (open ground where the scene's
         // tree and presents show), so the cards ride up over the scene; else it stays put over the list)
         val top = @Composable {
-        if (Mesh.hosts.isEmpty()) GreyBanner("Add a host to see its sessions.", onClick = { adding = true })
+        if (Mesh.hosts.isEmpty()) GreyBanner(Wording.Sidebar.addAHost, onClick = { adding = true })
         // the top: New session and the host it's on, the Inbox, then the search and ⋮ (Baude's sidebar's top box)
         OnPanel(skin, "search") {
         Column(Modifier.padding(start = 8.dp, end = 8.dp, top = 8.dp, bottom = 4.dp)
@@ -760,12 +760,12 @@ private fun HeaderIn(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle:
             val style = if (skin != null) Type.folder.copy(fontSize = Tokens.Font.body * 0.85f).skinned(skin, 1.6f).overScene(skin) else Type.folder.copy(fontSize = Tokens.Font.body * 0.85f)
             Text(sec.label, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).weight(1f, fill = false))
-            Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(24.dp).alpha(if (folded || skin != null) 0.75f else 0.4f).overScene(skin), contentAlignment = Alignment.Center) {
                 Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                     if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
             }
         }
-        if (plus != null) Box(Modifier.size(24.dp).alpha(0.75f).clip(RoundedCornerShape(6.dp)).clickable(onClick = plus),
+        if (plus != null) Box(Modifier.size(24.dp).alpha(0.75f).overScene(LocalSkin.current?.takeIf { LocalOverScene.current }).clip(RoundedCornerShape(6.dp)).clickable(onClick = plus),
             contentAlignment = Alignment.Center) {
             Icon(Adwaita.ListAdd, sec.hostId?.let {
                 Wording.Sidebar.newSessionInOn(folder = shortPath(it, sec.folder.orEmpty()), host = Mesh.label(it))
@@ -846,7 +846,7 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
 fun ModelTag(value: String, name: String) {
     val c = LocalBaude.current
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp)) }
+        modelLogo(value, name)?.let { Icon(it, null, tint = c.dim, modifier = Modifier.size(14.dp.icon)) }
         Text(name, style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
             modifier = Modifier.widthIn(max = 90.dp))  // (the title keeps most of a phone's row)
     }

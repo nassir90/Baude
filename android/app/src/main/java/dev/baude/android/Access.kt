@@ -35,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -146,8 +147,12 @@ private fun ToField(label: String, keys: List<String>, host: Any, known: Map<Str
     LaunchedEffect(typing) { if (typing) runCatching { focus.requestFocus() } }
     val sight = remember { BringIntoViewRequester() }
     val ime = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(typing, ime) { if (typing) sight.bringIntoView() } // (the keyboard up: the field over it, its list
-    // with it: BaudeInternal#315)
+    LaunchedEffect(typing, ime) { // (the keyboard up: the field over it, its list with it: BaudeInternal#315)
+        if (typing) {
+            withFrameNanos {} // (the page laid out over the keyboard as it is now: else its last step is missed)
+            sight.bringIntoView()
+        }
+    }
     Box(modifier.bringIntoViewRequester(sight)) {
         val shape = RoundedCornerShape(8.dp)
         Box(Modifier.fillMaxWidth().clip(shape).background(c.fg.copy(alpha = 0.08f))

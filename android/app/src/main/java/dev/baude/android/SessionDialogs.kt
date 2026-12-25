@@ -22,6 +22,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -30,17 +31,20 @@ import androidx.compose.ui.unit.dp
 fun tidy(text: String): String = text.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
 
 /** A text entry that takes focus when it opens, and confirms on Done (Baude's Gtk.Entry with activates_default);
- * secret: what's typed shown as dots (Gtk.PasswordEntry); enabled false: greyed and not typed in (insensitive). */
+ * secret: what's typed shown as dots (Gtk.PasswordEntry); enabled false: greyed and not typed in (insensitive). What's
+ * in it as it takes focus (a name to change) is selected, so what's typed replaces it. */
 @Composable
 fun NameField(value: String, set: (String) -> Unit, hint: String, onDone: () -> Unit, focus: Boolean = true,
               secret: Boolean = false, enabled: Boolean = true) {
     val c = LocalBaude.current
     val focusing = remember { FocusRequester() }
+    var field by remember { mutableStateOf(TextFieldValue(value, if (focus) TextRange(0, value.length) else TextRange(value.length))) }
+    val now = if (field.text == value) field else TextFieldValue(value, TextRange(value.length)) // (set from outside)
     LaunchedEffect(Unit) { if (focus) focusing.requestFocus() }
     Box(Modifier.fillMaxWidth().alpha(if (enabled) 1f else 0.5f).clip(RoundedCornerShape(8.dp)).background(c.fg.copy(alpha = 0.08f))
         .padding(horizontal = 10.dp, vertical = 9.dp)) {
         if (value.isEmpty()) Text(hint, style = Type.body, color = c.dim)
-        BasicTextField(value, set, enabled = enabled, singleLine = true, textStyle = Type.body.copy(color = c.fg),
+        BasicTextField(now, { field = it; if (it.text != value) set(it.text) }, enabled = enabled, singleLine = true, textStyle = Type.body.copy(color = c.fg),
             cursorBrush = SolidColor(c.accentBg), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { onDone() }), modifier = Modifier.fillMaxWidth().focusRequester(focusing),
             visualTransformation = if (secret) androidx.compose.ui.text.input.PasswordVisualTransformation()

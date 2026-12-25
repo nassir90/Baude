@@ -4,6 +4,7 @@
     "published": "Published {$title} ↗",
     "untitled": "Artifact",
     "link_version": "v{$version}",
-    "copy_link": "Copy link"
+    "copy_link": "Copy link",
+    "no_browser": "No browser to open it in"
   }
 }

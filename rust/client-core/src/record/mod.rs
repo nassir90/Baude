@@ -82,7 +82,7 @@ pub fn noun(plural: bool) -> String {
 
 /// What there's one of per subject.
 pub fn book(plural: bool) -> String {
-    format!("Notebook{}", if plural { "s" } else { "" })
+    crate::copy::say(if plural { "record.books" } else { "record.book" }, &[])
 }
 
 /// The part of a name you choose: its spaces evened out.

@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -215,8 +216,10 @@ class Skin(val pkg: ThemePackage, private val o: JSONObject) {
 val LocalSkin = staticCompositionLocalOf<Skin?> { null }
 
 /** The skin that dresses a screen over the theme's scene (Home, the Inbox, a pane over them): one with a scene to be
- * over, and not plain (Skin.plain: a plain skin's app draws its own surfaces, opaque, in the theme's colours). */
-val sceneSkin: Skin? @Composable get() = LocalSkin.current?.takeIf { !it.plain && ThemeScene.active.value?.scene != null }
+ * over, and not plain (Skin.plain: a plain skin's app draws its own surfaces, opaque, in the theme's colours). With two
+ * panes there's none: they're cards on the frame (PaneFrame), which covers the scene. */
+val sceneSkin: Skin? @Composable get() = LocalSkin.current?.takeIf {
+    !it.plain && ThemeScene.active.value?.scene != null && Panes.second.value == null }
 
 /** Whether what's drawn is over a theme's scene (Home, the Inbox): bars see-through, surfaces in the skin's looks. */
 val LocalOverScene = androidx.compose.runtime.compositionLocalOf { false }
@@ -232,7 +235,24 @@ val Skin.headerInk: Color get() = Skin.color(header.optString("ink"), Color.Whit
 /** Words drawn over the scene (the header's, a folder's name): white, with a shadow. */
 fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else copy(
     color = skin.headerInk,
-    shadow = Shadow(Skin.color(skin.header.optString("shadow"), Color(0x73000000)), Offset(0f, 2f), 12f))
+    shadow = Shadow(skin.headerShadow, Offset(0f, 2f), 12f))
+
+/** The shadow under what's drawn straight on the scene (skin.json's header.shadow). */
+private val Skin.headerShadow: Color get() = Skin.color(header.optString("shadow"), Color(0x73000000))
+
+/** The header's icons over the scene, with the shadow its words have (overScene): nothing without a skin. */
+fun Modifier.overScene(skin: Skin?): Modifier = if (skin == null) this else drawWithCache {
+    val under = obtainGraphicsLayer()
+    onDrawWithContent {
+        under.record { this@onDrawWithContent.drawContent() }
+        under.colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(skin.headerShadow.copy(alpha = 1f))
+        under.alpha = skin.headerShadow.alpha
+        under.renderEffect = androidx.compose.ui.graphics.BlurEffect(6f, 6f, androidx.compose.ui.graphics.TileMode.Decal)
+        under.topLeft = androidx.compose.ui.unit.IntOffset(0, 2)
+        drawLayer(under)
+        drawContent()
+    }
+}
 
 /** Content drawn straight on the scene (a bar's buttons, a folder's arrow and +) in the header's ink, as its words
  * are (overScene): not the scheme's, dark in light mode; without a skin, as it is. */

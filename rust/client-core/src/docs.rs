@@ -79,7 +79,7 @@ impl DocsRequest {
         .await;
         match answer {
             Ok(res) => res,
-            Err(_) => Err("the server didn't answer".into()),
+            Err(_) => Err(say("hosts.no_answer", &[])),
         }
     }
 }

@@ -245,7 +245,7 @@ private fun NewGroupForm(f: JSONObject) {
     val (field, setField) = formText(f, "name")
     val name = field.text
     val wrong = MetaTools.wrong("new_group", JSONObject().put("name", name))
-    FormFrame(f, wrong, body = "A list of chats of its own, picked in ⋮ → Groups.", submit = {
+    FormFrame(f, wrong, body = Wording.Meta.groupBody, submit = {
         wrong ?: run {
             val g = name.split(Regex("\\s+")).filter { it.isNotEmpty() }.joinToString(" ")
             HomePrefs.made.add(g)

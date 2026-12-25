@@ -277,7 +277,9 @@ open class Connection(
     @Volatile private var seen = LinkReasons.Seen()
     private val logged get() = subscribes && place !is Place.Phone // (a watch's link is its connection's, told by it)
 
-    private fun named(): String? = try { host?.label ?: Mesh.label(id) } catch (_: Throwable) { null }
+    /** Its host as Telemetry's Connections names it: your name for it, else its own, else where it is. */
+    internal fun named(): String? = try { Mesh.label(id) } catch (_: Throwable) {
+        host?.name?.ifBlank { null } ?: info?.name?.ifBlank { null } ?: host?.address }
 
     private fun cameUp() {
         val now = SystemClock.elapsedRealtime()
@@ -306,7 +308,7 @@ open class Connection(
             tryAt = SystemClock.elapsedRealtime()
             try {
                 run()
-                if (!stopped && !cut) set("down", said.ifBlank { if (reached) "lost the connection to the host" else "lost the connection before the host answered" })
+                if (!stopped && !cut) set("down", said.ifBlank { if (reached) Wording.Link.lost else Wording.Link.lostBeforeAnswer })
                 if (!cut) ended(reached, why)
             } catch (e: Exception) {
                 seen = seen.copy(noRoute = e is NoRoute, error = when { // (silent: the socket closed for it, not its error)
@@ -416,7 +418,7 @@ open class Connection(
 
     /** (up) Taken for gone, not heard from: down at once (nothing more sent on it), and let go of. */
     private fun silent() {
-        said = "the host stopped answering"
+        said = Wording.Link.stoppedAnswering
         seen = seen.copy(silent = true)
         if (state == "up") going()
         end()
@@ -466,15 +468,15 @@ open class Connection(
             s.connect(15_000)
             ExecPipe((s.openChannel("exec") as ChannelExec).apply { setCommand(CONNECT) })
         }
-        is Place.Phone -> throw NoRoute("this phone's own host isn't reached over ssh")
+        is Place.Phone -> throw NoRoute(Wording.Link.phoneOwn)
         is Place.Member -> {
-            val v = route(p.member) ?: throw NoRoute("none of your hosts reaches it now")
+            val v = route(p.member) ?: throw NoRoute(Wording.Link.noRoute)
             via = v
             val ch = try {
                 v.exec()
             } catch (_: Exception) {
                 null
-            } ?: throw NoRoute("${v.host?.label ?: "its host"} went")
+            } ?: throw NoRoute(Wording.Link.routeWent(host = v.host?.label ?: Wording.Link.itsHost))
             end = { ch.disconnect() }
             ExecPipe(ch)
         }
@@ -548,7 +550,7 @@ open class Connection(
         else ask(Msg.Relay(to = member).json()) { reply ->
             if (reply.optString("op") == Op.RELAYED) hello()
             else {
-                said = Msg.Error.from(reply).said ?: "${via?.host?.label ?: "its host"} couldn't reach it"
+                said = Msg.Error.from(reply).said ?: Wording.Link.viaFailed(host = via?.host?.label ?: Wording.Link.itsHost)
                 seen = seen.copy(noRoute = true)
                 end()
             }
@@ -602,7 +604,7 @@ open class Connection(
             for (i in 0 until 10) if (!ch.closed) Thread.sleep(50) // (its exit status comes after its end: a moment)
             stderr.join(500)
             seen = seen.copy(said = said, exit = ch.exit)
-            if (said.isBlank() && ch.exit > 0) said = "the host's command ended (status ${ch.exit})"
+            if (said.isBlank() && ch.exit > 0) said = Wording.Link.commandEnded(status = ch.exit.toString())
             if (place is Place.Direct && (ch.exit == 127 || "No such file or directory" in said || "not found" in said))
                 said = Wording.Hosts.noCommands(host = host?.label ?: id)
         }
@@ -703,11 +705,11 @@ open class Connection(
     private fun plain(e: Exception): String {
         val m = e.message ?: e.javaClass.simpleName
         return when {
-            signError != null -> "this phone's key couldn't sign: $signError"
-            m.contains("Auth fail", true) -> "this phone's key isn't in the host's authorized_keys"
-            m.contains("timeout", true) || m.contains("timed out", true) -> "the host didn't answer"
-            m.contains("UnknownHost", true) || e is java.net.UnknownHostException -> "no such host"
-            m.contains("Connection refused", true) -> "the host refused the connection"
+            signError != null -> Wording.Link.keyNotSigned(why = signError.toString())
+            m.contains("Auth fail", true) -> Wording.Link.keyNotListed
+            m.contains("timeout", true) || m.contains("timed out", true) -> Wording.Link.noAnswer
+            m.contains("UnknownHost", true) || e is java.net.UnknownHostException -> Wording.HostStatus.noSuchHost
+            m.contains("Connection refused", true) -> Wording.Link.refused
             else -> m
         }
     }

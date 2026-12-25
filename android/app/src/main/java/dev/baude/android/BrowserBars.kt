@@ -59,7 +59,7 @@ import androidx.compose.ui.unit.sp
 
 /** The bar: Emission's own, its parts in its order. go: the address typed (activated, as its entry is). */
 @Composable
-fun EmissionBar(b: Browser, profile: String, profileMenu: () -> Unit, exitNode: @Composable () -> Unit, go: (String) -> Unit, nav: (String) -> Unit, newTab: () -> Unit) {
+fun EmissionBar(b: Browser, profile: String, profileMenu: () -> Unit, menu: @Composable () -> Unit, exitNode: @Composable () -> Unit, go: (String) -> Unit, nav: (String) -> Unit, newTab: () -> Unit) {
     val c = LocalBaude.current
     Row(
         Modifier.fillMaxWidth().background(c.frame).statusBarsPadding().height(Gap.bar).padding(horizontal = 6.dp),
@@ -72,12 +72,15 @@ fun EmissionBar(b: Browser, profile: String, profileMenu: () -> Unit, exitNode: 
         AddressField(b.shownUrl.value, go, Modifier.weight(1f))
         IconButton(Adwaita.TabNew, Wording.Browser.newTab, onClick = newTab)
         exitNode()
+        Box { // (menu: the profile's, dropped from its name)
+        menu()
         Row(Modifier.heightIn(min = Gap.barButton).clickable(onClick = profileMenu).padding(horizontal = 8.dp), // (who: the profile's, the Bot's
             verticalAlignment = Alignment.CenterVertically) {                        // own, shown not changed here)
             Text(profile, style = Type.bold, color = c.fg.copy(alpha = c.fg.alpha * 0.5f), maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 96.dp))
             Icon(Adwaita.PanDown, null, tint = c.fg.copy(alpha = c.fg.alpha * 0.5f),
                 modifier = Modifier.size(16.dp.icon))
+        }
         }
     }
 }
@@ -170,8 +173,8 @@ fun TabStrip(
                         .clickable(enabled = enabled) { pick(t.id) }.padding(start = 8.dp, end = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    if (t.loading) CircularProgressIndicator(Modifier.size(14.dp), color = ink, strokeWidth = 1.5.dp)
-                    else Spacer(Modifier.size(14.dp))
+                    if (t.loading) CircularProgressIndicator(Modifier.size(14.dp.icon), color = ink, strokeWidth = 1.5.dp)
+                    else Spacer(Modifier.size(14.dp.icon))
                     Text(t.label, style = Type.caption.copy(fontSize = 13.sp), color = ink, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
                         modifier = Modifier.weight(1f).padding(horizontal = 4.dp))

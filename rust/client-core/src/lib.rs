@@ -106,6 +106,8 @@ pub mod linked_media;
 /// Another host's files looked for, and brought here to be shown.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host_files;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod host_stream;
 /// Images, PDFs and paths attached to a message as it's written.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;
@@ -143,6 +145,7 @@ pub mod record_launch;
 pub mod resources;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod restart;
+pub mod revert;
 pub mod restart_status;
 pub mod row_menu;
 #[cfg(not(target_arch = "wasm32"))]

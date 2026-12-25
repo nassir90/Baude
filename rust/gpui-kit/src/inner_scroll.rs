@@ -38,7 +38,7 @@ pub fn inner_scroll(id: ElementId, most: Pixels, child: AnyElement, window: &mut
         .relative()
         .w_full()
         .on_scroll(round)
-        .child(div().id(id).w_full().max_h(most).overflow_y_scroll().track_scroll(&handle).child(div().w_full().on_scroll(inside).child(child)))
+        .child(div().id(id).w_full().max_h(most).overflow_y_scroll().track_scroll(&handle).child(div().w_full().on_scroll(inside).child(crate::text::scrolling_box(handle.clone(), child))))
         .child(
             div().absolute().inset_0().child(
                 crate::scroll::Scrollbar::vertical(&handle).scrollbar_show(crate::scroll::ScrollbarShow::Scrolling),

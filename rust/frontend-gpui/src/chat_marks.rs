@@ -72,10 +72,10 @@ pub fn compact_line(line: String, failed: bool, running: bool, body: f32, cx: &A
         .child(rule())
 }
 
-/// The header of anything folded in a chat: its arrow (› closed, ⌄ open), then its words; its click is the caller's.
-pub fn disclosure(id: impl Into<ElementId>, open: bool, arrow: gpui::Hsla, words: gpui::Div) -> gpui::Stateful<gpui::Div> {
-    row()
-        .id(id)
+/// The header of anything folded in a chat: its arrow (› closed, ⌄ open), then its words; its click is the caller's. on: the row
+/// it's made on (ui::row()).
+pub fn disclosure(on: gpui::Div, id: impl Into<ElementId>, open: bool, arrow: gpui::Hsla, words: gpui::Div) -> gpui::Stateful<gpui::Div> {
+    on.id(id)
         .gap(px(6.))
         .cursor_pointer()
         .child(icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" }).text_color(arrow))
@@ -84,7 +84,7 @@ pub fn disclosure(id: impl Into<ElementId>, open: bool, arrow: gpui::Hsla, words
 
 /// A summary's heading, folded or open. tools: the tools the conversation had used, said as it's pointed at.
 pub fn summary_heading(id: impl Into<ElementId>, open: bool, tools: String, body: f32, cx: &App) -> gpui::Stateful<gpui::Div> {
-    disclosure(id, open, cx.theme().foreground, div().opacity(0.6).child(say("compaction.summary", &[])))
+    disclosure(row(), id, open, cx.theme().foreground, div().opacity(0.6).child(say("compaction.summary", &[])))
         .text_size(px(body * SMALL))
         .when(!tools.is_empty(), |el| {
             el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tools.clone()).build(window, cx))

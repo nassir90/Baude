@@ -264,13 +264,13 @@ pub(super) fn disclosure_head(
     index: usize,
 ) -> gpui::Stateful<gpui::Div> {
     let (shell, toggle_key) = (shell.clone(), (key.to_owned(), false));
-    let head = frontend_gpui::chat_marks::disclosure(SharedString::from(id), open, arrow, words);
+    let head = row();
     #[cfg(any(test, feature = "snapshot"))]
     let head = {
         let key = key.to_owned();
         head.on_children_prepainted(move |parts, _, _| super::disclosure_probe::laid_out(&key, parts))
     };
-    head.on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
+    frontend_gpui::chat_marks::disclosure(head, SharedString::from(id), open, arrow, words).on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
 }
 
 /// A run of calls folded into one line: "› 5 tool calls, 1 failed", a spinner after it while one
@@ -1058,7 +1058,7 @@ pub(super) fn sent_each(images: &[ToolImage], wide: f32, tall: f32, c: &Ctx, cx:
 impl Shell {
     /// A chat's list with an open summary's heading pinned over its top as it's read (chat_marks::pinned). well: the
     /// chat's; none: Meta's conversation.
-    pub(super) fn with_pinned(&self, list: AnyElement, well: Option<super::wells::WellId>, body: f32, cx: &Context<Self>) -> gpui::Div {
+    pub(super) fn with_pinned(&self, list: AnyElement, well: Option<client_core::wells::WellId>, body: f32, cx: &gpui::Context<Self>) -> gpui::Div {
         let shell = cx.entity().downgrade();
         frontend_gpui::chat_marks::pinned(list, cx.theme().list, body, move |open, _, cx| {
             let _ = shell.update(cx, |this, cx| {
@@ -1083,7 +1083,7 @@ impl Shell {
 
     /// The `summary:PX` scene: the chat's compaction's summary opened once it's read, the chat scrolled PX past its mark.
     #[cfg(feature = "snapshot")]
-    pub(super) fn summary_scene(past: f32, cx: &mut Context<Self>) {
+    pub(super) fn summary_scene(past: f32, cx: &mut gpui::Context<Self>) {
         cx.spawn(async move |weak, cx| {
             let mut found = None;
             for _ in 0..100 {

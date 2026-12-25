@@ -237,7 +237,7 @@ mod scene {
                 dismissed: false,
                 the_ask: Some(ask.into()),
             }),
-            ChatBlock::StartPrompt("Look after the garden.".into()),
+            ChatBlock::StartPrompt { text: "Look after the garden.".into(), images: vec![] },
             ChatBlock::User("<baude-sender name=\"Shed\" host=\"6a78\" host_name=\"shed\" session=\"78a4\" kind=\"bot\">never copied</baude-sender>\n\nThe hose is fixed.".into()),
             ChatBlock::ApiError("API Error: never copied".into()),
             ChatBlock::Interrupted,

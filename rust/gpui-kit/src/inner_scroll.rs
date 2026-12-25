@@ -4,11 +4,11 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, ScrollWheelEvent,
+    AnyElement, App, ElementId, InteractiveElement, ParentElement, Pixels, ScrollHandle, ScrollEvent,
     StatefulInteractiveElement, Styled, Window, div, px,
 };
 
-type Wheel = Box<dyn Fn(&ScrollWheelEvent, &mut Window, &mut App)>;
+type Wheel = Box<dyn Fn(&ScrollEvent, &mut Window, &mut App)>;
 
 /// The wheel's listeners for a box that scrolls by handle: the first for what's in it (told before the box scrolls,
 /// whether it will), the second for what's round it (the wheel stopped there if the box took it).

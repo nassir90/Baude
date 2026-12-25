@@ -79,6 +79,8 @@ mod model_palette;
 #[cfg(feature = "snapshot")]
 mod new_host_scene;
 #[cfg(feature = "snapshot")]
+mod list_follows_scene;
+#[cfg(feature = "snapshot")]
 mod names_scene;
 #[cfg(feature = "snapshot")]
 mod stream_scene;
@@ -109,6 +111,7 @@ mod session_list;
 mod cycle_probe;
 mod bar_probe;
 mod switch_probe;
+mod freeze_scene;
 mod meta_long_probe;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
@@ -246,6 +249,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
     });
+    // (a window that stands still tells of itself: Settings → Telemetry. Not a shot's or a scene's, but the one for it)
+    if (launch.snapshot.is_none() && launch.scene.is_empty()) || freeze_scene::each(&launch.scene).is_some() {
+        client_core::freezes::install("baude");
+    }
     // (before the window: a chat shown at once waits for as little of it as may be)
     client_core::warm::ahead();
     // (text drawn as GTK's is: not thickened)
@@ -263,7 +270,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         })?
     };
-    gpui_platform::application()
+    // (measured, or started again by its own scene: a test's, whatever started it)
+    if cycle_probe::hidden(&launch.scene) || scene_restarts() {
+        client_core::dock::keep_off();
+    }
+    frontend_gpui::app_window::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             if cfg!(windows) {
@@ -369,11 +380,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .spawn(async move |cx| match opening.await {
                         Ok(window) => cx.update(|cx| {
                             app_update::watch_start(cx);
-                            if scene_restarts() {
-                                return;
-                            }
-                            cx.activate(true);
-                            let _ = window.update(cx, |_, window, _| window.activate_window());
+                            frontend_gpui::app_window::to_front(window, cx);
                             client_core::dock::bring_to_front();
                         }),
                         Err(error) => {
@@ -1655,6 +1662,10 @@ impl Shell {
             shell.scene_new_host(spec.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("list-follows:")) {
+            shell.scene_list_follows(case.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if let Some(step) = launch.scene.iter().find_map(|s| s.strip_prefix("names:")) {
             shell.scene_names(step.to_owned(), window, cx);
         }
@@ -1848,6 +1859,9 @@ impl Shell {
         }
         Self::panels_scene(&launch.scene, window.window_handle(), cx);
         shell.side.scene_running = panels_scene::running(&launch.scene);
+        if let Some(each) = freeze_scene::each(&launch.scene) {
+            Self::freeze_scene(each, cx);
+        }
         if let Some(rounds) = switch_probe::rounds(&launch.scene) {
             Self::switch_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
@@ -4696,8 +4710,7 @@ impl Shell {
                     ResourceWindow::Kubernetes if this.res_views.kube.as_ref().and_then(|k| k.host.as_ref()) == Some(&host) => this.res_close(Which::Kube, window, cx),
                     _ => {}
                 }
-                cx.activate(true);
-                let _ = target.update(cx, |_, window, _| window.activate_window());
+                frontend_gpui::app_window::to_front(target, cx);
             });
         })
         .detach();
@@ -4719,10 +4732,7 @@ impl Shell {
         cx.spawn(async move |_, cx| {
             if let Ok(window) = opening.await {
                 eprintln!("baude: another window opened");
-                let _ = cx.update(|cx| {
-                    cx.activate(true);
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
-                });
+                let _ = cx.update(|cx| frontend_gpui::app_window::to_front(window, cx));
             }
         })
         .detach();

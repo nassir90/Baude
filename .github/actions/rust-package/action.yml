@@ -72,7 +72,13 @@ runs:
         rm -rf target/sherpa-onnx-prebuilt
         cargo clean --release -p sherpa-onnx-sys || true
         case "${{ inputs.app }}" in
-          daemon) cargo build --release -p baude-daemon --features integrations ;;
+          daemon)
+            if [ "${{ runner.os }}" = Windows ]; then
+              # (its functions' names in a .pdb of their own too, for its package: package.sh)
+              cargo rustc --release -p baude-daemon --bin baude-daemon --features integrations -- -C link-arg=/PDBSTRIPPED:target/names.pdb
+            else
+              cargo build --release -p baude-daemon --features integrations
+            fi ;;
           gpui) cargo build --release -p frontend-gpui --features "${FEATURES:-gpui}" ;;
         esac
         # (the companion apps beside the desktop, drawn by GPUI too: Emission, Multiplex and Record on Linux and macOS)

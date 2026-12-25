@@ -280,13 +280,10 @@ fn comes_up(child: &mut Child, done: impl Fn() -> bool, within: Duration) -> io:
 /// The watcher of a version's start, in process pid.
 fn watcher(code: u64, pid: u32, args: &[OsString]) -> io::Result<Child> {
     let exe = crate::restart::program_path().ok_or_else(|| io::Error::other("no executable"))?;
-    Command::new(exe)
-        .arg(WATCH)
-        .args([code.to_string(), pid.to_string()])
-        .args(args)
-        .env(START, std::process::id().to_string())
-        .stdin(Stdio::null())
-        .spawn()
+    let mut command = Command::new(exe);
+    command.arg(WATCH).args([code.to_string(), pid.to_string()]).args(args).env(START, std::process::id().to_string()).stdin(Stdio::null());
+    crate::dock::hand_on(&mut command);
+    command.spawn()
 }
 
 /// This process replaced by program with args. A version of the site's that isn't this one is watched as it starts;

@@ -417,6 +417,13 @@ pub(crate) struct Session {
     pub queue_left: bool,
     /// Its agent sent a follow-up at the turn going on (not one the host keeps): one more turn of its own to come.
     pub sent_at_turn: bool,
+    /// When a turn ended with such a follow-up sent at it: that's its agent's still, for a moment (sessions::owes_turn).
+    pub followed_at: Option<f64>,
+    /// A turn ended as its agent was being stopped, with messages queued: sent once that's gone.
+    pub queue_due: bool,
+    /// What its agent was refused for, its sign-in, is made good: another agent started with its next message, whatever
+    /// this one still runs.
+    pub login_changed: bool,
     /// A remote Bot's Home.md, fetched for its child before its agent starts (prefetch_bot_memory).
     pub remote_bot_memory: Option<String>,
     /// At its browser's tools now (Emission's: what its browser glows for), and whose call's begun (None: its own,

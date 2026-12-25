@@ -56,3 +56,10 @@ fun parts(v: View, merged: Boolean = false): List<SemanticsNode> {
     fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap(::walk)
     return roots(v).flatMap { walk(it.semanticsOwner.run { if (merged) rootSemanticsNode else unmergedRootSemanticsNode }) }
 }
+
+/** What's changed in v composed and laid out: a list composes its items only as it's laid out. */
+fun drawn(v: View) {
+    settle()
+    roots(v).forEach { it.measureAndLayoutForTest() }
+    settle()
+}

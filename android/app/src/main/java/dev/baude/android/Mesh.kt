@@ -141,7 +141,9 @@ class Chat(hostId: String, sid: String) {
     val dropping = HashSet<String>()          // (queued messages dropped here, till its host's answered: what it said
                                               // of its queue before that still has them, Mesh.queueIn)
     val edit = mutableStateOf<String?>(null)  // (a queued message's revert: text for the box, before what's written)
-    var typed = ""                            // (what's in the box, kept as it's written)
+    val box = mutableStateOf("")              // (what's in its box: the chat's, whatever page shows it, one made anew too)
+    var typed by box
+    var keepPlace: (() -> Unit)? = null       // (a page showing it: where it's scrolled to kept now, as another's made)
     val boxText = mutableStateOf<String?>(null) // (text for the box in place of what's there: its host's draft)
     val sync = HostDraft("session") { this.sid } // (its box's draft, as its host keeps it: every box's rules, Mesh.bindDraft)
     val head get() = sync.head
@@ -690,7 +692,10 @@ object Mesh {
                     }
                     for (it in opened(c.id).filter { coming?.says(it.sid) != false }) {
                         val listed = now.firstOrNull { s -> s.id == it.sid }
-                        if (listed != null) rotated(it, listed) // (not listed now: nothing to go by)
+                        if (listed != null) {
+                            listed(it.calls, it.lines, working = isWorking(it))
+                            rotated(it, listed)
+                        } // (not listed now: nothing to go by)
                         Logins.follow(it)
                         senders(it) // (who its messages from others are from, if its host's store is newer)
                         read(it) // (its first read, or what it missed)
@@ -1458,6 +1463,7 @@ object Mesh {
                 }
                 else -> {
                     if (line.kind == "you") {
+                        overtaken(chat.calls, chat.lines)
                         for (f in line.files) f.picture?.away()
                         chat.sent.removeAll { it.id == line.uuid }
                         if (line.uuid != null) chat.queued.removeAll { it.tried && it.uuid == line.uuid } // (taken
@@ -1555,6 +1561,7 @@ object Mesh {
         }
         chat.rewound.addAll(part.rewound) // (what's still waiting, settled by the parts before it)
         chat.orphans.addAll(part.orphans)
+        if (chat.lines.any { it.kind == "you" }) overtaken(part.calls, part.lines)
         settle(part.calls, session(chat.hostId, chat.sid)?.state)
         val before = itemIndex(chat, chat.lines.size - 1) + 1
         val n = part.lines.size

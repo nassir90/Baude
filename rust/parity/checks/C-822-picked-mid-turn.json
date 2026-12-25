@@ -1,0 +1,7 @@
+{
+  "id": "C-822-picked-mid-turn",
+  "rows": [],
+  "feature": "A subscription picked for a chat while it's working",
+  "check": "Given a chat at work on one subscription, when another is picked for it, then the header shows the new one at once and the turn goes on. The chat's next message, typed or already queued, runs on the new one, with the conversation so far. A message already sent into the turn is answered first, by the agent that has it. If the first is picked again before the turn ends, nothing changes. If the host is restarted before the next message, the pick is kept. If the turn meets the first subscription's usage limit, that one is shown as used up, not the one picked.",
+  "gpui": "cargo test -p baude-daemon --test serve account_mid_turn"
+}

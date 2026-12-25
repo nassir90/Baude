@@ -216,6 +216,10 @@ fn a_busy_host_keeps_up_with_the_site_and_restarts_once_onto_the_newest() {
     let waiting_for = || host.ask(&json!({"op": "hello", "req": 1}))["server"]["restart"]["to"].clone();
     until(20, || waiting_for() == "c15");
     let waiting = waiting_for();
+    // (the one call Mesh and the restart dialog read says it too, and what a restart forced would stop)
+    let status = host.ask(&json!({"op": "restart_status", "req": 4}));
+    assert_eq!((&status["to"], &status["pending"]), (&json!("c15"), &json!(true)), "{status}");
+    assert_eq!(status["blockers"].as_array().map(Vec::len), Some(1), "{status}");
     // (pressed twice: with nothing newer than the one waiting, it's that one still, not "on the newest already")
     host.ask(&json!({"op": "update", "req": 2}));
     let update = host.ask(&json!({"op": "update", "req": 3}));

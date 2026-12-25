@@ -3,14 +3,14 @@
 //! Remove), and Restart Daemon (this machine's host restarted once nothing runs, said in a toast). What frames them,
 //! and how a rename, a removal or a restart's details are asked, is the window's own (AppDialogsHost).
 
-use client_core::{copy::say, mesh_versions, prefs, restart};
+use client_core::{copy::say, mesh_versions, prefs, restart, restart_status, state::HostItem};
 use gpui::{
     AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
     Styled, Window, div, prelude::FluentBuilder, px,
 };
 
 use crate::{
-    prefs_kit::{self as kit, Look},
+    prefs_kit::{self as kit, Look, Response},
     resources::ResourcesHost,
 };
 
@@ -24,8 +24,67 @@ pub trait AppDialogsHost: ResourcesHost {
     fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>);
     /// Mesh's Remove on a host: asked first (network.remove).
     fn ad_remove_host(&mut self, key: String, label: String, window: &mut Window, cx: &mut Context<Self>);
-    /// What a host's restart now waits for (an update's), where the window shows it; else nothing.
-    fn ad_waiting_for(&mut self, _key: String, _state: client_core::wire::types::RestartState, _cx: &mut Context<Self>) {}
+    /// A host's restart dialog (restart_dialog) opened: what its restart waits for, and Force Restart.
+    fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>);
+    /// That dialog closed.
+    fn ad_restart_close(&mut self, cx: &mut Context<Self>);
+    /// What's shown of hosts' restarts now, which are asked where they stand while it is (watch_restarts).
+    fn ad_restarts_shown(&self) -> RestartsShown;
+    /// The watch_restarts going on now: one at a time, each opened taking the last's place.
+    fn ad_restarts_watch(&mut self) -> &mut u64;
+    /// Whether the window opens chats: See Thread on the dialog's rows.
+    fn ad_sees_chats(&self) -> bool {
+        false
+    }
+    fn ad_see_chat(&mut self, _chat: HostItem, _window: &mut Window, _cx: &mut Context<Self>) {}
+}
+
+/// Whose restarts a window shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RestartsShown {
+    None,
+    /// The restart dialog, of the host with this key.
+    Of(String),
+    /// Mesh: every host's.
+    All,
+}
+
+/// The hosts whose restarts are shown asked where they stand (client_core::restart_status), now and every
+/// mesh_versions::LOOK_S till none is. Started as Mesh or a restart dialog opens or comes back to the front.
+pub fn watch_restarts<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
+    let watch = this.ad_restarts_watch();
+    *watch += 1;
+    let mine = *watch;
+    cx.spawn(async move |weak, cx| {
+        loop {
+            let shown = weak.update(cx, |this, cx| {
+                if *this.ad_restarts_watch() != mine {
+                    return false;
+                }
+                let network = this.res_network().clone();
+                let keys = match this.ad_restarts_shown() {
+                    RestartsShown::None => return false,
+                    RestartsShown::Of(key) => vec![key],
+                    RestartsShown::All => network.read(restart_status::askable),
+                };
+                for key in keys {
+                    let network = network.clone();
+                    let looked = this.res_runtime().spawn(async move { restart_status::look(&network, &key).await });
+                    cx.spawn(async move |weak, cx| {
+                        let _ = looked.await;
+                        let _ = weak.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
+                true
+            });
+            if !shown.unwrap_or(false) {
+                return;
+            }
+            cx.background_executor().timer(std::time::Duration::from_secs(mesh_versions::LOOK_S)).await;
+        }
+    })
+    .detach();
 }
 
 // ---- Changelog
@@ -130,6 +189,12 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
                             .on_click(cx.listener(move |this, _, _, cx| mesh_update(this, &m2, cx))),
                     );
                 }
+                if let Some(key) = m.ask.clone().filter(|_| m.can_restart()) {
+                    suffix = suffix.child(
+                        kit::text_button(SharedString::from(format!("restart-{}", m.id)), say("mesh_versions.restart", &[]))
+                            .on_click(cx.listener(move |this, _, _, cx| this.ad_restart_host(key.clone(), cx))),
+                    );
+                }
                 if let Some(key) = m.key.clone() {
                     let (k1, k2) = (key.clone(), key.clone());
                     let label = m.name.clone();
@@ -159,23 +224,8 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
                 if !rows.is_empty() {
                     g = g.child(kit::boxed(rows, look));
                 }
-                // (behind, with the newer version there already: what it waits for, and Details for what that is)
-                if let (Some(said), Some(state), Some(key)) = (m.waiting_said(), m.waiting.clone(), m.ask.clone()) {
-                    g = g.child(
-                        kit::row()
-                            .gap(px(8.))
-                            .child(kit::dim(said, look).flex_1())
-                            .child(
-                                kit::text_button(
-                                    SharedString::from(format!("waiting-{}", m.id)),
-                                    say("hosts.restart_details", &[]),
-                                )
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ad_waiting_for(key.clone(), state.clone(), cx)
-                                })),
-                            ),
-                    );
-                }
+                // (its update waiting, and for what: restart_status.rs)
+                g = g.children(m.restart.iter().map(|line| kit::dim(line.clone(), look)));
                 groups.push(g.into_any_element());
             }
         }
@@ -247,80 +297,138 @@ pub fn mesh_update<H: AppDialogsHost>(this: &mut H, m: &mesh_versions::Machine, 
 /// The host at key, called name, asked to update.
 pub fn update_host<H: AppDialogsHost>(this: &mut H, key: String, name: String, cx: &mut Context<H>) {
     let k = key.clone();
+    let from = this.ad_restarts_shown();
     this.res_call_host::<_, client_core::wire::types::Updating>(&key, mesh_versions::update_msg(), cx, move |this, reply, cx| {
-        let (said, state) = mesh_versions::update_said(&reply, &name);
+        let (said, waits) = mesh_versions::update_said(&reply, &name);
         this.ad_toast(said, None, 6, cx);
-        if let Some(state) = state {
-            this.ad_waiting_for(k.clone(), state, cx);
+        // (not over another host's, Update All's, nor once what it was pressed in is closed: Mesh says it too)
+        let shown = this.ad_restarts_shown();
+        if waits && shown == from && !matches!(shown, RestartsShown::Of(_)) {
+            this.ad_restart_host(k.clone(), cx);
         }
     });
 }
 
-// ---- Restart Daemon
+// ---- A host's restart
 
-/// ☰ → Restart Daemon: this machine's host restarted once nothing runs (an older one asked to quit then), what it's
-/// waiting for said in a toast with its Details; what went wrong said.
-pub fn restart_daemon<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
-    let Some(key) = this.res_network().read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) else {
-        this.ad_toast(say("hosts.daemon_restarted", &[]), None, 3, cx);
-        return;
+/// A host's restart dialog, this machine's or another's: the version waiting, what holds the restart or one forced
+/// would stop (See Thread on a chat's), Restart (once nothing's running) and Force Restart (now). Read from
+/// client_core::restart_status, as Mesh's lines are.
+pub fn restart_dialog<H: AppDialogsHost>(this: &mut H, key: &str, look: Look, cx: &mut Context<H>) -> AnyElement {
+    let dialog = this.res_network().read(|app| restart_status::dialog(app, key));
+    let sees = this.ad_sees_chats();
+    let list = dialog.rows.map(|rows| {
+        let rows: Vec<AnyElement> = if rows.is_empty() {
+            let nothing = say("hosts.restart_nothing", &[]);
+            vec![div().py(px(12.)).flex().justify_center().text_color(look.dim).child(nothing).into_any_element()]
+        } else {
+            rows.into_iter().enumerate().map(|(i, b)| blocker_row(i, b, key, sees, look, cx)).collect()
+        };
+        div().id("wait-list").max_h(px(320.)).overflow_y_scroll().child(kit::boxed(rows, look))
+    });
+    let lines = dialog.lines.into_iter().map(|line| kit::dim(line, look).w_full().text_center());
+    let extra = kit::column().gap(px(8.)).children(lines).children(list);
+    let mut responses = vec![
+        kit::response("wait-cancel", say(if dialog.can { "common.cancel" } else { "common.close" }, &[]), Response::Plain)
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.ad_restart_close(cx)))
+            .into_any_element(),
+    ];
+    if dialog.can {
+        for (id, label, kind, now) in [
+            ("wait-force", "hosts.force_restart", Response::Destructive, true),
+            ("wait-restart", "shared_settings.restart", Response::Suggested, false),
+        ] {
+            let key = key.to_owned();
+            responses.push(
+                kit::response(id, say(label, &[]), kind)
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.ad_restart_close(cx);
+                        restart_host(this, &key, now, cx);
+                    }))
+                    .into_any_element(),
+            );
+        }
+    }
+    kit::alert("waiting-for", dialog.heading, None, Some(extra.into_any_element()), responses, 560., look).into_any_element()
+}
+
+/// One thing that holds a restart: its icon or its Bot's picture, its name (what it runs in its tooltip).
+fn blocker_row<H: AppDialogsHost>(i: usize, b: restart_status::Blocker, key: &str, sees: bool, look: Look, cx: &mut Context<H>) -> AnyElement {
+    let prefix = match &b.bot {
+        Some((_, _, name)) => crate::side_pages::git::avatar(name, None, 20.),
+        None => kit::icon(kit::icon_path(b.icon), 16.)
+            .text_color(if b.waiting { look.warning } else { look.fg })
+            .into_any_element(),
     };
-    let k = key.clone();
-    let client = this.res_network().client(&key);
-    let task = this.res_runtime().spawn(async move { restart::send_restart(client, &restart::restart_msg(false)).await });
+    let see = b.session.filter(|_| sees).map(|id| {
+        let chat = HostItem { host: b.host.unwrap_or_else(|| key.to_owned()), id };
+        kit::text_button(SharedString::from(format!("see-{i}")), say("hosts.see_thread", &[]))
+            .on_click(cx.listener(move |this, _, window, cx| this.ad_see_chat(chat.clone(), window, cx)))
+            .into_any_element()
+    });
+    // (one line each, cut where it's too long, as GTK's: P489-1)
+    let title = div().truncate().child(b.title).into_any_element();
+    let tip = b.tip;
+    div()
+        .id(SharedString::from(format!("blocker-{i}")))
+        .child(kit::action_row_el("", Some(title), vec![prefix], see.into_iter().collect(), look))
+        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+        .into_any_element()
+}
+
+/// The host at key asked to restart, now or once nothing's running: what it does said in a toast (what it waits for,
+/// with its Details), or why it won't. A busy one on older code, which keeps no restart, is asked again till it's idle.
+pub fn restart_host<H: AppDialogsHost>(this: &mut H, key: &str, now: bool, cx: &mut Context<H>) {
+    // (named where there's more than one)
+    let host = this.res_network().read(|app| {
+        let remotes = &app.hosts.remotes;
+        (remotes.len() > 1).then(|| remotes.get(key).and_then(|r| r.label()).unwrap_or(key).to_owned())
+    });
+    let key = key.to_owned();
     cx.spawn(async move |weak, cx| {
-        let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
-        let _ = weak.update(cx, |this, cx| {
-            match reply {
-                Ok(Ok(_)) => {}
-                Ok(Err(err)) if err.code == Some(restart::UNSUPPORTED) => {
-                    cx.spawn(async move |weak, cx| {
-                        let mut restart = restart::OlderRestart::default();
-                        loop {
-                            let Ok(task) = weak.update(cx, |this, _| {
-                                let client = this.res_network().client(&k);
-                                this.res_runtime().spawn(async move {
-                                    restart::send_quit(client, &restart::older_msg(false)).await
-                                })
-                            }) else { break };
-                            let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
-                            let next = restart.reply(reply, |n| {
-                                let _ = weak.update(cx, |this, cx| {
-                                    this.ad_toast(say("hosts.restart_waiting", &[("n", n.into())]), None, 3, cx);
-                                });
-                            });
-                            match next {
-                                Ok(Some(delay)) => cx.background_executor().timer(delay).await,
-                                Ok(None) => break,
-                                Err(why) => {
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.ad_toast(say("hosts.restart_failed", &[("why", why.into())]), None, 3, cx);
-                                    });
-                                    break;
-                                }
-                            }
+        let mut said = false;
+        loop {
+            let Ok(asked) = weak.update(cx, |this, _| {
+                let client = this.res_network().client(&key);
+                this.res_runtime().spawn(async move { restart::ask(client, now).await })
+            }) else {
+                return;
+            };
+            let took = asked.await.unwrap_or_else(|e| Err(e.to_string()));
+            let again = matches!(took, Ok(restart::Took::AskAgain(_)));
+            if !(again && said) {
+                said = true;
+                let _ = weak.update(cx, |this, cx| {
+                    let (text, waits) = match &took {
+                        Ok(took) => (took.said(host.as_deref()), matches!(took, restart::Took::Kept(_)).then(|| key.clone())),
+                        Err(why) => {
+                            let failed = say("hosts.restart_failed", &[("why", why.as_str().into())]);
+                            let failed = match &host {
+                                Some(host) => say("hosts.restart_on", &[("host", host.as_str().into()), ("said", failed.into())]),
+                                None => failed,
+                            };
+                            (failed, None)
                         }
-                    })
-                    .detach();
-                    return;
-                }
-                Ok(Err(err)) => {
-                    this.ad_toast(say("hosts.restart_failed", &[("why", err.error.into())]), None, 3, cx);
-                    return;
-                }
-                Err(why) => {
-                    this.ad_toast(say("hosts.restart_failed", &[("why", why.into())]), None, 3, cx);
-                    return;
-                }
+                    };
+                    this.ad_toast(text, waits, 10, cx);
+                    cx.notify();
+                });
             }
-            let state = this.res_network().read(|app| {
-                app.hosts.remotes.get(&k).and_then(|r| r.info.as_ref()).and_then(|i| i.restart.clone().flatten())
-            });
-            if let Some(said) = state.as_ref().and_then(|s| restart::said(s, None)) {
-                this.ad_toast(said, Some(k.clone()), 10, cx);
+            if !again {
+                return;
             }
-            cx.notify();
-        });
+            cx.background_executor().timer(restart::OLDER_AGAIN).await;
+        }
     })
     .detach();
+}
+
+/// ☰ → Restart Daemon: this machine's host restarted once nothing runs.
+pub fn restart_daemon<H: AppDialogsHost>(this: &mut H, cx: &mut Context<H>) {
+    match this.res_network().read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone())) {
+        Some(key) => restart_host(this, &key, false, cx),
+        None => this.ad_toast(say("hosts.daemon_restarted", &[]), None, 3, cx),
+    }
 }

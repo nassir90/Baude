@@ -216,7 +216,6 @@ pub fn picker(
     search: &Entity<InputState>,
     choices: impl Fn() -> (Vec<Item>, String) + 'static,
     pick: impl Fn(String, &mut Window, &mut App) + 'static,
-    toggle: impl Fn(bool, &mut App) + 'static,
     cx: &App,
 ) -> Popover {
     let field = search.clone();
@@ -230,7 +229,6 @@ pub fn picker(
             if *open {
                 reset.update(cx, |s, cx| s.set_value("", window, cx));
             }
-            toggle(*open, cx);
         })
         .content(move |_, _, cx| {
             let (items, selected) = choices();

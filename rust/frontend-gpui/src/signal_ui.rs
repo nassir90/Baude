@@ -19,9 +19,10 @@ use client_core::{
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement,
     IntoElement, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
+    StatefulInteractiveElement, Styled, Window, deferred, div,
     prelude::FluentBuilder, px, svg,
 };
+use gpui_kit::anchored;
 use gpui_kit::text::{Name, NameEvent, Names, Pill};
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
@@ -989,14 +990,6 @@ pub fn show_ref<H: SignalHost>(shell: &mut H, surface: &str, cx: &mut Context<H>
 
 // ------------------------------------------------------------------------------------------------ popovers --
 
-impl State {
-    pub fn over_browser(&self) -> bool {
-        self.tables.is_some() || self.looking.is_some()
-            || self.toast.as_ref().is_some_and(|(_, _, at)| at.elapsed() < Duration::from_secs(4))
-            || with(|w| w.pop.is_some())
-    }
-}
-
 /// Dismiss only the topmost of the two popovers drawn by overlay.
 pub fn dismiss_popover<H: SignalHost>(shell: &mut H) -> bool {
     shell.signal_state().tables.take().is_some() || with(|w| w.pop.take().is_some())
@@ -1065,7 +1058,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(
+                    .child(gpui_kit::above::above(
                         row()
                             .gap(px(12.))
                             .px(px(16.))
@@ -1089,7 +1082,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                                         })),
                                 )
                             }),
-                    )
+                    ))
                     .into_any_element(),
             );
             if looking.is_some() { return out; }

@@ -324,7 +324,7 @@ impl Render for CodeActionMenu {
 
         let max_width = MAX_MENU_WIDTH.min(window.bounds().size.width - pos.x);
 
-        deferred(
+        deferred(crate::above::above(
             editor_popover("code-action-menu", cx)
                 .absolute()
                 .left(pos.x)
@@ -343,7 +343,7 @@ impl Render for CodeActionMenu {
                 .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                     this.hide(cx);
                 })),
-        )
+        ))
         .into_any_element()
     }
 }

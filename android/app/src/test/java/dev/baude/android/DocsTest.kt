@@ -122,4 +122,46 @@ class DocsTest {
         assertEquals(null, mergeDocument("one\ntwo","ONE\ntwo","one\nnew\ntwo"))
         assertEquals("ONE\nTWO", mergeDocument("one\ntwo","ONE\ntwo","one\nTWO"))
     }
+
+    @Test fun keepMineKeepsLinesAddedBeside() {
+        assertEquals(null, mergeDocument("a\nb", "a\nB", "a\nb\nc"))
+        assertEquals("a\nB\nc", mergeDocument("a\nb", "a\nB", "a\nb\nc", true))
+        assertEquals("a\nc\nB", mergeDocument("a\nb", "a\nB", "a\nc\nb", true))
+        assertEquals("a\nmine\nhost", mergeDocument("a", "a\nmine", "a\nhost", true)) // (both added at the end)
+        assertEquals("a\nhello world", mergeDocument("a", "a\nhello world", "a\nhello", true)) // (half of it sent already)
+        assertEquals("a\nhello world", mergeDocument("a", "a\nhello", "a\nhello world", true))
+        assertEquals("a\nmine", mergeDocument("a\nb", "a\nmine", "a\nhost", true)) // (the same line changed: yours)
+    }
+
+    @Test fun typingOnAnAddedPageIsNoConflict() {
+        val page = DocPageState()
+        page.accept(DocVersion("the Bot's", "the Bot's", null))
+        page.edits++
+        page.text = "the Bot's\nmine"
+        page.seen = page.text
+        page.reconcile(DocVersion("the Bot's", "", "1", "added"))
+        assertEquals(null, page.conflict)
+        assertEquals("the Bot's\nmine", page.text)
+        assertEquals(page.text, page.seen)
+        assertEquals(1, page.edits)
+        val changed = DocVersion("another", "", "2", "added")
+        page.reconcile(changed)
+        assertEquals(changed, page.conflict)
+    }
+
+    @Test fun movedAndEditedIsKnown() {
+        assertEquals(true, likelyMoved("# Plan\none\ntwo\nthree", "# Plan\none\n2\nthree\nfour"))
+        assertEquals(false, likelyMoved("# Plan\none\ntwo", "# Other\nfour\nfive"))
+        assertEquals(false, likelyMoved("", ""))
+    }
+
+    @Test fun conflictShowsWhatDiffers() {
+        val lines = (1..20).map { "$it" }
+        assertEquals(listOf(null to false, "9\n10" to false, "11" to true, "12\n13" to false, null to false),
+            passages(lines, listOf(10..10)))
+        assertEquals(listOf(null to false, "9\n10" to false, "11\n12" to false, null to false), // (added in the other)
+            passages(lines, listOf(10 until 10)))
+        assertEquals(listOf("1" to true, "2" to false), passages(listOf("1", "2"), listOf(0..0)))
+        assertEquals(listOf(null to false), passages(lines, emptyList()))
+    }
 }

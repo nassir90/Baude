@@ -54,6 +54,14 @@ impl Lab {
         self._daemon.restart(&self.socket);
     }
 
+    /// Its host told to stop, as an update does, and started again.
+    pub(super) fn restart_kindly(&mut self) {
+        let host = self._daemon.child.id().to_string();
+        assert!(std::process::Command::new("/bin/kill").arg(host).status().unwrap().success());
+        self._daemon.child.wait().unwrap();
+        self._daemon.restart(&self.socket);
+    }
+
     /// Its host ended, its folder changed, and it started again.
     pub(super) fn restart_with(&mut self, change: impl FnOnce(&std::path::Path)) {
         self._daemon.child.kill().unwrap();

@@ -178,7 +178,7 @@ fn a_chat_cut_short_is_asked_once() {
     let mut lab = Lab::new();
     let (asker, asked) = (lab.started("hello"), lab.started("wait here"));
     lab.soon("at its turn", || fs::read_to_string(lab.home.join("heard")).unwrap_or_default().contains("wait here"));
-    lab.restart();
+    lab.restart_kindly();
     assert!(lab.kept(&asked).unwrap()["cut"].is_number(), "its turn cut short");
     lab.disable(true);
     let (said, _) = lab.tool(&asker, "message_chat", json!({"session":asked,"text":"Sweep the porch"}));

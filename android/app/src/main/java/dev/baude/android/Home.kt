@@ -760,12 +760,12 @@ private fun HeaderIn(sec: Section, folded: Boolean, plus: (() -> Unit)?, toggle:
             val style = if (skin != null) Type.folder.copy(fontSize = Tokens.Font.body * 0.85f).skinned(skin, 1.6f).overScene(skin) else Type.folder.copy(fontSize = Tokens.Font.body * 0.85f)
             Text(sec.label, style = style, color = if (skin != null) style.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.alpha(if (skin != null) 1f else 0.6f).weight(1f, fill = false))
-            Box(Modifier.size(24.dp).alpha(if (folded) 0.75f else 0.4f), contentAlignment = Alignment.Center) {
+            Box(Modifier.size(24.dp).alpha(if (folded || skin != null) 0.75f else 0.4f).overScene(skin), contentAlignment = Alignment.Center) {
                 Icon(if (folded) Adwaita.PanEnd else Adwaita.PanDown,
                     if (folded) Wording.Common.expand else Wording.Common.collapse, tint = c.fg, modifier = Modifier.size(16.dp.icon))
             }
         }
-        if (plus != null) Box(Modifier.size(24.dp).alpha(0.75f).clip(RoundedCornerShape(6.dp)).clickable(onClick = plus),
+        if (plus != null) Box(Modifier.size(24.dp).alpha(0.75f).overScene(LocalSkin.current?.takeIf { LocalOverScene.current }).clip(RoundedCornerShape(6.dp)).clickable(onClick = plus),
             contentAlignment = Alignment.Center) {
             Icon(Adwaita.ListAdd, sec.hostId?.let {
                 Wording.Sidebar.newSessionInOn(folder = shortPath(it, sec.folder.orEmpty()), host = Mesh.label(it))

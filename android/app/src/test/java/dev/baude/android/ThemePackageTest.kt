@@ -142,4 +142,20 @@ class ThemePackageTest {
         assertTrue(ThemePackage.install(ctx, bytes.inputStream()).isFailure)
         assertTrue(ThemePackage.installed(ctx).none { it.name == "Bad" })
     }
+
+    /** The clock and battery over a scene are light as its header is, whatever its colours; elsewhere, light on a dark ground. */
+    @Test fun statusIconsReadOverAScene() {
+        val night = androidx.compose.ui.graphics.Color(0xFF0B2A57)
+        val pale = androidx.compose.ui.graphics.Color(0xFFEBEBED)
+        assertTrue(lightStatusIcons(ground = pale, headerInk = androidx.compose.ui.graphics.Color.White))
+        assertEquals(false, lightStatusIcons(ground = night, headerInk = night))
+        assertEquals(false, lightStatusIcons(ground = pale, headerInk = null))
+        assertTrue(lightStatusIcons(ground = night, headerInk = null))
+    }
+
+    /** Home, the Inbox, an ask and a chat show the scene; Settings doesn't. */
+    @Test fun screensOverTheScene() {
+        assertEquals(listOf("home", "inbox", "inbox", "chat", null),
+            listOf("contacts", "inbox", "ask", "chat", "settings").map { ThemeScene.shotOf(listOf(it)) })
+    }
 }

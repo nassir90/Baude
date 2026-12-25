@@ -293,9 +293,10 @@ object PhoneAccess {
 
     /** access_set's change made: what the log keeps of it, or null if it isn't one. meta: the chat's it's to (null: the
      * host's own); undone: the change it puts back. */
-    @Synchronized fun set(by: Head, r: Msg.AccessSet, meta: JSONObject?, undoes: String? = null): Msg.AccessChange? {
+    fun set(by: Head, r: Msg.AccessSet, meta: JSONObject?, undoes: String? = null): Msg.AccessChange? = set(who(by), r, meta, undoes)
+
+    @Synchronized private fun set(author: String?, r: Msg.AccessSet, meta: JSONObject?, undoes: String?): Msg.AccessChange? {
         val who = if (r.only != null) "" else r.who
-        val author = who(by)
         val was: String?
         val now: String?
         if (r.only != null) {
@@ -320,18 +321,17 @@ object PhoneAccess {
                 save()
             }
         }
-        val change = Msg.AccessChange(id = UUID.randomUUID().toString(), at = now(), by = author, session = meta?.optString("id"),
+        return Msg.AccessChange(id = UUID.randomUUID().toString(), at = now(), by = author, session = meta?.optString("id"),
             title = meta?.str("title"), who = who, was = was, now = now, undoes = undoes, only = true.takeIf { r.only != null })
-        return logged(change)
+            .also { logFile?.appendText(it.json().toString() + "\n") }
     }
 
-    private fun logged(change: Msg.AccessChange) = change.also { logFile?.appendText(it.json().toString() + "\n") }
-
-    /** A machine let go of here: what its own id was given goes too, as another could come by the id. */
-    @Synchronized fun unlinked(member: String) {
-        val was = grants.remove(machine(member)) ?: return
-        save()
-        logged(Msg.AccessChange(id = UUID.randomUUID().toString(), at = now(), by = Operators.id, who = machine(member), was = was.level))
+    /** A machine let go of here: what its own id was given goes too, on the phone (meta: null) or of a chat, as another
+     * could come by the id. Whether it had been given any. */
+    @Synchronized fun unlinked(member: String, meta: JSONObject? = null): Boolean {
+        val who = machine(member)
+        val given = if (meta == null) who in grants else chatOf(meta).shares.orEmpty().any { it.who == who }
+        return given && set(Operators.id, Msg.AccessSet(who = who), meta, null) != null
     }
 
     /** What put a change back is, as an access_set of its own. */

@@ -658,8 +658,13 @@ object PhoneHost {
         return true
     }
 
-    /** (a machine removed here: PhoneLink.forget) Its heads taken off what they may no longer read, and everyone told. */
-    fun letGo() {
+    /** (a machine removed here: PhoneLink.forget) The chats shared with it by its id, those in the trash too, no longer
+     * are; its heads are taken off what they may no longer read, and everyone told. */
+    fun unlinked(member: String) {
+        if (::root.isInitialized) synchronized(lock) {
+            for (s in sessions.values) if (PhoneAccess.unlinked(member, s.meta)) save(s)
+            for (meta in trashed()) if (PhoneAccess.unlinked(member, meta)) File(root, "trash/${meta.optString("id")}/meta.json").writeText(meta.toString())
+        }
         if (!started) return
         expel()
         changed()

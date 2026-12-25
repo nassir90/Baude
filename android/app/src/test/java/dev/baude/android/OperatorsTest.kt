@@ -222,6 +222,41 @@ class OperatorsTest {
         PhoneLink.forget(other)
     }
 
+    @Test fun givenChatsSharedWithAMachineWhenItsRemovedThenItsSharesGoAndOneAShareNamesKeepsItsKey() {
+        val (m, other) = "lent-1" to "lent-2"
+        assertTrue(PhoneLink.met(m, laptop.key, null) && PhoneLink.met(other, den.key, null))
+        fun field(name: String) = PhoneHost.javaClass.getDeclaredField(name).apply { isAccessible = true }
+        field("root").set(PhoneHost, root)
+        @Suppress("UNCHECKED_CAST") val sessions = field("sessions").get(PhoneHost) as MutableMap<String, PhoneSession>
+        fun share(meta: JSONObject, who: String) =
+            assertNotNull(PhoneAccess.set(From(null), Msg.AccessSet(session = meta.getString("id"), who = PhoneAccess.machine(who), share = "ask"), meta))
+        fun chat(id: String) = JSONObject().put("id", id).put("title", id)
+        val (both, untouched, binned) = Triple(chat("both"), chat("untouched"), chat("binned"))
+        for (c in listOf(both, binned)) share(c, m)
+        for (c in listOf(both, untouched)) share(c, other)
+        for (d in listOf("sessions", "trash/binned")) File(root, d).mkdirs()
+        val trashed = File(root, "trash/binned/meta.json").apply { writeText(binned.toString()) }
+        for (c in listOf(both, untouched)) sessions[c.getString("id")] = PhoneSession(c)
+        try {
+            assertEquals(ShareLevel.ASK, PhoneAccess.chat(From(m), both))
+            val before = PhoneAccess.log().size
+            PhoneLink.forget(m)
+            fun kept(f: File) = PhoneAccess.chatOf(JSONObject(f.readText())).shares.orEmpty().map { it.who }
+            assertEquals(listOf(null, ShareLevel.ASK), listOf(PhoneAccess.chat(From(m), both), PhoneAccess.chat(From(other), both)))
+            assertEquals("kept so", listOf<String?>(PhoneAccess.machine(other)), kept(File(root, "sessions/both.json")))
+            assertEquals("put back, it isn't shared with it", emptyList<String?>(), kept(trashed))
+            assertFalse("not its: left alone", File(root, "sessions/untouched.json").exists())
+            val log = PhoneAccess.log()
+            assertEquals("each logged", setOf("both", "binned"), log.take(log.size - before).map { it.session }.toSet())
+            assertTrue(log.take(2).all { it.who == PhoneAccess.machine(m) && it.was == "ask" && it.now == null })
+            assertEquals("only a share names it", setOf(other), PhoneLink.pinned().filter { it in setOf(m, other) }.toSet())
+            assertFalse("so another can't come by its id", PhoneLink.met(other, laptop.key, null))
+        } finally {
+            sessions.clear()
+            PhoneLink.forget(other)
+        }
+    }
+
     @Test fun givenRulesThatCantBeReadWhenLoadedThenNobodyElseIsLetInAndTheyreLeftAsTheyAre() {
         val m = "pinned-1"
         assertTrue(PhoneLink.met(m, laptop.key, null))

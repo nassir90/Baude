@@ -180,12 +180,13 @@ object PhoneLink {
         tmp.renameTo(File(PhoneHost.folder(), "mesh-pins.json"))
     } catch (_: Exception) { false }
 
-    /** A machine removed here: its key forgotten, and with it who it acts for and what its own id was given. */
+    /** A machine removed here: its key forgotten, and with it who it acts for and what its own id was given.
+     * (Nothing else lets go of a key: one a level or a chat's share names stays pinned however long it's away.) */
     fun forget(member: String) {
         synchronized(pins) { if (pins.remove(member) != null) savePins() }
         PhoneAccess.unlinked(member)
         Operators.keep(pinned())
-        PhoneHost.letGo()
+        PhoneHost.unlinked(member)
     }
 
     /** The members with a key pinned here, by their ids. */

@@ -1708,6 +1708,13 @@ impl SidebarGrouping {
     }
 }
 
+/// What the main area can show in place of the Inbox and the chat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MainPage {
+    Meta,
+}
+
 /// One window's navigation state, independent of host connections and widget instances.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -1715,6 +1722,9 @@ pub struct ViewState {
     pub chats: Vec<ChatPane>,
     pub selected_chat: Option<HostItem>,
     pub inbox_open: bool,
+    /// A page shown in the main area in place of the Inbox and the chat, which are as they were once it's closed (the
+    /// web's; a desktop window keeps its own).
+    pub page: Option<MainPage>,
     pub inbox_tabs: Vec<HostItem>,
     pub selected_ask: Option<HostItem>,
     pub dismissed_inbox_open: bool,
@@ -1783,14 +1793,30 @@ impl ViewState {
         self.selected_chat = Some(chat);
         // (a chat picked shows the chat again; the Inbox's tabs are kept for next time)
         self.inbox_open = false;
+        self.page = None;
     }
 
     pub fn open_ask(&mut self, ask: HostItem) {
         if !self.inbox_tabs.contains(&ask) {
             self.inbox_tabs.push(ask.clone());
         }
-        self.inbox_open = true;
+        self.show_inbox();
         self.selected_ask = Some(ask);
+    }
+
+    pub fn show_inbox(&mut self) {
+        self.inbox_open = true;
+        self.page = None;
+    }
+
+    /// Whether what's in the main area is the Inbox, with nothing over it.
+    pub fn inbox_shown(&self) -> bool {
+        self.inbox_open && self.page.is_none()
+    }
+
+    /// Whether what's in the main area is the chat picked: there's one, with no page over it.
+    pub fn chat_shown(&self) -> bool {
+        self.selected_chat.is_some() && !self.inbox_open && self.page.is_none()
     }
 }
 

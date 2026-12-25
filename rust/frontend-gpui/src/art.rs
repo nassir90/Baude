@@ -13,6 +13,9 @@ use crate::{
     skin::{edged, placed},
 };
 
+/// The tallest a bar is drawn, and the widest an end of it: a package saying more is wrong, not a window's bar.
+const MOST: u32 = 200;
+
 /// A bar's picture, cut in three, and the ink of the words on it (none said: the window's).
 #[derive(Clone)]
 pub struct Bar {
@@ -36,7 +39,7 @@ impl Bar {
     fn cut(art: &baude_theme::Image, ends: [u32; 2], height: u32) -> Option<Self> {
         let read = |bytes: &[u8]| image::load_from_memory(bytes).ok().map(|i| i.to_rgba8());
         let whole = read(art.art2x.unwrap_or(art.art))?;
-        if height == 0 {
+        if height == 0 || height > MOST || ends.iter().any(|e| *e > MOST) {
             return None;
         }
         let (height, ends) = (height as f32, ends.map(|e| e as f32));
@@ -136,6 +139,8 @@ mod tests {
         let art = |bytes| baude_theme::Image { art: bytes, art2x: None, middle: None, middle2x: None, ink: None };
         assert!(Bar::cut(&art(&one), [12, 12], 26).is_none());
         assert!(Bar::cut(&art(&one), [7, 7], 0).is_none());
+        assert!(Bar::cut(&art(&one), [7, 7], u32::MAX).is_none());
+        assert!(Bar::cut(&art(&one), [u32::MAX, u32::MAX], 26).is_none());
         assert!(Bar::cut(&art(b"not a picture"), [7, 7], 26).is_none());
     }
 }

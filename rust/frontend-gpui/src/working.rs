@@ -31,7 +31,11 @@ impl Global for Marks {}
 
 /// The theme's mark from now on (none: the spinner and the dots).
 pub fn take(look: Option<Working>, cx: &mut App) {
-    cx.default_global::<Marks>().mark = look.map(|look| Mark { look, frames: OnceCell::new() });
+    let new = look.map(|look| Mark { look, frames: OnceCell::new() });
+    let old = std::mem::replace(&mut cx.default_global::<Marks>().mark, new);
+    for frame in old.into_iter().flat_map(|m| m.frames.into_inner().unwrap_or_default()) {
+        cx.drop_image(frame, None);
+    }
 }
 
 /// Something running, small: the theme's mark, else the spinner.

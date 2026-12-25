@@ -857,9 +857,11 @@ impl Shell {
             }
             let ring = cx.theme().primary;
             let rows = self.ask_rows(ask, full, in_chat, true, window, cx);
-            return self.skin.dress(super::view::column().p(px(14.)), &css)
-                .when(picked, |el| el.border_color(ring))
+            let radius = css.radius.unwrap_or_default()[0];
+            return self.skin.dress(super::view::column().relative().p(px(14.)), &css)
                 .child(rows)
+                // (over its border, which may be strips of its own along each side)
+                .when(picked, |el| el.child(div().absolute().inset_0().rounded(px(radius)).border_2().border_color(ring)))
                 .into_any_element();
         };
         let (skin, picked) = (self.skin.clone(), self.inbox_inputs.picked.contains(&ask.item()));
@@ -874,7 +876,7 @@ impl Shell {
     fn ask_rows(&mut self, ask: &AskRef, full: bool, in_chat: bool, on_paper: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let title_font = on_paper.then(|| self.skin.font("title")).flatten();
-        let heading = self.skin.css(&[FRAME, INBOX_PANE, INBOX_PAGE, ASK_CARD, Node::new("label", &["heading"])]).color.filter(|_| on_paper);
+        let heading = on_paper.then(|| self.skin.css(&[FRAME, INBOX_PANE, INBOX_PAGE, ASK_CARD, Node::new("label", &["heading"])]).color).flatten();
         let id = ask.ask.id.clone();
         // (its elements' ids: the chat's copy of an ask apart from the list's, both on screen at once)
         let eid = if in_chat { format!("chat-{id}") } else { id.clone() };

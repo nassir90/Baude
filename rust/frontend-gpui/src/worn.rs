@@ -5,7 +5,7 @@ use baude_theme::skin::{luminance_of, readable_at, readable_color};
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, Window,
 };
-use gpui_kit::{Theme, ThemeMode, theme::ThemeColor};
+use gpui_kit::{Theme, ThemeMode, highlighter::HighlightTheme, theme::ThemeColor};
 
 use crate::{accent::color, skin::hsla};
 
@@ -70,10 +70,7 @@ pub fn theme(window: &Theme, sheet: Inks) -> Theme {
     let mut worn = Theme { colors, mode, table_fill: Some(field), ..window.clone() };
     if mode != window.mode {
         // (code's colours too: those of the mode the sheet reads as)
-        let other = if dark { window.dark_theme.clone() } else { window.light_theme.clone() };
-        let mut of = window.clone();
-        of.apply_config(&other);
-        worn.highlight_theme = of.highlight_theme;
+        worn.highlight_theme = if dark { HighlightTheme::default_dark() } else { HighlightTheme::default_light() };
     }
     worn
 }

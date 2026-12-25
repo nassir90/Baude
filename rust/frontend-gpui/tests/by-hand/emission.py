@@ -22,7 +22,7 @@ PAGE = b"""<!doctype html><title>Workshop</title><body style="margin:0;font:16px
 <textarea id=b style="position:absolute;left:20px;top:110px;width:300px;height:60px"></textarea>
 <p style="position:absolute;left:20px;top:200px">Plain words</p>
 <a id=file href="/notes.zip" download style="position:absolute;left:20px;top:260px">A file</a>
-<script>window.heard=[];addEventListener('keydown',e=>heard.push((e.metaKey?'cmd+':'')+e.key));for(const k of ['copy','cut','paste'])addEventListener(k,e=>heard.push(k))</script>"""
+<script>window.heard=[];addEventListener('keydown',e=>{heard.push((e.metaKey?'cmd+':'')+e.key);if(e.key==window.kept)e.preventDefault()});for(const k of ['copy','cut','paste'])addEventListener(k,e=>heard.push(k))</script>"""
 
 
 class Site(http.server.BaseHTTPRequestHandler):
@@ -189,6 +189,9 @@ def keys(app, out, check):
     app.hand("clip South wind")
     app.key("cmd+v")
     check("⌘V, copied in another app", app.js("b.value"), "South wind")
+    app.js("(window.kept='a',b.setSelectionRange(0,0),1)")
+    app.key("cmd+a")
+    check("⌘A, kept by the page", app.js("b.selectionEnd"), 0)
     print("   the page heard:", app.js("heard.join(' ')"))
     print("   picture:", app.hand(f"shot {out}/keys.png"))
 

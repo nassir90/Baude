@@ -142,6 +142,9 @@ static void key(NSString *chars, NSString *plain, unsigned short code, NSEventMo
             windowNumber:w.windowNumber context:nil characters:chars charactersIgnoringModifiers:plain isARepeat:NO keyCode:code];
         [NSApp sendEvent:event];
     }
+    // (an undo's one step till the app takes its next event off its queue, which these never were on)
+    [NSApp postEvent:[NSEvent otherEventWithType:NSEventTypeApplicationDefined location:NSZeroPoint modifierFlags:0 timestamp:0
+        windowNumber:0 context:nil subtype:0 data1:0 data2:0] atStart:NO];
 }
 
 static unsigned short code_of(unichar c) {

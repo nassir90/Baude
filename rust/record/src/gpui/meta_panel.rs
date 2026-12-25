@@ -957,7 +957,6 @@ impl Record {
     pub(super) fn meta_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         self.meta_refresh();
         let theme = cx.theme().clone();
-        let quote_rule = theme.foreground.opacity(theme.quote_rule_opacity);
         let reading_size = px(self.body * self.reading_zoom());
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         let mut shown: Vec<ChatBlock> = match &self.meta.first_said {

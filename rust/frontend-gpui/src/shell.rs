@@ -91,6 +91,7 @@ use frontend_gpui::resources;
 mod row_menu;
 mod scene;
 mod cycle_probe;
+mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
 mod disclosure_probe;
 mod scroll_probe;
@@ -1705,6 +1706,8 @@ impl Shell {
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
+        Self::panels_scene(&launch.scene, window.window_handle(), cx);
+        shell.side.scene_running = panels_scene::running(&launch.scene);
         if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }

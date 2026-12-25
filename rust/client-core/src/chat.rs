@@ -233,8 +233,15 @@ pub(crate) fn unsigned(n: &Option<baude_wire::Integer>) -> Option<u64> {
 pub enum FirstRead {
     /// On from what's held.
     On { from: u64 },
-    /// Its end alone, then what's before that back to rest.
-    Newest { from: u64, rest: u64 },
+    /// Its newest page.
+    Newest(Newest),
+}
+
+/// A transcript's end: read alone from from, then what's before that back to rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Newest {
+    pub from: u64,
+    pub rest: u64,
 }
 
 /// Where a chat's transcript is read from as it's opened (any head): one not held yet from its end, its last
@@ -243,17 +250,22 @@ pub enum FirstRead {
 /// anew: it's just been opened, at its end: one grown by more than that since is read as one not held is, not all that
 /// came between (what's held stays in sight till then).
 pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem, anew: bool) -> FirstRead {
+    let held = app.hosts.remotes.get(&item.host).and_then(|r| r.transcripts.get(&item.id)).and_then(|t| t.held());
+    let newest = newest(app, item);
+    match held {
+        Some((_, end)) if !anew || end >= newest.rest => FirstRead::On { from: end },
+        _ => FirstRead::Newest(newest),
+    }
+}
+
+/// A chat's newest page, whatever's held of it.
+pub(crate) fn newest(app: &crate::state::AppState, item: &crate::state::HostItem) -> Newest {
     let size = app
         .session(item)
         .and_then(|s| s.size.as_ref())
         .and_then(crate::wire::Integer::as_i64)
         .map_or(0, |n| n.max(0) as u64);
-    let held = app.hosts.remotes.get(&item.host).and_then(|r| r.transcripts.get(&item.id)).and_then(|t| t.held());
-    let newest = size.saturating_sub(TRANSCRIPT_FIRST);
-    match held {
-        Some((_, end)) if !anew || end >= newest => FirstRead::On { from: end },
-        _ => FirstRead::Newest { from: size.saturating_sub(TRANSCRIPT_NEWEST), rest: newest },
-    }
+    Newest { from: size.saturating_sub(TRANSCRIPT_NEWEST), rest: size.saturating_sub(TRANSCRIPT_FIRST) }
 }
 
 impl ChatOptions {

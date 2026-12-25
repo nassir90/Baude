@@ -28,7 +28,7 @@ use lab::{Lab, Way};
 use serde_json::{Value, json};
 
 /// The longest an opening's waited for.
-const LONGEST: Duration = Duration::from_secs(150);
+const LONGEST: Duration = Duration::from_secs(100);
 
 async fn open(network: Network, client: Client, chat: HostItem, lifetime: Weak<()>) -> Result<(), ChatOpenError> {
     client_core::opening::open(&network, &client, &chat, &lifetime, &Default::default(), true).await
@@ -194,6 +194,17 @@ impl Set {
         }
     }
 
+    /// Which of a chat's bytes the app has.
+    fn held(&self, chat: &HostItem) -> String {
+        self.network.read(|app| {
+            let r = &app.hosts.remotes[&chat.host];
+            let size = r.chats.iter().find(|c| c.id == chat.id).map(|c| c.size.clone());
+            let t = r.transcripts.get(&chat.id);
+            let pages = t.map(|t| t.chunks.values().map(|c| (c.offset, c.next)).collect::<Vec<_>>());
+            format!("listed {size:?}, held {pages:?} of {:?}", t.map(|t| t.size))
+        })
+    }
+
     /// What the app has of each host.
     fn state(&self) -> String {
         self.network.read(|app| {
@@ -259,6 +270,7 @@ impl Set {
             let weak = Arc::downgrade(&lifetime);
             let mut opening = Box::pin(open(self.network.clone(), client.clone(), chat.clone(), weak.clone()));
             let mut opened = false;
+            let mut why = Vec::new();
             let mut history = ChatHistory::default();
             while !opened || last.is_none() {
                 let has = self.network.read(|app| {
@@ -280,12 +292,13 @@ impl Set {
                         last = Some(click.elapsed());
                     }
                 }
-                assert!(click.elapsed() < LONGEST, "never opened\n{}", self.lab.logs());
+                assert!(click.elapsed() < LONGEST, "{} never opened: {why:?}, answered {opened}, {}\n{}\n{}", chat.id, self.held(chat), self.state(), self.lab.logs());
                 tokio::select! {
                     got = &mut opening, if !opened => { match got {
                         Ok(()) => opened = true,
                         // (asked again, as the app does)
-                        Err(_) => {
+                        Err(e) => {
+                            why.push((click.elapsed(), format!("{e:?}")));
                             failed += 1;
                             while self.network.client(&chat.host).is_none() && click.elapsed() < LONGEST {
                                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -402,6 +415,10 @@ fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
     set.restart();
     let _ = fs::remove_dir_all(set.lab.home("app/baude/mirrors"));
     std::thread::sleep(Duration::from_secs(2));
+    // (nor is one whose opening was cut short, the picture's end all that had come)
+    let size = fs::metadata(set.transcript("far", &chats[0].id)).unwrap().len();
+    let client = set.network.client(&far).unwrap();
+    set.rt.block_on(client.read_chat_from(&chats[0].id, size - 20_000)).unwrap();
     set.open(&chats[0], "Done, part 2");
     set.restart();
     for chat in &chats {
@@ -410,6 +427,25 @@ fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
     std::thread::sleep(Duration::from_secs(6));
     let again = median(chats.iter().map(|c| set.open(c, "Finished later")).collect());
     assert!(again.text < Duration::from_millis(300) && again.newest < Duration::from_millis(1500), "{again:?}");
+}
+
+/// The same hosts kept up for the app itself to be opened on (its cycle-chats scene says how long each took to be in
+/// sight): how to start it is written to $OPEN_LAB, and they're let go of as that file is removed. ($WAYS: the one way.)
+#[test]
+#[ignore = "for a person, or the app's own scene"]
+fn hosts_for_the_app_to_open_chats_on() {
+    let Ok(at) = std::env::var("OPEN_LAB") else { return };
+    let set = Set::new(40);
+    let way = std::env::var("WAYS").unwrap_or("10:20".into());
+    let (delay, megabits) = way.split_once(':').unwrap();
+    set.slow(delay.parse().unwrap(), megabits.parse().unwrap());
+    let home = |name: &str| set.lab.home(name).display().to_string();
+    let said = [("HOME", home("app-home")), ("XDG_DATA_HOME", home("app-data")), ("XDG_CONFIG_HOME", home("app-config")),
+        ("XDG_STATE_HOME", home("app-state")), ("XDG_CACHE_HOME", home("app-cache")), ("BAUDE_RUNTIME_DIR", home("here/run"))];
+    fs::write(&at, said.map(|(k, v)| format!("export {k}='{v}'\n")).concat()).unwrap();
+    while Path::new(&at).exists() {
+        std::thread::sleep(Duration::from_millis(200));
+    }
 }
 
 #[test]
@@ -437,17 +473,6 @@ fn how_long_a_chat_on_another_host_takes_to_open() {
         row(&format!("{name}: gone back to"), &chats.iter().map(|c| set.open(c, "Done, part 2")).collect::<Vec<_>>());
         set.restart();
         row(&format!("{name}: after a restart"), &chats.iter().map(|c| set.open(c, "Done, part 2")).collect::<Vec<_>>());
-        std::thread::sleep(Duration::from_millis(500));
-if std::env::var("NO_PICTURE").is_err() {
-        for c in &chats {
-            append(&set, c, &picture(3, 1_200_000));
-        }
-        set.restart();
-        // (as one never opened: its copy let go of)
-        let _ = fs::remove_dir_all(set.lab.home("app/baude/mirrors"));
-        std::thread::sleep(Duration::from_secs(3));
-        row(&format!("{name}: cold, ends in a 1.2 MB picture"), &chats.iter().map(|c| set.open(c, "Done, part 2")).collect::<Vec<_>>());
-        }
         // (its agent went on meanwhile, a few hundred KB)
         for c in &chats {
             append(&set, c, &went_on());
@@ -455,5 +480,16 @@ if std::env::var("NO_PICTURE").is_err() {
         set.restart();
         std::thread::sleep(Duration::from_secs(8));
         row(&format!("{name}: after a restart, grown"), &chats.iter().map(|c| set.open(c, "Finished later")).collect::<Vec<_>>());
+        // (NO_PICTURE: for a build that never shows such a chat)
+        if std::env::var("NO_PICTURE").is_err() {
+            for c in &chats {
+                append(&set, c, &picture(3, 1_200_000));
+            }
+            set.restart();
+            // (as one never opened: its copy let go of)
+            let _ = fs::remove_dir_all(set.lab.home("app/baude/mirrors"));
+            std::thread::sleep(Duration::from_secs(3));
+            row(&format!("{name}: cold, ends in a 1.2 MB picture"), &chats.iter().map(|c| set.open(c, "Finished later")).collect::<Vec<_>>());
+        }
     }
 }

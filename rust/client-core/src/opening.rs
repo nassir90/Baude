@@ -4,7 +4,7 @@
 use std::sync::Weak;
 
 use crate::{
-    chat::{ChatOpenError, FirstRead, TRANSCRIPT_NEWEST, TRANSCRIPT_PAGE, first_read, unsigned},
+    chat::{ChatOpenError, FirstRead, Newest, TRANSCRIPT_NEWEST, TRANSCRIPT_PAGE, first_read, newest, unsigned},
     connection::{Client, Error},
     history::ChatHistory,
     mirror,
@@ -33,13 +33,20 @@ pub async fn open(
     // (a copy shown while its host was away has been there to read, and to scroll)
     let read = network.read(|app| what_to_read(app, chat, before || restored, anew && !before));
     let reading = async {
-        match read {
-            FirstRead::On { from } => client.read_chat_from(&chat.id, from).await,
-            FirstRead::Newest { from, rest } => {
-                let line = client.read_on_from(&chat.id, from).await?;
-                fill(network, client, chat, lifetime, rest, line).await
+        let Newest { from, rest } = match read {
+            FirstRead::On { from } => {
+                client.read_chat_from(&chat.id, from).await?;
+                if shows(network, chat) {
+                    return fill_holes(network, client, chat, lifetime).await;
+                }
+                // (what's held is the middle of a long line: an opening that was cut short, or a copy of a picture's end)
+                network.read(|app| newest(app, chat))
             }
-        }
+            FirstRead::Newest(newest) => newest,
+        };
+        let line = client.read_on_from(&chat.id, from).await?;
+        fill(network, client, chat, lifetime, rest, line).await?;
+        fill_holes(network, client, chat, lifetime).await
     };
     let (attached, read) = tokio::join!(client.attach_only(&chat.id, false), reading);
     ChatOpenError::check(attached, read)
@@ -60,8 +67,7 @@ fn what_to_read(app: &AppState, chat: &HostItem, copy: bool, anew: bool) -> Firs
 const LOOKS: usize = 16;
 
 /// The rest of chat's newest page, back to rest. One with nothing in it to show (a picture an agent read is one line,
-/// often longer than the page) is read on back from first, a little at a time, till there's something; then what was
-/// passed over. line: where the line the page starts part way through begins, as its host says.
+/// often longer than the page) is read on back from, a little at a time, till there's something. line: where the line the page starts part way through begins, as its host says.
 async fn fill(
     network: &Network,
     client: &Client,
@@ -70,12 +76,9 @@ async fn fill(
     rest: u64,
     mut line: Option<u64>,
 ) -> Result<(), Error> {
-    let of = |ask: fn(&Transcript) -> Option<(u64, u64)>| {
-        network.read(|app| ask(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?))
-    };
     let mut further = false;
     for _ in 0..LOOKS {
-        let Some((first, _)) = of(Transcript::held) else { return Ok(()) };
+        let Some((first, _)) = of(network, chat, Transcript::held) else { return Ok(()) };
         if lifetime.upgrade().is_none() {
             return Ok(());
         }
@@ -83,10 +86,10 @@ async fn fill(
             if first > rest && !further {
                 client.read_page_before(&chat.id, first, first - rest).await?;
             }
-            break;
+            return Ok(());
         }
         match line {
-            Some(0) => break,
+            Some(0) => return Ok(()),
             // (past the line without reading it)
             Some(at) => {
                 let from = at.saturating_sub(TRANSCRIPT_NEWEST);
@@ -95,12 +98,17 @@ async fn fill(
                 further = true;
             }
             // (its host is from before it said so, or the page starts where a line does)
-            None if first == 0 => break,
+            None if first == 0 => return Ok(()),
             None => client.read_page_before(&chat.id, first, if first > rest { first - rest } else { TRANSCRIPT_PAGE }).await?,
         }
     }
+    Ok(())
+}
+
+/// What was passed over of chat's transcript, the newest first.
+async fn fill_holes(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>) -> Result<(), Error> {
     let mut last = None;
-    while let Some((from, to)) = of(Transcript::hole).filter(|hole| last != Some(*hole)) {
+    while let Some((from, to)) = of(network, chat, Transcript::hole).filter(|hole| last != Some(*hole)) {
         if lifetime.upgrade().is_none() {
             return Ok(());
         }
@@ -110,8 +118,15 @@ async fn fill(
     Ok(())
 }
 
-/// Whether what's held of chat has anything in it to show.
+fn of(network: &Network, chat: &HostItem, ask: fn(&Transcript) -> Option<(u64, u64)>) -> Option<(u64, u64)> {
+    network.read(|app| ask(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?))
+}
+
+/// Whether what's held of chat has anything in it to show. (A lot of it has, and isn't read to see.)
 fn shows(network: &Network, chat: &HostItem) -> bool {
+    if of(network, chat, Transcript::held).is_some_and(|(first, end)| first == 0 || end - first > 4 * TRANSCRIPT_PAGE) {
+        return true;
+    }
     let mut history = ChatHistory::default();
     let page = network.read(|app| {
         Some(history.snapshot(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?))
@@ -149,7 +164,7 @@ mod tests {
         assert_eq!(what_to_read(&near, &chat, true, true), on(HELD - mirror::VERIFY));
         let size = HELD + 10 * TRANSCRIPT_FIRST;
         let (far, chat) = app(size);
-        let newest = FirstRead::Newest { from: size - TRANSCRIPT_NEWEST, rest: size - TRANSCRIPT_FIRST };
+        let newest = FirstRead::Newest(Newest { from: size - TRANSCRIPT_NEWEST, rest: size - TRANSCRIPT_FIRST });
         for copy in [false, true] {
             assert_eq!(what_to_read(&far, &chat, copy, true), newest);
         }

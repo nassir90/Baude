@@ -32,7 +32,7 @@ use super::{
 /// file's bytes can be left empty (a folder's pictures, Files): read as it's shown (Lightbox::read_shown).
 #[derive(Clone, Default)]
 pub struct Shown {
-    pub data: Arc<[u8]>,
+    pub data: Arc<client_core::encoded::Encoded>,
     pub name: String,
     pub path: Option<String>,
     /// The host path is on, with the chat there that read it: None, this machine.
@@ -172,7 +172,7 @@ pub struct Lightbox {
     stage: Option<Stage>,
     /// The file the picture shown was read from, where that's a better copy of it than the chat has (Shell::original):
     /// drawn in its place, copied for it.
-    full: Option<Arc<[u8]>>,
+    full: Option<Arc<client_core::encoded::Encoded>>,
 }
 
 #[cfg(feature = "snapshot")]
@@ -190,7 +190,7 @@ pub(super) fn files(paths: &[String]) -> Vec<Shown> {
         .map(|p| {
             let other = Kind::of(p).filter(|k| *k != Kind::Image).and_then(|_| File::here(p.as_ref()));
             other.map_or_else(
-                || Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()), ..Shown::default() },
+                || Shown { data: Arc::default(), name: client_core::side_panel::files::base(p), path: Some(p.clone()), ..Shown::default() },
                 |file| file.shown(),
             )
         })
@@ -211,7 +211,7 @@ fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
 }
 
 /// Its size in pixels, read from its bytes' header.
-pub(super) fn dims(data: &Arc<[u8]>) -> (f32, f32) {
+pub(super) fn dims(data: &Arc<client_core::encoded::Encoded>) -> (f32, f32) {
     // (an SVG's from its own size: it has no raster header)
     if is_svg(data) {
         return resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default())
@@ -437,7 +437,7 @@ impl Shell {
                 let _ = weak.update(cx, |this, cx| match got {
                     Ok(data) => {
                         let name = url.rsplit('/').next().filter(|n| !n.is_empty()).map(|n| n.split(['?', '#']).next().unwrap_or(n).to_owned()).unwrap_or_else(|| say("images.untitled", &[]));
-                        let shown = Shown { data: Arc::from(data), name, url: Some(url.clone()), ..Shown::default() };
+                        let shown = Shown { data: Arc::new(data.into()), name, url: Some(url.clone()), ..Shown::default() };
                         this.open_picture_among(&shown, None, None, window, cx);
                     }
                     Err(why) => {
@@ -525,7 +525,7 @@ impl Shell {
 
     /// The file a picture was read from, where that's a better copy of it (client_core::pictures::original: a tool's is
     /// made smaller for the model); a host's brought here for it, if it's small enough to be fetched unasked.
-    fn original(&self, shown: &Shown, cx: &mut Context<Self>) -> Task<Option<Arc<[u8]>>> {
+    fn original(&self, shown: &Shown, cx: &mut Context<Self>) -> Task<Option<Arc<client_core::encoded::Encoded>>> {
         let Some(path) = shown.path.clone().filter(|_| shown.media.is_none() && shown.url.is_none() && !shown.data.is_empty()) else {
             return Task::ready(None);
         };
@@ -534,7 +534,7 @@ impl Shell {
             None => Task::ready(Some(PathBuf::from(path))),
             Some(from) => self.light_file(from.clone(), path.into(), cx),
         };
-        cx.background_spawn(async move { client_core::pictures::original(&own, &file.await?).map(Arc::from) })
+        cx.background_spawn(async move { client_core::pictures::original(&own, &file.await?).map(|full| Arc::new(full.into())) })
     }
 
     /// The picture shown drawn from its original once that's read, if there's a better one: the same picture, so where it
@@ -602,7 +602,7 @@ impl Shell {
                         cx.notify();
                         return;
                     };
-                    l.items[at].data = Arc::from(bytes);
+                    l.items[at].data = Arc::new(bytes.into());
                     l.sizes[at] = dims(&l.items[at].data);
                     cx.notify();
                 });
@@ -615,7 +615,7 @@ impl Shell {
         let brought = self.bring(&file, Arc::clone(&got), cx);
         let kind = file.kind;
         let task = cx.spawn(async move |weak, cx| {
-            let read = |path: PathBuf| async move { std::fs::read(path).map(Arc::<[u8]>::from).map_err(|e| e.to_string()) };
+            let read = |path: PathBuf| async move { std::fs::read(path).map(|data| Arc::new(client_core::encoded::Encoded::from(data))).map_err(|e| e.to_string()) };
             let ready = match brought.await {
                 Ok(path) if kind == Kind::Image => cx.background_spawn(read(path.clone())).await.map(|data| (path, Some(data))),
                 Ok(path) => Ok((path, None)),
@@ -1314,7 +1314,7 @@ mod tests {
             id: "a".into(), name: "Read".into(), input, description: String::new(), body: String::new(), output: None,
             images: Vec::new(), failed: false, ended: true, interrupted: false, background: None,
         };
-        let image = ToolImage { media_type: "image/png".into(), data: Arc::from(vec![1u8]) };
+        let image = ToolImage { media_type: "image/png".into(), data: Arc::new(vec![1u8].into()) };
         let read = tool(serde_json::json!({"file_path": "/tmp/shot.png"}));
         let there = Base::Remote { host: "other".into(), session: "s".into(), folder: None, home: None };
         let from = |tool: &ToolCall, base: Option<&Base>| {

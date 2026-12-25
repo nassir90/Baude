@@ -55,7 +55,7 @@ struct State {
     wanted: Vec<String>,
     ignored: BTreeSet<String>,
     asked_ignored: HashSet<String>,
-    thumbs: HashMap<(String, u32), (Visit, Option<Arc<[u8]>>)>,
+    thumbs: HashMap<(String, u32), (Visit, Option<Arc<client_core::encoded::Encoded>>)>,
     shapes: HashMap<String, f32>,
     gallery_scroll: gpui::ScrollHandle,
     gallery_layout: (String, Vec<(String, f32)>),
@@ -250,7 +250,7 @@ fn fallback_icon(path: &str, gallery: bool, cx: &App) -> AnyElement {
 impl State {
     // Prefer a larger thumbnail to upscaling. A failed target bucket is
     // only a failure when no other resolution can draw this file.
-    fn ready_preview(&self, key: &(String, u32), gallery: bool) -> Option<(u32, Visit, Arc<[u8]>)> {
+    fn ready_preview(&self, key: &(String, u32), gallery: bool) -> Option<(u32, Visit, Arc<client_core::encoded::Encoded>)> {
         let ready = |size| {
             let (ticket, data) = self.thumbs.get(&(key.0.clone(), size))?;
             Some((size, ticket.clone(), data.clone()?))
@@ -379,7 +379,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
             });
         }
         let active = visit.clone();
-        let image: Option<Arc<[u8]>> = match remote {
+        let image: Option<Arc<client_core::encoded::Encoded>> = match remote {
             None if shape == Some(None) => None,
             Some(Some(fetch)) => match fetch.await {
                 Ok(here) if visit.current() => {
@@ -403,7 +403,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
                         },
                         Some(Box::new(move || active.current())),
                     );
-                    rx.await.ok().flatten().map(|t| Arc::from(t.png.as_slice()))
+                    rx.await.ok().flatten().map(|t| Arc::new(t.png.into()))
                 })
                 .await
             }
@@ -1293,7 +1293,7 @@ fn gallery_measures_wrapping_and_keeps_a_visible_preview_across_scale_changes(cx
         // A fixture whose 480 px preview has already landed. The 960 px job has failed.
         let mut png = Vec::new();
         image::RgbaImage::new(4, 1).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        page.state.thumbs.insert((path.clone(), 480), (Visit::default(), Some(Arc::from(png))));
+        page.state.thumbs.insert((path.clone(), 480), (Visit::default(), Some(Arc::new(png.into()))));
         page.state.thumbs.insert((path.clone(), 960), (Visit::default(), Some(Arc::default())));
         page
     });

@@ -1173,7 +1173,7 @@ impl Shell {
                             Some("webp") => "image/webp",
                             _ => "image/png",
                         };
-                        Some(client_core::history::ToolImage { media_type: media_type.into(), data: std::fs::read(p).ok()?.into() })
+                        Some(client_core::history::ToolImage { media_type: media_type.into(), data: std::sync::Arc::new(std::fs::read(p).ok()?.into()) })
                     })
                     .collect();
                 (!sent.is_empty()).then(|| {

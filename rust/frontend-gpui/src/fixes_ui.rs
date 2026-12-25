@@ -28,7 +28,7 @@ use crate::ui::{column, icon, row};
 /// An image of a round's (read from the host) or a note's capture (read here), as it's come.
 enum Slot {
     Loading(gpui_kit::thumbnail::Visit),
-    Ready(Arc<[u8]>, std::rc::Rc<std::cell::RefCell<gpui_kit::thumbnail::Visit>>),
+    Ready(Arc<client_core::encoded::Encoded>, std::rc::Rc<std::cell::RefCell<gpui_kit::thumbnail::Visit>>),
     Failed,
 }
 
@@ -82,7 +82,7 @@ pub trait FixesHost: Sized + 'static {
     /// Merge or Discard asked first: what (go) is done with act once it's confirmed.
     fn fixes_ask(&mut self, heading: String, body: String, go: String, destructive: bool, what: &'static str, window: &mut Window, cx: &mut Context<Self>);
     /// A round's picture opened large (its bytes, its name, its file here if it's one).
-    fn fixes_open_picture(&mut self, data: Arc<[u8]>, name: String, path: Option<String>, window: &mut Window, cx: &mut Context<Self>);
+    fn fixes_open_picture(&mut self, data: Arc<client_core::encoded::Encoded>, name: String, path: Option<String>, window: &mut Window, cx: &mut Context<Self>);
     /// + : Send Feedback.
     fn fixes_send_feedback(&mut self, window: &mut Window, cx: &mut Context<Self>);
 }
@@ -379,7 +379,7 @@ fn fixes_image<H: FixesHost>(this: &mut H, key: String, visit: gpui_kit::thumbna
                 return;
             }
             let slot = match data {
-                Some(data) if !data.is_empty() => Slot::Ready(Arc::from(data), std::rc::Rc::new(std::cell::RefCell::new(visit))),
+                Some(data) if !data.is_empty() => Slot::Ready(Arc::new(data.into()), std::rc::Rc::new(std::cell::RefCell::new(visit))),
                 _ => Slot::Failed,
             };
             this.fixes().images.insert(key, slot);

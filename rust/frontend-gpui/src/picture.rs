@@ -11,6 +11,7 @@ use std::{
 };
 
 use crate::looping_video;
+use client_core::encoded::Encoded;
 use gpui::{
     AnyImageCache, App, AppContext as _, Asset, Entity, ImageCache, ImageCacheError, ImageCacheProvider, ImageSource,
     ImgResourceLoader, Pixels, RenderImage, Resource, Size, Window, WindowId,
@@ -79,7 +80,7 @@ const HELD: usize = 16 * 1024 * 1024;
 #[derive(Clone)]
 struct File {
     marks: Option<(Arc<client_core::feedback::Capture>, [f32; 3])>,
-    data: Arc<[u8]>,
+    data: Arc<Encoded>,
     digest: u64,
     /// Decoded to be at most this many pixels tall (None: its own size).
     tall: Option<u32>,
@@ -237,7 +238,7 @@ struct Held {
 
 impl Held {
     /// The file these bytes are, as it was told before (its digest not worked out each frame).
-    fn file(&self, data: &Arc<[u8]>, tall: Option<u32>) -> File {
+    fn file(&self, data: &Arc<Encoded>, tall: Option<u32>) -> File {
         let told = self.all.iter().rev().find_map(|e| match &e.of {
             Of::File(file) if Arc::ptr_eq(&file.data, data) => Some(file.digest),
             _ => None,
@@ -336,7 +337,7 @@ fn drawn<A: Asset<Output = Result<Arc<RenderImage>, ImageCacheError>>>(
 
 /// The picture whose file's bytes these are, for img, at its own size: decoded off the window's thread as it's first
 /// drawn, and again if it's been let go of since. Till it's decoded, it's drawn from the one a chat shows, if that's here.
-pub fn source(data: &Arc<[u8]>) -> ImageSource {
+pub fn source(data: &Arc<Encoded>) -> ImageSource {
     let data = Arc::clone(data);
     ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
         let file = PICTURES.with_borrow(|p| p.file(&data, None));
@@ -366,7 +367,7 @@ fn step(own: (u32, u32), need: u32) -> Option<u32> {
 
 /// source, drawn shown tall (the large view, as far as it's zoomed): decoded no larger than that needs, a step at a
 /// time. Till that's done, the size held before it; or meanwhile's (a smaller copy of the same picture).
-pub fn source_at(data: &Arc<[u8]>, shown: Pixels, meanwhile: Option<Arc<[u8]>>) -> ImageSource {
+pub fn source_at(data: &Arc<Encoded>, shown: Pixels, meanwhile: Option<Arc<Encoded>>) -> ImageSource {
     let data = Arc::clone(data);
     ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
         let need = (f32::from(shown) * window.scale_factor()).ceil() as u32;
@@ -381,7 +382,7 @@ pub fn source_at(data: &Arc<[u8]>, shown: Pixels, meanwhile: Option<Arc<[u8]>>) 
 
 /// source, for where it's never drawn taller than most (a chat's cards): decoded no larger than that takes on the
 /// window's screen.
-pub fn source_in(data: &Arc<[u8]>, most: Pixels) -> ImageSource {
+pub fn source_in(data: &Arc<Encoded>, most: Pixels) -> ImageSource {
     let data = Arc::clone(data);
     ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
         let tall = (f32::from(most) * window.scale_factor()).ceil() as u32;
@@ -462,11 +463,11 @@ pub fn init(cx: &mut App) {
 }
 
 /// A picture's size in px, from its file's header: read once, not each frame, for the last few asked.
-pub fn size(data: &Arc<[u8]>) -> Option<(u32, u32)> {
-    type Sizes = HashMap<usize, (Weak<[u8]>, Option<(u32,u32)>)>;
+pub fn size(data: &Arc<Encoded>) -> Option<(u32, u32)> {
+    type Sizes = HashMap<usize, (Weak<Encoded>, Option<(u32,u32)>)>;
     thread_local!(static SIZES: RefCell<Sizes> = RefCell::default());
     SIZES.with_borrow_mut(|sizes| {
-        let key = data.as_ptr() as usize;
+        let key = Arc::as_ptr(data) as usize;
         if let Some((_, size)) = sizes.get(&key) { return *size; }
         // (a Weak keeps its bytes' room: let go of as soon as one's not in use)
         sizes.retain(|_,(d,_)| d.strong_count() > 0);
@@ -482,7 +483,7 @@ mod tests {
 
     const MB: usize = 1024 * 1024;
 
-    fn data(n: u8) -> Arc<[u8]> {
+    fn data(n: u8) -> Arc<Encoded> {
         Arc::from(vec![n; 8])
     }
 
@@ -637,7 +638,7 @@ mod tests {
     fn a_size_is_read_from_the_header() {
         let mut png = Vec::new();
         image::RgbaImage::new(3, 2).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
-        let png: Arc<[u8]> = Arc::from(png);
+        let png: Arc<Encoded> = Arc::new(png.into());
         assert_eq!((size(&png), size(&png)), (Some((3, 2)), Some((3, 2))));
         assert_eq!(size(&data(0)), None);
     }
@@ -726,17 +727,17 @@ mod tests {
 }
 
 /// Fixed-size slot for a thumbnail whose encoded bytes are already in the transcript.
-pub fn thumbnail(data: &Arc<[u8]>, tall: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
+pub fn thumbnail(data: &Arc<Encoded>, tall: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
     fitted_thumbnail(data, tall, gpui::ObjectFit::Contain)
 }
 
-pub fn fitted_thumbnail(data: &Arc<[u8]>, tall: Pixels, fit: gpui::ObjectFit) -> impl gpui::IntoElement + gpui::Styled + use<> {
+pub fn fitted_thumbnail(data: &Arc<Encoded>, tall: Pixels, fit: gpui::ObjectFit) -> impl gpui::IntoElement + gpui::Styled + use<> {
     rounded_thumbnail(data, tall, fit, gpui::px(0.))
 }
 
-pub fn rounded_thumbnail(data: &Arc<[u8]>, tall: Pixels, fit: gpui::ObjectFit, radius: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
+pub fn rounded_thumbnail(data: &Arc<Encoded>, tall: Pixels, fit: gpui::ObjectFit, radius: Pixels) -> impl gpui::IntoElement + gpui::Styled + use<> {
     let data = data.clone();
-    gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as *const u8 as u64, move |_, window, cx| {
+    gpui_kit::thumbnail::visible(Arc::as_ptr(&data) as u64, move |_, window, cx| {
         gpui_kit::thumbnail::image(source_in(&data, tall), "", fit, radius, window, cx)
     })
 }

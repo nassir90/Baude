@@ -462,7 +462,7 @@ impl Shell {
 
     /// A tool's picture (held: the chat's copy) opened in the app the system opens it with: the file it was read from, on
     /// a host (its chat), brought here if it's a picture or a PDF; what's held if it's anything else, or can't be had.
-    pub(super) fn open_picture_outside(&mut self, from: (String, String), path: PathBuf, held: Arc<[u8]>, cx: &mut Context<Self>) {
+    pub(super) fn open_picture_outside(&mut self, from: (String, String), path: PathBuf, held: Arc<client_core::encoded::Encoded>, cx: &mut Context<Self>) {
         if !matches!(Kind::of(&path), Some(Kind::Image | Kind::Pdf)) {
             if let Some(kept) = frontend_gpui::picture::kept(&held) {
                 cx.open_with_system(&kept);
@@ -1168,7 +1168,7 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
             ended: true,
             interrupted: false,
             background: None,
-            images: data.into_iter().map(|d| ToolImage { media_type: media_type.into(), data: Arc::from(d) }).collect(),
+            images: data.into_iter().map(|d| ToolImage { media_type: media_type.into(), data: Arc::new(d.into()) }).collect(),
         }))
     };
     if scene.iter().any(|s| s == "linked-run") {
@@ -1200,7 +1200,7 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
         let sent = std::fs::read(folder.join("charts/stations-sent.png")).unwrap_or_default();
         let ChatBlock::Tool(mut read) = Arc::unwrap_or_clone(call("p0", "Read", &folder.join("charts/stations.png").to_string_lossy())) else { return None };
         read.description = client_core::history::summarize_tool(&read.name, &read.input);
-        read.images = vec![ToolImage { media_type: "image/png".into(), data: Arc::from(sent) }];
+        read.images = vec![ToolImage { media_type: "image/png".into(), data: Arc::new(sent.into()) }];
         return Some(vec![
             user("Which stations still need a gauge?"),
             Arc::new(ChatBlock::Tool(read)),

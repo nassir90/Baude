@@ -69,7 +69,7 @@ struct State {
     toasts: Vec<(String, Instant)>,
     scene: Option<Vec<String>>,
     /// Authors' pictures' files (None: not kept, till more's read).
-    pictures: std::collections::HashMap<String, Option<Arc<[u8]>>>,
+    pictures: std::collections::HashMap<String, Option<Arc<client_core::encoded::Encoded>>>,
 }
 
 impl Default for State {
@@ -654,7 +654,7 @@ fn autofix(page: &mut GitPage, cx: &mut Context<GitPage>) -> Option<AnyElement> 
 
 /// Someone's picture set into the page (shaded_picture): their picture if it's read, else their initials on
 /// Adw.Avatar's colour; round, with GTK's picture shade over it (shaded).
-pub fn avatar(name: &str, picture: Option<Arc<[u8]>>, size_px: f32) -> AnyElement {
+pub fn avatar(name: &str, picture: Option<Arc<client_core::encoded::Encoded>>, size_px: f32) -> AnyElement {
     match picture {
         Some(picture) => faces::shaded(gpui::img(crate::picture::source_in(&picture, px(size_px))).size_full().rounded_full(), size_px),
         None => faces::initials(name, size_px),
@@ -717,12 +717,12 @@ fn faces_wide(co: usize, size_px: f32) -> f32 {
 }
 
 /// Someone's picture's file, if it's been read.
-fn picture(state: &mut State, email: &str) -> Option<Arc<[u8]>> {
+fn picture(state: &mut State, email: &str) -> Option<Arc<client_core::encoded::Encoded>> {
     let email = email.to_lowercase();
     if let Some(p) = state.pictures.get(&email) {
         return p.clone();
     }
-    let data = core::avatars::picture_of(&email).map(|p| Arc::from(p.as_slice()));
+    let data = core::avatars::picture_of(&email).map(|p| Arc::new(p.into()));
     state.pictures.insert(email, data.clone());
     data
 }

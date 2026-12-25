@@ -340,7 +340,7 @@ impl Look {
     fn new(skin: &Rc<Skin>, metrics: Metrics, width: f32, cx: &App) -> Self {
         let theme = cx.theme();
         let seen = |c| crate::theme::seen_on(c, theme.background, theme.foreground);
-        let token = |path, fallback| seen(crate::theme::token_or(path, hex(fallback), cx));
+        let token = |path, fallback| seen(crate::theme::token_or(path, fallback, cx));
         let chat = hex(lanes::chat());
         Self {
             theme: cx.theme().clone(),
@@ -351,8 +351,8 @@ impl Look {
             wide: width >= WIDE,
             roomy: width >= ROOMY,
             accent: seen(crate::theme::accent_text(cx)),
-            added: token("diff.added", "#26a269"),
-            removed: token("diff.removed", "#c01c28"),
+            added: token("diff.added", theme.success),
+            removed: token("diff.removed", theme.danger),
             // (lighter in dark, for its words)
             chat: seen(if theme.mode.is_dark() { crate::theme::accent_ink(chat, true) } else { chat }),
         }

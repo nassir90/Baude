@@ -15,7 +15,7 @@ use client_core::{
 };
 use leptos::prelude::*;
 
-use crate::{app::shell, toolcards::cards, transcript::{Column, Item, Transcript}};
+use crate::{app::shell, toolcards::cards, transcript::{Column, Item, Transcript, read_to_end}};
 
 #[derive(Default)]
 struct Kept {
@@ -69,17 +69,7 @@ pub fn ChatPane() -> impl IntoView {
         let chat = cards.chat.get();
         cards.asks.with(|asks| kept.with_value(|kept| if kept.chat == chat { cards.take_asks(kept.column.shown(), asks) }));
     });
-    // (none till its transcript's here to its end: the call it's about may be in what's still to come)
-    let read = {
-        let shell = shell.clone();
-        Memo::new(move |_| {
-            let Some(chat) = cards.chat.get() else { return false };
-            shell.read(|app| {
-                let Some(t) = app.hosts.remotes.get(&chat.host).and_then(|r| r.transcripts.get(&chat.id)) else { return false };
-                t.held().map_or(t.size == 0 && !t.live.is_empty(), |(_, end)| end >= t.size)
-            })
-        })
-    };
+    let read = read_to_end(&shell, cards.chat);
     let unplaced = Memo::new(move |_| {
         blocks.track();
         if !read.get() || kept.with_value(|kept| kept.chat != cards.chat.get()) {

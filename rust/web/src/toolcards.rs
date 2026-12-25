@@ -3,7 +3,7 @@
 //! open goes under it, each kind drawn as it reads best (client-core's tool_view). What it asks the person is answered
 //! in it (askcards.rs). Two or more in a row fold into one line.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::{collections::{BTreeMap, BTreeSet, HashMap}, sync::Arc};
 
 use client_core::{
     copy::say,
@@ -57,9 +57,14 @@ pub struct Cards {
 }
 
 impl Cards {
+    /// The open chat's.
     pub fn new(shell: &Shell) -> Self {
         let view = shell.view;
-        let chat = Memo::new(move |_| view.with(|v| v.selected_chat.clone()));
+        Self::of(shell, Memo::new(move |_| view.with(|v| v.selected_chat.clone())))
+    }
+
+    /// A chat's, open or not.
+    pub fn of(shell: &Shell, chat: Memo<Option<HostItem>>) -> Self {
         let (asking, shell) = (shell.clone(), shell.clone());
         Self {
             chat,
@@ -95,7 +100,7 @@ impl Cards {
     }
 
     /// What's asked, opened where it's asked; an answer given here kept only while its ask's still there.
-    pub fn take_asks(&self, shown: &[std::sync::Arc<client_core::history::ChatBlock>], asks: &[Ask]) {
+    pub fn take_asks(&self, shown: &[Arc<client_core::history::ChatBlock>], asks: &[Ask]) {
         let mut disclosed = self.disclosed.get_untracked();
         let changed = self.opened.try_update_value(|opened| tool_view::open_asked(shown, asks, &mut disclosed, opened));
         if changed.is_some_and(|rows| !rows.is_empty()) {
@@ -184,8 +189,16 @@ fn spinner() -> impl IntoView {
     view! { <span class="spinner" role="status" aria-label=say("common.working", &[])></span> }
 }
 
+/// What's drawn under a call's card, for a transcript whose calls have more to say than their cards do (Blocks).
+pub type UnderCall = Arc<dyn Fn(&ToolCall) -> Option<AnyView> + Send + Sync>;
+
 #[component]
 pub fn ToolCard(tool: ToolCall) -> impl IntoView {
+    let under = use_context::<UnderCall>().and_then(|under| under(&tool));
+    view! { {card(tool)} {under} }
+}
+
+fn card(tool: ToolCall) -> AnyView {
     // (a call that asked the person: the ask in its place while it waits, as the Inbox shows it)
     if client_core::inboxask::ASKS_PERSON.contains(&tool.name.as_str())
         && let Some(id) = tool
@@ -216,13 +229,11 @@ pub fn ToolCard(tool: ToolCall) -> impl IntoView {
 /// "Answered in the Inbox".
 #[component]
 fn AskInChat(id: String, tool: ToolCall) -> impl IntoView {
-    let shell = crate::app::shell();
+    let (cards, shell) = (cards(), shell());
     let ask = {
         let shell = shell.clone();
         Memo::new(move |_| {
-            let host = shell
-                .view
-                .with(|v| v.selected_chat.as_ref().map(|c| c.host.clone()))?;
+            let host = cards.chat.with(|c| c.as_ref().map(|c| c.host.clone()))?;
             shell.read(|app| client_core::inboxask::live_ask(app, &host, &id))
         })
     };

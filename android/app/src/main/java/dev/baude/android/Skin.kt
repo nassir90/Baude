@@ -19,10 +19,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -36,6 +34,7 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -239,21 +238,18 @@ fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else co
 /** The shadow under what's drawn straight on the scene (skin.json's header.shadow). */
 private val Skin.headerShadow: Color get() = Skin.color(header.optString("shadow"), Color(0x73000000))
 
-/** The header's icons over the scene with the shadow its words have (overScene), a few faint copies of them under
- * them; nothing without a skin. */
-fun Modifier.overScene(skin: Skin?): Modifier = if (skin == null) this else drawWithContent {
-    val r = 1.2.dp.toPx()
-    val paint = androidx.compose.ui.graphics.Paint().apply {
-        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(skin.headerShadow.copy(alpha = 1f))
-        alpha = skin.headerShadow.alpha * 0.4f
+/** The header's icons over the scene, with the shadow its words have (overScene): nothing without a skin. */
+fun Modifier.overScene(skin: Skin?): Modifier = if (skin == null) this else drawWithCache {
+    val under = obtainGraphicsLayer()
+    onDrawWithContent {
+        under.record { this@onDrawWithContent.drawContent() }
+        under.colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(skin.headerShadow.copy(alpha = 1f))
+        under.alpha = skin.headerShadow.alpha
+        under.renderEffect = androidx.compose.ui.graphics.BlurEffect(6f, 6f, androidx.compose.ui.graphics.TileMode.Decal)
+        under.topLeft = androidx.compose.ui.unit.IntOffset(0, 2)
+        drawLayer(under)
+        drawContent()
     }
-    val room = Rect(Offset.Zero, size).inflate(2 * r)
-    for (o in listOf(Offset(0f, r), Offset(-r, 0f), Offset(r, 0f), Offset(0f, -r), Offset(0f, 2 * r))) {
-        drawContext.canvas.saveLayer(room, paint)
-        translate(o.x, o.y) { this@drawWithContent.drawContent() }
-        drawContext.canvas.restore()
-    }
-    drawContent()
 }
 
 /** Content drawn straight on the scene (a bar's buttons, a folder's arrow and +) in the header's ink, as its words

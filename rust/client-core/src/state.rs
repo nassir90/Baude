@@ -845,25 +845,27 @@ mod settle_tests {
         let row = |id: &str, long: usize| format!("{}\n", serde_json::json!({"type": "user", "uuid": id, "message": {"content": "r".repeat(long)}}));
         let file = row("first", 10) + &row("long", 1_620_000) + &row("last", 60);
         let (file, size) = (file.as_bytes(), file.len() as u64);
-        // (daemon-core state.rs read_lines: read a page at a time till there's a line's end, then sent up to the last)
-        let read = |t: &mut Transcript, from: u64, limit: u64| {
-            let mut to = from;
-            while to < size && !file[from as usize..to as usize].contains(&b'\n') {
-                to = (to + limit).min(size);
+        // (chat.rs read_page_before, of daemon-core state.rs read_lines: read a page at a time till there's a line's end,
+        // then sent up to the last; what's left of the page asked for from there)
+        let read = |t: &mut Transcript, mut from: u64, before: u64| {
+            while from < before {
+                let mut to = from;
+                while to < size && !file[from as usize..to as usize].contains(&b'\n') {
+                    to = (to + before - from).min(size);
+                }
+                let sent = file[from as usize..to as usize].iter().rposition(|b| *b == b'\n').unwrap() + 1;
+                t.seed_bytes(from, size, file[from as usize..from as usize + sent].to_vec());
+                from += sent as u64;
             }
-            let to = from as usize + file[from as usize..to as usize].iter().rposition(|b| *b == b'\n').unwrap() + 1;
-            t.seed_bytes(from, size, file[from as usize..to].to_vec());
         };
         let mut t = Transcript { at_newest: Some(0), ..Default::default() };
         let Newest { from, rest } = Newest::of(size);
-        read(&mut t, from, size - from);
+        read(&mut t, from, size);
         let first = t.held().unwrap().0;
-        read(&mut t, rest, first - rest);
+        read(&mut t, rest, first);
         assert_eq!(t.held(), Some((rest, size)));
-        for _ in 0..4 {
-            let (first, _) = t.held().unwrap();
-            let from = first.saturating_sub(TRANSCRIPT_PAGE);
-            read(&mut t, from, first - from);
+        while let Some((first, _)) = t.held().filter(|(first, _)| *first > 0) {
+            read(&mut t, first.saturating_sub(TRANSCRIPT_PAGE), first);
             assert!(t.held().unwrap().0 < first, "nothing earlier than {first} came");
         }
         assert_eq!(t.held(), Some((0, size)));

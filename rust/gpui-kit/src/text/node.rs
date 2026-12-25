@@ -869,7 +869,7 @@ impl Paragraph {
                         });
                 child_nodes.push(match line {
                     // (an id of its own: with two in a paragraph, each line is told from the other)
-                    Some(line) => div().id(("picture-with-line", ix)).child(div().flex().w_full().pb(px(4.)).child(line)).child(picture).into_any_element(),
+                    Some(line) => div().id(("picture-with-line", ix as usize)).child(div().flex().w_full().pb(px(4.)).child(line)).child(picture).into_any_element(),
                     None => picture.into_any_element(),
                 });
 
@@ -1992,12 +1992,10 @@ mod picture_tests {
         }
         assert_eq!(asked.take(), [url]);
         // (two in one paragraph: each line's click its own)
-        let clicks = Rc::new(RefCell::new(Vec::new()));
-        let heard = clicks.clone();
-        crate::text::set_picture_line(move |url, _| {
-            let (url, heard) = (url.to_owned(), heard.clone());
-            let name = if url.ends_with("wide.ppm") { "first" } else { "second" };
-            Some(div().id("line").debug_selector(move || name.into()).w(px(50.)).h(px(10.)).on_click(move |_, _, _| heard.borrow_mut().push(url.clone())).into_any_element())
+        thread_local!(static CLICKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+        crate::text::set_picture_line(|url, _| {
+            let (url, name) = (url.to_owned(), if url.ends_with("wide.ppm") { "first" } else { "second" });
+            Some(div().id("line").debug_selector(move || name.into()).w(px(50.)).h(px(10.)).on_click(move |_, _, _| CLICKS.with_borrow_mut(|c| c.push(url.clone()))).into_any_element())
         });
         let other = dir.path().join("other.ppm");
         std::fs::copy(&path, &other).unwrap();
@@ -2006,7 +2004,7 @@ mod picture_tests {
             let at = cx.debug_bounds(line).expect("its line").center();
             cx.simulate_click(at, gpui::Modifiers::default());
         }
-        assert_eq!(clicks.take(), [url, other.to_str().unwrap()]);
+        assert_eq!(CLICKS.take(), [url, other.to_str().unwrap()]);
         crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
         // (among words, or in a view that isn't a chat: none)
         for (text, lines) in [(format!("See ![wide]({url}) there"), true), (format!("![wide]({url})"), false)] {

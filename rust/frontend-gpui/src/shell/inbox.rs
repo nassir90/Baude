@@ -2316,8 +2316,9 @@ impl Shell {
         let row = super::view::row().relative().w_full().px(px(8.)).py(px(4.))
             .rounded(px(frontend_gpui::theme::number_or("radius.composer", 12., cx)))
             .border_1()
-            .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
-            .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
+            // (on a theme's paper, a field of the paper's)
+            .border_color(if theme.table_fill.is_some() { theme.border } else { frontend_gpui::theme::token_or("baude.rule", theme.input, cx) })
+            .bg(theme.table_fill.unwrap_or_else(|| frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx)))
             .items_end()
             .when(takes_files, |r| r.child(attach))
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new

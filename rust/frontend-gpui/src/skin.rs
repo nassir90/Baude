@@ -80,7 +80,7 @@ impl Skin {
         let textures = look
             .papers
             .iter()
-            .filter_map(|(name, paper)| Some((name.clone(), decode(paper.texture.as_deref()?)?)))
+            .filter_map(|(name, paper)| Some((name.clone(), decode_edged(paper.texture.as_deref()?)?)))
             .collect();
         // (a Bot card's trims: drawn as GTK's skin draws them, once, into a folder of this skin's own)
         let sk = theme.artwork().and_then(|a| a.skin.as_ref()).map(|s| s.properties.clone()).unwrap_or_default();
@@ -124,7 +124,7 @@ impl Skin {
                     .collect()
             })
             .unwrap_or_default();
-        let wood = shelf.and_then(|shelf| decode(shelf.wood.as_deref()?));
+        let wood = shelf.and_then(|shelf| decode_edged(shelf.wood.as_deref()?));
         let welcome = look
             .welcome
             .as_ref()
@@ -704,7 +704,7 @@ impl Skin {
 
     fn drop_of(&self, blob: &baude_theme::Blob, fill: [Color; 2], ink: Color, content: Div, tint: Option<Color>, whole: bool) -> Div {
         let [top, bottom] = fill;
-        let content = content
+        let drop = div()
             .relative()
             .bg(linear_gradient(
                 180.,
@@ -727,25 +727,18 @@ impl Skin {
             blob.radius.min(20.)
         });
         let gloss = hsla(blob.gloss);
-        content
-            .rounded(radius)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(gpui::relative(0.45))
-                    .rounded_t(radius)
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(gloss, 0.),
-                        linear_color_stop(gloss.opacity(0.), 1.),
-                    )),
-            )
+        // (the gloss and the tint under the words, as a background is; the gloss the drop's whole shape, so its top
+        // corners are the drop's own)
+        drop.rounded(radius)
+            .child(div().absolute().inset_0().rounded(radius).bg(linear_gradient(
+                180.,
+                linear_color_stop(gloss, 0.),
+                linear_color_stop(gloss.opacity(0.), 0.45),
+            )))
             .when_some(tint.filter(|tint| tint.0[3] > 0), |el, tint| {
                 el.child(div().absolute().inset_0().rounded(radius).bg(hsla(tint)))
             })
+            .child(content.relative())
     }
 
     /// A Bot's card: its paper, its trim (a gold rule just inside its edge; a ribbon down its right
@@ -1055,13 +1048,13 @@ impl Skin {
     }
 }
 
-/// A picture repeated over its box (a paper's texture, the shelf's wood).
+/// A picture (decode_edged's) repeated over its box (a paper's texture, the shelf's wood).
 fn tile(image: Arc<RenderImage>, radius: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
             let size_px = image.size(0);
-            let (w, h) = (size_px.width.0 as f32, size_px.height.0 as f32);
+            let (w, h) = (size_px.width.0 as f32 - 2., size_px.height.0 as f32 - 2.);
             if w < 1. || h < 1. {
                 return;
             }
@@ -1070,11 +1063,11 @@ fn tile(image: Arc<RenderImage>, radius: f32) -> impl IntoElement {
                 while y < f32::from(bounds.size.height) {
                     let mut x = 0.;
                     while x < f32::from(bounds.size.width) {
-                        let frame =
-                            Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h)));
+                        let at = bounds.origin + point(px(x), px(y));
+                        // (its own edge round it, cut: no line where two meet)
                         let _ = window.paint_image(
-                            frame,
-                            frame,
+                            Bounds::new(at, size(px(w), px(h))),
+                            Bounds::new(at - point(px(1.), px(1.)), size(px(w + 2.), px(h + 2.))),
                             Corners::all(px(0.)),
                             image.clone(),
                             0,
@@ -1144,6 +1137,11 @@ fn decode_rgba(bytes: &[u8]) -> Option<RgbaImage> {
 /// A picture's bytes (a PNG, a JPEG) as GPUI draws it, or None if they aren't one.
 pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     decode_rgba(bytes).map(render_image)
+}
+
+/// decode, with its edge once more round it (edged): for tile.
+fn decode_edged(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    decode_rgba(bytes).map(|rgba| render_image(edged(&rgba)))
 }
 
 pub use crate::scene::render_image;

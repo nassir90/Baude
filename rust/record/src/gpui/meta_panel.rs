@@ -18,11 +18,7 @@ use client_core::{
     wire::types::SessionState,
 };
 use frontend_gpui::chat_find::{ChatFind, Scroller};
-<<<<<<< HEAD
-use frontend_gpui::{notices, composer_corner::{self, Corner}, message_box, ui};
-=======
-use frontend_gpui::{chat_marks, composer_corner::{self, Corner}, message_box, ui};
->>>>>>> origin/main
+use frontend_gpui::{chat_marks, notices, composer_corner::{self, Corner}, message_box, ui};
 use frontend_gpui::meta_forms::{MetaForm, MetaFormsHost, MetaFormsOps as _};
 use gpui::{Context, Entity, Window, div, prelude::*, px};
 use gpui_kit::{
@@ -217,12 +213,9 @@ impl Record {
     }
 
     /// The meta:TEXT scenes, in turn: TEXT said to Meta once this machine's host is reached, the next once it's answered
-<<<<<<< HEAD
-    /// (a minute at most each); among them meta-behind:TEXT (said, then Git shown in Meta's place), meta-revert:N (⟳ on your N-th message, from 0) and meta-find:WORDS.
-=======
-    /// (a minute at most each); among them meta-revert:N (⟳ on your N-th message, from 0), meta-find:WORDS
-    /// and meta-summary:PX (a compaction's summary opened, scrolled PX past its mark).
->>>>>>> origin/main
+    /// (a minute at most each); among them meta-behind:TEXT (said, then Git shown in Meta's place), meta-revert:N (⟳ on
+    /// your N-th message, from 0), meta-find:WORDS and meta-summary:PX (a compaction's summary opened, scrolled PX past
+    /// its mark).
     pub(super) fn meta_scene(&mut self, steps: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |weak, cx| {
             for (n, step) in steps.into_iter().enumerate() {
@@ -246,9 +239,6 @@ impl Record {
                             if let Some(at) = at { this.meta_revert(at, window, cx); }
                         }
                         Some(("meta-find", words)) => this.meta_find(window, cx).update(cx, |find, cx| find.look_for(words, window, cx)),
-<<<<<<< HEAD
-                        Some((kind, text)) => {
-=======
                         Some(("meta-summary", past)) => {
                             let key = this.meta.blocks.iter().find_map(|b| match b {
                                 ChatBlock::Compaction(c) if c.summary.is_some() => Some(chat_marks::compaction_key(c)),
@@ -268,8 +258,7 @@ impl Record {
                                 });
                             }).detach();
                         }
-                        Some((_, text)) => {
->>>>>>> origin/main
+                        Some((kind, text)) => {
                             this.meta.input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
                             this.meta_send(window, cx);
                             if kind == "meta-behind" {

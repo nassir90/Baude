@@ -39,6 +39,7 @@ jiff = "0.2"
 web-time = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+memmap2 = "0.9"
 baude-bundled-themes = { path = "../bundled-themes" }
 baude-sitefeed.workspace = true
 csv = "1.3"

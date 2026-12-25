@@ -833,11 +833,12 @@ impl Pane {
     }
 
     /// The glow as the Bot's turn is (its host's listing: acting, at Emission's tools, working), and its browser on a
-    /// phone or back (presence_check). Called as listings change.
-    pub fn presence_check(&mut self) {
+    /// phone or back (presence_check). Called as listings change; whether anything did, for the page to be drawn again.
+    pub fn presence_check(&mut self) -> bool {
         if self.whose.is_none() || !self.shown {
-            return;
+            return false;
         }
+        let before = (self.phoned, self.acting, self.pointer.acting());
         if self.on_phone() != self.phoned {
             if self.phoned {
                 self.phoned = false;
@@ -860,6 +861,7 @@ impl Pane {
         self.acting = acting;
         self.pointer
             .set_acting(acting && (self.watch.is_some() || self.scene_acting));
+        before != (self.phoned, self.acting, self.pointer.acting())
     }
 
     // ----------------------------------------------------------------------------------------- what comes --

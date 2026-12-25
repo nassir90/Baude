@@ -170,6 +170,9 @@ struct AutofixSaid {
 #[derive(Serialize)]
 struct PagesSaid {
     pages: Vec<String>,
+    /// That they're a copy, if they are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -182,6 +185,8 @@ struct Proposed {
 struct PageSaid {
     path: Option<String>,
     text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    note: Option<String>,
 }
 
 /// Has a Shared notebook anything in it: a page besides Home, or Home with words in it.
@@ -226,12 +231,15 @@ impl Chat {
             action,
             path,
             text,
+            copy: (action != wire::BotDocsAction::Write).then_some(true),
             ..Default::default()
         }
     }
 
-    /// Where the Shared notebook's kept: this host if its own has pages, else the first other that has.
+    /// Where the Shared notebook's kept: this host if its own has pages, else the first other that has, else (the host
+    /// that keeps it out of reach) the first with a copy of it.
     fn keeper(&self) -> R<Where> {
+        let mut copy = None;
         for (_, _, place) in self.mesh.places(None)? {
             let listed = self.mesh.request_as::<_, wire::BotDocsReply>(
                 &place,
@@ -248,14 +256,18 @@ impl Chat {
                     .map(|h| (l, h))
             });
             let Ok((listed, home)) = home else { continue };
+            let listed_copy = listed.copy_of;
             if has_pages(
                 &listed.entries.unwrap_or_default(),
                 &home.text.unwrap_or_default(),
             ) {
-                return Ok(place);
+                if listed_copy.is_none() {
+                    return Ok(place);
+                }
+                copy.get_or_insert(place);
             }
         }
-        Ok(self.mesh.local.clone())
+        Ok(copy.unwrap_or_else(|| self.mesh.local.clone()))
     }
 
     fn shared_docs(&self, a: &Args) -> R<Told> {
@@ -277,8 +289,10 @@ impl Chat {
             msg.text = Some(a.text.clone().unwrap_or_default());
         }
         let got: wire::BotDocsReply = self.mesh.request_as(&self.keeper()?, msg, 30.0)?;
+        let note = got.copy_of.as_deref().map(|host| crate::wording::say_with("host_errors.shared_copy", &[("host", host.into())]));
         Ok(match action {
             wire::BotDocsAction::List => Told::json(&PagesSaid {
+                note,
                 pages: got
                     .entries
                     .unwrap_or_default()
@@ -294,6 +308,7 @@ impl Chat {
             _ => Told::json(&PageSaid {
                 path: got.path,
                 text: got.text,
+                note,
             }),
         })
     }

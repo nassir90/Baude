@@ -32,6 +32,7 @@
     "task_asking": "one of its tasks is asking it something: wait for the answer first",
     "no_bot_to_nest": "there's no Bot here to put it under (one of its own chats can't be)",
     "nothing_to_rotate": "nothing's been said in its chat yet",
+    "shared_copy": "{$host} keeps the Shared docs, and this host only has a copy of them. They can be changed once {$host} can be reached.",
     "doc_changed": "the Bot document changed since it was read",
     "memory_changed": "the Bot changed its memory since it was read",
     "no_fork_source": "no conversation here to fork: {$session}",

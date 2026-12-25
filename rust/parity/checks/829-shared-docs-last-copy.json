@@ -1,0 +1,7 @@
+{
+  "id": "829-shared-docs-last-copy",
+  "rows": [],
+  "feature": "Shared docs can still be read while the host that keeps them is away",
+  "check": "Given three linked hosts, one of which keeps the Shared docs, when that one goes away, then the Shared page opened from another shows the docs as they were last read there, not to be written in, under a line naming the host that can't be reached; chats started there are told of the docs as before; an agent's write is refused with that host's name; and no empty notebook is offered. And it's the same after the daemon there is started again, and however long the host stays away. When the host is back, the Shared page open shows its docs from it, to be written in, on the page it was on.",
+  "gpui": ""
+}

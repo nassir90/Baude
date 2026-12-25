@@ -14,7 +14,8 @@
     "review": {"type": "boolean", "description": "Include the pending changes (list) or accepted text and revision (read)."},
     "seen": {"type": "string", "description": "The accepted text after reviewing a document."},
     "revision": {"type": "string", "description": "The document revision being reviewed."},
-    "decision": {"type": "boolean", "description": "Accept (true) or reject (false) a page addition, removal or move."}
+    "decision": {"type": "boolean", "description": "Accept (true) or reject (false) a page addition, removal or move."},
+    "copy": {"type": "boolean", "description": "Shared docs (list, read): where another host keeps them, answer from this host's last copy (the reply's copy_of says whose)."}
   },
   "required": ["op", "session", "action"],
   "additionalProperties": false

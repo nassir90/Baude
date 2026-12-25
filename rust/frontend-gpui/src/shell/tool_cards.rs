@@ -947,7 +947,7 @@ fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, on: gpui:
     let red = frontend_gpui::theme::token_or("diff.removed-line", colour([0xe5, 0x53, 0x4b]).opacity(0.22), cx);
     let green = frontend_gpui::theme::token_or("diff.added-line", colour([0x57, 0xab, 0x5a]).opacity(0.22), cx);
     let theme = cx.theme().clone();
-    let mut lines = column().w_full();
+    let mut lines = column();
     let colours = hunk.line_colours(lang, theme.mode.is_dark());
     for (n, (prefix, line, put_in)) in diff_rows(hunk).enumerate() {
         let bg = put_in.map(|put_in| if put_in { green } else { red });
@@ -961,7 +961,7 @@ fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, on: gpui:
             div().w_full().px(px(8.)).when_some(bg, |d, bg| d.bg(bg)).when(bg.is_none(), |d| d.text_color(theme.muted_foreground)).child(words),
         );
     }
-    code_frame(key, lines.into_any_element(), hunk.put_in(), 0., m, on, cx)
+    code_frame(key, lines.into_any_element(), hunk.put_in(), 0., m, on, window, cx)
 }
 
 /// The box code's drawn in: its text with its highlights, Copy (copying `copied`) in its corner.
@@ -978,32 +978,30 @@ fn styled_box(
     // (selectable by the chat's own selection, as the Markdown around it: a part of an output copied as it's dragged
     // over, not only all of it by Copy)
     let inner = gpui_kit::text::SharedText::new(SharedString::from(format!("code-text:{key}")), text, highlights, window, cx);
-    code_frame(key, inner.into_any_element(), copied, 8., m, on, cx)
+    code_frame(key, inner.into_any_element(), copied, 8., m, on, window, cx)
 }
 
 /// The box code's drawn in, around inner (pad: its sides' room; a diff's rows run to its edges), Copy (copying
 /// `copied`) in its corner.
-fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics, on: gpui::Hsla, cx: &mut App) -> AnyElement {
+fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics, on: gpui::Hsla, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     // (by where it is, its call's and its part's, not its text: two boxes with the same text are two boxes)
     let key = frontend_gpui::ui::hash(key);
     let dim = theme.muted_foreground;
-    div()
-        .relative()
+    let id = SharedString::from(format!("code:{key:x}"));
+    let handle = window.use_keyed_state(gpui::ElementId::from((gpui::ElementId::from(id.clone()), "scroll")), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
+    let on_box = div()
+        .id(id)
+        .max_h(px(m.code_max))
+        .overflow_y_scroll()
+        .rounded(px(m.code))
+        .bg(gpui_kit::text::code_shade(cx))
+        .py(px(8.))
+        .px(px(pad))
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(m.mono));
+    gpui_kit::inner_scroll::code_scroll(on_box, &handle, inner, window, cx)
         .w_full()
-        .child(
-            div()
-                .id(SharedString::from(format!("code:{key:x}")))
-                .max_h(px(m.code_max))
-                .overflow_y_scroll()
-                .rounded(px(m.code))
-                .bg(gpui_kit::text::code_shade(cx))
-                .py(px(8.))
-                .px(px(pad))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(m.mono))
-                .child(inner),
-        )
         .child(
             gpui_kit::text::CodeCorner::new(
                 on,
@@ -1182,7 +1180,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let edit = call(
         "scene-edit",
         "Edit",
-        serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\nfn three() {}"}),
+        serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\n/// Three, whose line is longer than the card is wide: it wraps there or scrolls sideways, as Wrap long lines says, its colour under all of it.\nfn three() {}"}),
         Some("The file /tmp/x.rs has been updated successfully."),
     );
     let todo = call(
@@ -1223,7 +1221,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let shell_mcp = call(
         "scene-shell-mcp",
         "Bash",
-        serde_json::json!({"command": "for id in $(mcp__mesh__chats --host cache | jq -r '.[].id'); do\n  mcp__mesh__read_chat --session \"$id\" --last 1\ndone | mcp__chat__ask_user --text \"$(cat)\"", "description": "Read each chat's last message"}),
+        serde_json::json!({"command": "for id in $(mcp__mesh__chats --host cache | jq -r '.[].id'); do\n  mcp__mesh__read_chat --session \"$id\" --last 1 | jq -r '.messages[-1].text' | tr '\\n' ' ' | sed 's/  */ /g' | cut -c1-200 >> /tmp/last-messages.txt\ndone | mcp__chat__ask_user --text \"$(cat)\"", "description": "Read each chat's last message"}),
         Some("asked"),
     );
     let first = call("scene-run-0", "Grep", serde_json::json!({"pattern": "fn main", "path": "src"}), Some("src/main.rs"));

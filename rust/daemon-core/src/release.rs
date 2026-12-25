@@ -12,9 +12,11 @@
 //! restart lands on the newest (BaudeInternal#752).
 //!
 //! An update stays pending in install.json ({"version_code", "started"}) till the new binary has served for
-//! CONFIRM_S. If the host's started again while still pending (it crashed, or quit, before that), the binary it
-//! replaced is put back and started instead, and that version is never installed again (install.json's
-//! "rolled_back"). A head's `connect` started meanwhile doesn't count.
+//! CONFIRM_S. If the host's started again while still pending because it crashed or was killed before that, the binary
+//! it replaced is put back and started instead, and that version is never installed again (install.json's
+//! "rolled_back"). One that stopped because it was asked to (Force Restart, Quit, a newer update's restart, SIGTERM or
+//! SIGINT) has done as it's told, so it's only started again, its CONFIRM_S from the beginning (BaudeInternal#769).
+//! Nor does a head's `connect`, or a host on another state folder, started meanwhile count.
 
 use std::{
     collections::BTreeSet,
@@ -282,20 +284,20 @@ fn this_exe() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
 
-/// At a host's start, once it holds the host's lock (server.rs serve): an update that's pending and was started before
-/// without being kept (confirm) rolled back, returning the binary to start instead; else marked started. Not serving
-/// (a head's connect): nothing.
-pub fn at_start(serving: bool) -> Option<PathBuf> {
-    started_as(&this_exe(), serving)
+/// At the start of the host on that state folder, once it holds the host's lock (server.rs serve; never a head's
+/// `connect`: each ssh link starts one, all of them as the host restarts, and they rolled every update back): an update
+/// that's pending, and was started by that host before without being kept (confirm) or asked to stop (stopping), rolled
+/// back, returning the binary to start instead; else marked started.
+pub fn at_start(state: &Path) -> Option<PathBuf> {
+    started_as(&this_exe(), state)
 }
 
-fn started_as(exe: &Path, serving: bool) -> Option<PathBuf> {
+fn started_as(exe: &Path, state: &Path) -> Option<PathBuf> {
+    let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut info = pending_here(exe)?;
-    // (only a host started again judges an update: a head's `connect` (each ssh link starts one, and they all come
-    // back the moment the host restarts) within CONFIRM_S of it isn't the update failing, and rolled every update
-    // back: the hosts stayed on 1002, 1054 marked rolled back)
-    if serving && info.pending.as_ref().is_some_and(|p| p.started) {
-        let code = info.pending.as_ref().and_then(|p| p.version_code).map_or_else(|| "null".to_owned(), |c| c.to_string());
+    let pending = info.pending.as_mut()?;
+    if pending.started && pending.state.as_deref().is_none_or(|s| s == state) {
+        let code = pending.version_code.map_or_else(|| "null".to_owned(), |c| c.to_string());
         let back = roll_back();
         eprintln!(
             "baude-daemon: version code {code} was started before and didn't stay up for {CONFIRM_S} s: {}",
@@ -307,13 +309,29 @@ fn started_as(exe: &Path, serving: bool) -> Option<PathBuf> {
         );
         return back;
     }
-    if serving {
-        if let Some(pending) = &mut info.pending {
-            pending.started = true;
-        }
+    pending.started = true;
+    pending.state = Some(state.to_owned());
+    let _ = install::write_info(&info);
+    None
+}
+
+/// The host on that state folder is stopping because it was asked to: its next start isn't this update failing, but its
+/// first start again. No update's put in place from here on: the binary's about to be started again.
+pub fn stopping(state: &Path) {
+    STOPPING.store(true, Ordering::Relaxed);
+    stopping_as(&this_exe(), state);
+}
+
+static STOPPING: AtomicBool = AtomicBool::new(false);
+
+fn stopping_as(exe: &Path, state: &Path) {
+    let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(mut info) = pending_here(exe)
+        && let Some(pending) = info.pending.as_mut().filter(|p| p.started && p.state.as_deref() == Some(state))
+    {
+        pending.started = false;
         let _ = install::write_info(&info);
     }
-    None
 }
 
 /// The update this binary is kept: it's served CONFIRM_S (install.json's pending cleared).
@@ -410,6 +428,11 @@ fn look() -> (Option<String>, Option<&'static str>) {
     };
     let to = folder.join("baude-daemon");
     let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // (stopping: a binary half put in place would be the one started next)
+    if STOPPING.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_dir_all(&new);
+        return (None, None);
+    }
     // (the one it replaces kept, to roll back to; one still pending, waiting for its restart or not up for CONFIRM_S
     // yet, isn't: the one kept when it was put in place is still the last known to stay up)
     let unproven = install::installed().is_some_and(|i| i.pending.is_some());
@@ -430,7 +453,7 @@ fn look() -> (Option<String>, Option<&'static str>) {
         }
         info.version_code = code;
         info.version_name = Some(found.name.clone());
-        info.pending = Some(install::Pending { version_code: Some(code), started: false });
+        info.pending = Some(install::Pending { version_code: Some(code), started: false, state: None });
         let _ = install::write_info(&info);
     }
     crate::selfupdate::set_restart_exe(to);
@@ -617,24 +640,33 @@ mod tests {
         confirmed_as(&to);
         assert_eq!(install::installed().unwrap().pending.map(|p| p.started), Some(false));
         // (one started and not up for a while yet, then a newer one: what's rolled back to is the last that stayed up)
-        assert_eq!(started_as(&to, true), None);
+        let state = Path::new("/state");
+        assert_eq!(started_as(&to, state), None);
         with_feed(feed(17, "good.tar.gz", good.len(), &sha(&good)));
         assert_eq!(check(), (Some("c17".into()), None));
         assert_eq!(std::fs::read(previous()).unwrap(), b"old");
         assert_eq!(install::installed().unwrap().previous.map(|p| p.version_code), Some(10));
         // (started, kept once it's served a while: nothing rolled back)
-        assert_eq!(started_as(&to, true), None);
+        assert_eq!(started_as(&to, state), None);
         confirmed_as(&to);
         assert!(install::installed().unwrap().pending.is_none());
-        assert_eq!(started_as(&to, true), None);
+        assert_eq!(started_as(&to, state), None);
         // (pending again, started, then started again without being kept: rolled back)
         let mut info = install::installed().unwrap();
-        info.pending = Some(install::Pending { version_code: Some(17), started: false });
+        info.pending = Some(install::Pending { version_code: Some(17), started: false, state: None });
         install::write_info(&info).unwrap();
-        assert_eq!(started_as(&to, true), None);
-        // (a head's connect meanwhile isn't the update failing)
-        assert_eq!(started_as(&to, false), None);
-        assert_eq!(started_as(&to, true), Some(to.clone()));
+        assert_eq!(started_as(&to, state), None);
+        // (the host asked to restart, however often, isn't the update failing; nor is one on another state folder
+        // started meanwhile, whose stopping says nothing of this one)
+        for _ in 0..2 {
+            stopping_as(&to, state);
+            assert_eq!(started_as(&to, state), None);
+        }
+        stopping_as(&to, Path::new("/another"));
+        assert_eq!(install::installed().unwrap().pending.map(|p| p.started), Some(true));
+        assert_eq!(started_as(&to, Path::new("/another")), None);
+        assert_eq!(started_as(&to, state), None);
+        assert_eq!(started_as(&to, state), Some(to.clone()));
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
         let info = install::installed().unwrap();
         assert_eq!((info.version_code, info.version_name.as_deref(), info.rolled_back), (10, Some("c10"), Some(17)));

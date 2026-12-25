@@ -25,7 +25,7 @@ use gpui::{
 };
 use gpui_kit::input::InputState;
 
-use super::{Shell, chat_select, find, host_draft, palette, view::Metrics};
+use super::{Shell, chat_select, host_draft, palette, view::Metrics};
 
 /// The window's own well (its chat's place when it isn't split).
 pub(super) const MAIN: WellId = 0;
@@ -63,7 +63,7 @@ pub(super) struct Well {
     draft_put: Option<String>,
     draft_putting: Option<String>,
     draft_sent: Option<String>,
-    find: Option<find::Find>,
+    pub(super) find: Option<Entity<frontend_gpui::chat_find::ChatFind>>,
     dots: RefCell<client_core::dots::DotsClock>,
     chat_sel: Option<chat_select::ChatSel>,
     at_list: Option<palette::AtList>,

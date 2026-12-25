@@ -135,18 +135,70 @@ pub fn caret_list(
     caret: gpui::Point<gpui::Pixels>,
     list: impl IntoElement,
     foot: String,
+    loading: bool,
     dress: impl FnOnce(gpui::Stateful<Div>) -> gpui::Stateful<Div>,
     cx: &gpui::App,
 ) -> gpui::AnyElement {
     let theme = gpui_kit::ActiveTheme::theme(cx);
     let pop = column().id(id).w(px(width)).p(px(4.)).gap(px(4.)).rounded(px(10.)).bg(theme.popover).shadow_lg();
-    let foot = div().w_full().flex().justify_end().text_size(px(12.)).text_color(theme.muted_foreground).child(foot);
+    let foot = list_foot(foot, loading, cx).text_color(theme.muted_foreground);
     let at = gpui::point(caret.x - px(10.), caret.y - px(6.));
     gpui::deferred(
         gpui::anchored().position(at).anchor(gpui::Anchor::BottomLeft).snap_to_window_with_margin(px(8.)).child(dress(pop).child(list).child(foot)),
     )
     .with_priority(2)
     .into_any_element()
+}
+
+/// The working dots (client_core::dots), all three laid out, the rest see-through, so what's after them doesn't move.
+pub fn dots_row(shown: client_core::dots::Dots, cx: &gpui::App) -> Div {
+    let theme = gpui_kit::ActiveTheme::theme(cx);
+    let dot_colour = match shown {
+        client_core::dots::Dots::Asking => theme.warning,
+        client_core::dots::Dots::Quiet(_) => theme.muted_foreground.opacity(0.6),
+        _ => theme.muted_foreground,
+    };
+    let lit = match shown {
+        client_core::dots::Dots::None => 0,
+        client_core::dots::Dots::Asking => 1,
+        client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
+        client_core::dots::Dots::Quiet(_) => 3,
+    };
+    row().w(px(22.)).children((0..3).map(|i| {
+        div()
+            .text_color(dot_colour)
+            .when(i >= lit, |el| el.opacity(0.))
+            .child(if matches!(shown, client_core::dots::Dots::Asking) { "●" } else { "•" })
+    }))
+}
+
+/// The working dots for a list still filling, their step by the clock: tick_dots_while moves them.
+pub fn loading_dots(cx: &gpui::App) -> Div {
+    use client_core::dots::{Dots, STEP};
+    let since = std::time::UNIX_EPOCH.elapsed().unwrap_or_default();
+    dots_row(Dots::Working((since.as_millis() / STEP.as_millis() % 3) as u8 + 1), cx)
+}
+
+/// The window drawn again at each of loading_dots' steps while its lists load.
+pub fn tick_dots_while<V: 'static>(cx: &mut gpui::Context<V>, loading: impl Fn(&V) -> bool + 'static) {
+    cx.spawn(async move |weak, cx| {
+        loop {
+            cx.background_executor().timer(client_core::dots::STEP).await;
+            let on = weak.update(cx, |this, cx| {
+                cx.notify();
+                loading(this)
+            });
+            if !on.unwrap_or(false) {
+                return;
+            }
+        }
+    })
+    .detach();
+}
+
+/// A list of names' foot: the dots at its left while more are coming, how many at its right.
+pub fn list_foot(count: String, loading: bool, cx: &gpui::App) -> Div {
+    div().w_full().flex().text_size(px(12.)).children(loading.then(|| loading_dots(cx))).child(div().flex_1()).child(count)
 }
 
 /// A compact 28 px header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).

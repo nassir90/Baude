@@ -1,0 +1,9 @@
+{
+ "id": "588-find-everywhere",
+ "rows": ["P271-1"],
+ "feature": "Find in the conversation with the keys",
+ "check": "Given a chat, Meta, a side question's thread, a subagent's page and a chat read in Record, each with several matches of a word, some out of view, when ⌘F (Ctrl+F) is pressed in one of them and the word typed, then its own find bar opens over that conversation only, every match in it is lit, the first at or below the top of the view is the current one (stronger) and the bar says which of how many. Enter or ⌘G goes to the next and Shift+Enter or ⇧⌘G to the one before, round the ends, a match out of view brought into it, one inside a code box too. A selected line is what's looked for as it opens. Where earlier messages aren't loaded the count ends in + and going back past the first match loads them. Esc or × closes it, the lit words gone and the keys back where they were.",
+ "gtk": "",
+ "gpui": "frontend-gpui --session ID --open find:WORDS; --scene meta:TEXT --scene meta-then:find:WORDS; --panel --page btw --scene ask:TEXT --scene find:0:WORDS; --page agents --scene open:ID --scene find:WORDS; RECORD_ACT=find:WORDS record-gpui --chat FILE; record-gpui --scene meta:TEXT --scene meta-find:WORDS",
+ "tests": "chat_find::tests"
+}

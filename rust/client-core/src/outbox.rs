@@ -113,6 +113,11 @@ impl<T> Outbox<T> {
         self.0.iter_mut().find(|m| m.id == id)
     }
 
+    /// Where each goes, and what's kept with it, to be put right (its chat's host known by another id).
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Message<T>> {
+        self.0.iter_mut()
+    }
+
     pub fn iter(&self) -> impl Iterator<Item = &Message<T>> {
         self.0.iter()
     }

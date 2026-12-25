@@ -1946,7 +1946,7 @@ impl Record {
             return;
         };
         Self::ask_sure(
-            say("record.delete", &[("name", name.into())]),
+            say("tasks.delete_heading", &[("name", name.into())]),
             say("record.delete_notes", &[("n", n.into())]),
             say("common.delete", &[]),
             window,
@@ -2201,7 +2201,7 @@ impl Record {
             .map(|u| say("record.under", &[("page", u.as_str().into())]))
             .unwrap_or_default();
         Self::ask_text(
-            say("record.new_page", &[]),
+            say("record_meta.new_page", &[]),
             body,
             String::new(),
             String::new(),
@@ -2229,7 +2229,7 @@ impl Record {
             return;
         }
         Self::ask_sure(
-            say("record.delete", &[("name", short_page(&page).into())]),
+            say("tasks.delete_heading", &[("name", short_page(&page).into())]),
             String::new(),
             say("common.delete", &[]),
             window,
@@ -2437,7 +2437,7 @@ impl Record {
     }
 
     fn choose_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("record.search_chats", &[])));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("panes.search", &[])));
         let found: Entity<Vec<Recent>> = cx.new(|_| Vec::new());
         let f = found.clone();
         // (a Bot's thread titled with its Bot's name)
@@ -2915,9 +2915,9 @@ impl Record {
         match self.link_of(at) {
             Some(link) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-                self.toast(say("record.link_copied", &[]), window, cx);
+                self.toast(say("tabs.link_copied", &[]), window, cx);
             }
-            None => self.toast(say("record.no_link", &[]), window, cx),
+            None => self.toast(say("tabs.no_link", &[]), window, cx),
         }
     }
 
@@ -2957,7 +2957,7 @@ impl Record {
             (0..c.records.items.len()).any(|i| said_view(&view, c, i)).then_some(passage)
         });
         let Some(passage) = passage.filter(|p| !p.trim().is_empty()) else {
-            return self.toast(say("record.bookmark_first", &[]), window, cx);
+            return self.toast(say("bookmarks.nothing_selected", &[]), window, cx);
         };
         let session = Path::new(&c.chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
         let bookmark = Bookmark::new(passage.trim(), "", Some(Source::chat(&c.chat.title, &session)));
@@ -2968,7 +2968,7 @@ impl Record {
         add_to_notebook(book, &bookmark);
         self.save_now();
         self.reread_notes(window, cx);
-        self.toast(say("record.bookmarked", &[("name", name.into())]), window, cx);
+        self.toast(say("bookmarks.added_notebook", &[("notebook", name.into())]), window, cx);
         cx.notify();
     }
 
@@ -5181,7 +5181,7 @@ impl Record {
         let mut sections: Vec<Vec<gpui::AnyElement>> = vec![
             vec![
                 menu_ui::item_row("rmenu-open", say("record.open_chat_menu", &[]), None, None, true, look, cx, |r: &mut Record, w, cx| r.choose_chat(w, cx)),
-                menu_ui::item_row("rmenu-link", say("record.copy_link", &[]), None, None, true, look, cx, |r: &mut Record, w, cx| {
+                menu_ui::item_row("rmenu-link", say("tabs.copy_link_to_page", &[]), None, None, true, look, cx, |r: &mut Record, w, cx| {
                     let at = r.selected;
                     r.copy_link(at, w, cx)
                 }),

@@ -108,12 +108,12 @@ pub(super) trait Act: 'static {
 
 pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>>) -> gpui::Div {
     let ink = theme.popover_foreground;
-    let button = |id: &'static str, tip: &'static str, color: gpui::Hsla, hover: gpui::Hsla| {
-        view::row().id(id).role(gpui::Role::Button).aria_label(tip)
+    let button = |id: &'static str, tip: String, color: gpui::Hsla, hover: gpui::Hsla| {
+        view::row().id(id).role(gpui::Role::Button).aria_label(tip.clone())
             .size(px(28.)).justify_center().rounded(px(7.))
             .cursor_pointer().bg(color).children(gpui_kit::scene::named(id))
             .hover(move |el| el.bg(hover))
-            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
     };
     let pause = button("voice-pause", if look.paused { say("voice.resume", &[]) } else { say("voice.pause", &[]) },
         theme.primary.opacity(0.1), theme.primary.opacity(0.2))
@@ -125,7 +125,7 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             })))
         })
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.pause(cx)));
-    let tip = if look.status.is_some() { say("voice.dismiss", &[]) } else { say("voice.cancel", &[]) };
+    let tip = if look.status.is_some() { say("code_apart.dismiss", &[]) } else { say("voice.cancel", &[]) };
     let end = button("voice-cancel", tip, theme.danger.opacity(0.1), theme.danger.opacity(0.2))
         .child(prefs_kit::icon("adwaita/window-close-symbolic.svg", 16.).text_color(theme.danger))
         .when_some(acts.clone(), |el, a| el.on_click(move |_, _, cx| a.end(cx)));

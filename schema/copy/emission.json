@@ -87,7 +87,6 @@
     "imported_cookies": "Imported {$cookies} sign-in cookies. Passwords were not imported. {$skipped} partitioned or container cookies skipped.",
     "imported_not_passwords": "Imported {$count} sign-in cookies. Passwords could not be saved: {$why}",
     "import_from": "From {$browser} \"{$profile}\" into \"{$into}\"",
-    "sign_in": "Sign In",
     "page_says": "This page says",
     "site_says": "{$site} says",
     "failed_before": "That didn't work. {$ask}",
@@ -103,7 +102,6 @@
     "clear_history_ask": "Clear history for {$profile}?",
     "history_not_cleared": "Could not clear history: {$why}",
     "fill_ask": "Fill on {$site}?",
-    "not_downloaded": "Couldn't download {$name}: {$why}",
     "new_profile_menu": "New Profile…",
     "copy_menu": "Copy Sign-ins to a Bot…",
     "rename_profile_menu": "Rename Profile…",
@@ -135,6 +133,17 @@
     "cookie_same_site": "Unrecognized cookie SameSite policy",
     "profile_in_use": "Emission profile in use",
     "no_routing": "Routing unavailable on this platform",
-    "pdf_unavailable": "Document unavailable"
+    "pdf_unavailable": "Document unavailable",
+    "import_failed": "Could not import. Choose a Chrome or Firefox CSV under 16 MiB.",
+    "fill_ask_phone": "Fill on {$site}? The page and its bot can read filled passwords.",
+    "import_menu": "Import Chrome or Firefox passwords…",
+    "no_routing_phone": "Browser routing is unavailable",
+    "route_host_down": "Host is unavailable",
+    "route_refused": "WebView rejected this route",
+    "profile_host": "Profile host",
+    "profile_on": "Profile · {$host}",
+    "default_on": "Default · {$host}",
+    "profile": "Profile",
+    "sign_in": "Sign In"
   }
 }

@@ -1,0 +1,13 @@
+{
+  "description": "What went wrong on the way to a host: said by its row and Health.",
+  "messages": {
+    "stopped_answering": "the host stopped answering",
+    "phone_own": "this phone's own host isn't reached over ssh",
+    "no_route": "none of your hosts reaches it now",
+    "via_failed": "{$host} couldn't reach it",
+    "command_ended": "the host's command ended (status {$status})",
+    "key_not_signed": "this phone's key couldn't sign: {$why}",
+    "lost": "lost the connection to the host",
+    "lost_before_answer": "lost the connection before the host answered"
+  }
+}

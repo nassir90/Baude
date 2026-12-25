@@ -36,7 +36,6 @@
     "show_controls": "Show voice controls",
     "resume": "Resume transcription",
     "pause": "Pause transcription",
-    "dismiss": "Dismiss",
     "cancel": "Cancel transcription",
     "sent_short": "Sent without its last words.",
     "not_sent": "Not sent. No words heard.",

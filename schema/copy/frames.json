@@ -15,9 +15,6 @@
     "choose_host": "Choose a host first",
     "unknown_view": "Unknown frame view",
     "window_closed": "Baude window closed",
-    "chat": "Chat",
-    "terminal": "Terminal",
-    "browser": "Browser",
     "terminal_n": "Terminal {$n}"
   }
 }

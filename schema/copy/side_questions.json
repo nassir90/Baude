@@ -7,6 +7,10 @@
     "failed": "The side question failed.",
     "hide": "Hide this side question",
     "show": "Show this side question",
-    "open_whole": "Open this side question in the whole panel"
+    "open_whole": "Open this side question in the whole panel",
+    "working": "Working…",
+    "ask_after": "Ask after it",
+    "ask_one": "Ask a side question",
+    "ask": "Ask"
   }
 }

@@ -80,36 +80,36 @@ class BrowserActivity : ComponentActivity() {
     private val pickPasswords = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) thread(name = "emission-import") {
             val result = runCatching { passwords.importCsv(uri) }
-                .getOrDefault("Could not import. Choose a Chrome or Firefox CSV under 16 MiB.")
+                .getOrDefault(Wording.Emission.importFailed)
             main.post { toast(result) }
         }
     }
 
     private fun fillPassword() {
         val tab = browser.current ?: return
-        val site = BrowserPasswords.origin(tab.web.url) ?: return toast("Open an HTTPS login page first")
+        val site = BrowserPasswords.origin(tab.web.url) ?: return toast(Wording.Emission.fillHttpsFirst)
         thread(name = "emission-unlock") {
             val saved = runCatching { passwords.accounts(site) }.getOrNull()
             main.post {
                 if (isFinishing || isDestroyed || browser.current !== tab) return@post
-                if (saved == null) return@post toast("Cannot unlock this profile’s passwords")
-                if (saved.isEmpty()) return@post toast("No password saved for this site")
+                if (saved == null) return@post toast(Wording.Emission.vaultLocked)
+                if (saved.isEmpty()) return@post toast(Wording.Emission.fillNone)
                 val users = saved.keys.toList()
-                android.app.AlertDialog.Builder(this).setTitle("Fill on $site? The page and its bot can read filled passwords.")
-                    .setItems(users.map { it.ifEmpty { "Password only" } }.toTypedArray()) { _, i ->
+                android.app.AlertDialog.Builder(this).setTitle(Wording.Emission.fillAskPhone(site = site))
+                    .setItems(users.map { it.ifEmpty { Wording.Emission.passwordOnly } }.toTypedArray()) { _, i ->
                         if (tab === browser.current && BrowserPasswords.origin(tab.web.url) == site) {
                             tab.web.evaluateJavascript(passwords.script(site, users[i], saved.getValue(users[i]))) {
-                                if (it != "true") toast("No matching login form")
+                                if (it != "true") toast(Wording.Emission.noLoginForm)
                             }
                         }
-                    }.setNegativeButton("Cancel", null).show()
+                    }.setNegativeButton(Wording.Common.cancel, null).show()
             }
         }
     }
 
     private fun profileMenu() {
         android.app.AlertDialog.Builder(this).setTitle(browser.profile)
-            .setItems(arrayOf("Import Chrome or Firefox passwords…", "Fill saved password…")) { _, i ->
+            .setItems(arrayOf(Wording.Emission.importMenu, Wording.Emission.fillMenu)) { _, i ->
                 when (i) {
                     0 -> pickPasswords.launch(arrayOf("text/*", "application/csv", "application/octet-stream", "application/vnd.ms-excel"))
                     1 -> fillPassword()
@@ -120,7 +120,7 @@ class BrowserActivity : ComponentActivity() {
     private fun showRoutes(list: JSONArray) {
         if (isFinishing || isDestroyed) return
         routes = buildMap {
-            put("", "This device")
+            put("", Wording.Emission.thisDevice)
             for (i in 0 until list.length()) {
                 val host = list.getJSONObject(i)
                 put(host.getString("id"), host.getString("name"))
@@ -132,12 +132,12 @@ class BrowserActivity : ComponentActivity() {
     @androidx.compose.runtime.Composable
     private fun ExitNode() {
         Box {
-            IconButton(Adwaita.NetworkServer, "Exit Node · " + routeLabel.ifBlank { "This device" }, enabled = !routing) {
+            IconButton(Adwaita.NetworkServer, Wording.Emission.exitNodeNamed(name = routeLabel.ifBlank { Wording.Emission.thisDevice }), enabled = !routing) {
                 if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.PROXY_OVERRIDE))
-                    send(JSONObject().put("op", "routes")) else toast("Browser routing is unavailable")
+                    send(JSONObject().put("op", "routes")) else toast(Wording.Emission.noRoutingPhone)
             }
             Popover(choosingRoute, { choosingRoute = false }) {
-                Text("Exit Node", style = Type.bold, modifier = Modifier.padding(10.dp))
+                Text(Wording.Emission.exitNode, style = Type.bold, modifier = Modifier.padding(10.dp))
                 val choices = routes.map { (id, name) ->
                     HostItem(id, name, if (id.isEmpty()) Adwaita.Phone else Adwaita.NetworkServer)
                 }
@@ -153,7 +153,7 @@ class BrowserActivity : ComponentActivity() {
     private fun setRoute(id: String, port: Int) {
         if (id.isNotEmpty() && port == 0) {
             routing = false
-            return toast("Host is unavailable")
+            return toast(Wording.Emission.routeHostDown)
         }
         val done = Runnable {
             routing = false
@@ -169,7 +169,7 @@ class BrowserActivity : ComponentActivity() {
                 .addProxyRule("socks://127.0.0.1:$port").removeImplicitRules().build(), executor, done)
         } catch (_: Exception) {
             routing = false
-            toast("WebView rejected this route")
+            toast(Wording.Emission.routeRefused)
         }
     }
 
@@ -272,8 +272,8 @@ class BrowserActivity : ComponentActivity() {
                         AndroidView({ stage }, Modifier.weight(1f).fillMaxWidth())
                     }
                     val said = when (serving) {
-                        null -> "Connecting to $where…"
-                        false -> why ?: "Can't reach $where"
+                        null -> Wording.Kube.connecting(context = where)
+                        false -> why ?: Wording.BotBrowser.cantReach(host = where)
                         else -> null
                     }
                     if (said != null) Text(said, style = Type.caption, color = c.dim,

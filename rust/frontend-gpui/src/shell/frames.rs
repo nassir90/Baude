@@ -1,6 +1,5 @@
 //! Native frame windows keep each pane alive independently of chat selection.
 #[allow(unused_imports)]
-use client_core::copy::say;
 use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use super::{
@@ -619,9 +618,9 @@ impl Shell {
     fn pane_kinds() -> [(&'static str, String); 5] {
         let named = |kind: &'static str, key: &str| (kind, say(key, &[]));
         [
-            named("chat", "frames.chat"),
-            named("terminal", "frames.terminal"),
-            named("browser", "frames.browser"),
+            named("chat", "chats.chat"),
+            named("terminal", "multiplex.terminal_menu"),
+            named("browser", "bot_browser.title"),
             ("kubernetes", "Kubernetes".to_owned()),
             ("docker", "Docker".to_owned()),
         ]
@@ -691,7 +690,7 @@ impl Shell {
                     .cursor_pointer()
                     .when(i == at, |el| el.bg(theme.foreground.opacity(0.1)))
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(*title)
+                    .child(title.clone())
                     .on_click(cx.listener(move |this, _, window, cx| this.pane_pick(i, window, cx))),
             );
         }
@@ -719,15 +718,15 @@ impl Shell {
             .bg(cx.theme().popover)
             .child(say("frames.new_frame", &[]));
         for (kind, title) in [
-            ("chat", "Baude"),
+            ("chat", "Baude".to_owned()),
             ("quad", say("frames.quad", &[])),
             // (another chat beside this one, in a pane of its own: the window's own chat to start with, its title
             // picking another)
-            ("split-chat", "Chat"),
-            ("terminal", "Multiplex"),
-            ("browser", "Emission"),
-            ("kubernetes", "Kubernetes"),
-            ("docker", "Docker"),
+            ("split-chat", say("chats.chat", &[])),
+            ("terminal", "Multiplex".to_owned()),
+            ("browser", "Emission".to_owned()),
+            ("kubernetes", "Kubernetes".to_owned()),
+            ("docker", "Docker".to_owned()),
         ] {
             let color = cx.theme().primary.opacity(0.13);
             menu = menu.child(

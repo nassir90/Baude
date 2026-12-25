@@ -229,7 +229,7 @@ object Meta {
                 started = false
                 c.sid = ""
                 c.thinking.value = false
-                if (was) c.lines.add(Line("note", "Meta's session on ${Mesh.label(h)} ended: your next message starts it again"))
+                if (was) c.lines.add(Line("note", Wording.Meta.sessionEnded(host = Mesh.label(h))))
                 save()
                 return@ask
             }
@@ -240,7 +240,7 @@ object Meta {
             c.asks.addAll(got.asks.orEmpty().mapNotNull(Ask::of))
             refreshContext(c, startedModel.ifEmpty { null })
             if (was && !busy) {
-                c.lines.add(Line("note", "Meta's reply came while the phone was away: it isn't shown here"))
+                c.lines.add(Line("note", Wording.Meta.replyMissed))
                 shownNow()
             }
         }
@@ -318,7 +318,7 @@ object Meta {
                     waiting.clear()
                     started = false
                     c.thinking.value = false
-                    c.said.value = "Couldn't start Meta on ${Mesh.label(h)}: " + Msg.Error.from(r).said.orEmpty()
+                    c.said.value = Wording.Meta.notStartedOn(host = Mesh.label(h), why = Msg.Error.from(r).said.orEmpty())
                 }
             }
             return
@@ -332,7 +332,7 @@ object Meta {
             if (r.optString("op") == Op.ERROR) {
                 val e = Msg.Error.from(r)
                 c.thinking.value = false
-                c.said.value = "Couldn't send: " + e.said.orEmpty()
+                c.said.value = Wording.Meta.notSent(why = e.said.orEmpty())
                 if (e.error.orEmpty().startsWith("no session")) { started = false; c.sid = ""; save() }
             }
         }

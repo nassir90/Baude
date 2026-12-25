@@ -67,7 +67,7 @@ internal class BrowserPasswords(private val ctx: Context, profile: String) {
                     if (!seen.add(site to user)) skipped++
                 }
             }
-        if (seen.isEmpty()) return "No HTTPS passwords found"
+        if (seen.isEmpty()) return Wording.Emission.fileNoPasswords
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val encrypted = cipher.doFinal(vault.toString().toByteArray())
@@ -80,7 +80,7 @@ internal class BrowserPasswords(private val ctx: Context, profile: String) {
             file.failWrite(stream)
             throw e
         }
-        return "Imported ${seen.size} passwords · $skipped skipped. Delete the plaintext CSV when done."
+        return Wording.Emission.csvImported(count = seen.size.toString(), skipped = skipped.toString())
     }
 
     @Synchronized fun accounts(site: String): Map<String, String> {

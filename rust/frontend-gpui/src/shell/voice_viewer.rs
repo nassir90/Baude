@@ -90,11 +90,11 @@ impl Shell {
                 .into_any_element());
         }
         let tip = say("voice.show_controls", &[]);
-        let mic = button().occlude().role(gpui::Role::Button).aria_label(tip)
+        let mic = button().occlude().role(gpui::Role::Button).aria_label(tip.clone())
             .children(gpui_kit::scene::named("voice-mic"))
             .child(prefs_kit::icon("adwaita/audio-input-microphone-symbolic.svg", 16.).text_color(gpui::white()))
             .child(prefs_kit::icon("adwaita/go-up-symbolic.svg", 14.).text_color(gpui::white()))
-            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))
+            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             .on_click(cx.listener(move |s, _, window, cx| {
                 if s.voice.floating || !s.voice.widget_active(epoch) || s.lightbox_focus(window) != Some(&focus) { return; }
                 window.focus(&focus, cx);

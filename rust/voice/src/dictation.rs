@@ -1,4 +1,5 @@
 //! One microphone stream per dictation session. No reply audio or chat control.
+use client_core::copy::say;
 use super::*;
 use std::sync::mpsc as channel;
 use std::time::{Duration, Instant};
@@ -160,12 +161,12 @@ impl SendKey {
         self.0.take().map(|(at, now)| Self::hold(at, now))
     }
     /// The chip while it's held: its label, its fill till it's reached, how far it's grown out.
-    pub(crate) fn hint(&self) -> Option<(&'static str, f32, f32)> {
+    pub(crate) fn hint(&self) -> Option<(String, f32, f32)> {
         let (at, now) = self.0?;
         let held = at.elapsed().as_secs_f32();
         let grown = (held / 0.17).min(1.);
         Some((
-            if now { "Send now" } else { "Send" },
+            say(if now { "held_send.send_now" } else { "common.send" }, &[]),
             (held / timings().send.as_secs_f32()).min(1.),
             grown * grown * (3. - 2. * grown),
         ))
@@ -215,7 +216,7 @@ pub struct Dictation {
     closing: Option<(Instant, f32)>,
     pub expansion: f32,
     pub preview: Preview,
-    pub label: &'static str,
+    pub label: String,
     /// Linear sweep to the next tier, sampled with the hint on each UI tick.
     pub fill: f32,
 }
@@ -249,7 +250,7 @@ impl Dictation {
             closing: None,
             expansion: 0.,
             preview: Preview::default(),
-            label: "",
+            label: String::new(),
             fill: 0.,
         }
     }
@@ -329,7 +330,7 @@ impl Dictation {
             return false;
         };
         if let Some(hold) = d.pressed.release() {
-            d.label = "";
+            d.label = String::new();
             d.fill = 0.;
             d.expansion = 0.;
             match hold {
@@ -682,7 +683,7 @@ impl Dictation {
             let t = (at.elapsed().as_secs_f32() / 0.12).min(1.);
             self.expansion = initial * (1. - t * t * (3. - 2. * t));
             if self.expansion == 0. {
-                self.label = "";
+                self.label = String::new();
                 self.closing = None;
             } else if self.released != Some(Tier::Dictate) {
                 return None;
@@ -730,7 +731,7 @@ impl Dictation {
             // fire whatever it reached on the next Space)
             if self.released.is_none() && elapsed >= timings().abandon {
                 self.released = Some(Tier::Tap);
-                self.label = "";
+                self.label = String::new();
                 self.expansion = 0.;
                 self.fill = 0.;
                 return Some(Ok(SpaceAction::Draft(String::new())));
@@ -740,12 +741,12 @@ impl Dictation {
                 self.expansion = t * t * (3. - 2. * t);
                 self.label = match level {
                     // (→: sends by itself after a pause; without it, Space or Enter sends)
-                    Tier::Dictate if self.hands_free => "Dictate →",
-                    Tier::Dictate => "Dictate",
-                    Tier::Call if self.hands_free => "Call →",
-                    Tier::Call => "Call",
-                    Tier::Configure => "Configure",
-                    Tier::Tap => "",
+                    Tier::Dictate if self.hands_free => say("speech.dictate_hands_free", &[]),
+                    Tier::Dictate => say("speech.dictate", &[]),
+                    Tier::Call if self.hands_free => say("speech.call_hands_free", &[]),
+                    Tier::Call => say("speech.call", &[]),
+                    Tier::Configure => say("speech.configure", &[]),
+                    Tier::Tap => String::new(),
                 };
                 return None;
             }
@@ -762,7 +763,7 @@ impl Dictation {
         }
         // (Space held while dictating: the chip says what letting it go does)
         if !self.input_only && self.closing.is_none() {
-            let (label, fill, expansion) = self.pressed.hint().unwrap_or(("", 0., 0.));
+            let (label, fill, expansion) = self.pressed.hint().unwrap_or_default();
             (self.label, self.fill, self.expansion) = (label, fill, expansion);
         }
         // Read queued phrases before reporting a failure from the separate capture
@@ -829,15 +830,15 @@ impl Dictation {
                     if matches!(state, mpsc::error::TryRecvError::Empty) {
                         // Match the MLX endpoint limit for in-process recognizers too.
                         if self.drain_started.is_some_and(|at| at.elapsed() >= Duration::from_secs(90)) {
-                            return Some(Err("Dictation timed out waiting for the last words".into()));
+                            return Some(Err(say("speech.dictation_timed_out", &[])));
                         }
                         break;
                     }
                     if self.release.is_some() {
-                        return Some(Err("Dictation stopped".into()));
+                        return Some(Err(say("speech.dictation_stopped", &[])));
                     }
                     if self.pending_phrases != 0 || self.preview.unsent().is_some() {
-                        return Some(Err("Dictation stopped before the last words arrived".into()));
+                        return Some(Err(say("speech.dictation_cut", &[])));
                     }
                     let mut text = std::mem::take(&mut self.prefix);
                     text.push_str(&std::mem::take(&mut self.trailing));
@@ -891,7 +892,7 @@ impl Leaving {
         }
         let captioned = self.words.pending_phrases <= 1 && self.words.preview.unsent().is_some();
         (captioned && self.since.elapsed() >= CAPTIONED)
-            .then(|| (self.heard(), Some("Dictation timed out waiting for the last words".into())))
+            .then(|| (self.heard(), Some(say("speech.dictation_timed_out", &[]))))
     }
 }
 
@@ -1184,7 +1185,7 @@ fn transcribe(
                 }
                 if speaking {
                     live.send(Decode::Frame(streaming::Input::Audio(std::mem::take(&mut preroll))))
-                        .context("Recognition stopped")?;
+                        .with_context(|| say("speech.recognition_stopped", &[]))?;
                 } else if preroll.len() > 8192 {
                     // Retain about half a second before onset, even after long silences.
                     preroll.drain(..512);
@@ -1192,7 +1193,7 @@ fn transcribe(
                 if !detector.is_empty() {
                     detector.pop();
                     live.send(Decode::Frame(streaming::Input::End))
-                        .context("Recognition stopped")?;
+                        .with_context(|| say("speech.recognition_stopped", &[]))?;
                     speaking = false;
                 }
             }
@@ -1207,15 +1208,15 @@ fn transcribe(
             } else {
                 Decode::Route(tx.clone())
             };
-            live.send(at).context("Recognition stopped")?;
+            live.send(at).with_context(|| say("speech.recognition_stopped", &[]))?;
             continue;
         }
         if command.is_some() || frames.is_closed() {
             if speaking {
                 live.send(Decode::Frame(streaming::Input::Audio(std::mem::take(&mut pending))))
-                    .context("Recognition stopped")?;
+                    .with_context(|| say("speech.recognition_stopped", &[]))?;
                 live.send(Decode::Frame(streaming::Input::End))
-                    .context("Recognition stopped")?;
+                    .with_context(|| say("speech.recognition_stopped", &[]))?;
             }
             let _ = tx.send(Event::Cut);
             if let Some(Capture::Route(next)) = command {
@@ -1226,7 +1227,7 @@ fn transcribe(
                 preroll.clear();
                 speaking = false;
                 tx = next;
-                live.send(Decode::Route(tx.clone())).context("Recognition stopped")?;
+                live.send(Decode::Route(tx.clone())).with_context(|| say("speech.recognition_stopped", &[]))?;
                 continue;
             }
             return Ok(());
@@ -1716,7 +1717,7 @@ fn the_chip_names_what_letting_space_go_does() {
         assert!((d.fill - 0.5).abs() < 0.05);
         d.pressed.0 = d.pressed.0.map(|(at, now)| (at - t.send, now));
         d.poll_editor("");
-        assert_eq!((d.label, d.fill, d.expansion), (label, 1., 1.));
+        assert_eq!((d.label.as_str(), d.fill, d.expansion), (label, 1., 1.));
         let mut slot = Some(d);
         Dictation::key_up(&mut slot);
         assert_eq!(slot.unwrap().label, "");
@@ -2027,7 +2028,7 @@ fn input_only_stays_editable_and_skips_call() {
     let d = held.as_mut().unwrap();
     d.started -= Duration::from_millis(400);
     assert!(d.poll_editor(" ").is_none());
-    assert_eq!((d.label, d.rendered()), ("Dictate", ""));
+    assert_eq!((d.label.as_str(), d.rendered()), ("Dictate", ""));
     assert!(Dictation::key_up(&mut held));
     assert!(held.unwrap().needs_input());
 

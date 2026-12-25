@@ -85,7 +85,7 @@ object Voice {
 class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: String) {
     var state by mutableStateOf(Wording.BotBrowser.connecting)
     /** It can hear you: not while it's connecting, nor (Android's speech) as a reply's said. */
-    val receiving get() = state == "Listening"
+    val receiving get() = state == Wording.Voice.widgetListening
     /** Your words as they're heard. */
     var heard by mutableStateOf("")
     /** Your turn so far, not yet sent. */

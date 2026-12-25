@@ -2464,16 +2464,16 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     pub(super) fn draft_hint(d: &baude_voice::Dictation, cx: &Context<Self>) -> Option<AnyElement> {
-        Self::hold_chip(d.label, d.fill, d.expansion, cx)
+        Self::hold_chip(d.label.clone(), d.fill, d.expansion, cx)
     }
 
     /// A held key's chip: the mic, what letting go does, its sweep to the next.
-    fn hold_chip(label: &'static str, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
+    fn hold_chip(label: String, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
         Self::hold_chip_of("adwaita/audio-input-microphone-symbolic.svg", label, fill, expansion, cx)
     }
 
     /// A held key's chip with its icon (the mic for Space, ↵ for ⌘↵).
-    fn hold_chip_of(icon: &'static str, label: &'static str, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
+    fn hold_chip_of(icon: &'static str, label: String, fill: f32, expansion: f32, cx: &Context<Self>) -> Option<AnyElement> {
         if label.is_empty() { return None; }
         let color = cx.theme().muted_foreground;
         let (side, _) = composer_corner::sizes(cx);

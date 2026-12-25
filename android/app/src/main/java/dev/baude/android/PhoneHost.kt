@@ -623,7 +623,7 @@ object PhoneHost {
     private fun start(head: Head, msg: JSONObject, reply: (String, Array<out Pair<String, Any?>>) -> Unit) {
         val r = Msg.Start.from(msg)
         if (r.adopt != null)
-            return reply(Op.ERROR, arrayOf("error" to "a chat on $name can't take up a conversation it doesn't have", "plain" to true))
+            return reply(Op.ERROR, arrayOf("error" to Wording.ThisPhone.noTakeUp(phone = name), "plain" to true))
         if (r.askDefault != null && r.askDefault !in setOf("deny", "allow"))
             return reply(Op.ERROR, arrayOf("error" to "ask_default is deny or allow"))
         // (a fork: a copy of one of its agents' conversations, under an id of its own; ephemeral, a side question's,
@@ -777,7 +777,7 @@ object PhoneHost {
                         setMode(s, request.optString("mode"))
                         answer(JSONObject())
                     } else answer(null, "no such permission mode: ${request.optString("mode")}")
-                    "rewind_conversation" -> answer(null, "a chat on this phone can't be taken back to an earlier message yet")
+                    "rewind_conversation" -> answer(null, Wording.ThisPhone.noRewind)
                     else -> answer(JSONObject())
                 }
             }

@@ -573,7 +573,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             said(Wording.ChatHeader.effortNote(label = EFFORT_LABELS[v] ?: v))
             control(hostId, sid, JSONObject().put("subtype", "apply_flag_settings")
                 .put("settings", JSONObject().put("effortLevel", v))) { e ->
-                if (e != null) { asked.remove("effort"); said("Couldn't change the effort: $e") }
+                if (e != null) { asked.remove("effort"); said(Wording.ChatHeader.effortNotChanged(why = e.toString())) }
             }
         }
         if (prog in SUBSCRIBED || lists(hostId, "set_permission_mode")) { // (a host that keeps
@@ -631,7 +631,7 @@ internal fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, c
     Mesh.keepTo(hostId, sid)
     said(Wording.ChatHeader.modelNote(name = chosen(choices, v)?.name ?: v))
     control(hostId, sid, JSONObject().put("subtype", "set_model").put("model", v)) { e ->
-        if (e != null) { asked.remove("model"); said("Couldn't change the model: $e") } else modelSet(v)
+        if (e != null) { asked.remove("model"); said(Wording.ChatHeader.modelNotChanged(why = e.toString())) } else modelSet(v)
     }
 }
 
@@ -814,7 +814,7 @@ fun StartPickers(hostId: String?, model: String?, effort: String?, mode: String,
     val now = chosen(choices, model ?: hostId?.let { defaultModel(it) })
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Row(Modifier.heightIn(min = 34.dp), verticalAlignment = Alignment.CenterVertically) {
-            ModelPicker(now?.name ?: "Its default model", choices, now?.value) { v ->
+            ModelPicker(now?.name ?: Wording.NewSession.defaultModel, choices, now?.value) { v ->
                 val m = chosen(choices, v)
                 set(v, effort?.takeIf { m != null && it in m.efforts }, if (program(v) == "codex") "default" else programMode(program(v), mode))
             }

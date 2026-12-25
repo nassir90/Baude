@@ -31,6 +31,10 @@
     "being_taken": "the Bot's browser is being taken over already",
     "no_window": "Baude has no window for this Bot",
     "not_let_go": "the Bot's browser didn't let its profile go",
-    "no_window_shown": "Baude has no window to show it in"
+    "no_window_shown": "Baude has no window to show it in",
+    "cant_reach": "Can't reach {$host}",
+    "couldnt_resize": "Couldn't resize the page.",
+    "type_into": "Type into the page",
+    "on_this_phone": "{$bot}'s browser on this phone"
   }
 }

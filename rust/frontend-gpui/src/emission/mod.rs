@@ -922,7 +922,7 @@ impl Model {
                 if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
                     let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
                     let why = say("emission.download_failed", &[]);
-                    *m.said.borrow_mut() = Some((say("emission.not_downloaded", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None));
+                    *m.said.borrow_mut() = Some((say("file_view.download_failed", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None));
                     m.downloads.borrow_mut().push(DownloadInfo { name, path: None, error: Some(why) });
                     m.refresh();
                     return;
@@ -934,7 +934,7 @@ impl Model {
                     let why = (!ok).then(|| say("emission.download_failed", &[]));
                     *m.said.borrow_mut() = Some(match &why {
                         None => (say("emission.download_saved", &[("name", name.to_string().into())]), Some(path.clone())),
-                        Some(why) => (say("emission.not_downloaded", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None),
+                        Some(why) => (say("file_view.download_failed", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None),
                     });
                     m.downloads.borrow_mut().push(DownloadInfo {
                         name,
@@ -1517,7 +1517,7 @@ impl EmissionView {
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let profile=self.model.profile.borrow().clone();
         cx.spawn_in(window, async move |this,cx| {
-            let answer=cx.prompt(gpui::PromptLevel::Warning, &say("emission.clear_history_ask", &[("profile", profile.to_string().into())]), Some(say("emission.clear_history_body", &[])), &[say("common.cancel", &[]), say("emission.clear_history", &[])]).await;
+            let answer=cx.prompt(gpui::PromptLevel::Warning, &say("emission.clear_history_ask", &[("profile", profile.to_string().into())]), Some(&say("emission.clear_history_body", &[])), &[say("common.cancel", &[]).as_str(), &say("emission.clear_history", &[])]).await;
             if answer != Ok(1) {return;}
             let _=this.update(cx, |this,cx| {
                 let result=this.model.history.borrow_mut().clear();
@@ -1534,7 +1534,7 @@ impl EmissionView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some(say("emission.import_passwords", &[])),
+            prompt: Some(say("emission.import_passwords", &[]).into()),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -1570,8 +1570,8 @@ impl EmissionView {
                 Ok(c) => c,
             };
             let labels = choices.labels();
-            let mut buttons = labels.iter().map(String::as_str).collect::<Vec<_>>();
-            buttons.push(say("common.cancel", &[]));
+            let cancel = say("common.cancel", &[]);
+            let buttons = labels.iter().chain([&cancel]).map(String::as_str).collect::<Vec<_>>();
             let Ok(i) = cx
                 .prompt(
                     gpui::PromptLevel::Warning,
@@ -1746,7 +1746,7 @@ impl Render for EmissionView {
         };
         let show_nodes = show_menu.clone();
         let standalone = !self.model.hosted && !self.model.agent;
-        let route = self.model.routing.borrow().title(say("emission.exit_node", &[]));
+        let route = self.model.routing.borrow().title(&say("emission.exit_node", &[]));
         // (not drawn yet: as if there's room)
         let bar_width = match self.bar_width.get() {
             0. => f32::INFINITY,

@@ -11,7 +11,7 @@ use client_core::{
 };
 use frontend_gpui::words::words;
 use gpui::{AppContext as _, Context, Div, ParentElement, Styled, Window, div, prelude::FluentBuilder, px};
-use gpui_kit::{ActiveTheme, Sizable, button::{Button, ButtonVariants as _}};
+use gpui_kit::{ActiveTheme, button::Button};
 
 use super::{Shell, app_update, view::row};
 

@@ -33,7 +33,7 @@ internal class VoiceInput(
     fun sendShortcut(event: android.view.KeyEvent): Boolean {
         if (event.keyCode != android.view.KeyEvent.KEYCODE_SPACE) return false
         if (event.action == android.view.KeyEvent.ACTION_DOWN && event.repeatCount == 0)
-            held = active?.takeIf { event.isShiftPressed }
+            held = active?.takeIf { event.isShiftPressed && it.listening }
         val listener = held ?: return false
         if (event.action == android.view.KeyEvent.ACTION_UP) {
             held = null
@@ -57,6 +57,14 @@ internal object Dictating {
     var pending by mutableStateOf<Mode?>(null)
         private set
 
+    private var ended = 0L
+
+    /** A dictation or a call has just ended. */
+    fun over() { ended = android.os.SystemClock.uptimeMillis() }
+
+    /** It ended this moment: a tap where its microphone was is the end of a double tap, not a call asked for. */
+    fun justOver() = ended > 0 && android.os.SystemClock.uptimeMillis() - ended < 500
+
     fun cancel() {
         pending = null
         now?.cancel()
@@ -64,6 +72,8 @@ internal object Dictating {
 
     fun leave(input: VoiceInput) {
         val d = input.active ?: return
+        // (stopped, or sent: over here, never on again in the next chat; a chat's message sent goes with the words there are)
+        if (!d.listening) return if (input.follows) d.flush() else d.cancel()
         if (input.follows) pending = d.mode
         d.cancel()
     }
@@ -111,7 +121,10 @@ internal fun rememberVoiceInput(
     }
     val through = Voice.host(ctx)?.takeIf { Mesh.conn(it) != null } ?: settings?.hostId.orEmpty()
     fun start(action: Hold) {
-        input.active?.flush()
+        input.active?.let {
+            if (it.sending && !follows) return // (Feedback being saved: its page is going)
+            it.flush()
+        }
         if (action == Hold.Dictate) Dictation(input).start()
         else if (action == Hold.Call && settings != null && follows) Voice.start(ctx, settings, through)
         restoreFocus()

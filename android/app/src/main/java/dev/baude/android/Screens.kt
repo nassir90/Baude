@@ -577,7 +577,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                         }) {
                         when {
                             mic && call != null -> Voice.stop()
-                            mic -> voice.request(Hold.Call)
+                            mic -> if (voice.active == null && !Dictating.justOver()) voice.request(Hold.Call)
                             stopping -> stop()
                             else -> voice.submit()
                         }
@@ -628,6 +628,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                 Box(Modifier.padding(bottom = lift)) { actions() }
             }
         }
+        if (readOnly) Voice.call?.takeIf { it.chat === chat }?.let { CallRow(it) } // (no box to be in)
         foot?.invoke()
     }
     }

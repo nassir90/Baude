@@ -57,6 +57,7 @@ object Voice {
     internal fun ended(c: VoiceCall) {
         if (call === c) {
             call = null
+            Dictating.over()
             VoiceService.drop(Mesh.app)
             Mesh.release(c.chat)
         }
@@ -83,8 +84,8 @@ object Voice {
 /** A call: its WebView's peer, its host's connection (a watch of its own, as a log's follow), what it says it's doing. */
 class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: String) {
     var state by mutableStateOf(Wording.BotBrowser.connecting)
-    /** It can hear you: no longer opening the microphone, or connecting (a host's own names for those: baude-voice's Connection). */
-    val receiving get() = state !in setOf(Wording.BotBrowser.connecting, "microphone", "signing_in", "starting", "connecting", "reconnecting")
+    /** It can hear you: not while it's connecting, nor (Android's speech) as a reply's said. */
+    val receiving get() = state == "Listening"
     /** Your words as they're heard. */
     var heard by mutableStateOf("")
     /** Your turn so far, not yet sent. */
@@ -345,9 +346,21 @@ fun VoiceHost() {
 /** Your words as they're heard in a call, in its chat's empty box as the desktop's are, never in your draft: the last of
  * them on one line, so the box stays where it is however much is said. */
 @androidx.compose.runtime.Composable
-internal fun CallCaption(call: VoiceCall) {
+internal fun CallCaption(call: VoiceCall, modifier: androidx.compose.ui.Modifier = androidx.compose.ui.Modifier) {
     val turn = listOf(call.pending, call.heard).filter { it.isNotBlank() }.joinToString(" ").replace('\n', ' ')
-    if (turn.isEmpty()) return
-    androidx.compose.material3.Text(turn, androidx.compose.ui.Modifier.padding(horizontal = 6.dp), style = Type.body,
+    androidx.compose.material3.Text(turn, modifier.padding(horizontal = 6.dp), style = Type.body,
         color = LocalBaude.current.dim, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.StartEllipsis)
+}
+
+/** A call going on in a chat that's only read now (archived, or another app's): its words and its microphone, as in the
+ * box there isn't. */
+@androidx.compose.runtime.Composable
+internal fun CallRow(call: VoiceCall) {
+    val c = LocalBaude.current
+    val ink = if (call.receiving) c.accent else c.dim
+    androidx.compose.foundation.layout.Row(androidx.compose.ui.Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+        CallCaption(call, androidx.compose.ui.Modifier.weight(1f))
+        BoxButton(Adwaita.AudioInputMicrophone, Wording.Voice.stopTip, ink, ink.copy(alpha = 0.14f)) { Voice.stop() }
+    }
 }

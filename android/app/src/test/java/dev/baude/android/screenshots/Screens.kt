@@ -2837,7 +2837,9 @@ Which one leads the listing?
             state("error")
             dev.baude.android.Voice.start(activity, chat, chat.hostId)
             val call = checkNotNull(dev.baude.android.Voice.call)
-            call.state = dev.baude.android.Wording.BotBrowser.connecting
+            check(!call.receiving || call.state == "Listening")
+            call.state = "Connecting Codex…" // (a host's own first word of it)
+            check(!call.receiving)
             state("call-starting")
             call.state = "Listening"
             state("call-listening")

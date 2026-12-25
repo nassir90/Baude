@@ -18,6 +18,7 @@ internal class Dictation(
     private var closed = false
     private var base = ""
     private var partial: String? = null
+    private var kept: String? = null // (the box as a stop left it)
     private var after by mutableStateOf<(() -> Unit)?>(null)
     /** The microphone is open: once the recogniser first says so, and from one phrase to the next. */
     var receiving by mutableStateOf(false)
@@ -58,6 +59,7 @@ internal class Dictation(
         recognizer = null
         if (Dictating.now === this) {
             Dictating.now = null
+            Dictating.over()
             VoiceService.drop(target.context)
         }
     }
@@ -65,7 +67,10 @@ internal class Dictation(
     fun submit(now: Boolean = false) = finish { target.send(now) }
 
     /** The microphone off, the draft and its last words kept. */
-    fun stop() = finish(stopped)
+    fun stop() {
+        kept = target.text()
+        finish(stopped)
+    }
 
     /** What a stop or a Send waits for, done now with the words there are. */
     fun flush() = done()
@@ -91,12 +96,15 @@ internal class Dictation(
     private fun put(words: String) {
         if (closed || words.isBlank()) return
         val now = target.text()
+        // (stopped, and the box changed since: it's the user's, its last words let go)
+        if (after === stopped && now != kept) return
         val previous = partial
         val suffix = if (previous != null && now.startsWith(previous)) now.removePrefix(previous)
             else { base = now; "" }
         val updated = if (base.isBlank()) words else base.trimEnd() + " " + words
         partial = updated
         target.write(updated + suffix)
+        if (after === stopped) kept = target.text()
     }
 
     private fun listen() {

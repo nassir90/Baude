@@ -94,7 +94,9 @@ internal fun HoldSend(
 ) {
     val click by androidx.compose.runtime.rememberUpdatedState(tap)
     val onPress by androidx.compose.runtime.rememberUpdatedState(pressed)
-    fun tierOf(ms: Long) = Hold.of(ms).let { if (it == Hold.Call && !canCall) Hold.Configure else it }
+    val taps by androidx.compose.runtime.rememberUpdatedState(enabled)
+    val calls by androidx.compose.runtime.rememberUpdatedState(canCall)
+    fun tierOf(ms: Long) = Hold.of(ms).let { if (it == Hold.Call && !calls) Hold.Configure else it }
     val c = LocalBaude.current
     var held by remember { mutableLongStateOf(-1L) }
     val scope = rememberCoroutineScope()
@@ -113,7 +115,7 @@ internal fun HoldSend(
                 input.request(Hold.Dictate); true
             })
         }
-        .pointerInput(input, enabled, canCall) {
+        .pointerInput(input) {
             awaitEachGesture {
                 val down = awaitFirstDown()
                 val from = android.os.SystemClock.uptimeMillis()
@@ -137,7 +139,7 @@ internal fun HoldSend(
                 }
                 val was = tierOf(android.os.SystemClock.uptimeMillis() - from)
                 if (up == null) return@awaitEachGesture
-                if (was == Hold.Tap) { if (enabled) click() } else input.request(was)
+                if (was == Hold.Tap) { if (taps) click() } else input.request(was)
             }
         }, contentAlignment = Alignment.Center) {
         if (open == 0f) Icon(icon, null, tint = tint, modifier = Modifier.size(18.dp.icon))
@@ -178,8 +180,8 @@ internal fun BoxButton(icon: androidx.compose.ui.graphics.vector.ImageVector, la
             onClick(label) { if (enabled) click(); enabled }
             hold?.let { (name, _) -> onLongClick(name) { if (enabled) held?.second?.invoke(); enabled } }
         }
-        .pointerInput(enabled) {
-            if (enabled) detectTapGestures(onTap = { click() }, onLongPress = { held?.second?.invoke() })
+        .pointerInput(enabled, hold == null) {
+            if (enabled) detectTapGestures(onTap = { click() }, onLongPress = if (hold == null) null else { _ -> held?.second?.invoke() })
         }, contentAlignment = Alignment.Center) {
         Icon(icon, null, tint = ink, modifier = Modifier.size(18.dp.icon))
     }

@@ -373,6 +373,8 @@ pub struct PageLine {
     pub family: Option<SharedString>,
     /// Stretches of its source in a font of their own (`code`): its family, and their bytes, in order.
     pub code: Option<(SharedString, Vec<Range<usize>>)>,
+    /// Stretches of its source the styler draws in a weight of their own (bold words), for wrapping them.
+    pub bold: Vec<(Range<usize>, gpui::FontWeight)>,
     /// The space either side of its rows.
     pub inset: Pixels,
     pub right: Pixels,
@@ -408,6 +410,7 @@ impl Default for PageLine {
             weight: None,
             family: None,
             code: None,
+            bold: Vec::new(),
             inset: px(0.),
             right: px(0.),
             above: 0.,

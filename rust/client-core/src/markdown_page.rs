@@ -362,6 +362,7 @@ pub struct LineLook {
 }
 
 struct Patterns {
+    code: Regex,
     inline: Vec<(Regex, Look, usize)>,
     link: Regex,
     md_link: Regex,
@@ -377,8 +378,8 @@ fn patterns() -> &'static Patterns {
     P.get_or_init(|| {
         let r = |p: &str| Regex::new(p).unwrap();
         Patterns {
+            code: r(r"`([^`\n]+)`"),
             inline: vec![
-                (r(r"`([^`\n]+)`"), Look::Code, 1),
                 (r(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), Look::Bold, 2),
                 (
                     r(r"(?<![\w_])__(?=\S)(.+?)(?<=\S)__(?![\w_])"),
@@ -409,6 +410,11 @@ fn patterns() -> &'static Patterns {
     })
 }
 
+/// A line's `code`, with its backticks.
+fn code_spans(line: &str) -> Vec<Range<usize>> {
+    patterns().code.find_iter(line).flatten().map(|m| m.range()).collect()
+}
+
 /// A [[link]]'s name, within its match: the label of [[target|label]], else the target past a sub-page's +.
 fn link_name(m: &fancy_regex::Captures<'_, str>) -> Range<usize> {
     if let Some(label) = m.get(2) {
@@ -424,19 +430,27 @@ fn link_name(m: &fancy_regex::Captures<'_, str>) -> Range<usize> {
 /// Each line of text as it reads (DiaryEditor._highlight), its code blocks found across lines. written(page) says
 /// whether a [[link]]'s page has anything in it (else it's drawn as a new one).
 pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
+    looks(text, Some(written))
+}
+
+/// Each line of a message being written as it reads: a page's, but for what the chat shows as it's typed ([[links]],
+/// ==highlights==).
+pub fn message_looks(text: &str) -> Vec<LineLook> {
+    looks(text, None)
+}
+
+fn looks(text: &str, written: Option<&dyn Fn(&str) -> bool>) -> Vec<LineLook> {
     let p = patterns();
     let mut out = Vec::new();
-    let mut in_code = false;
     let mut in_item = false;
-    for line in text.split('\n') {
+    let rows: Vec<&str> = text.split('\n').collect();
+    for (line, (in_code, fence)) in rows.iter().copied().zip(crate::markdown_box::kinds(&rows, None)) {
         let mut spans: Vec<(Range<usize>, Look)> = Vec::new();
         let mut taken: Vec<Range<usize>> = Vec::new();
         let free = |taken: &[Range<usize>], r: &Range<usize>| {
             taken.iter().all(|t| r.end <= t.start || r.start >= t.end)
         };
-        let trimmed = line.trim_start();
-        if trimmed.starts_with("```") {
-            in_code = !in_code;
+        if fence {
             spans.push((0..line.len(), Look::Markup));
             out.push(LineLook {
                 kind: LineKind::Code { fence: true },
@@ -511,8 +525,18 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
             });
             continue;
         }
-        for m in p.link.captures_iter(line).flatten() {
+        // (what's in `code` is only that)
+        for r in code_spans(line).into_iter().filter(|r| r.start >= body) {
+            spans.push((r.start..r.start + 1, Look::Markup));
+            spans.push((r.start + 1..r.end - 1, Look::Code));
+            spans.push((r.end - 1..r.end, Look::Markup));
+            taken.push(r);
+        }
+        for (m, written) in p.link.captures_iter(line).flatten().filter_map(|m| Some((m, written?))) {
             let whole = m.get(0).unwrap().range();
+            if !free(&taken, &whole) {
+                continue;
+            }
             let name = link_name(&m);
             spans.push((whole.start..name.start, Look::Hidden));
             spans.push((name.end..whole.end, Look::Hidden));
@@ -552,16 +576,26 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
                 taken.push(r);
             }
         }
+        // (bold with code, a link or italics in it is bold round them, and the other way about; two that cross aren't)
+        let mut pairs: Vec<(Range<usize>, usize)> = Vec::new();
+        let within = |r: &Range<usize>, (o, side): &(Range<usize>, usize)| o.start + side <= r.start && r.end <= o.end - side;
         for (rx, look, side) in &p.inline {
+            if *look == Look::Highlight && written.is_none() {
+                continue;
+            }
             for m in rx.find_iter(line).flatten() {
                 let r = m.range();
-                if r.start < body || !free(&taken, &r) {
+                let this = (r.clone(), *side);
+                let apart = |t: &Range<usize>| r.end <= t.start || r.start >= t.end;
+                let nested = taken.iter().all(|t| apart(t) || within(t, &this))
+                    && pairs.iter().all(|q| apart(&q.0) || within(&q.0, &this) || within(&r, q));
+                if r.start < body || !nested {
                     continue;
                 }
                 spans.push((r.start..r.start + side, Look::Markup));
                 spans.push((r.start + side..r.end - side, *look));
                 spans.push((r.end - side..r.end, Look::Markup));
-                taken.push(r);
+                pairs.push(this);
             }
         }
         spans.retain(|(r, _)| !r.is_empty());
@@ -582,6 +616,7 @@ pub enum LinkTo {
 pub fn links(line: &str) -> Vec<(Range<usize>, LinkTo)> {
     let p = patterns();
     let mut out: Vec<(Range<usize>, LinkTo)> = Vec::new();
+    let code = code_spans(line);
     for m in p.link.captures_iter(line).flatten() {
         let target = m.get(1).unwrap().as_str().trim();
         let to = match target.strip_prefix('@') {
@@ -613,6 +648,7 @@ pub fn links(line: &str) -> Vec<(Range<usize>, LinkTo)> {
             out.push((r, LinkTo::Ref(name)));
         }
     }
+    out.retain(|(r, _)| !code.iter().any(|c| r.start < c.end && c.start < r.end));
     out.sort_by_key(|(r, _)| r.start);
     out
 }
@@ -855,6 +891,36 @@ mod tests {
             merge(base, "A\nb\nc\n", "A\nb\nc\n").as_deref(),
             Some("A\nb\nc\n")
         );
+    }
+
+    /// What a message being written reads as: marks nested as they're meant, code only code, what the chat shows as it's
+    /// typed left so.
+    #[test]
+    fn a_message_being_written_reads_as_the_chat_will_show_it() {
+        let of = |line: &str| -> Vec<(String, Look)> {
+            let line = line.to_owned();
+            let look = message_looks(&line).remove(0);
+            look.spans.into_iter().filter(|(_, l)| *l != Look::Markup).map(|(r, l)| (line[r].to_owned(), l)).collect()
+        };
+        let shown = |line: &str| {
+            let mut out = line.to_owned();
+            let look = message_looks(line).remove(0);
+            for (r, _) in look.spans.iter().rev().filter(|(_, l)| matches!(l, Look::Markup | Look::Hidden)) {
+                out.replace_range(r.clone(), "");
+            }
+            out
+        };
+        assert_eq!(of("run `npm i @a/b` as @juniper"), [("npm i @a/b".into(), Look::Code), ("@juniper".into(), Look::Ref)]);
+        assert_eq!(of("**go `x`, *now* then** ok").len(), 3);
+        assert_eq!(shown("**go `x` [there](https://a.b)** ok"), "go x there ok");
+        assert_eq!(shown("**a *b* c** and *d **e** f*"), "a b c and d e f");
+        assert_eq!(shown("[[Work]] and ==this== `**x**`"), "[[Work]] and ==this== **x**");
+        assert!(of("me@host.com, 2 * 3 * 4, a_b_c").is_empty());
+        assert_eq!(of("see https://a.b."), [("https://a.b".into(), Look::Link)]);
+        // (a ``` just typed takes the lines right after it, not all the rest)
+        let kinds: Vec<LineKind> = message_looks("```\ncode\n\nprose").iter().map(|l| l.kind).collect();
+        assert_eq!(kinds, [LineKind::Code { fence: true }, LineKind::Code { fence: false }, LineKind::Plain, LineKind::Plain]);
+        assert_eq!(links("`@x [[Work]]` [[Work]]").len(), 1);
     }
 
     #[test]

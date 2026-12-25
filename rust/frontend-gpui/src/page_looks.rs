@@ -120,12 +120,12 @@ fn message_layout(text: &str, shown: &BTreeSet<usize>, cx: &App) -> Vec<PageLine
 
 /// A box a message is written in: its Markdown as the chat will show it, its markup on the caret's line only.
 pub fn message(input: InputState) -> InputState {
-    input.page_layout(message_layout).plain_tables().styled(styler(EmptyLinks::default()))
+    input.page_layout(message_layout).plain_tables().styled(std::rc::Rc::new(|text, cx| styles(text, page::message_looks(text), cx)))
 }
 
 fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<PageLine> {
     let theme = cx.theme();
-    let looks = page::line_looks(text, &|_| true);
+    let looks = if close { page::message_looks(text) } else { page::line_looks(text, &|_| true) };
     let kinds: Vec<LineKind> = looks.iter().map(|l| l.kind).collect();
     let mut item = 0.;
     text.split('\n')
@@ -184,6 +184,11 @@ fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<Page
             if !code.is_empty() {
                 out.code = Some((theme.mono_font_family.clone(), code));
             }
+            out.bold = look
+                .spans
+                .iter()
+                .filter_map(|(r, l)| Some((r.clone(), style(*l, cx).font_weight?)))
+                .collect();
             // (an item's own mark is drawn, hanging: not hidden)
             let own = out.hang;
             if hides {
@@ -200,38 +205,39 @@ fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<Page
 
 /// A page's box's words styled, empty's links grey.
 pub fn styler(empty: EmptyLinks) -> Styler {
-    std::rc::Rc::new(move |text, cx| {
-        let looks = page::line_looks(text, &|name| !empty.borrow().contains(name));
-        let mut out: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
-        let mut at = 0;
-        for (line, look) in text.split('\n').zip(looks) {
-            let whole = at..at + line.len();
-            let ink = |color| HighlightStyle { color: Some(color), ..Default::default() };
-            match look.kind {
-                LineKind::Heading(level) => out.push((
-                    at + look.marker..whole.end,
-                    HighlightStyle { font_weight: Some(heading(level).1), ..Default::default() },
-                )),
-                LineKind::Quote => {
-                    out.push((at..at + look.marker, ink(markup_ink(cx))));
-                    out.push((at + look.marker..whole.end, ink(quote_ink(cx))));
-                }
-                _ => {}
+    std::rc::Rc::new(move |text, cx| styles(text, page::line_looks(text, &|name| !empty.borrow().contains(name)), cx))
+}
+
+fn styles(text: &str, looks: Vec<page::LineLook>, cx: &App) -> Vec<(Range<usize>, HighlightStyle)> {
+    let mut out: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+    let mut at = 0;
+    for (line, look) in text.split('\n').zip(looks) {
+        let whole = at..at + line.len();
+        let ink = |color| HighlightStyle { color: Some(color), ..Default::default() };
+        match look.kind {
+            LineKind::Heading(level) => out.push((
+                at + look.marker..whole.end,
+                HighlightStyle { font_weight: Some(heading(level).1), ..Default::default() },
+            )),
+            LineKind::Quote => {
+                out.push((at..at + look.marker, ink(markup_ink(cx))));
+                out.push((at + look.marker..whole.end, ink(quote_ink(cx))));
             }
-            let mut from = 0;
-            if let LineKind::Item { bullet, .. } = look.kind {
-                from = item_head(line);
-                if bullet {
-                    out.push((at..at + from, bullet_style(cx)));
-                }
-            }
-            for (range, look) in look.spans {
-                if range.start >= from {
-                    out.push((at + range.start..at + range.end, style(look, cx)));
-                }
-            }
-            at = whole.end + 1;
+            _ => {}
         }
-        out
-    })
+        let mut from = 0;
+        if let LineKind::Item { bullet, .. } = look.kind {
+            from = item_head(line);
+            if bullet {
+                out.push((at..at + from, bullet_style(cx)));
+            }
+        }
+        for (range, look) in look.spans {
+            if range.start >= from {
+                out.push((at + range.start..at + range.end, style(look, cx)));
+            }
+        }
+        at = whole.end + 1;
+    }
+    out
 }

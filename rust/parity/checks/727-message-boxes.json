@@ -1,0 +1,10 @@
+{
+ "id": "727-message-boxes",
+ "rows": [
+  "P265-1"
+ ],
+ "feature": "A message being written looks as the chat will show it",
+ "check": "Given any box a message is written in (the chat's, an Inbox ask's reply, a side question's, the feedback note's, Baude's and Record's Meta): write a heading, bold, italic, `code`, a link, a nested list, a quote and a fenced block. Each reads as in a sent message (a heading larger, code monospace and shaded, a bullet, a quote's bar), its markup hidden but on the line the caret's on. [[x]], ==x== and tables stay as they're typed, as the chat shows them. A ``` just typed takes only the lines up to the next blank one. A name in `code` is only code; bold round code or a link shows no **. A long bold line, heading or item wraps inside the box, and the last row goes round the buttons. The box grows to its most rows and then scrolls. What's sent is the Markdown as it was typed.",
+ "gpui": "--open compose, compose:inbox, compose:side, compose:feedback; --scene draft:TEXT, meta-draft:TEXT (Baude and Record)",
+ "tests": "a_message_being_written_reads_as_the_chat_will_show_it a_message_boxs_last_row_goes_round_its_buttons bold_words_are_measured_round_the_code_in_them code_blocks_as_they_are_typed"
+}

@@ -292,6 +292,8 @@ pub fn switch_msg(what: AccountsWhat, provider: &str, key: &str, on: bool) -> Ac
 }
 
 /// The whole subscription's windows and Antigravity's model families.
+/// How long a sign-in's end waits for the browser's last page.
+const PAGE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 const WHOLE_WINDOWS: [&str; 2] = ["five_hour", "seven_day"];
 const ANTIGRAVITY_FAMILIES: [&str; 2] = ["gemini", "claude_gpt"];
 
@@ -1667,13 +1669,23 @@ impl SignIn {
         let (asks, asked) = (client.clone(), seq.clone());
         let task = crate::rt::spawn(async move {
             let mut ended = false;
-            let (mut relay, mut port) = (None, None);
+            let (mut relay, mut port) = (None::<Relay>, None);
+            // (how it ended, told once the browser has its page too: the host says the two in either order, and the
+            // sign-in's let go of as its end is told)
+            let mut end = None;
             loop {
+                if end.is_some() && !relay.as_ref().is_some_and(Relay::owes) {
+                    let _ = events.send(SignInEvent::End(Ok(end.take().unwrap())));
+                }
                 let frame = tokio::select! {
                     frame = replies.recv() => frame,
-                    (path, page) = Relay::next(&mut relay) => {
+                    () = crate::rt::sleep(PAGE_WAIT), if end.is_some() => {
+                        let _ = events.send(SignInEvent::End(Ok(end.take().unwrap())));
+                        continue;
+                    }
+                    (url, page) = Relay::next(&mut relay) => {
                         if let Some(relay) = relay.as_mut()
-                            && let Some(cb) = call_back(&asks, req, &asked, &path).await
+                            && let Some(cb) = call_back(&asks, req, &asked, &url).await
                         {
                             relay.wait(cb, page);
                         }
@@ -1681,7 +1693,9 @@ impl SignIn {
                     }
                 };
                 let Ok(frame) = frame else {
-                    if !ended {
+                    if let Some(reply) = end {
+                        let _ = events.send(SignInEvent::End(Ok(reply)));
+                    } else if !ended {
                         let _ = events.send(SignInEvent::End(Err(say(
                             "host_status.connection_dropped",
                             &[],
@@ -1728,7 +1742,7 @@ impl SignIn {
                     }
                 } else {
                     ended = true;
-                    let _ = events.send(SignInEvent::End(Ok(reply)));
+                    end = Some(reply);
                 }
             }
         });
@@ -1760,7 +1774,7 @@ impl SignIn {
     }
 }
 
-/// An address the browser ended on (or its path) sent on a sign-in's request: its cb.
+/// An address the browser ended on sent on a sign-in's request: its cb.
 async fn call_back(client: &crate::connection::Client, req: i64, seq: &AtomicI64, url: &str) -> Option<i64> {
     let cb = seq.fetch_add(1, Ordering::Relaxed) + 1;
     let mut msg = accounts_req(AccountsWhat::Callback);
@@ -2025,7 +2039,8 @@ mod tests {
     }
 
     /// A sign-in of Codex's at a host that says its page sends the browser back to port, then answers each callback
-    /// with a page naming its address, in the order they came; as a browser elsewhere sees it.
+    /// with a page naming its address, in the order they came; as a browser elsewhere sees it. A code of "last" ends the
+    /// sign-in, its end told before its page.
     #[cfg(unix)]
     #[tokio::test]
     async fn codexs_way_back_reaches_another_machines_sign_in() {
@@ -2041,11 +2056,21 @@ mod tests {
                 let mut channel = Framed::new(listener.accept().await.unwrap().0, LinesCodec::new());
                 while let Some(Ok(line)) = channel.next().await {
                     let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    // (read as the host reads it: a whole address, or it isn't one)
+                    let url = asked["url"].as_str().and_then(|u| url::Url::parse(u).ok())
+                        .filter(|u| u.path().ends_with("/auth/callback")).and_then(|u| u.query().map(str::to_owned));
+                    if url.as_deref().is_some_and(|q| q.contains("code=last")) {
+                        let end = serde_json::json!({"op": "accounts", "req": asked["req"], "accounts": []});
+                        channel.send(end.to_string()).await.unwrap();
+                    }
                     let answer = match (asked["op"].as_str(), asked["what"].as_str()) {
                         (Some("hello"), _) => serde_json::json!({"op": "hello", "server": {"id": "studio"}}),
-                        (Some("accounts"), Some("callback")) => serde_json::json!({"op": "accounts", "what": "callback",
-                            "req": asked["req"], "cb": asked["cb"],
-                            "page": {"status": 200, "type": "text/html", "body": format!("Signed in by {}", asked["url"].as_str().unwrap())}}),
+                        (Some("accounts"), Some("callback")) => match url {
+                            Some(query) => serde_json::json!({"op": "accounts", "what": "callback", "req": asked["req"], "cb": asked["cb"],
+                                "page": {"status": 200, "type": "text/html", "body": format!("Signed in by {query}")}}),
+                            None => serde_json::json!({"op": "accounts", "what": "callback", "req": asked["req"], "cb": asked["cb"],
+                                "error": "not an address"}),
+                        },
                         (Some("accounts"), _) => serde_json::json!({"op": "accounts", "req": asked["req"], "login":
                             {"state": "signing_in", "method": "browser", "url": "https://example.invalid/login", "port": port}}),
                         _ => continue,
@@ -2098,11 +2123,15 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         let page = page.unwrap();
-        assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.ends_with("Signed in by /auth/callback?code=x&state=y"), "{page}");
+        assert!(page.starts_with("HTTP/1.1 200 OK\r\n") && page.ends_with("Signed in by code=x&state=y"), "{page}");
         // nothing else is passed on, nor what another site's page asks of it by a name of its own
         assert!(get(port, "/other", format!("localhost:{port}")).await.unwrap().starts_with("HTTP/1.1 404"));
         assert!(get(port, "/auth/callback?code=z", "evil.example".into()).await.unwrap().starts_with("HTTP/1.1 400"));
         assert!(heard.try_recv().is_err(), "none of it's the box's");
+        // the last page reaches the browser though the host said the end first, and the end's told once it has
+        let page = get(port, "/auth/callback?code=last", format!("localhost:{port}")).await.unwrap();
+        assert!(page.ends_with("Signed in by code=last"), "{page}");
+        assert!(matches!(heard.recv().await, Some(SignInEvent::End(Ok(_)))));
         // cancelled: let go of
         drop(sign_in);
         for _ in 0..100 {

@@ -20,7 +20,7 @@ use crate::copy::say;
 /// What a callback came to: the page to give the browser, or why there's none.
 type CallbackResult = Result<CallbackPage, String>;
 
-/// A request the browser made: its path, and where its page goes once the sign-in answers.
+/// A request the browser made: its address, whole as the host reads it, and where its page goes once the sign-in answers.
 pub type Asked = (String, oneshot::Sender<CallbackResult>);
 
 /// Listening while it's kept.
@@ -49,8 +49,12 @@ impl Relay {
         let listener = TcpListener::from_std(listener).ok()?;
         let (tx, asked) = mpsc::unbounded_channel();
         let task = crate::rt::spawn(async move {
-            while let Ok((peer, _)) = listener.accept().await {
-                tokio::spawn(one(peer, port, tx.clone()));
+            loop {
+                match listener.accept().await {
+                    Ok((peer, _)) => drop(tokio::spawn(one(peer, port, tx.clone()))),
+                    // (one that went before it was taken, no files free just now: the next may do)
+                    Err(_) => tokio::time::sleep(Duration::from_millis(100)).await,
+                }
             }
         });
         Some(Self { asked, waiting: HashMap::new(), _task: task })
@@ -75,6 +79,11 @@ impl Relay {
     /// The page callback cb is answered with goes to page.
     pub fn wait(&mut self, cb: i64, page: oneshot::Sender<CallbackResult>) {
         self.waiting.insert(cb, page);
+    }
+
+    /// Whether a request passed on is still to be answered.
+    pub fn owes(&self) -> bool {
+        !self.waiting.is_empty()
     }
 
     /// A callback's answer given to the request it was for; false: it was for none of its.
@@ -126,7 +135,7 @@ async fn one(mut peer: TcpStream, port: u16, asked: mpsc::UnboundedSender<Asked>
         return answer(&mut peer, 404, "text/plain", "Not Found", None).await;
     }
     let (tx, rx) = oneshot::channel();
-    if asked.send((path.to_owned(), tx)).is_err() {
+    if asked.send((format!("http://localhost:{port}{path}"), tx)).is_err() {
         let why = say("host_status.connection_dropped", &[]);
         return answer(&mut peer, 502, "text/plain", &why, None).await;
     }

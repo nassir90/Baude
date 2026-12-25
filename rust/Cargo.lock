@@ -3939,6 +3939,7 @@ dependencies = [
  "tokio",
  "ureq 3.6.0",
  "webkit2gtk",
+ "windows-sys 0.61.2",
  "x11-dl",
  "x11rb",
 ]

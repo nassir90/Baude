@@ -458,7 +458,7 @@ impl Render for Shell {
             let paths = std::mem::take(&mut self.scene_attach);
             self.attach_paths(paths, cx);
         }
-        // (the type:TEXT scene: once the chat's box is its host's, filled as typing would fill it)
+        // (the type:TEXT scene: once the chat's box is its host's, filled as typing would fill it; say:TEXT, then sent)
         if self.host_draft_open()
             && self.scene_type.is_some()
             && self.scene_type_since.get_or_insert_with(std::time::Instant::now).elapsed() > std::time::Duration::from_secs(3)
@@ -466,6 +466,9 @@ impl Render for Shell {
         {
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value(text, window, cx));
+            if self.scene_say {
+                self.send(window, cx);
+            }
         } else if self.scene_type.is_some() {
             window.request_animation_frame();
         }

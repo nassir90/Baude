@@ -5552,7 +5552,7 @@ impl frontend_gpui::fixes_ui::FixesHost for Record {
             Some(p) => std::path::PathBuf::from(p),
             None => {
                 let file = std::env::temp_dir().join(format!("record-fix-{}", name.replace('/', "-")));
-                if std::fs::write(&file, &data).is_err() {
+                if std::fs::write(&file, &data[..]).is_err() {
                     return;
                 }
                 file

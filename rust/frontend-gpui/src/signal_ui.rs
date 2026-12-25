@@ -659,7 +659,7 @@ impl Flow {
     /// drawn put under what's here: an item of a list (depth), or a block of its own (0), under its item if it's in one.
     fn add(&mut self, drawn: AnyElement, depth: usize) {
         // (a list's items none apart, other blocks 0.35rem, as the chat's Markdown has them)
-        let gap = self.last.is_some_and(|last| depth == 0 || last == 0);
+        let gap = self.last.is_some_and(|last| last == 0 || depth == 0 && self.marker.is_none());
         self.last = Some(depth);
         let row = match self.marker.take() {
             Some(marker) => row().items_start().child(marker).child(div().flex_1().min_w_0().child(drawn)),
@@ -678,7 +678,7 @@ fn fenced(kind: &CodeBlockKind, code: &str) -> String {
     let ticks = code.split(|c| c != '`').map(str::len).max().unwrap_or_default();
     let fence = "`".repeat(3.max(ticks + 1));
     let lang = match kind {
-        CodeBlockKind::Fenced(lang) => lang.as_ref(),
+        CodeBlockKind::Fenced(lang) => lang.split(['`', ' ']).next().unwrap_or_default(),
         CodeBlockKind::Indented => "",
     };
     format!("{fence}{lang}\n{}\n{fence}", code.strip_suffix('\n').unwrap_or(code))
@@ -686,7 +686,7 @@ fn fenced(kind: &CodeBlockKind, code: &str) -> String {
 
 /// A table's lines without the marks of the quotes it's in, or its list's indent.
 fn unquoted(table: &str) -> String {
-    table.lines().map(|line| line.trim_start_matches([' ', '>'])).collect::<Vec<_>>().join("\n")
+    table.lines().map(|line| line.trim_start_matches([' ', '\t', '>'])).collect::<Vec<_>>().join("\n")
 }
 
 /// A reply drawn with its Signal links (None: it has none, and the transcript's markdown view draws it): its
@@ -790,7 +790,7 @@ pub fn reply<H: SignalHost>(
             continue;
         }
         // (an item that starts with one of these: its marker beside it)
-        if matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::BlockQuote(_)))
+        if matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::BlockQuote(_) | Tag::Heading { .. }))
             && let Some((plain, .., depth)) = block.take_if(|(plain, .., depth)| *depth > 0 && plain.ends_with('\u{2003}'))
         {
             n += 1;
@@ -854,7 +854,8 @@ pub fn reply<H: SignalHost>(
                         m
                     }
                     _ => {
-                        if depth % 2 == 1 {
+                        // (by every list it's in, those round its quote too)
+                        if (depth + around.iter().map(|flow| flow.lists.len()).sum::<usize>()) % 2 == 1 {
                             "•".into()
                         } else {
                             "◦".into()
@@ -869,7 +870,13 @@ pub fn reply<H: SignalHost>(
                     depth,
                 ));
             }
-            Event::End(TagEnd::Item) => flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx),
+            Event::End(TagEnd::Item) => {
+                flush(&mut block, &mut flow, !around.is_empty(), &mut n, window, cx);
+                // (what it started with had nothing to draw: its marker alone)
+                if let Some(marker) = flow.marker.take() {
+                    flow.add(marker, flow.lists.len());
+                }
+            }
             // (a link as written, on the web: Signal's own are found by name, below)
             Event::Start(Tag::Link { dest_url, .. }) if web_address(&dest_url) => {
                 let mut urls = addresses.borrow_mut();
@@ -1021,6 +1028,8 @@ mod bracket_tests {
         use super::{CodeBlockKind, fenced, unquoted};
         assert_eq!(fenced(&CodeBlockKind::Fenced("sh".into()), "ls\n\nls > a\n"), "```sh\nls\n\nls > a\n```");
         assert_eq!(fenced(&CodeBlockKind::Indented, "a ``` b"), "````\na ``` b\n````");
+        assert_eq!(fenced(&CodeBlockKind::Fenced("md `x`".into()), "a"), "```md\na\n```");
+        assert_eq!(unquoted("| a |\n\t| - |"), "| a |\n| - |");
         assert_eq!(unquoted("| a |\n> > | - |\n  > | b > c |"), "| a |\n| - |\n| b > c |");
     }
 

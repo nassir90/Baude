@@ -966,7 +966,6 @@ object Mesh {
                     chat.offset = from + bytes.size
                     take(chat, lines!!)
                     settle(chat.calls, session(hostId, sid)?.state)
-                    settleTasks(chat)
                 }
                 if (isOpen(chat)) read(chat) // (before it's loaded: its end may be read in place of what was kept)
                 if (chat.offset >= 0) chat.loaded.value = true
@@ -1379,7 +1378,6 @@ object Mesh {
                     read(chat, got.size?.toLong() ?: 0)
                 } else {
                     settle(chat.calls, session(chat.hostId, chat.sid)?.state)
-                    settleTasks(chat)
                     chat.loaded.value = true
                     if (isOpen(chat) && conns[chat.hostId]?.state == "up" && chat.hostId in live && !isWorking(chat))
                         Queue.resend(chat) // (back, and caught up: what waited for it)
@@ -1556,7 +1554,6 @@ object Mesh {
         val heard = part.chrome.taskOrder.filter { it !in chat.chrome.tasks } // (its background tasks, heard first)
         for (id in heard) chat.chrome.tasks[id] = part.chrome.tasks[id]!!
         chat.chrome.taskOrder.addAll(0, heard)
-        if (heard.isNotEmpty()) settleTasks(chat)
         chat.start = begin
         val had = chat.earlier.value
         chat.earlier.value = begin > 0

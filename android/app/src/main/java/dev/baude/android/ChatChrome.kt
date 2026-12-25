@@ -198,7 +198,7 @@ private fun put(c: Chrome, id: String, t: JSONObject) {
 }
 
 /** The tasks that run now: (processes, subagents). */
-fun runningTasks(c: Chrome): List<JSONObject> = c.tasks.values.filter { it.optString("status") == "running" }
+fun runningTasks(chat: Chat): List<JSONObject> = chat.chrome.tasks.values.filter { taskStatus(chat, it) == "running" }
 
 // ---- context
 

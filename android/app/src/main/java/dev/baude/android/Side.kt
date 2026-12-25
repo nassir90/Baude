@@ -73,14 +73,21 @@ fun <T> BoxedList(rows: List<T>, empty: String, inset: Dp = 10.dp, row: @Composa
 val DENSE_ROW = 38.dp
 
 /** A row of a boxed list (Adw.ActionRow): what's before it, its title and subtitle, what's after. compact: a dense
- * list's row, as high as the Fixes list's (DENSE_ROW), its text a little in from its edges. */
+ * list's row, as high as the Fixes list's (DENSE_ROW), its text a little in from its edges. nest: where it stands in a
+ * list whose rows start others: in from the edge, its tree lines from under its starter's mark, as a file's in Files. */
 @Composable
 fun ActionRow(title: String, subtitle: String?, onClick: (() -> Unit)? = null, prefix: (@Composable () -> Unit)? = null,
-              suffix: (@Composable () -> Unit)? = null, titleLines: Int = 1, compact: Boolean = false, bold: Boolean = false) {
+              suffix: (@Composable () -> Unit)? = null, titleLines: Int = 1, compact: Boolean = false, bold: Boolean = false,
+              nest: Nest? = null) {
     val c = LocalBaude.current
+    val line = c.fg.copy(alpha = 0.3f)
     Row(Modifier.fillMaxWidth().heightIn(min = if (compact) DENSE_ROW else 50.dp)
         .then(if (onClick != null) Modifier.clickable(onClick = onClick.tapping(title)) else Modifier)
-        .padding(horizontal = 12.dp, vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
+        .then(if (nest == null) Modifier else Modifier.treeLines(nest.depth, nest.through, line, start = 12.dp, lineX = 8.dp.icon)
+            .then(if (nest.starts) Modifier.treeStem(12.dp + Tokens.Rows.indent * nest.depth + 8.dp.icon, line) {
+                size.height / 2 + 8.dp.icon.toPx() } else Modifier))
+        .padding(start = 12.dp + Tokens.Rows.indent * (nest?.depth ?: 0), end = 12.dp)
+        .padding(vertical = if (compact) 0.dp else 8.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         prefix?.invoke()
         Column(Modifier.weight(1f).padding(vertical = if (compact) 4.dp else 0.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -106,17 +113,22 @@ private const val FINISHED_MS = 300_000L
 
 /** A page's rows as they're laid out: the running and lately finished in a boxed list (a finished one
  * greyed), those finished FINISHED_MS ago under it in Finished, folded till it's opened (its caret, as the Inbox's
- * Dismissed); one running again back in the list. */
+ * Dismissed), the last to finish first; one running again back in the list. depth: how far in a row's nested under those
+ * before it: it goes with the row it's under, once all of that one's have finished (rows.rs, fold). */
 @Composable
 fun <T> FinishedLists(chat: Chat, page: String, rows: List<T>, empty: String, id: (T) -> String,
-                      finished: (T) -> Boolean, row: @Composable (T) -> Unit) {
+                      finished: (T) -> Boolean, depth: (T) -> Int = { 0 }, row: @Composable (T) -> Unit) {
     val at = finishedAt.getOrPut(chat) { mutableMapOf() }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     rows.forEach { r -> val k = "$page/${id(r)}"; if (finished(r)) at.putIfAbsent(k, System.currentTimeMillis()) else at.remove(k) }
-    val due = rows.mapNotNull { at["$page/${id(it)}"]?.plus(FINISHED_MS) }.filter { it > now }.minOrNull()
+    val trees = ArrayList<MutableList<T>>()
+    for (r in rows) if (depth(r) == 0 || trees.isEmpty()) trees.add(mutableListOf(r)) else trees.last().add(r)
+    val folds = trees.map { t -> t.map { at["$page/${id(it)}"] }.takeIf { null !in it }?.maxOf { it!! }?.plus(FINISHED_MS) }
+    val due = folds.filterNotNull().filter { it > now }.minOrNull()
     LaunchedEffect(due) { if (due != null) { delay(due - System.currentTimeMillis()); now = System.currentTimeMillis() } }
-    val old = rows.filter { r -> at["$page/${id(r)}"]?.let { it + FINISHED_MS <= now } == true }
-    val live = rows.filter { it !in old }
+    val (past, on) = trees.zip(folds).partition { (_, at) -> at != null && at <= now }
+    val old = past.sortedByDescending { it.second }.flatMap { it.first }
+    val live = on.flatMap { it.first }
     val greyed: @Composable (T) -> Unit = { r -> Box(Modifier.alpha(if (finished(r)) 0.55f else 1f)) { row(r) } }
     if (live.isNotEmpty() || old.isEmpty()) BoxedList(live, empty) { greyed(it) }
     if (old.isNotEmpty()) {
@@ -133,7 +145,7 @@ fun <T> FinishedLists(chat: Chat, page: String, rows: List<T>, empty: String, id
 fun AgentStatus(status: String) {
     val c = LocalBaude.current
     when (status) {
-        "running" -> CircularProgressIndicator(Modifier.size(16.dp), color = c.fg.copy(alpha = 0.55f), strokeWidth = 2.dp)
+        "running" -> CircularProgressIndicator(Modifier.size(16.dp.icon), color = c.fg.copy(alpha = 0.55f), strokeWidth = 2.dp)
         "completed" -> Icon(Adwaita.ObjectSelect, null, tint = c.success, modifier = Modifier.size(16.dp.icon))
         "interrupted" -> Icon(Adwaita.ProcessStop, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
         else -> Icon(Adwaita.DialogError, null, tint = c.destructive, modifier = Modifier.size(16.dp.icon))
@@ -152,9 +164,8 @@ fun fmtTokens(n: Long): String {
 
 /** A subagent's line under its title, as Baude's describe(): its kind, how it ended if it went wrong, what it's
  * used, and what it's doing while it runs. */
-fun describe(a: Subagent): String {
+fun describe(a: Subagent, status: String): String {
     val u = a.usage.value
-    val status = a.status.value
     return listOfNotNull(a.kind.ifBlank { null }, status.takeIf { it == "failed" || it == "killed" },
         u?.optInt("tool_uses", 0)?.takeIf { it > 0 }?.let { Wording.SidePanel.toolUses(n = it) },
         u?.optInt("total_tokens", 0)?.takeIf { it > 0 }?.let { n -> Wording.SidePanel.tokens(n = fmtTokens(n)) },
@@ -165,7 +176,7 @@ fun describe(a: Subagent): String {
 
 /** A subagent's line on its list row, as Baude's row_line(): what it's doing while it runs; once ended, nothing,
  * unless it failed or was killed (its ✓, ✕ or spinner says the rest; describe() is its page's). */
-fun rowLine(a: Subagent): String = when (val status = a.status.value) {
+fun rowLine(a: Subagent, status: String): String = when (status) {
     "running" -> a.activity.value.orEmpty()
     "completed", "interrupted" -> ""
     else -> status
@@ -183,13 +194,7 @@ fun SubagentsPage(chat: Chat) {
     }
     val a = shown
     if (a == null) {
-        Scrolled {
-            FinishedLists(chat, "agents", chat.agents.toList(), Wording.SidePanel.noSubagents, { it.toolUseId },
-                { it.status.value != "running" }) { agent ->
-                ActionRow(agent.description, rowLine(agent).ifEmpty { null }, onClick = { shown = agent }, prefix = { AgentStatus(agent.status.value) },
-                    suffix = { Icon(Adwaita.GoNext, null, tint = LocalBaude.current.dim, modifier = Modifier.size(16.dp.icon)) })
-            }
-        }
+        AgentList(chat) { shown = it }
         return
     }
     AgentDetail(chat, a, open = { shown = it }) { shown = null }
@@ -354,6 +359,8 @@ internal class SubagentFeed(val agent: Subagent) {
 @Composable
 private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back: () -> Unit) {
     val c = LocalBaude.current
+    Mesh.tick.value
+    val status = agentStatus(chat, a)
     androidx.activity.compose.BackHandler(onBack = back)
     val feed = remember(a) { SubagentFeed(a) }
     LaunchedEffect(a) {
@@ -374,10 +381,10 @@ private fun AgentDetail(chat: Chat, a: Subagent, open: (Subagent) -> Unit, back:
         // its row, as its header: its status, its title and under it what it's done, back at the end
         Row(Modifier.fillMaxWidth().padding(start = 15.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            AgentStatus(a.status.value)
+            AgentStatus(status)
             Column(Modifier.weight(1f).padding(start = 6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(a.description, style = Type.title, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                val d = describe(a)
+                val d = describe(a, status)
                 if (d.isNotBlank()) Text(d, style = Type.caption, color = c.dim)
             }
             IconButton(Adwaita.GoPrevious, Wording.SidePanel.allSubagents, onClick = back)

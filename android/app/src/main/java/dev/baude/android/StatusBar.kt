@@ -264,7 +264,7 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
     }
     val asking = chat.asks.isNotEmpty() || !session?.asks.isNullOrEmpty()
     val foreground = chat.calls.byId.values.any { it.state == "running" } ||
-        chat.agents.any { it.status.value == "running" } || runningTasks(chat.chrome).any { it.optString("task_type") == "local_agent" }
+        chat.agents.any { agentStatus(chat, it) == "running" } || runningTasks(chat).any { it.optString("task_type") == "local_agent" }
     val dots = dotsState(working, asking, chat.activityAt, now, foreground)
     val window = session?.context?.maxTokens?.toInt()
     val used = session?.context?.totalTokens
@@ -282,7 +282,7 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
     }
     val text = c.fg.copy(alpha = c.fg.alpha * 0.75f)
     val address = Mesh.hosts.firstOrNull { it.id == at }?.address
-    val running = runningTasks(ch)
+    val running = runningTasks(chat)
     val agents = running.count { it.optString("task_type") == "local_agent" }
     val procs = running.size - agents
     val model = session?.model?.ifBlank { null }

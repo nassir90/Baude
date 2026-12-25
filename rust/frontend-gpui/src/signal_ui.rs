@@ -1057,7 +1057,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(
+                    .child(gpui_kit::above::above(
                         row()
                             .gap(px(12.))
                             .px(px(16.))
@@ -1081,7 +1081,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                                         })),
                                 )
                             }),
-                    )
+                    ))
                     .into_any_element(),
             );
             if looking.is_some() { return out; }

@@ -97,31 +97,36 @@ struct Tab {
 /// The window's pages and profile, as Control and the window both see them.
 impl Model {
     /// Whether its page is to be seen: not hidden (its pane closed, its own dialog up), not out of sight for not being
-    /// drawn, not covered by something its window draws over it.
+    /// drawn, not covered by something its window draws over it (or covered, its picture still to come).
     fn shows(&self) -> bool {
-        !self.hidden.get() && !self.unseen.get() && !self.covered.get()
+        !self.hidden.get() && !self.unseen.get() && (!self.covered.get() || self.owed.get())
     }
 
     /// Something the window draws over it, or nothing now (BaudeInternal#573, #809: Send Feedback, a dialog, a menu
     /// over Baude's Browser page left the native page drawn over them). Covered: a picture of the page in its place,
     /// the page out of sight; uncovered: the page itself again.
-    fn set_covered(&self, on: bool) {
+    /// Whether that's a change.
+    fn set_covered(&self, on: bool) -> bool {
         if self.covered.replace(on) == on {
-            return;
+            return false;
         }
-        self.away.set(false);
+        // (its own dialog's picture, if one's up, is its own, taken before the page was hidden)
+        let dialog = self.dialog.borrow().is_some();
         if on {
-            self.freeze();
-            return;
+            if !dialog {
+                self.freeze();
+            }
+            return true;
         }
-        // (its own dialog's picture, if one's up, is its own to let go of)
-        if self.dialog.borrow().is_none() {
+        self.owed.set(false);
+        self.away.set(false);
+        if !dialog {
             self.frozen.borrow_mut().take();
         }
         if let Some(view) = self.current().and_then(|t| t.web.view()) {
             let _ = view.set_visible(self.shows());
         }
-        self.refresh();
+        true
     }
 
     /// Covered: the tab in front's picture taken, then the page put out of sight as the picture's shown in its place.
@@ -131,37 +136,43 @@ impl Model {
     fn freeze(&self) {
         /// Long enough for a page's picture as a rule: hidden before it, every menu and tooltip had the page blink.
         const FREEZE_MS: u64 = 120;
-        let Some(tab) = self.current() else { return };
-        if tab.web.view().is_none() {
-            return;
-        }
         self.frozen.borrow_mut().take();
+        self.away.set(false);
         let turn = self.freezes.get() + 1;
         self.freezes.set(turn);
+        let (tab, cx) = (self.current(), self.cx.borrow().clone());
+        let view = tab.as_ref().and_then(|t| t.web.view());
+        self.owed.set(view.is_some() && cx.is_some());
+        if let Some(view) = &view {
+            let _ = view.set_visible(self.shows());
+        }
+        let (Some(tab), Some(cx), true) = (tab, cx, self.owed.get()) else { return };
         let (shot, me, id) = (tab.web.snapshot(), self.weak.clone(), tab.id.clone());
-        let Some(cx) = self.cx.borrow().clone() else { return };
         cx.spawn(async move |cx| {
-            // (still covered, by the same turn, the same tab in front: its page out of sight, the picture there)
-            let yields = |picture: Option<_>, owed: bool| {
-                let Some(me) = me.upgrade().filter(|me| me.covered.get() && me.freezes.get() == turn) else { return false };
-                let Some(tab) = me.current().filter(|t| t.id == id) else { return false };
+            // (still covered, by the same turn, the same tab in front)
+            let still = || me.upgrade().filter(|me| me.covered.get() && me.freezes.get() == turn && me.current().is_some_and(|t| t.id == id));
+            let settle = |picture: Option<_>| {
+                let Some(me) = still() else { return };
                 *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
-                me.away.set(owed);
-                if !owed && let Some(view) = tab.web.view() {
-                    let _ = view.set_visible(false);
+                me.owed.set(false);
+                me.away.set(false);
+                if let Some(view) = me.current().and_then(|t| t.web.view()) {
+                    let _ = view.set_visible(me.shows());
                 }
                 me.refresh();
-                true
             };
             let late = cx.background_executor().timer(Duration::from_millis(FREEZE_MS));
             match futures::future::select(shot, late).await {
-                futures::future::Either::Left((picture, _)) => {
-                    yields(picture.ok(), false);
-                }
+                futures::future::Either::Left((picture, _)) => settle(picture.ok()),
                 futures::future::Either::Right((_, shot)) => {
-                    if yields(None, cfg!(target_os = "macos")) {
-                        yields(shot.await.ok(), false);
+                    if cfg!(target_os = "macos") {
+                        let Some(me) = still() else { return };
+                        me.away.set(true);
+                        me.refresh();
+                    } else {
+                        settle(None);
                     }
+                    settle(shot.await.ok());
                 }
             }
         })
@@ -198,7 +209,9 @@ pub struct Model {
     hidden: Cell<bool>,
     /// How many times something's covered it: a picture asked for in an earlier one isn't this one's.
     freezes: Cell<u32>,
-    /// Covered, its picture still to come: laid outside the window, not hidden (freeze).
+    /// Covered, its picture still to come: the page not hidden yet (freeze).
+    owed: Cell<bool>,
+    /// The picture's late: the page laid outside the window till it's in.
     away: Cell<bool>,
     /// Out of sight because its place isn't drawn this frame (a Bot's browser hosted in Baude, host.rs): shown again
     /// as it's drawn. Apart from hidden (a dialog over it, its pane closed), which a draw doesn't undo.
@@ -685,6 +698,7 @@ impl Model {
             focus: cx.focus_handle(),
             unseen: Cell::new(false),
             freezes: Cell::new(0),
+            owed: Cell::new(false),
             away: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
@@ -2196,6 +2210,21 @@ pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
 
 pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}
+
+/// A native page put where the window has its place, or (away) as far beside it as takes it out of the window.
+fn place(page: &wry::WebView, at: gpui::Bounds<gpui::Pixels>, away: bool) {
+    let aside = if away { 10_000. } else { 0. };
+    let _ = page.set_bounds(wry::Rect {
+        position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(
+            f64::from(f32::from(at.origin.x)) - aside,
+            f64::from(f32::from(at.origin.y)),
+        )),
+        size: wry::dpi::Size::Logical(wry::dpi::LogicalSize::new(
+            f64::from(f32::from(at.size.width)),
+            f64::from(f32::from(at.size.height)),
+        )),
+    });
+}
 impl EmissionView {
     /// The banner taken away 8 s after it's told something new.
     fn banner_timer(&mut self, cx: &mut Context<Self>) {
@@ -2234,6 +2263,7 @@ impl EmissionView {
         let (drawn, painted) = (Rc::clone(&self.model), Rc::clone(&self.model));
         let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
+            let shown = v.clone();
             div().track_focus(&self.model.focus).flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
@@ -2242,21 +2272,15 @@ impl EmissionView {
                         if drawn.unseen.replace(false) && drawn.shows() {
                             let _ = v.set_visible(true);
                         }
-                        let aside = if drawn.away.get() { -10_000. } else { 0. };
-                        let _ = v.set_bounds(wry::Rect {
-                            position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(
-                                f64::from(f32::from(bounds.origin.x)) + aside,
-                                f64::from(f32::from(bounds.origin.y)),
-                            )),
-                            size: wry::dpi::Size::Logical(wry::dpi::LogicalSize::new(
-                                f64::from(f32::from(bounds.size.width)),
-                                f64::from(f32::from(bounds.size.height)),
-                            )),
-                        });
+                        place(&v, bounds, drawn.away.get());
                     },
                     // (as it's painted: what floats is laid out after it)
-                    move |bounds, _, window, _| {
-                        painted.set_covered(over || cfg!(target_os = "macos") && gpui_kit::above::covers(window, bounds));
+                    move |bounds, _, window, cx| {
+                        if painted.set_covered(over || cfg!(target_os = "macos") && gpui_kit::above::covers(window, bounds)) {
+                            // (laid out before it was known: back in its place now, its picture gone with the next)
+                            place(&shown, bounds, painted.away.get());
+                            window.defer(cx, |window, _| window.refresh());
+                        }
                     },
                 )
                 .size_full(),

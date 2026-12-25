@@ -498,10 +498,10 @@ impl Render for Frame {
                     ),
             )
             .children(drawer)
-            .children(viewer)
+            .children(viewer.map(gpui_kit::above::above))
             .children(menu)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
-            .children(viewer_over)
+            .children(viewer_over.map(gpui_kit::above::above))
     }
 }
 impl Shell {

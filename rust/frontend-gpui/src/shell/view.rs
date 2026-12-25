@@ -337,7 +337,8 @@ impl Render for Shell {
                     composer.update(cx, |input, cx| input.focus(window, cx));
                     window.dispatch_action(Box::new(gpui_kit::input::IndentInline), cx);
                 } else {
-                    composer.update(cx, |input, cx| input.insert(ch.to_string(), window, cx));
+                    // (as a key pressed: the / list opens only on one)
+                    composer.update(cx, |input, cx| gpui::EntityInputHandler::replace_text_in_range(input, None, &ch.to_string(), window, cx));
                 }
                 window.request_animation_frame();
             } else {

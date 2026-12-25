@@ -163,9 +163,9 @@ pub fn shown(path: &Path) -> Option<PathBuf> {
     gif.is_file().then_some(gif)
 }
 
-/// The video at path made into its looping GIF (looping_path), if it isn't yet. Slow: call it off the window's thread.
-pub fn make_looping(video: &Path) -> Result<PathBuf, String> {
-    let out = looping_path(video);
+/// The video made into its looping GIF (out, its looping_path), if it isn't yet: of one on another host, no more is
+/// fetched than that takes. Slow: call it off the window's thread.
+pub fn make_looping(video: &Media, out: PathBuf) -> Result<PathBuf, String> {
     if out.is_file() {
         return Ok(out);
     }
@@ -186,7 +186,9 @@ pub fn make_looping(video: &Path) -> Result<PathBuf, String> {
                 }
             }
         })?;
-        match failed {
+        // (one that stopped coming has frames missing)
+        let stopped = match video { Media::There(stream) => stream.failure(), Media::Here(_) => None };
+        match failed.or(stopped) {
             Some(why) => Err(why),
             None => Ok(count),
         }
@@ -194,7 +196,7 @@ pub fn make_looping(video: &Path) -> Result<PathBuf, String> {
     match written {
         Ok(0) => {
             let _ = std::fs::remove_file(&part);
-            Err(format!("{}: no frames in it", video.display()))
+            Err(format!("{}: no frames in it", video.path().display()))
         }
         Ok(_) => std::fs::rename(&part, &out).map(|()| out).map_err(|e| {
             let _ = std::fs::remove_file(&part);
@@ -265,9 +267,10 @@ fn generator(asset: &objc2_av_foundation::AVURLAsset, most: (f64, f64)) -> (objc
 /// The video's first SECONDS, FPS frames a second, each at most WIDE wide: on macOS by the system's own decoder
 /// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (H.264 alone).
 #[cfg(target_os = "macos")]
-fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
+fn decode(video: &Media, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     use objc2_core_media::{CMTime, kCMTimeZero};
-    let (asset, _) = crate::media::asset(&Media::Here(video.to_owned()))?;
+    // (what gives it its bytes held till its frames are made)
+    let (asset, _loader) = crate::media::asset(video)?;
     let (generator, seconds) = generator(&asset, (f64::from(WIDE), f64::from(WIDE) * 4.));
     unsafe {
         // (near enough a frame at each time, not exactly it: each exact one decodes back from its keyframe)
@@ -299,16 +302,16 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
         }
     }
     match refused {
-        Some(why) if !any => Err(format!("{}: {why}", video.display())),
+        Some(why) if !any => Err(format!("{}: {why}", video.path().display())),
         _ => Ok(()),
     }
 }
 
 /// The video's first SECONDS, FPS frames a second, each at most WIDE wide (OpenH264: H.264 alone).
 #[cfg(not(target_os = "macos"))]
-fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
+fn decode(video: &Media, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     let mut next = 0.0;
-    h264(&Media::Here(video.to_owned()), Duration::ZERO, &mut |at, yuv| {
+    h264(video, Duration::ZERO, &mut |at, yuv| {
         let at = at.as_secs_f64();
         if at > SECONDS {
             return false;
@@ -488,7 +491,7 @@ pub(crate) fn h264_in_time(media: &Media, from: Duration, clock: &dyn Fn() -> Du
         }
     }
     match refused {
-        Some(why) if !any => Err(format!("{}: {why}", video.display())),
+        Some(why) if !any => Err(format!("{}: {why}", video.path().display())),
         _ => Ok(length),
     }
 }
@@ -579,7 +582,7 @@ pub(crate) mod tests {
     #[ignore]
     fn a_real_clip_becomes_a_looping_gif() {
         let Ok(clip) = std::env::var("LOOPING_VIDEO") else { return };
-        let gif = make_looping(Path::new(&clip)).expect("made");
+        let gif = make_looping(&Media::Here(clip.clone().into()), looping_path(Path::new(&clip))).expect("made");
         let frames = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(File::open(&gif).unwrap())).unwrap();
         let frames = image::AnimationDecoder::into_frames(frames).collect_frames().unwrap();
         assert!(frames.len() > 10, "{} frames", frames.len());
@@ -731,7 +734,7 @@ pub(crate) mod tests {
     #[test]
     fn a_looping_gif_of_a_film_with_b_frames_has_them_all() {
         let mut greys = Vec::new();
-        decode(b_frames("usual").path(), &mut |frame| greys.push(frame[(80, 48)][0])).unwrap();
+        decode(&b_frames("usual"), &mut |frame| greys.push(frame[(80, 48)][0])).unwrap();
         assert!(greys.len() >= 30 && greys.windows(2).all(|w| w[0] <= w[1]) && greys[29] > greys[0] + 150, "{greys:?}");
     }
 

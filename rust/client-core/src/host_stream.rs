@@ -54,7 +54,7 @@ pub enum Trouble {
     Refused(String),
 }
 
-type Coming = Pin<Box<dyn Future<Output = Result<Part, Trouble>> + Send>>;
+pub type Coming = Pin<Box<dyn Future<Output = Result<Part, Trouble>> + Send>>;
 
 /// What gives a file's parts.
 pub trait Source: Send + Sync + 'static {

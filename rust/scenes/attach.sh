@@ -108,9 +108,13 @@ echo "$(basename "$file") ($(wc -c <"$file" | tr -d ' ') bytes) to $to at $rate 
 grep -E "^attach|panicked" "$box/app.log" || tail -5 "$box/app.log" "$box/studio.log"
 echo "memory, MB before and at most: app $(mb "${first[0]:-0}") $(mb "${most[0]}"), Studio's daemon $(mb "${first[1]:-0}") $(mb "${most[1]}"), Desk's $(mb "${first[2]:-0}") $(mb "${most[2]}")"
 if [ -n "${ASK:-}" ]; then
-    kept=$(find "$box/studio" -path "*/$(basename "$file")" -size +0 | head -1)
-    [ -n "$kept" ] && cmp -s "$kept" "$file" && echo "ask: shown from a file the same as the one given" && echo "attach passed" && exit 0
-    find "$box/studio" -name "$(basename "$file")*"; echo "attach FAILED"; exit 1
+    # (its host's copy; a video's drawn from a looping GIF of its first 20 s, a picture from its own bytes)
+    asks=$box/$(echo "$to" | tr 'A-Z' 'a-z')/server/inbox/pictures
+    find "$asks" -type f -print0 | xargs -0 -n1 cmp -s "$file" && echo "ask: its host has the same file"
+    echo "ask: $(cat "$box/back" 2>/dev/null || echo 0) bytes came over the link; $(ls "$box/$(echo "$to" | tr 'A-Z' 'a-z')/server/incoming" 2>/dev/null | wc -l | tr -d ' ') copies left behind"
+    drawn=$(find "$box/studio" -name "$(basename "$file")*" -size +0 | head -3); echo "$drawn" | sed "s|$box/||"
+    [ -n "$drawn" ] && ! grep -q "never came" "$box/app.log" && echo "attach passed" && exit 0
+    echo "attach FAILED"; exit 1
 fi
 "$python" - "$file" "$box/$(echo "$to" | tr 'A-Z' 'a-z')/fake.log" "$box/$(echo "$to" | tr 'A-Z' 'a-z')" <<'P'
 import hashlib, json, os, re, sys

@@ -368,9 +368,57 @@ impl Attachment {
 }
 
 /// How much of an ask's picture is asked for at a time.
-const PICTURE_PART: i64 = 1 << 20;
+const PICTURE_PART: u64 = 1 << 20;
+
+/// One of an ask's pictures on its host, a video read a part at a time as it's played (host_stream): client gives the
+/// connection to the host there is at the time.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct PictureThere<C> {
+    pub client: C,
+    pub ask: String,
+    pub version: usize,
+    pub name: String,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<C: Fn() -> Option<Client> + Send + Sync + 'static> crate::host_stream::Source for PictureThere<C> {
+    fn part(&self, offset: u64, most: u64) -> crate::host_stream::Coming {
+        use crate::host_stream::{Part, Trouble};
+        let (client, ask, version, name) = ((self.client)(), self.ask.clone(), self.version, self.name.clone());
+        Box::pin(async move {
+            let got = client.ok_or(Trouble::Away)?.inbox_picture_part(&ask, version, &name, offset, most).await;
+            match got {
+                Ok((bytes, Some(size))) => Ok(Part { bytes, size }),
+                Ok((_, None)) => Err(Trouble::Whole),
+                Err(Error::Refused { error, .. }) => Err(Trouble::Refused(error)),
+                Err(_) => Err(Trouble::Away),
+            }
+        })
+    }
+}
 
 impl Client {
+    /// One part of one of an ask's pictures: its bytes from `at` on (`most` of them), and how big all of it is (None: an
+    /// older host's, which sends all of it, whatever's asked for).
+    async fn inbox_picture_part(&self, ask: &str, version: usize, name: &str, at: u64, most: u64) -> Result<(Vec<u8>, Option<u64>), Error> {
+        let reply: InboxPictureReply = self
+            .call(&InboxPictureGet {
+                op: InboxPictureGetOp::Value,
+                req: None,
+                trace: None,
+                ask: ask.to_owned(),
+                version: (version as i64).into(),
+                name: name.to_owned(),
+                offset: Some((at as i64).into()),
+                limit: Some((most as i64).into()),
+            })
+            .await?;
+        let data = base64::engine::general_purpose::STANDARD
+            .decode(&reply.data)
+            .map_err(|why| Error::Frame(why.to_string()))?;
+        Ok((data, reply.size.as_ref().and_then(|n| u64::try_from(n.as_i64()?).ok())))
+    }
+
     /// One of an ask's pictures (its version n, 1 the first), from `at` on, a part at a time, each given to `keep` as it
     /// comes: a video's never held whole.
     async fn inbox_picture_parts(
@@ -382,22 +430,7 @@ impl Client {
         mut keep: impl FnMut(Vec<u8>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         loop {
-            let reply: InboxPictureReply = self
-                .call(&InboxPictureGet {
-                    op: InboxPictureGetOp::Value,
-                    req: None,
-                    trace: None,
-                    ask: ask.to_owned(),
-                    version: (version as i64).into(),
-                    name: name.to_owned(),
-                    offset: Some((at as i64).into()),
-                    limit: Some(PICTURE_PART.into()),
-                })
-                .await?;
-            let data = base64::engine::general_purpose::STANDARD
-                .decode(&reply.data)
-                .map_err(|why| Error::Frame(why.to_string()))?;
-            let size = reply.size.as_ref().and_then(|n| u64::try_from(n.as_i64()?).ok());
+            let (data, size) = self.inbox_picture_part(ask, version, name, at, PICTURE_PART).await?;
             let come = data.len() as u64;
             // (an older host sends all of it, whatever's asked for)
             let data = if size.is_none() { data.get(at as usize..).unwrap_or_default().to_vec() } else { data };

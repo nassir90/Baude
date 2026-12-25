@@ -135,7 +135,7 @@ impl Shell {
                 let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
                 let Ok(ready) = owner.update(cx, |s, _| s.inbox_inputs.ready.len()) else { return };
                 if ready > 0 {
-                    eprintln!("attach: ask's video ready to draw: {} ms, {:.1} MB sent", began.elapsed().as_millis(), sent() as f64 / 1e6);
+                    eprintln!("attach: ask's video ready to draw: {} ms", began.elapsed().as_millis());
                     break;
                 }
                 if began.elapsed() > MOST {

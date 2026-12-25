@@ -1,11 +1,10 @@
 //! GPUI adapters for the shared Baude desktop models.
 
-/// The desktop apps' allocator, for what they let go of to go back to the system. macOS's own keeps every large block
-/// freed for as long as the app runs, and malloc_zone_pressure_relief doesn't have it let go: a chat of pictures left, or
-/// a page of them decoded and made small, stayed hundreds of megabytes.
-#[cfg(feature = "gpui")]
+#[cfg(all(feature = "gpui", target_os = "macos"))]
+mod large_blocks;
+#[cfg(all(feature = "gpui", target_os = "macos"))]
 #[global_allocator]
-static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+static ALLOCATOR: large_blocks::LargeBlocks = large_blocks::LargeBlocks;
 
 #[cfg(feature = "gpui")]
 pub mod assets;

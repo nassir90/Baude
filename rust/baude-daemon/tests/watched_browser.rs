@@ -200,7 +200,13 @@ fn a_second_launch_goes_to_the_first(home: &Path, emission: &Path, site: &str, a
     assert!(second.status.success() && String::from_utf8_lossy(&second.stdout).contains("Opened in the Emission that has"));
     opened("/two");
     assert!(first.0.try_wait().unwrap().is_none(), "the first's still there");
-    gone(&profiles::profile_id("Example").unwrap());
+    // (Quit Baude's last step)
+    client_core::restart::quit_emissions();
+    let end = Instant::now() + Duration::from_secs(20);
+    while first.0.try_wait().unwrap().is_none() {
+        assert!(Instant::now() < end, "Emission didn't go as Baude was quit");
+        std::thread::sleep(Duration::from_millis(100));
+    }
 }
 
 #[test]

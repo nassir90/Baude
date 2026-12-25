@@ -1166,12 +1166,12 @@ fn fixes_answer(w: &Where, f: &wire::Fixes) -> wire::FixesReply {
 }
 
 /// The fixes op, on a thread of its own as gh may take a while.
-pub(crate) fn fixes(host: &Host, conn: u64, f: &wire::Fixes, checkout: &Path) {
+pub(crate) fn fixes(tx: Sender, f: &wire::Fixes, checkout: &Path) {
     let w = Where::of(checkout);
-    let (host, f) = (host.clone(), f.clone());
+    let f = f.clone();
     tokio::task::spawn_blocking(move || {
         let answer = fixes_answer(&w, &f);
-        host.lock().unwrap().send(conn, answer);
+        crate::server::send_on(&tx, answer);
     });
 }
 
@@ -1658,9 +1658,9 @@ fn local_time(format: &str) -> String {
 }
 
 /// feedback: a head's note filed by this host's gh, on a thread of its own.
-pub(crate) fn feedback(host: &Host, conn: u64, f: &wire::Feedback, checkout: &Path, dir: &Path, me_name: &str) {
+pub(crate) fn feedback(tx: Sender, f: &wire::Feedback, checkout: &Path, dir: &Path, me_name: &str) {
     let w = Where::of(checkout);
-    let (host, f, dir, me_name) = (host.clone(), f.clone(), dir.to_path_buf(), me_name.to_owned());
+    let (f, dir, me_name) = (f.clone(), dir.to_path_buf(), me_name.to_owned());
     tokio::task::spawn_blocking(move || {
         let req: Req = f.req.clone();
         let answer: baude_wire::Outgoing = match feedback_run(&w, &dir, &me_name, &f) {
@@ -1675,7 +1675,7 @@ pub(crate) fn feedback(host: &Host, conn: u64, f: &wire::Feedback, checkout: &Pa
             .into(),
             Fed::Failed(e) => crate::server::failed(req, e).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        crate::server::send_on(&tx, answer);
     });
 }
 

@@ -2896,7 +2896,7 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
         Request::TaskAsk(a) => a.clone(),
         _ => return None,
     };
-    let host = host_of(server)?;
+    let (host, tx) = (host_of(server)?, server.connections.get(&conn)?.tx.clone());
     tokio::spawn(async move {
         let answer: baude_wire::Outgoing = match script_ask(&host, &ask).await {
             Ok((said, values)) => wire::TaskAnswer {
@@ -2908,7 +2908,7 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
             .into(),
             Err(e) => crate::server::failed(req, e).into(),
         };
-        host.lock().unwrap().send(conn, answer);
+        crate::server::send_on(&tx, answer);
     });
     None
 }

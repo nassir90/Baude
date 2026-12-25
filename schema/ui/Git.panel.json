@@ -13,6 +13,7 @@
   "copy": [
     "git",
     "autofix",
+    "deps",
     "host_errors.not_a_repo"
   ],
   "parts": [

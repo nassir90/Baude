@@ -185,13 +185,22 @@ pub(crate) mod tests {
         pub(crate) asked: Arc<std::sync::Mutex<Vec<u64>>>,
         /// None given, once it's set, past the first quarter of it.
         pub(crate) held: Arc<std::sync::atomic::AtomicBool>,
+        /// Only its first START bytes and its last END are ever given: what's asked for between never comes.
+        only_ends: bool,
     }
+
+    const START: u64 = 4 << 20;
+    const END: u64 = 1 << 20;
 
     impl client_core::host_stream::Source for Far {
         fn part(&self, offset: u64, most: u64) -> std::pin::Pin<Box<dyn Future<Output = Result<client_core::host_stream::Part, client_core::host_stream::Trouble>> + Send>> {
             self.asked.lock().unwrap().push(offset);
             let (bytes, held) = (Arc::clone(&self.bytes), Arc::clone(&self.held));
+            let never = self.only_ends && offset >= START && offset + most < bytes.len() as u64 - END;
             Box::pin(async move {
+                if never {
+                    std::future::pending::<()>().await;
+                }
                 while held.load(std::sync::atomic::Ordering::Relaxed) && offset > bytes.len() as u64 / 4 {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
@@ -239,7 +248,7 @@ pub(crate) mod tests {
             out.write_sample(1, &mp4::Mp4Sample { start_time: u64::from(n) * 100, duration: 100, rendering_offset: 0, is_sync, bytes: sample.into() }).unwrap();
         }
         out.write_end().unwrap();
-        Far { bytes: out.into_writer().into_inner().into(), asked: Arc::default(), held: Arc::default() }
+        Far { bytes: out.into_writer().into_inner().into(), asked: Arc::default(), held: Arc::default(), only_ends: false }
     }
 
     /// It opened, on a runtime of its own (held for as long as it's used).
@@ -255,21 +264,26 @@ pub(crate) mod tests {
         !asked.iter().any(|at| *at > AHEAD && (*at as f64) < size as f64 * to)
     }
 
-    /// Its first frame and how long it is come of a few parts of it: its start and its index at its end.
+    /// Its first frame and how long it is come of its start and its index at its end alone: it's made though nothing
+    /// between ever comes. (Not told by how many parts were asked for: the system's player reads on till it's stopped,
+    /// further on a busy machine.)
     #[test]
     fn a_far_films_preview_takes_little_of_it() {
-        let film = film();
-        let asked = Arc::clone(&film.asked);
+        let film = Far { only_ends: true, ..film() };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let stream = runtime.block_on(Stream::peek(film, Path::new("/there/film.mp4"), "Desk")).unwrap();
-        let size = stream.size();
+        assert!(stream.size() > 10 * (START + END));
+        // (one that needs more of it fails here, not waits for good)
+        let late = stream.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            late.close();
+        });
         let made = super::film(&Media::There(stream.clone()), 48).unwrap();
         stream.close();
         assert_eq!((made.size.0 as f32 / made.size.1 as f32 * 10.).round(), (160f32 / 96. * 10.).round());
         assert_eq!(made.length.as_secs_f32().round(), 10.);
         assert_eq!(crate::picture::size(&made.picture.unwrap()), Some((80, 48)));
-        let asked = asked.lock().unwrap();
-        assert!(asked.len() < 40, "{} parts of {}: {asked:?}", asked.len(), size / (256 * 1024));
         // (one that's let go of while it's read stops what reads it)
         assert!(super::film(&Media::There(stream), 48).is_err());
     }

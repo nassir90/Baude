@@ -72,6 +72,7 @@ pub(super) struct Well {
     continuing: Option<HostItem>,
     cancelling: Option<HostItem>,
     applied_code_max: Cell<Option<f32>>,
+    applied_room: Cell<Option<f32>>,
     queued_seen: RefCell<(usize, Vec<(String, String)>)>,
     chat_focus: FocusHandle,
     /// Its chat as its host lists it (its state, model, folder, context), what's gone wrong under it, its mesh cards'
@@ -98,6 +99,11 @@ impl Shell {
         for well in &self.wells {
             well.list.remeasure();
         }
+    }
+
+    /// Every pane's questions' forms, by the request that asked.
+    pub(super) fn question_forms(&self) -> impl Iterator<Item = (&String, &Rc<super::tool_cards::QuestionForm>)> {
+        self.questions.iter().chain(self.wells.iter().flat_map(|w| &w.questions))
     }
 
     /// The active well: its state the window's own.
@@ -134,6 +140,7 @@ impl Shell {
         swap(&mut self.continuing, &mut w.continuing);
         swap(&mut self.cancelling, &mut w.cancelling);
         swap(&mut self.applied_code_max, &mut w.applied_code_max);
+        swap(&mut self.applied_room, &mut w.applied_room);
         swap(&mut self.queued_seen, &mut w.queued_seen);
         swap(&mut self.chat_focus, &mut w.chat_focus);
         swap(&mut self.frame.current, &mut w.current);
@@ -261,6 +268,7 @@ impl Shell {
             continuing: None,
             cancelling: None,
             applied_code_max: Cell::new(None),
+            applied_room: Cell::new(None),
             queued_seen: RefCell::default(),
             chat_focus: cx.focus_handle(),
             current: None,

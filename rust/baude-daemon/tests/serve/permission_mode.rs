@@ -1542,3 +1542,26 @@ done
     assert!(written.lines().any(|line| serde_json::from_str::<Value>(line).unwrap()
         == json!({"id":51,"result":{"decision":"decline"}})));
 }
+
+/// An ask's picture given as a file on this host (BaudeInternal#771): a chat's own tools may, whoever started the chat.
+#[test]
+fn a_chat_another_host_started_shows_a_file_of_its_own() {
+    let (home, caller) = restricted_writer();
+    let file = home.path().join("dot.png");
+    // (a PNG as far as its first bytes tell, and as big as was refused before)
+    let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0".to_vec();
+    png.resize(25_000_000, 7);
+    fs::write(&file, &png).unwrap();
+    let (socket, state) = (home.path().join("run/host.sock"), home.path().join("state"));
+    let _daemon = serve(home, &socket);
+    let mut own = Head::new(&socket, Some(caller));
+    let raised = own.ask(json!({"op":"inbox_raise","session":caller,"body":"![dot](dot.png)","buttons":[{"label":"OK"}],
+        "pictures":[{"name":"dot.png","path":file}]}));
+    assert_eq!(raised["op"], "inbox_raised", "{raised}");
+    let kept: Vec<_> = fs::read_dir(state.join("inbox/pictures")).unwrap().map(|e| e.unwrap().path()).collect();
+    assert_eq!(kept.len(), 1);
+    assert!(fs::read(&kept[0]).unwrap() == png);
+    assert_eq!(fs::read_dir(state.join("incoming")).unwrap().count(), 0);
+    let part = own.ask(json!({"op":"inbox_picture","ask":raised["ask"],"version":1,"name":"dot.png","offset":24_999_999,"limit":9}));
+    assert_eq!((&part["size"], &part["data"]), (&json!(25_000_000), &json!("Bw==")), "{part}");
+}

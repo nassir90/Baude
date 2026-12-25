@@ -13,6 +13,7 @@ use client_core::{
     desktop::Dot,
     inbox::{self, AskRef, ChatRef, Filters},
     inboxask,
+    restart::Unfinished,
     side_panel::tasks::{self as forms, Field, FormValue},
     state::HostItem,
     wire::types::{InboxAskStatus, InboxButtonStyle, InboxProposalStatus},
@@ -138,7 +139,7 @@ pub(super) struct InboxInputs {
     /// Each ask's picture's place here, and when it was last asked for (asks counts them).
     picture_paths: std::collections::HashMap<PictureKey, (std::path::PathBuf, u64)>,
     asks: u64,
-    ready: std::collections::BTreeSet<std::path::PathBuf>,
+    pub(super) ready: std::collections::BTreeSet<std::path::PathBuf>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
     /// The Pictures gallery's width as last laid out (its tiles a row as fit), and its pictures here in its order (what
@@ -337,7 +338,7 @@ impl Shell {
                 }
                 self.inbox_inputs.focus_write = true;
                 if std::mem::take(&mut self.inbox_inputs.attach_scene) {
-                    self.scene_attach(first.item());
+                    self.scene_attach(&super::attachments::Tray::Ask(first.item()));
                 }
             }
         }
@@ -1583,7 +1584,7 @@ impl Shell {
     }
 
     /// An ask opened on a page of its own, what's selected let go of.
-    fn open_ask(&mut self, item: HostItem, cx: &mut Context<Self>) {
+    pub(super) fn open_ask(&mut self, item: HostItem, cx: &mut Context<Self>) {
         self.inbox_inputs.touched = true;
         self.inbox_inputs.picked.clear();
         // (a tab of its own after the others, or its tab shown if it has one: never opened twice)
@@ -1600,7 +1601,10 @@ impl Shell {
 
     /// The box an ask's answered in in words (its asker's sent them, not the chat), made once per ask.
     fn ask_write(&mut self, ask: &AskRef, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let item = ask.item();
+        self.ask_box(ask.item(), window, cx)
+    }
+
+    fn ask_box(&mut self, item: HostItem, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
         match self.inbox_inputs.writes.get(&item) {
             Some(w) => w.clone(),
             None => {
@@ -1619,6 +1623,69 @@ impl Shell {
                 w
             }
         }
+    }
+
+    /// Whether an ask still has its boxes: not one known to be answered or gone.
+    fn ask_waits(&self, ask: &HostItem) -> bool {
+        self.network.read(|app| app.hosts.remotes.get(&ask.host).is_none_or(|r| {
+            !r.inbox_listed || r.inbox.iter().any(|a| a.id == ask.id && matches!(a.status, InboxAskStatus::Waiting | InboxAskStatus::Stopped))
+        }))
+    }
+
+    /// What's written and picked in the asks and not sent, for a restart; not in those known to be answered or gone.
+    pub(super) fn keep_inbox_inputs(&self, kept: &mut Unfinished, cx: &gpui::App) {
+        let inputs = &self.inbox_inputs;
+        let waits = |ask: &HostItem| self.ask_waits(ask);
+        let said = |input: &Entity<InputState>| input.read(cx).value().to_string();
+        kept.replies.extend(inputs.writes.iter().map(|(ask, input)| (ask.clone(), said(input))).filter(|(_, text)| !text.trim().is_empty()));
+        kept.reply_files.extend(self.ask_attachments.iter().flat_map(|(ask, held)| held.iter().map(|h| (ask.clone(), h.attached().into()))));
+        kept.answers = inputs.texts.iter().map(|(key, input)| (key.clone(), FormValue::Text(said(input))))
+            .chain(inputs.picks.iter().map(|(key, value)| (key.clone(), value.clone())))
+            .collect();
+        kept.filled_from = inputs.filled_from.clone();
+        kept.replies.retain(|(ask, _)| waits(ask));
+        kept.reply_files.retain(|(ask, _)| waits(ask));
+        kept.answers.retain(|(key, _)| waits(key.ask()));
+        kept.filled_from.retain(|id, _| kept.answers.iter().any(|(key, _)| key.ask().id == *id));
+    }
+
+    /// A restart's put back, before any ask is drawn.
+    pub(super) fn put_inbox_inputs(&mut self, kept: &mut Unfinished, window: &mut Window, cx: &mut Context<Self>) {
+        for (ask, text) in std::mem::take(&mut kept.replies) {
+            // (one that couldn't be sent, then what was written since)
+            self.ask_box(ask, window, cx).update(cx, |input, cx| {
+                let text = client_core::revert::joined([&*input.value(), &text]);
+                input.set_value(text, window, cx);
+            });
+        }
+        for (ask, file) in std::mem::take(&mut kept.reply_files) {
+            self.ask_attachments.entry(ask).or_default().extend(file.attached().map(super::attachments::Held::of));
+        }
+        for (key, value) in std::mem::take(&mut kept.answers) {
+            match value {
+                FormValue::Text(text) => { self.inbox_inputs.texts.insert(key, form_editor(text, window, cx)); }
+                value => { self.inbox_inputs.picks.insert(key, value); }
+            }
+        }
+        self.inbox_inputs.filled_from = std::mem::take(&mut kept.filled_from);
+    }
+
+    /// The unfinished scene's: a field of an ask's form filled in, as typing or picking in it does.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn scene_fill(&mut self, ask: &HostItem, field: &Field, value: FormValue, window: &mut Window, cx: &mut Context<Self>) {
+        let key = forms::AnswerKey::new(ask, field);
+        match value {
+            FormValue::Text(text) => {
+                let input = self.inbox_inputs.texts.get(&key).cloned().expect("the field drawn");
+                input.update(cx, |input, cx| input.set_value(text, window, cx));
+            }
+            value => { self.inbox_inputs.picks.insert(key, value); }
+        }
+    }
+
+    /// An ask's Forward… open, a message to go with it maybe written.
+    pub(super) fn forwarding_ask(&self) -> bool {
+        self.inbox_inputs.forward_open.as_ref().is_some_and(|ask| self.ask_waits(ask))
     }
 
     /// An ask's form's values as they're sent with a press.
@@ -1982,20 +2049,33 @@ impl Shell {
         }
         let client = self.network.client(host);
         self.inbox_fetching.insert(key.clone(), None);
-        let (host, ask) = (host.to_owned(), ask.to_owned());
+        let (network, at, called) = (self.network.clone(), host.to_owned(), self.host_label(host));
+        let (host, ask, drawn) = (host.to_owned(), ask.to_owned(), target.clone());
         let task = self.runtime.spawn(async move {
+            use client_core::host_stream::{Stream, Trouble};
+            use frontend_gpui::{looping_video::{is_video, make_looping}, media::Media};
+            if drawn.is_file() { return Some(()); }
             let path = inboxask::kept_picture(&host, &ask, number, &name);
-            if !path.is_file() {
-                let client = client?;
-                client.keep_inbox_picture(&host, &ask, number, &name).await.ok()?;
+            if !is_video(&path) {
+                return client?.keep_inbox_picture(&host, &ask, number, &name).await.ok();
             }
-            tokio::task::spawn_blocking(move || {
-                if frontend_gpui::looping_video::is_video(&path) {
-                    frontend_gpui::looping_video::make_looping(&path).ok()
-                } else {
-                    path.is_file().then_some(path)
+            // (a video, however long, read from its host as far as what's drawn of it takes; whole from an older one)
+            let there = inboxask::PictureThere { client: move || network.client(&at), ask: ask.clone(), version: number, name: name.clone() };
+            let video = if path.is_file() { Media::Here(path) } else {
+                std::fs::create_dir_all(path.parent()?).ok()?;
+                match Stream::open_start(there, &path, &called).await {
+                    Ok(stream) => Media::There(stream),
+                    Err(Trouble::Whole) => {
+                        client?.keep_inbox_picture(&host, &ask, number, &name).await.ok()?;
+                        Media::Here(path)
+                    }
+                    Err(_) => return None,
                 }
-            }).await.ok().flatten()
+            };
+            // (a thread of its own, not one the runtime waits for as the app quits: it may be waiting for a host that's away)
+            let (say, made) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || say.send(make_looping(&video, drawn).ok().map(drop)));
+            made.await.ok().flatten()
         });
         cx.spawn(async move |weak, cx| {
             let done = matches!(task.await, Ok(Some(_)));

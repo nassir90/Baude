@@ -330,6 +330,20 @@ fn steps(socket: &str, cwd: &str) {
     println!("{sid}");
 }
 
+/// A chat whose agent waits for its questions' answers (fake-claude's QUESTION). Its id said.
+fn question(socket: &str, cwd: &str) {
+    let mut host = Host::open(socket);
+    let started = host.request(json!({"op": "start", "cwd": cwd, "title": "Dock categories", "prompt": "QUESTION about the dock", "model": "sonnet",
+                                      "attach": true, "answers": true, "mode": "default"}));
+    let sid = started["session"]["id"].as_str().unwrap_or_else(|| die("a start answered with no chat")).to_owned();
+    let s = sid.clone();
+    host.pump(Duration::from_secs(60), |m, _| {
+        m["op"] == "claude" && m["session"] == s.as_str() && m["msg"]["type"] == "assistant"
+            && m["msg"]["message"]["content"][0]["type"] == "tool_use"
+    });
+    println!("{sid}");
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args
@@ -344,6 +358,7 @@ fn main() {
         ["--asking", socket, session] => asking(socket, session),
         ["--pictures", socket, session] => pictures(socket, session),
         ["--steps", socket, cwd] => steps(socket, cwd),
+        ["--question", socket, cwd] => question(socket, cwd),
         ["--ask-chat", socket, cwd] => ask_chat(socket, cwd),
         [socket, path] => seed(socket, path),
         _ => die("usage: seed-scenes SOCKET FIXTURE | --answers FIXTURE | --account SOCKET | --seen SOCKET STATE | --asking SOCKET SESSION | --steps SOCKET CWD"),

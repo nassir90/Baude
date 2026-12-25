@@ -81,17 +81,9 @@ class AskMediaTest {
         assertEquals(null, mediaType(ByteArray(0)))
     }
 
-    @Test fun mp4SizeFromItsTrackHeader() {
-        assertEquals(1280 to 720, mp4Size(fakeMp4(1280, 720)))
-        assertEquals(1280 to 720, mp4Size(fakeMp4(1280, 720, version = 1)))
-        assertEquals("a phone's portrait clip", 1080 to 1920, mp4Size(fakeMp4(1920, 1080, turned = true)))
-        assertEquals(null, mp4Size(mp4))
-        assertEquals(null, mp4Size(fakeMp4(1280, 720).copyOf(60)))
-    }
-
     @Test fun portraitVideoFramedPortraitWithoutBars() {
-        val tall = AskPicture(null, fakeMp4(720, 1480), "video/mp4")
-        assertEquals(1480f / 720f, askMediaRatio(tall, Msg.InboxPicture(name = "tour.mp4", mime = "video/mp4", size = 12), 0.5f), 0.0001f)
+        val tall = AskPicture(null, ByteArray(0), "video/mp4")
+        assertEquals(1480f / 720f, askMediaRatio(tall, Msg.InboxPicture(name = "tour.mp4", mime = "video/mp4", size = 12, width = 720, height = 1480), 0.5f), 0.0001f)
         assertEquals("its frame its own shape: fitted, no scaling", 1f to 1f, fitVideoScale(360, 740, 720, 1480))
         assertEquals(2f to 1f, coverVideoScale(100, 100, 200, 100))
         assertEquals(1f to 2f, coverVideoScale(100, 100, 100, 200))

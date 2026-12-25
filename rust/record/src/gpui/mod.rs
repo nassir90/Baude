@@ -258,6 +258,7 @@ pub struct Record {
     zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
+    chat_place: frontend_gpui::reading_place::ReadingPlace,
     /// Find in the chat read, while its bar's open: over the chat it was opened in.
     chat_find: Option<(String, Entity<frontend_gpui::chat_find::ChatFind>)>,
     cited: Option<(String, String)>,
@@ -508,6 +509,7 @@ impl Record {
             note_scroll: gpui::ScrollHandle::new(),
             zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
+            chat_place: Default::default(),
             chat_find: None,
             cited: None,
             project: Reading::default(),
@@ -4184,6 +4186,7 @@ impl Record {
                         self.chat_scroll.scroll_to_top_of_item(ix);
                     }
                 }
+                let place = self.chat_place.clone();
                 let chat = div()
                     .id("chat")
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
@@ -4207,13 +4210,14 @@ impl Record {
                     .gap(px(14.))
                     .children(items.into_iter().map(|item| {
                         let row = width(div(), 760.).relative().pr(px(20.)).child(item);
-                        let Some(marks) = marks.clone() else { return row.pl(px(20.)) };
-                        row.pl(px(40.)).child(gpui::canvas(
+                        let Some(marks) = marks.clone() else { return place.row(row.pl(px(20.))) };
+                        place.row(row.pl(px(40.)).child(gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
-                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
-                    }))
-                    .into_any_element();
+                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full()))
+                    }));
+                // (its place kept as a bar beside it slides, is dragged, opens or shuts)
+                let chat = self.chat_place.around(&c.chat.path, &self.chat_scroll, chat).into_any_element();
                 // (folded from there: its mark at the top)
                 let chat = chat_marks::pinned(chat, theme.list, metrics.body, move |open, _, cx| {
                     let _ = weak.update(cx, |this, cx| {

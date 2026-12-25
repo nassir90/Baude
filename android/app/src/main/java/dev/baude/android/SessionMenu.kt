@@ -180,7 +180,7 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
             if (!gone && canBot && (top || s.botOf?.id != null && !archived)) // (a Bot's chat promoted: a sub-Bot, under it: #451)
                 MenuChoice(Wording.BotSettings.promote, false) { dismiss(); botting = true }
         }
-        MenuDivider()
+        if (!gone) MenuDivider() // (gone: nothing's over it)
         MenuRow(Wording.Sidebar.moveToGroup) { page = "groups" }
         if (gone) MenuChoice(Wording.Common.delete, false) {
             dismiss()

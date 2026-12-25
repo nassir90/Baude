@@ -331,7 +331,11 @@ mod tests {
         let mut bridge = Bridge::default();
         assert!(bridge.listen(socks, port).is_err());
         drop(occupied);
-        bridge.listen(socks, port).unwrap();
+        // A program another test starts at this moment holds a copy of the closed socket until it has started.
+        let freed = std::time::Instant::now() + Duration::from_secs(2);
+        while bridge.listen(socks, port).is_err() && std::time::Instant::now() < freed {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         bridge.listen(socks, port).unwrap();
         let fake = std::thread::spawn(move || {
             let (mut client, _) = proxy.accept().unwrap();

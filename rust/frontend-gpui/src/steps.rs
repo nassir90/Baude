@@ -2,6 +2,7 @@
 //! a line each, done with the same events the mouse and keys give, so what a press does is what's checked, and two apps
 //! can be used against each other. Each line's answered on standard output once it's drawn, "step: ok" or why not:
 //!
+//! ```text
 //!     click ID | right ID    pressed in the middle of what's marked ID, waited for up to 10 seconds
 //!     pick PREFIX=LABEL      as click, on the mark whose id begins with PREFIX and that says LABEL
 //!     type WORDS | key KEY   typed; a key as BAUDE_POINTER's ("cmd-a", "shift-enter", "escape")
@@ -12,6 +13,7 @@
 //!     shot PATH              a picture of it as it is
 //!     wait MS
 //!     quit                   (or the input's end) the picture's taken and the app quits
+//! ```
 //!
 //! What can be pressed so is marked where it's drawn (mark): prefs_kit's controls by their own ids. Nothing's kept, or
 //! drawn, for any other run.

@@ -610,6 +610,10 @@ pub fn sidebar_groups_at(
             });
         }
     }
+    // (a chat's time and its children's, the newest; not a child's that's being written but not sent: P775)
+    let tree_used = |tree: &[SidebarRow]| {
+        tree.iter().filter(|r| r.depth == 0 || !r.unsaved).map(|r| last_used(&r.chat)).fold(0.0f64, f64::max)
+    };
     let sort_key = |chat: &Session| match grouping {
         SidebarGrouping::Created => made_at(chat),
         SidebarGrouping::Folder | SidebarGrouping::Updated => last_used(chat),
@@ -760,10 +764,7 @@ pub fn sidebar_groups_at(
         }
         let tree_time = match grouping {
             SidebarGrouping::Created => made_at(chat),
-            SidebarGrouping::Folder | SidebarGrouping::Updated => tree
-                .iter()
-                .map(|r| last_used(&r.chat))
-                .fold(0.0f64, f64::max),
+            SidebarGrouping::Folder | SidebarGrouping::Updated => tree_used(&tree),
         };
         let (group_key, group_title, group_tooltip, start_in, current) =
             if chat.desktop == Some(true) || listed_only {
@@ -821,10 +822,7 @@ pub fn sidebar_groups_at(
         let tree_rank = |tree: &[SidebarRow]| match grouping {
             _ if tree[0].unsaved => f64::INFINITY,
             SidebarGrouping::Created => made_at(&tree[0].chat),
-            SidebarGrouping::Folder | SidebarGrouping::Updated => tree
-                .iter()
-                .map(|r| last_used(&r.chat))
-                .fold(0.0f64, f64::max),
+            SidebarGrouping::Folder | SidebarGrouping::Updated => tree_used(tree),
         };
         trees.sort_by(|a, b| tree_rank(b).total_cmp(&tree_rank(a)));
         group.rows = trees.into_iter().flatten().collect();
@@ -1161,6 +1159,39 @@ mod tests {
         assert_eq!(created[0].rows[0].chat.id, "older");
         assert_eq!(created[1].rows[0].chat.id, "parent");
         assert_eq!(created[1].rows[1].chat.id, "child");
+    }
+
+    #[test]
+    fn a_child_being_written_leaves_its_parent_where_it_is_till_its_sent() {
+        let now = 1_700_000_000.0;
+        let day = 86400.0;
+        let num = |v: f64| Some(Some(serde_json::Number::from_f64(v).unwrap()));
+        let chat = |id: &str, said: f64| Session { id: id.into(), cwd: Some(Some("/proj/a".into())), said: num(said), ..Default::default() };
+        let order = |draft: bool, grouping| {
+            let mut app = AppState::default();
+            let mut remote = crate::hosts::Remote::new(0, "local".into(), crate::wire::types::Where::default(), crate::hosts::FoundBy::Local);
+            let child = Session { spawned_by: Some(Some("parent".into())), draft: draft.then_some(true), ..chat("child", now) };
+            remote.chats = vec![chat("parent", now - 3. * day), chat("newer", now - day), child];
+            if draft {
+                remote.chat_drafts.insert("child".into(), Some(crate::wire::types::ChatDraft { text: "Check the rain gauges".into(), ..Default::default() }));
+            }
+            app.hosts.remotes.insert("local".into(), remote);
+            let view = ViewState {
+                sidebar_grouping: grouping,
+                selected_chat: Some(HostItem { host: "local".into(), id: "child".into() }),
+                ..Default::default()
+            };
+            sidebar_groups_at(&app, &view, None, &[], now)
+                .iter()
+                .flat_map(|g| g.rows.iter().map(|r| format!("{} {}", g.key.starts_with("date:0"), r.chat.id)))
+                .collect::<Vec<_>>()
+        };
+        for grouping in [SidebarGrouping::Updated, SidebarGrouping::Folder] {
+            let ids = |rows: &[String]| rows.iter().map(|r| r.split(' ').nth(1).unwrap().to_owned()).collect::<Vec<_>>();
+            assert_eq!(ids(&order(true, grouping)), ["newer", "parent", "child"], "written, not sent");
+            assert_eq!(ids(&order(false, grouping)), ["parent", "child", "newer"], "sent");
+        }
+        assert!(order(true, SidebarGrouping::Updated).iter().all(|r| r.starts_with("false")), "none of them today's");
     }
 
     #[test]

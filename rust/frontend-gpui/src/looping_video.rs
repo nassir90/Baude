@@ -337,12 +337,62 @@ pub(crate) fn picture(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<image::
     image::RgbaImage::from_raw(w as u32, h as u32, rgba)
 }
 
+/// When an MP4's frames are shown and which are whole, by its tables: in ticks, its frames from 1.
+#[cfg(any(test, not(target_os = "macos")))]
+struct Tables {
+    /// How many samples each last how long (stts), and are shown how long after they're read (ctts).
+    runs: Vec<(u32, u32)>,
+    after: Vec<(u32, i32)>,
+    /// Its whole frames (stss); None: each is.
+    whole: Option<Vec<u32>>,
+    /// Its time 0: with B-frames, a frame or two after its first is read, which its edit list takes off.
+    zero: i64,
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+impl Tables {
+    fn of(track: &mp4::Mp4Track) -> Self {
+        let tables = &track.trak.mdia.minf.stbl;
+        let after: Vec<(u32, i32)> = tables.ctts.iter().flat_map(|c| &c.entries).map(|e| (e.sample_count, e.sample_offset)).collect();
+        let edits = track.trak.edts.as_ref().and_then(|e| e.elst.as_ref());
+        let edit = edits.and_then(|e| e.entries.iter().find_map(|e| i64::try_from(e.media_time).ok().filter(|at| *at != i64::from(u32::MAX))));
+        // (no more than it takes: of what a cut film has before its start, its sound has as much)
+        let zero = edit.unwrap_or(0).min(after.first().map_or(0, |(_, long)| i64::from(*long))).max(0);
+        // (one written in fragments has no tables: none of its frames known to be whole)
+        let whole = if track.trafs.is_empty() { tables.stss.as_ref().map(|s| s.entries.clone()) } else { Some(Vec::new()) };
+        Self { runs: tables.stts.entries.iter().map(|e| (e.sample_count, e.sample_delta)).collect(), after, whole, zero }
+    }
+
+    fn shown(&self, sample: u32) -> i64 {
+        let after = index::said_of(self.after.iter().copied(), sample).map_or(0, i64::from);
+        index::read_at(self.runs.iter().copied(), sample) as i64 + after - self.zero
+    }
+
+    /// The whole frames shown by ticks, the last first.
+    fn whole_by(&self, ticks: i64) -> impl Iterator<Item = u32> {
+        let at = index::sample_at(self.runs.iter().copied(), (ticks + self.zero).max(0) as u64);
+        let listed = self.whole.iter().flatten().rev().copied().filter(move |n| *n <= at && self.shown(*n) <= ticks);
+        self.whole.is_none().then_some(at).into_iter().chain(listed)
+    }
+}
+
+/// A picture this far behind what's being played is late: what can be passed over is, till it's caught up.
+#[cfg(any(test, not(target_os = "macos")))]
+const LATE: f64 = 0.25;
+
 /// The H.264 video in the MP4 at path decoded from the last whole frame at or before from, each frame given with its
 /// time till frame says to stop, in the order they're shown (which isn't the file's with B-frames: those are kept after
 /// the later frames they're made from); the video's length. (A frame it can't read is skipped, as a player does; said
 /// only if none could be.)
 #[cfg(any(test, not(target_os = "macos")))]
 pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration, &openh264::decoder::DecodedYUV<'_>) -> bool) -> Result<Duration, String> {
+    h264_in_time(media, from, &|| Duration::ZERO, frame)
+}
+
+/// h264, keeping up with what's being played (clock): once a frame's late, those no other's made from are passed over,
+/// and it goes on from the next whole one as soon as that's due.
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) fn h264_in_time(media: &Media, from: Duration, clock: &dyn Fn() -> Duration, frame: &mut dyn FnMut(Duration, &openh264::decoder::DecodedYUV<'_>) -> bool) -> Result<Duration, String> {
     let video = media.path();
     let (bytes, size) = media.bytes()?;
     let mut mp4 = mp4::Mp4Reader::read_header(bytes, size).map_err(|e| format!("{}: {e}", video.display()))?;
@@ -353,28 +403,16 @@ pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration
     // (not emptied after each frame, as it is unless told: what's in it is what the next are made from)
     let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
     let mut decoder = Decoder::with_api_config(openh264::OpenH264API::from_source(), config).map_err(|e| e.to_string())?;
-    let tables = &track.trak.mdia.minf.stbl;
-    let runs = || tables.stts.entries.iter().map(|e| (e.sample_count, e.sample_delta));
-    let after = |n| index::said_of(tables.ctts.iter().flat_map(|c| &c.entries).map(|e| (e.sample_count, e.sample_offset)), n).map_or(0, i64::from);
-    // (its time 0: with B-frames, a frame or two after its first is read, which its edit list takes off. No more than
-    // that: of what a cut film has before its start, its sound has as much)
-    let edits = track.trak.edts.as_ref().and_then(|e| e.elst.as_ref());
-    let edit = edits.and_then(|e| e.entries.iter().find_map(|e| i64::try_from(e.media_time).ok().filter(|at| *at != i64::from(u32::MAX))));
-    let zero = edit.unwrap_or(0).min(after(1)).max(0);
+    let tables = Tables::of(track);
+    let ticks = |at: Duration| (at.as_secs_f64() * timescale) as i64;
     // (where to start: the last whole frame that isn't shown past from. By its tables, nothing of the video read for it;
     // one written in fragments has none: looked through)
     let mut begin = 1;
     if !from.is_zero() && track.trafs.is_empty() {
-        let from = (from.as_secs_f64() * timescale) as i64;
-        let at = index::sample_at(runs(), (from + zero) as u64);
-        let whole: Vec<u32> = match &tables.stss {
-            Some(s) => s.entries.iter().rev().copied().filter(|n| *n <= at && index::read_at(runs(), *n) as i64 + after(*n) - zero <= from).collect(),
-            None => vec![at],
-        };
         // (and one the decoder starts from: with open GOPs, not each of them is)
-        for n in whole {
+        for n in tables.whole_by(ticks(from)) {
             begin = n;
-            if mp4.read_sample(id, n).map_err(|e| e.to_string())?.is_some_and(|s| nal_units(&s.bytes).iter().any(|u| u.first().is_some_and(|b| b & 31 == 5))) {
+            if mp4.read_sample(id, n).map_err(|e| e.to_string())?.is_some_and(|s| anew(&nal_units(&s.bytes))) {
                 break;
             }
         }
@@ -396,15 +434,30 @@ pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration
     // (when those in the decoder are shown: the next it gives is the soonest)
     let mut times = BinaryHeap::new();
     let next = |times: &mut BinaryHeap<Reverse<i64>>| Duration::from_secs_f64(times.pop().map_or(0, |Reverse(at)| at.max(0)) as f64 / timescale);
-    for i in begin..=samples {
+    // (a whole frame it couldn't go on from, not looked at again)
+    let mut not = 0;
+    let mut following = begin;
+    while following <= samples {
+        let mut i = following;
+        let now = ticks(clock());
+        let mut late = tables.shown(i) + (LATE * timescale) as i64 < now;
+        if late && let Some(n) = tables.whole_by(now + (LATE * timescale) as i64).next().filter(|n| *n > i && *n != not) {
+            if mp4.read_sample(id, n).map_err(|e| e.to_string())?.is_some_and(|s| anew(&nal_units(&s.bytes))) {
+                (i, late) = (n, false);
+            } else {
+                not = n;
+            }
+        }
+        following = i + 1;
         let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
-        if sample.bytes.is_empty() {
+        let units = nal_units(&sample.bytes);
+        if units.is_empty() || late && spare(&units) {
             continue;
         }
         let shown = sample.start_time as i64 + i64::from(sample.rendering_offset) - zero;
         times.push(Reverse(shown));
         let mut nals = first.take().unwrap_or_default();
-        nals.extend(annex_b(&nal_units(&sample.bytes)));
+        nals.extend(annex_b(&units));
         match decoder.decode(&nals) {
             Ok(Some(yuv)) => {
                 any = true;
@@ -461,6 +514,19 @@ pub(crate) fn places(media: &Media) -> Option<Vec<(u64, Duration)>> {
 #[cfg(any(test, not(target_os = "macos")))]
 fn annex_b(nals: &[&[u8]]) -> Vec<u8> {
     nals.iter().flat_map(|n| [0, 0, 0, 1].iter().chain(n.iter()).copied()).collect()
+}
+
+/// Whether the decoder can start from this frame, nothing before it needed.
+#[cfg(any(test, not(target_os = "macos")))]
+fn anew(units: &[&[u8]]) -> bool {
+    units.iter().any(|u| u.first().is_some_and(|b| b & 31 == 5))
+}
+
+/// Whether no other frame is made from this one.
+#[cfg(any(test, not(target_os = "macos")))]
+fn spare(units: &[&[u8]]) -> bool {
+    let mut slices = units.iter().filter_map(|u| u.first()).filter(|b| (1..=5).contains(&(**b & 31))).peekable();
+    slices.peek().is_some() && slices.all(|b| b >> 5 & 3 == 0)
 }
 
 /// An MP4 sample's NAL units, each after its 4-byte length in it (avcC's usual).
@@ -610,6 +676,32 @@ pub(crate) mod tests {
         let all = given(&b_frames("open"), 0);
         assert!(all.iter().map(|(n, _)| *n).eq(0..30) && lighter(&all), "{all:?}");
         assert_eq!(given(&b_frames("open"), 2500), all);
+    }
+
+    #[test]
+    fn a_film_thats_late_passes_over_frames_and_goes_on_from_the_next_whole_one() {
+        // (its frames, once three are given and it's being played at ms)
+        let late = |ms| {
+            let count = std::cell::Cell::new(0);
+            let mut got = Vec::new();
+            h264_in_time(&b_frames("usual"), Duration::ZERO, &|| Duration::from_millis(if count.get() < 3 { 0 } else { ms }), &mut |at, yuv| {
+                got.push(((at.as_secs_f64() * 10.).round() as usize, picture(yuv).unwrap()[(80, 48)][0]));
+                count.set(got.len());
+                true
+            })
+            .unwrap();
+            got
+        };
+        let all = given(&b_frames("usual"), 0);
+        // (each it does give is as it should be, its time and its picture)
+        let right = |got: &[(usize, u8)]| got.iter().all(|f| all.contains(f)) && got.windows(2).all(|w| w[0].0 < w[1].0);
+        let got = late(2200);
+        assert!(right(&got) && got.ends_with(&all[20..]) && got.iter().all(|(n, _)| *n < 8 || *n >= 20), "{got:?}");
+        // (no whole frame due: only those none are made from passed over, till it's caught up)
+        let got = late(900);
+        let missing: Vec<usize> = (0..30).filter(|n| got.iter().all(|(given, _)| given != n)).collect();
+        assert!(right(&got) && !missing.is_empty() && missing.iter().all(|n| *n < 7 && n % 3 != 0), "{missing:?}");
+        assert_eq!(late(100), all);
     }
 
     #[test]

@@ -250,9 +250,7 @@ struct Group {
 struct Bucket {
     #[serde(deserialize_with = "given::string")]
     bucket_id: Option<String>,
-    /// Some(None): said, but not as a number (none: left out).
-    #[serde(deserialize_with = "said_number")]
-    remaining_fraction: Option<Option<f64>>,
+    remaining_fraction: Share,
     remaining: Lenient<Remaining>,
     // (a time in any of the ways one's said: read by reset_time)
     reset_time: Value,
@@ -264,27 +262,47 @@ struct Bucket {
 #[derive(Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct Remaining {
-    #[serde(deserialize_with = "given::number")]
-    remaining_fraction: Option<f64>,
+    remaining_fraction: Share,
     #[serde(deserialize_with = "given::string")]
     case: Option<String>,
-    #[serde(deserialize_with = "given::number")]
-    value: Option<f64>,
+    value: Share,
 }
 
-fn said_number<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<f64>>, D::Error> {
-    given::number(d).map(Some)
+/// A share as it's said.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Share {
+    #[default]
+    LeftOut,
+    Null,
+    Number(f64),
+    /// Not a number: the bucket's left out.
+    Odd,
+}
+
+impl<'de> Deserialize<'de> for Share {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match Value::deserialize(d)? {
+            Value::Null => Self::Null,
+            Value::Number(n) => n.as_f64().map_or(Self::Odd, Self::Number),
+            _ => Self::Odd,
+        })
+    }
 }
 
 impl Bucket {
     /// The share of it that's left.
     fn left(&self) -> Option<f64> {
         let within = &self.remaining.0;
-        let named = || within.value.filter(|_| within.case.as_deref() == Some("remainingFraction"));
-        self.remaining_fraction.flatten().or(within.remaining_fraction).or_else(named).or_else(|| {
+        let named = if within.case.as_deref() == Some("remainingFraction") { within.value } else { Share::LeftOut };
+        let said = [self.remaining_fraction, within.remaining_fraction, named]
+            .into_iter()
+            .find(|share| !matches!(share, Share::LeftOut | Share::Null));
+        match said {
+            Some(Share::Number(share)) => Some(share),
+            Some(_) => None,
             // (proto3 JSON leaves out a numeric zero, an exhausted bucket's included)
-            (self.remaining_fraction.is_none() && crate::state::truthy(&self.reset_time)).then_some(0.0)
-        })
+            None => (self.remaining_fraction == Share::LeftOut && crate::state::truthy(&self.reset_time)).then_some(0.0),
+        }
     }
 }
 
@@ -568,6 +586,14 @@ mod tests {
         assert_eq!(one(json!({"bucketId": "3p-5h", "remainingFraction": null, "resetTime": 5})), None);
         assert_eq!(one(json!({"bucketId": "3p-5h", "remaining": {"case": "other", "value": 0.5}})), None);
         assert_eq!(one(json!({"bucketId": "3p-5h", "remainingFraction": 1.5})), None);
+        // (one said, but not as a number, is left out, not taken for one that's used up)
+        for odd in [
+            json!({"bucketId": "3p-5h", "remaining": {"remainingFraction": "0.4"}, "resetTime": 5}),
+            json!({"bucketId": "3p-5h", "remaining": {"case": "remainingFraction", "value": "0.4"}, "resetTime": 5}),
+            json!({"bucketId": "3p-5h", "remainingFraction": "x", "remaining": {"remainingFraction": 0.4}}),
+        ] {
+            assert_eq!(one(odd), None);
+        }
         assert_eq!(one(json!({"bucketId": "3p-5h"})), None);
         assert_eq!(
             gemini_dir("agy acp --gemini-dir /nonexistent/x --app-data-dir y").as_deref(),

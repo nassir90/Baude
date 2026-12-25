@@ -164,9 +164,6 @@ fn pick(asked: &wire::McpCall, config: &std::path::Path) -> Result<Found, Failur
     }
 }
 
-/// A tool's arguments, by name: the tool's own (any JSON).
-pub(crate) type Arguments = BTreeMap<String, Value>;
-
 /// A line for the server, JSON-RPC's: a request (id), or a notification.
 #[derive(Serialize)]
 struct Asked<P> {
@@ -197,15 +194,15 @@ struct ClientInfo {
 }
 
 #[derive(Serialize)]
-struct CallTool<'a> {
+struct CallTool<'a, A> {
     name: &'a str,
-    arguments: &'a Arguments,
+    arguments: &'a A,
 }
 
 #[derive(Serialize)]
 struct ListTools {
     #[serde(skip_serializing_if = "Option::is_none")]
-    cursor: Option<String>,
+    cursor: Option<RpcId>,
 }
 
 /// tools/list's answer: a page of them.
@@ -215,8 +212,9 @@ struct Page {
     // (each as the server gives it: any JSON, read by the caller)
     #[serde(deserialize_with = "given::each")]
     tools: Vec<Value>,
-    #[serde(rename = "nextCursor", deserialize_with = "given::string")]
-    next_cursor: Option<String>,
+    /// Text, by MCP; a number is sent back as it came too.
+    #[serde(rename = "nextCursor", deserialize_with = "given::lenient")]
+    next_cursor: Option<RpcId>,
 }
 
 /// An answer to a request of the server's own.
@@ -296,7 +294,7 @@ pub(crate) fn exchange(
     mut command: Command,
     wait: f64,
     tool: Option<&str>,
-    arguments: &Arguments,
+    arguments: &impl Serialize,
 ) -> Result<wire::McpCallReply, Failure> {
     let end = Instant::now() + Duration::from_secs_f64(wait);
     let found_name = name.to_owned();
@@ -375,8 +373,8 @@ pub(crate) fn exchange(
             }
             None => {
                 // (every page of them: tools/list's nextCursor)
-                let (mut tools, mut cursor, mut id) = (Vec::new(), None::<String>, 2);
-                let mut cursor_seen: Vec<String> = Vec::new();
+                let (mut tools, mut cursor, mut id) = (Vec::new(), None::<RpcId>, 2);
+                let mut cursor_seen: Vec<RpcId> = Vec::new();
                 loop {
                     send(request(id, "tools/list", ListTools { cursor: cursor.take() }))?;
                     let page = answer(id)?.and_then(|p| given::read_as::<Page>(&p).ok()).unwrap_or_default();

@@ -19,7 +19,10 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{codex::McpServerSpec, given, mcpcall::Arguments};
+use crate::{codex::McpServerSpec, given};
+
+/// A tool's arguments, by name, in the order given: the tool's own (any JSON).
+type Arguments = serde_json::Map<String, Value>;
 
 /// How long a call may take, the server's start included: a task run or a wait for a reply can take minutes.
 const WAIT_S: f64 = 600.0;
@@ -124,6 +127,7 @@ struct CallResult {
     // (its items: any JSON, one of a kind not read here printed as it is)
     #[serde(deserialize_with = "given::each")]
     content: Vec<Value>,
+    // (any JSON: the tool's own, printed as it is)
     #[serde(rename = "structuredContent")]
     structured_content: Option<Value>,
     #[serde(rename = "isError", deserialize_with = "given::only_true")]
@@ -620,6 +624,13 @@ mod tests {
 
     #[test]
     fn arguments_are_json_or_flags() {
+        // (sent in the order given)
+        let sent = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| (*a).to_owned()).collect();
+            serde_json::to_string(&arguments(&args).unwrap()).unwrap()
+        };
+        assert_eq!(sent(&[r#"{"z": 1, "a": 2}"#]), r#"{"z":1,"a":2}"#);
+        assert_eq!(sent(&["--z", "1", "--a", "2"]), r#"{"z":1,"a":2}"#);
         let a = |v: &[&str]| {
             arguments(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>()).map(|a| serde_json::to_value(a).unwrap())
         };

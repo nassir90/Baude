@@ -710,7 +710,8 @@ fn send(server: &mut Server, sid: &str) {
     let Some(af) = server.sessions.get(sid).and_then(|s| s.meta.autofix.clone()) else {
         return;
     };
-    if af.waiting.is_empty() {
+    // (its subscription out: kept till it's back, as its own queue is)
+    if af.waiting.is_empty() || server.sessions.get(sid).is_some_and(|s| crate::sessions::queue_paused(&server.dir, s)) {
         return;
     }
     let message = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),

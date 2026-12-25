@@ -3259,7 +3259,7 @@ async fn ask_turn(
 }
 
 /// said sent the Bot sid and waited for: None, or (why, true) if it couldn't be sent. At a turn, it's put in the
-/// Bot's queue at once and sent as the turn ends.
+/// Bot's queue at once and sent as the turn ends; its subscription out, as that's back.
 #[allow(clippy::too_many_arguments)]
 async fn send(
     host: &Host,
@@ -3300,20 +3300,13 @@ async fn send(
             .push(key);
         if s.busy {
             server.tasks.waits.get_mut(&key).unwrap().queued = true;
-            let wire::ChatQueue { mut turns, upto, .. } = sessions::queue(&s);
-            turns.push(wire::QueuedMessage {
-                id: said_id.clone(),
-                text: said.to_owned(),
-                content: wire::QueuedMessageContent::String(said.to_owned()),
-                at: Some(Some(crate::state::number(now()))),
-                sender: Some(Some(sender.clone())),
-            });
-            let _ = sessions::put_queue(&server, &mut s, &turns, upto.flatten().as_deref(), None);
+            let _ = sessions::put_off(&server, &mut s, said_id, said, sender);
             server.sessions.insert(sid.to_owned(), s);
         } else {
-            let value = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": said}});
             server.sessions.insert(sid.to_owned(), s);
-            let sent = sessions::take_input(&mut server, sid, value, Some(sender));
+            let sent = sessions::take_or_wait(&mut server, sid, said_id, said, sender);
+            // (its subscription out: in its queue, as at a turn)
+            server.tasks.waits.get_mut(&key).unwrap().queued = matches!(sent, Ok(true));
             if let Err(e) = sent {
                 if let Some(list) = server.tasks.waiting.get_mut(sid) {
                     list.retain(|k| *k != key);
@@ -3661,7 +3654,9 @@ async fn tell(host: &Host, cid: &str) {
             if free {
                 let b = &server.sessions[&bot];
                 let mut gave = false;
-                if b.deleting.is_none() && !b.busy && !b.meta.archived {
+                // (its subscription out: kept till it's back)
+                let out = sessions::queue_paused(&dir, b);
+                if b.deleting.is_none() && !b.busy && !b.meta.archived && !out {
                     let c = &server.sessions[cid];
                     let sender = wire::Sender {
                         kind: wire::SenderKind::Subagent,
@@ -3707,7 +3702,7 @@ async fn tell(host: &Host, cid: &str) {
                             gave = true;
                         }
                     }
-                } else if begun.elapsed().as_secs_f64() > BUSY_SAID_S
+                } else if !out && begun.elapsed().as_secs_f64() > BUSY_SAID_S
                     && said.insert(("busy".to_owned(), at.clone().unwrap_or_default()))
                 {
                     let title = server.sessions[cid].title().unwrap_or_default();

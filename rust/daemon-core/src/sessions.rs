@@ -276,6 +276,24 @@ pub(crate) fn take_input(
     result.map_err(failure_said)
 }
 
+/// take_input's text, or, where the chat's subscription is out, kept in its queue till it's back: whether it waits there.
+pub(crate) fn take_or_wait(
+    server: &mut Server,
+    sid: &str,
+    id: String,
+    text: &str,
+    sender: wire::Sender,
+) -> Result<bool, String> {
+    if server.sessions.get(sid).is_some_and(|s| queue_paused(&server.dir, s)) {
+        let mut session = server.sessions.remove(sid).unwrap();
+        let kept = put_off(server, &mut session, id, text, sender);
+        server.sessions.insert(sid.to_owned(), session);
+        return kept.map(|()| true).map_err(|issue| os_text(&issue, None));
+    }
+    let value = json!({"type": "user", "uuid": id, "message": {"role": "user", "content": text}});
+    take_input(server, sid, value, Some(sender)).map(|()| false)
+}
+
 /// A session the host starts itself (an Inbox ask's model's): Err with what went wrong.
 pub(crate) fn start_from_host(server: &mut Server, s: &wire::Start) -> Result<(), String> {
     let msg = serde_json::to_value(s).unwrap_or_default();
@@ -2090,8 +2108,13 @@ fn input(
                 crate::attached::documents_as_files(&server.dir, server.name(), &sid, &mut value["message"]["content"])
                     .map_err(|why| invalid(&why))?;
             }
-            if !start && conn != 0 && queue_paused(&server.dir, session) {
-                // Both ordinary and held sends wait for the subscription.
+            // (what the host gives a chat itself is held back by what gives it: conn 0 here is a queue being sent)
+            if (start || conn != 0) && queue_paused(&server.dir, session) {
+                // One that's not kept has no queue to wait in.
+                if start && session.meta.ephemeral {
+                    return Err(invalid(out_said(&session.meta)));
+                }
+                // Ordinary and held sends, and a start's own message, wait for the subscription.
                 desktop_ready(server, session)?;
                 keep_queued(server, conn, msg, session, &value)?;
                 return Ok(());
@@ -3107,22 +3130,50 @@ fn keep_queued(server: &mut Server, conn: u64, msg: &Value, session: &mut Sessio
     let content = value["message"]["content"].clone();
     let text = said_text(&content, "\n\n");
     let given = said.uuid.as_deref().filter(|u| crate::state::is_id(u));
-    let ChatQueue { mut turns, upto, .. } = queue(session);
     let id = given.map_or_else(new_id, str::to_owned);
-    let sender = sent_by(server, conn, msg);
-    turns.push(wire::QueuedMessage {
+    // (a task's run's start names the task as its sender)
+    let named = msg.get("_sender").filter(|s| s.is_object()).map(crate::state::from_json);
+    let turn = wire::QueuedMessage {
         id,
         text,
         content: queued_content(&content),
         at: Some(Some(crate::state::number(now()))),
-        sender: sender.map(Some),
-    });
-    // (saved with the queue, in one: a message refused is never one kept as well)
-    let was = std::mem::replace(&mut session.meta.queue_paused, true);
-    write_queue(server, session, &turns, upto.flatten().as_deref(), None, Writer::from_connection(server, conn))
-        .inspect_err(|_| session.meta.queue_paused = was)?;
+        sender: named.or_else(|| sent_by(server, conn, msg)).map(Some),
+    };
+    push_queued(server, session, turn, true, Writer::from_connection(server, conn))?;
     server.dirty = true;
     Ok(())
+}
+
+/// What the host itself gives a chat that can't take it now (a turn's going, or its subscription is out), put at the end
+/// of its queue.
+pub(crate) fn put_off(
+    server: &Server,
+    session: &mut Session,
+    id: String,
+    text: &str,
+    sender: wire::Sender,
+) -> io::Result<()> {
+    let turn = wire::QueuedMessage {
+        id,
+        text: text.to_owned(),
+        content: wire::QueuedMessageContent::String(text.to_owned()),
+        at: Some(Some(crate::state::number(now()))),
+        sender: Some(Some(sender)),
+    };
+    let out = queue_paused(&server.dir, session);
+    push_queued(server, session, turn, out, Writer::Host)
+}
+
+/// turn put at the end of the chat's queue; out: which waits for its subscription, the two saved in one (a message
+/// refused is never one kept as well).
+fn push_queued(server: &Server, session: &mut Session, turn: wire::QueuedMessage, out: bool, writer: Writer) -> io::Result<()> {
+    let ChatQueue { mut turns, upto, .. } = queue(session);
+    turns.push(turn);
+    let was = session.meta.queue_paused;
+    session.meta.queue_paused |= out;
+    write_queue(server, session, &turns, upto.flatten().as_deref(), None, writer)
+        .inspect_err(|_| session.meta.queue_paused = was)
 }
 
 /// A chat's queue as it is (empty if it has none).
@@ -3539,12 +3590,21 @@ pub(crate) fn subscription_off(meta: &crate::meta::SessionMeta) -> bool {
 }
 
 /// Whether a chat's subscription is out (disabled, or exhausted till it resets): its queue waits, sent once it's back
-/// (send_ready), every head's banner saying so.
-fn queue_paused(dir: &Path, session: &Session) -> bool {
+/// (send_ready), every head's banner saying so. What the host itself has for it waits too.
+pub(crate) fn queue_paused(dir: &Path, session: &Session) -> bool {
     crate::accounts::subscription(&session.meta).is_some_and(|key| {
         baude_accounts::disabled(&key)
             || crate::hostresume::exhausted(dir, &key, session.meta.model.as_deref()).is_some()
     })
+}
+
+/// Why a chat whose subscription is out was sent nothing.
+fn out_said(meta: &crate::meta::SessionMeta) -> String {
+    let (account, _, disabled) = crate::accounts::listed(meta);
+    let name = account.map(|a| a.name).filter(|n| !n.is_empty())
+        .unwrap_or_else(|| crate::wording::say("subscriptions.cli_default", &[]));
+    let said = if disabled { "subscriptions.disabled_chat" } else { "subscriptions.exhausted_chat_open" };
+    crate::wording::say(said, &[("name", name.into())])
 }
 
 /// Its queue sent now, or kept for its subscription to be back.

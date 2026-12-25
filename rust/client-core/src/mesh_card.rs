@@ -52,6 +52,9 @@ pub struct Reply {
     pub expired: Option<bool>,
     #[serde(default)]
     pub still_working: Option<bool>,
+    /// Its subscription's out: its message in its queue, and why.
+    #[serde(default)]
+    pub waiting: Option<String>,
     #[serde(default)]
     pub sent: Option<bool>,
 }
@@ -229,6 +232,11 @@ pub fn line(call: &ToolCall, me: Option<&str>, app: &AppState) -> Option<Line> {
         bits.push(say("mesh_card.lost", &[]));
     } else if chat_state == Some(SessionState::Waiting) {
         bits.push(say("mesh_card.waiting", &[]));
+    } else if reply.waiting.is_some() {
+        // (sent since, its subscription back: nothing to say)
+        if listed.as_ref().is_none_or(|(_, _, c)| crate::chat::subscription_out(c).is_some()) {
+            bits.push(say("mesh_card.subscription", &[]));
+        }
     } else if reply.still_working == Some(true) {
         bits.push(say(if chat_state == Some(SessionState::Working) { "mesh_card.still_working" } else { "mesh_card.stopped_waiting" }, &[]));
     } else if reply.sent == Some(true) {

@@ -190,9 +190,6 @@ pub struct Toast {
     pub at: Instant,
     pub secs: u64,
     pub button: Option<(String, ToastAction)>,
-    /// A host's restart paused for as long as it's up (after a restart dialog's See Thread): it stays till it's
-    /// dismissed, or the restart's no longer waiting.
-    pub pausing: Option<client_core::restart_status::Shown>,
 }
 
 /// A notice kept for the health light's Recent: when it was shown (seconds since 1970), its words, its button still
@@ -226,6 +223,11 @@ pub struct Area {
     pub overlays: Vec<Overlay>,
     pub restarts: frontend_gpui::app_dialogs_ui::Restarts,
     pub toasts: Vec<Toast>,
+    /// The hosts' restarts paused after a restart dialog's See Thread, while the chat's looked at: the health light's,
+    /// till its dialog's opened again and closed, or the restart's no longer waiting.
+    pub paused: Vec<client_core::restart_status::Shown>,
+    /// They're being kept so (keep_paused's loop goes on).
+    pub keeping: bool,
     /// The notices shown lately, newest first, RECENT_MOST at most: the health light's Recent.
     pub recent: std::collections::VecDeque<Recent>,
     pub drop: Option<String>,
@@ -256,6 +258,8 @@ impl Default for Area {
             overlays: vec![],
             restarts: Default::default(),
             toasts: vec![],
+            paused: vec![],
+            keeping: false,
             recent: Default::default(),
             drop: None,
             pages: Default::default(),
@@ -416,8 +420,7 @@ impl Shell {
 
     /// Shell layers are separate from gpui-kit's dialog and notification layers.
     pub(super) fn over_browser(&self) -> bool {
-        // (a paused restart's toast stays till it's dismissed: the page would be a still picture as long)
-        cfg!(target_os = "macos") && (self.area.toasts.iter().any(|t| t.pausing.is_none())
+        cfg!(target_os = "macos") && (!self.area.toasts.is_empty()
             || !self.area.overlays.is_empty()
             || self.menu.is_some()
             || self.palette.is_some()
@@ -446,7 +449,6 @@ impl Shell {
             at: Instant::now(),
             secs,
             button,
-            pausing: None,
         });
         cx.spawn(async move |weak, cx| {
             cx.background_executor()
@@ -455,7 +457,7 @@ impl Shell {
             let _ = weak.update(cx, |this, cx| {
                 this.area
                     .toasts
-                    .retain(|t| t.pausing.is_some() || t.at.elapsed() < Duration::from_secs(t.secs));
+                    .retain(|t| t.at.elapsed() < Duration::from_secs(t.secs));
                 cx.notify();
             });
         })

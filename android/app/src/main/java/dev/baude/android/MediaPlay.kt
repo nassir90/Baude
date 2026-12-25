@@ -255,7 +255,7 @@ fun PlayBar(play: MediaPlay, name: String, ink: Color, accent: Color, length: In
             .semantics { contentDescription = if (on) Wording.LinkedMedia.pause else Wording.LinkedMedia.playFile(name = name) },
             contentAlignment = Alignment.Center) {
             if (play.state == MediaPlay.State.LOADING) CircularProgressIndicator(Modifier.size(20.dp), color = ink, strokeWidth = 2.dp)
-            else Icon(if (on) Adwaita.MediaPlaybackPause else Adwaita.MediaPlaybackStart, null, tint = ink, modifier = Modifier.size(16.dp))
+            else Icon(if (on) Adwaita.MediaPlaybackPause else Adwaita.MediaPlaybackStart, null, tint = ink, modifier = Modifier.size(16.dp.icon))
         }
         val got = if (whole > 0) (play.at.toFloat() / whole).coerceIn(0f, 1f) else 0f
         Canvas(Modifier.weight(1f).height(28.dp).pointerInput(play, whole) {
@@ -292,7 +292,7 @@ fun PlayBar(play: MediaPlay, name: String, ink: Color, accent: Color, length: In
         Text(if (whole <= 0) "" else if (play.at > 0) "${clock(play.at)} / ${clock(whole)}" else clock(whole), style = Type.caption, color = ink.copy(alpha = 0.75f), maxLines = 1)
         if (mute) Box(Modifier.size(36.dp).clip(CircleShape).clickable { play.mute() }
             .semantics { contentDescription = if (play.muted) Wording.LinkedMedia.unmute else Wording.LinkedMedia.mute }, contentAlignment = Alignment.Center) {
-            Icon(if (play.muted) Adwaita.AudioVolumeMuted else Adwaita.AudioVolumeHigh, null, tint = ink, modifier = Modifier.size(16.dp))
+            Icon(if (play.muted) Adwaita.AudioVolumeMuted else Adwaita.AudioVolumeHigh, null, tint = ink, modifier = Modifier.size(16.dp.icon))
         }
     }
 }

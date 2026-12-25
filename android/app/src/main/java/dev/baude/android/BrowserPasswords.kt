@@ -40,52 +40,52 @@ internal class BrowserPasswords(private val ctx: Context, profile: String) {
         return JSONObject(cipher.doFinal(bytes, 12, bytes.size - 12).toString(Charsets.UTF_8))
     }
 
+    /** Why the vault didn't do what it was asked, in Emission's words. */
+    class Refused(why: String) : Exception(why)
+
     @Synchronized fun importCsv(uri: Uri): String {
-        val bytes = ctx.contentResolver.openInputStream(uri)!!.use { input ->
+        val bytes = try { ctx.contentResolver.openInputStream(uri)!!.use { input ->
             val out = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(16384)
             while (true) {
                 val n = input.read(buffer)
                 if (n < 0) break
-                require(out.size() + n <= 16 * 1024 * 1024)
+                if (out.size() + n > 16 * 1024 * 1024) throw Refused(Wording.Emission.fileTooBig)
                 out.write(buffer, 0, n)
             }
             out.toByteArray()
+        } } catch (e: Refused) {
+            throw e
+        } catch (_: Exception) {
+            throw Refused(Wording.Emission.fileUnread)
         }
         val vault = read()
-        val seen = mutableSetOf<Pair<String, String>>()
-        var skipped = 0
-        CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).setIgnoreHeaderCase(true).build()
-            .parse(bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF").reader()).use { rows ->
-                for (row in rows) {
-                    val site = origin(row["url"])
-                    val user = row["username"]
-                    val password = row["password"]
-                    if (site == null || password.isEmpty()) { skipped++; continue }
-                    val accounts = vault.optJSONObject(site) ?: JSONObject().also { vault.put(site, it) }
-                    accounts.put(user, password)
-                    if (!seen.add(site to user)) skipped++
-                }
-            }
-        if (seen.isEmpty()) return Wording.Emission.fileNoHttps
+        val (rows, skipped) = parse(bytes.toString(Charsets.UTF_8))
+        for ((who, password) in rows)
+            (vault.optJSONObject(who.first) ?: JSONObject().also { vault.put(who.first, it) }).put(who.second, password)
+        if (rows.isEmpty()) throw Refused(Wording.Emission.fileNoPasswords)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val encrypted = cipher.doFinal(vault.toString().toByteArray())
-        val stream = file.startWrite()
+        var stream: java.io.FileOutputStream? = null
         try {
+            stream = file.startWrite()
             stream.write(cipher.iv)
             stream.write(encrypted)
             file.finishWrite(stream)
         } catch (e: Exception) {
-            file.failWrite(stream)
-            throw e
+            stream?.let(file::failWrite)
+            throw Refused(Wording.Emission.vaultUnsaved)
         }
-        return Wording.Emission.csvImported(count = seen.size.toString(), skipped = skipped.toString())
+        return Wording.Emission.csvImported(count = rows.size.toString(), skipped = skipped.toString())
     }
 
-    @Synchronized fun accounts(site: String): Map<String, String> {
-        val accounts = read().optJSONObject(site) ?: return emptyMap()
-        return accounts.keys().asSequence().associateWith { accounts.getString(it) }
+    /** The site a page at url signs in to, and what's saved for it: each user name's password. */
+    @Synchronized fun choices(url: String?): Pair<String, Map<String, String>> {
+        val site = origin(url) ?: throw Refused(Wording.Emission.fillHttpsFirst)
+        if (!file.baseFile.exists()) throw Refused(Wording.Emission.noImported)
+        val accounts = read().optJSONObject(site) ?: throw Refused(Wording.Emission.fillNone)
+        return site to accounts.keys().asSequence().associateWith { accounts.getString(it) }
     }
 
     fun script(site: String, user: String, password: String): String {
@@ -95,6 +95,27 @@ internal class BrowserPasswords(private val ctx: Context, profile: String) {
     }
 
     companion object {
+        /** A browser's exported CSV: each site and user name's password (the last of any said twice), and how many of its
+         * rows were skipped. */
+        fun parse(csv: String): Pair<Map<Pair<String, String>, String>, Int> {
+            val found = linkedMapOf<Pair<String, String>, String>()
+            var skipped = 0
+            try {
+                CSVFormat.DEFAULT.builder().setHeader().setSkipHeaderRecord(true).setIgnoreHeaderCase(true).build()
+                    .parse(csv.removePrefix("\uFEFF").reader()).use { rows ->
+                        require(listOf("url", "username", "password").all { it in rows.headerMap })
+                        for (row in rows) {
+                            val site = origin(row["url"])
+                            val password = row["password"]
+                            if (site == null || password.isEmpty() || found.put(site to row["username"], password) != null) skipped++
+                        }
+                    }
+            } catch (_: Exception) {
+                throw Refused(Wording.Emission.csvFormat)
+            }
+            return found to skipped
+        }
+
         fun origin(url: String?): String? {
             val uri = runCatching { URI(url ?: return null) }.getOrNull() ?: return null
             val host = uri.host?.lowercase() ?: return null

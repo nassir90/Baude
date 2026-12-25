@@ -142,7 +142,7 @@ fun Popover(open: Boolean, dismiss: () -> Unit, offset: DpOffset = DpOffset.Zero
     val c = LocalThemeBaude.current
     PopupAt(offset, dismiss) { most ->
         val shape = RoundedCornerShape(Popups.radius)
-        CompositionLocalProvider(LocalBaude provides c, LocalTicks provides ticks) {
+        CompositionLocalProvider(LocalBaude provides c, LocalTicks provides ticks, LocalContentColor provides c.fg) { // (a title's said in it)
             Column((if (width != null) Modifier.width(width) else Modifier.widthIn(min = Popups.minWidth, max = most.width))
                 .heightIn(max = most.height).shadow(8.dp, shape).clip(shape).background(c.dialog)
                 .then(if (width != null) Modifier else Modifier.width(IntrinsicSize.Max))

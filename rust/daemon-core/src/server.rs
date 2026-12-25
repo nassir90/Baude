@@ -322,7 +322,7 @@ pub(crate) struct Server {
     pub updated: BTreeMap<String, Instant>,
     /// A Bot's tasks, the terminals here, Bots' browsers on phones and Emission panes watching (BaudeInternal#602).
     pub tasks: crate::tasks::Tasks,
-    pub terminals: crate::terminal::Terminals,
+    pub terminals: Arc<crate::terminal::Terminals>,
     pub phones: crate::phones::Phones,
     pub emission: crate::emission::Watches,
     shutdown: Option<oneshot::Sender<()>>,
@@ -626,7 +626,7 @@ impl Server {
             session.routes.retain(|_, (c, _)| *c != conn);
             session.init.retain(|(c, _)| *c != conn);
         }
-        crate::terminal::gone(self, conn);
+        crate::terminal::gone(&self.terminals, conn);
         crate::phones::gone(self, conn);
         crate::emission::gone(self, conn);
         if detach {
@@ -1434,11 +1434,10 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         _ if crate::inbox::takes(&request) => {
             crate::inbox::op(host, &mut server, conn, &request, req_of(&msg))
         }
-        Request::Terminal(_)
-        | Request::TerminalIn(_)
-        | Request::TerminalResize(_)
-        | Request::TerminalClose(_)
-        | Request::Terminals(_) => crate::terminal::take(&mut server, conn, &request).map(|bad| failed(req_of(&msg), bad).into()),
+        _ if crate::terminal::takes(&request) => {
+            let to = server.connections[&conn].tx.answerer();
+            crate::terminal::take(&server.terminals, &to, conn, &request).map(|bad| failed(req_of(&msg), bad).into())
+        }
         Request::Emission(_) | Request::BrowserOpen(_) | Request::EmissionWatch(_) | Request::EmissionWatchSay(_) => {
             crate::emission::take(&mut server, conn, &request)
         }
@@ -1669,7 +1668,7 @@ where
                     crate::pictures::copied(&host, conn, &request).await;
                 }
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
-                if own && crate::chats::read(&host, &answerer, &message) {
+                if own && (crate::chats::read(&host, &answerer, &message) || crate::terminal::own(&host, &answerer, conn, &message)) {
                     crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
                     continue;
                 }

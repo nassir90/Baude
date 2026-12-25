@@ -1710,7 +1710,7 @@ pub(crate) fn start(host: &Host, socket: &Path) {
                 return;
             }
             due(&mut server);
-            crate::terminal::reap(&mut server);
+            crate::terminal::reap(&server.terminals);
         }
     });
 }

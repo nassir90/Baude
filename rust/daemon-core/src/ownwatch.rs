@@ -398,6 +398,8 @@ pub(crate) struct Fixed {
     pub deciders: Arc<crate::deciders::Deciders>,
     /// (its own state in it, kept apart from the lock's)
     pub shared: Arc<crate::shared::Shared>,
+    /// (their own state in it, kept apart from the lock's)
+    pub terminals: Arc<crate::terminal::Terminals>,
     /// The chats, as they were when the lock was last let go of.
     pub chats: crate::chats::Chats,
 }
@@ -454,6 +456,7 @@ impl ServerLock {
             checkout: server.checkout.clone(),
             deciders: server.deciders.clone(),
             shared: server.shared.clone(),
+            terminals: server.terminals.clone(),
             chats: Default::default(),
         };
         fixed.chats.publish(&server.sessions);

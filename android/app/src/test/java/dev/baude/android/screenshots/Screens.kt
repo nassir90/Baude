@@ -3067,8 +3067,6 @@ Which one leads the listing?
     @Test fun chatGit() = chatAt("17-chat-git", "git")
     @Test fun chatSignal() = chatAt("18-chat-signal", "signal")
 
-    // (the phone turned on its side: the chat, and Meta, their pickers in the bar; then side by side, the bar's
-    // side panel toggle pressed: Meta, or the Subagents page, beside the chat)
     /** A Bot's page changed on the phone and by the Bot: both versions, what differs in them marked. */
     private fun docConflict(name: String) {
         val lines = listOf("# Release plan", "", "Ship the phone build on Friday.") +
@@ -3090,6 +3088,8 @@ Which one leads the listing?
     @Test fun botDocConflict() = docConflict("05zc-bot-doc-conflict")
     @Test @Config(qualifiers = "+land") fun botDocConflictLand() = docConflict("05zd-bot-doc-conflict-land")
 
+    // (the phone turned on its side: the chat, and Meta, their pickers in the bar; then side by side, the bar's
+    // side panel toggle pressed: Meta, or the Subagents page, beside the chat)
     @Test @Config(qualifiers = "+land") fun landChat() = chatAt("30-land-chat", "chat")
     @Test @Config(qualifiers = "+land") fun landMeta() = render("31-land-meta") { dev.baude.android.MetaScreen({}, { _, _ -> }) }
     @Test @Config(qualifiers = "+land") fun landSplit() = chatAt("32-land-split-meta", "chat", split = true)

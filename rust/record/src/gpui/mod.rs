@@ -957,6 +957,14 @@ impl Record {
                     #[cfg(feature = "snapshot")]
                     action if action.starts_with("passages:") => this.passage_scene(action[9..].to_owned(), window, cx),
                     "settings" => this.settings(window, cx),
+                    // (as ☰ → Restart Daemon asks it, its toast up; the host reached and its terminal open first)
+                    "restart-daemon" => {
+                        cx.spawn_in(window, async move |this, cx| {
+                            cx.background_executor().timer(Duration::from_secs(3)).await;
+                            let _ = this.update(cx, |this, cx| frontend_gpui::app_dialogs_ui::restart_daemon(this, cx));
+                        })
+                        .detach();
+                    }
                     // (group-editor: Settings → Access, then a new host group's editor once its host's answered)
                     "group-editor" => {
                         use frontend_gpui::host_pages::HostPagesOps as _;
@@ -4046,12 +4054,12 @@ impl Record {
                         Said::Assistant { text, .. } => {
                             let names = frontend_gpui::signal_ui::names(text, &weak, cx);
                             let body = TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).names(names).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(c.unexplained.of(i, text));
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
                         Said::Start { text, .. } => {
                             let said = TextView::markdown(said_id(c, i), text.clone(), window, cx)
-                                .shared_selection(cfg!(feature = "snapshot") && self.scene.iter().any(|s| s == "shared-wrap"))
                                 .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone())
                                 .into_any_element();
                             let prompt = chat_marks::start_prompt(("start-prompt", i), Vec::new(), said, metrics.body, window, cx);
@@ -5053,12 +5061,32 @@ fn tab_menu(menu: PopupMenu, me: Entity<Record>, target: TabTarget<gpui::EntityI
     )
 }
 
-/// What a toast of Record's says, shown for 4 s (B-58).
+/// What a toast of Record's says, shown for 4 s (B-58), its ✕ beside it.
 fn toast_of(said: impl Into<SharedString>) -> Notification {
-    Notification::new().message(said).shown_for(std::time::Duration::from_secs(4))
+    Notification::new().message(said).shown_for(std::time::Duration::from_secs(4)).close_shown()
+}
+
+/// That toast with a button, which does act and puts the toast away.
+fn with_button(note: Notification, label: String, act: impl Fn(&mut App) + 'static) -> Notification {
+    let act = std::rc::Rc::new(act);
+    note.action(move |_, _, cx| {
+        let act = act.clone();
+        Button::new("toast-button").outline().label(label.clone()).on_click(cx.listener(move |note, _, window, cx| {
+            note.dismiss(window, cx);
+            act(cx);
+        }))
+    })
 }
 
 impl Record {
+    /// A toast shown in the window, once what asked for it is done.
+    fn push_toast(&self, note: Notification, cx: &mut Context<Self>) {
+        let Some(handle) = self.handle else { return };
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| window.push_notification(note, cx));
+        });
+    }
+
     /// ☰'s rows, Baude's ☰'s own (frontend_gpui::menu_ui), in Record's sections: the chat and the page, the view, the
     /// views over the window (each a split: its name on this machine's host, its caret another: P506-2), the chat's
     /// subscription's usage (P501-2), the notebooks' exports, Settings, the feedback, Restart.
@@ -5289,8 +5317,15 @@ impl Record {
 /// Record's window as ☰'s app dialogs' host (frontend_gpui::app_dialogs_ui, Baude's): its toasts, its own asks for a
 /// host's new name and its removal.
 impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Record {
-    fn ad_toast(&mut self, said: String, _waiting: Option<String>, secs: u64, cx: &mut Context<Self>) {
-        frontend_gpui::feedback_ui::FeedbackHost::feedback_toast(self, said, None, secs.max(4), cx);
+    fn ad_toast(&mut self, said: String, waiting: Option<String>, secs: u64, cx: &mut Context<Self>) {
+        let mut note = toast_of(said).shown_for(std::time::Duration::from_secs(secs.max(4)));
+        if let Some(key) = waiting {
+            let me = cx.weak_entity();
+            note = with_button(note, say("hosts.restart_details", &[]), move |cx| {
+                let _ = me.update(cx, |this, cx| this.ad_restart_host(key.clone(), cx));
+            });
+        }
+        self.push_toast(note, cx);
     }
     fn ad_open_changelog(&mut self, commit: Option<String>, cx: &mut Context<Self>) {
         self.app_dialog = Some(AppDialog::Changelog { log: frontend_gpui::app_dialogs_ui::Changelog::load(commit, cx), all: false });
@@ -5476,26 +5511,18 @@ impl frontend_gpui::feedback_ui::FeedbackHost for Record {
         &mut self,
         said: String,
         link: Option<(String, frontend_gpui::feedback_ui::Link)>,
-        _secs: u64,
+        secs: u64,
         cx: &mut Context<Self>,
     ) {
-        let Some(handle) = self.handle else { return };
-        cx.defer(move |cx| {
-            let _ = handle.update(cx, |_, window, cx| {
-                let mut note = toast_of(said);
-                if let Some((label, to)) = link {
-                    let target = match to {
-                        frontend_gpui::feedback_ui::Link::Folder(folder) => format!("file://{}", folder.display()),
-                        frontend_gpui::feedback_ui::Link::Url(url) => url,
-                    };
-                    note = note.action(move |_, _, _| {
-                        let target = target.clone();
-                        Button::new("feedback-open").label(label.clone()).small().on_click(move |_, _, cx| cx.open_url(&target))
-                    });
-                }
-                window.push_notification(note, cx);
-            });
-        });
+        let mut note = toast_of(said).shown_for(std::time::Duration::from_secs(secs.max(4)));
+        if let Some((label, to)) = link {
+            let target = match to {
+                frontend_gpui::feedback_ui::Link::Folder(folder) => format!("file://{}", folder.display()),
+                frontend_gpui::feedback_ui::Link::Url(url) => url,
+            };
+            note = with_button(note, label, move |cx| cx.open_url(&target));
+        }
+        self.push_toast(note, cx);
     }
 }
 

@@ -94,44 +94,24 @@ impl Shell {
         self.area.toasts.retain(|t| t.pausing.as_ref().is_none_or(|p| p.pausing()));
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
-            let toasts: Vec<(String, Option<(String, ToastAction)>, Option<String>)> = self
-                .area
-                .toasts
-                .iter()
-                .map(|t| (t.text.clone(), t.button.clone(), t.pausing.as_ref().map(|p| p.key().to_owned())))
-                .collect();
-            for (i, (text, button, pausing)) in toasts.into_iter().enumerate() {
+            let toasts: Vec<_> = self.area.toasts.iter().map(|t| (t.text.clone(), t.button.clone(), t.at)).collect();
+            for (i, (text, button, at)) in toasts.into_iter().enumerate() {
                 let b = button.map(|(label, action)| {
                     kit::text_button(SharedString::from(format!("toast-{i}")), label)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.toast_action(action.clone(), window, cx)
+                            this.toast_action(action.clone(), window, cx);
+                            // (its button pressed, it's done with; after, for a pause it keeps to be the dialog's first)
+                            this.area.toasts.retain(|t| t.at != at);
+                            cx.notify();
                         }))
                         .into_any_element()
                 });
-                let b = match pausing {
-                    Some(key) => Some(
-                        kit::row()
-                            .gap(px(4.))
-                            .children(b)
-                            .child(
-                                div()
-                                    .id(SharedString::from(format!("toast-{i}-close")))
-                                    .px(px(8.))
-                                    .py(px(4.))
-                                    .rounded(px(6.))
-                                    .cursor_pointer()
-                                    .hover(|s| s.bg(gpui::white().opacity(0.15)))
-                                    .child("✕")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_unpause(this, &key);
-                                        cx.notify();
-                                    })),
-                            )
-                            .into_any_element(),
-                    ),
-                    None => b,
-                };
-                col = col.child(kit::toast(text, b));
+                // (a pause it keeps is let go of with it)
+                let close = kit::toast_close(SharedString::from(format!("toast-close-{i}"))).on_click(cx.listener(move |this, _, _, cx| {
+                    this.area.toasts.retain(|t| t.at != at);
+                    cx.notify();
+                }));
+                col = col.child(kit::toast(text, b, close));
             }
             // (a paused restart's stays up: over the message box, not on it)
             let up = if self.area.toasts.iter().any(|t| t.pausing.is_some()) { 84. } else { 24. };
@@ -1530,6 +1510,8 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_chat_access(&host, &id, &title, window, cx);
             }
+            // (toast:WORDS, a scene's: a toast that says them)
+            "toast" => self.toast_with(arg.unwrap_or_default(), None, 30, cx),
             "waiting-for" => {
                 // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →
                 // Restart Daemon does, then held (paused, as the dialog holds it), so the list is what it's waiting

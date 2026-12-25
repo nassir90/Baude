@@ -1,0 +1,7 @@
+{
+ "id": "777-video-cards-have-pictures",
+ "rows": [],
+ "feature": "A linked video on another host shows its first frame before it's played",
+ "check": "Given a chat on another host whose reply links videos too big to be fetched unasked, when the reply is drawn, then each video's card shows its first frame and how long it is, and only a small part of each file has been fetched. When one is played and closed, then its card still shows its first frame. When the app is started again, then the cards show the same without the files being read again. When the host was away as the reply was drawn, then the cards show the videos' names and sizes, and their first frames by themselves once it's back.",
+ "gpui": "cargo test -p frontend-gpui --lib --features gpui,runtime-shaders a_far_films_preview; CARDS=\"VIDEO VIDEO\" SHOTS=DIR rust/scenes/stream.sh VIDEO"
+}

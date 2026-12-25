@@ -218,7 +218,7 @@ fun MemoryText(m: MemoryState) {
     val offline = failed?.let { if (it in UNREACHED) Wording.BotMemory.cantConnect else Wording.BotMemory.couldntLoad }
     if (m.base == null) {
         when {
-            failed == null -> StatusPage(Adwaita.DocumentEdit, Wording.BotMemory.noMemory)
+            failed == null -> Box(Modifier.fillMaxSize().inside(LocalBaude.current)) // (being read: not said to be none, as Baude's page doesn't)
             failed in UNREACHED -> StatusPage(Adwaita.DocumentEdit, Wording.BotMemory.cantConnect.removeSuffix("."),
                 Wording.BotMemory.shownWhenBack)
             else -> StatusPage(Adwaita.DocumentEdit, Wording.BotMemory.couldntLoad.removeSuffix("."), failed)

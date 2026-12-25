@@ -18,6 +18,8 @@ pub mod app_start;
 pub mod app_update;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod chat_login;
+pub mod caret_list;
+pub mod catalogue;
 pub mod chat_tiles;
 pub mod wells;
 pub mod filesend;
@@ -74,7 +76,6 @@ pub mod feedback;
 pub mod fixes_page;
 #[cfg(not(target_arch = "wasm32"))]
 mod files;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod find;
 pub mod fonts;
 pub mod glow;
@@ -84,7 +85,6 @@ pub mod mirror;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod notify;
 pub mod size;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod slash;
 pub mod host_ask;
 pub mod host_filter;
@@ -92,9 +92,7 @@ pub mod hosts;
 pub mod inbox;
 pub mod inboxask;
 /// What ⌘K and the @ list search: every host's chats and the open folder's names, ranked as typed.
-#[cfg(not(target_arch = "wasm32"))]
 pub mod ref_search;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod folder_names;
 pub mod mesh_card;
 /// What in a reply's text is a link: web addresses, and paths of files that exist.

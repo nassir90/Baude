@@ -5,6 +5,7 @@
 use std::rc::Rc;
 
 use client_core::{
+    caret_list,
     copy::say,
     folder_names::{self, Folder},
     ref_search::{self, RefItem, RefTarget},
@@ -325,7 +326,7 @@ impl Shell {
         }))
         .capture_action(cx.listener(|this, _: &IndentInline, window, cx| {
             if this.slash_list_up(cx) {
-                let at = this.slash_list.as_ref().map_or(0, |l| l.pick);
+                let at = this.slash_list.as_ref().map_or(0, |l| l.list.pick);
                 this.slash_accept(at, window, cx);
                 return cx.stop_propagation();
             }
@@ -343,11 +344,11 @@ impl Shell {
             let again = this.enter_again();
             // (the / list's pick put in on Enter; ⌘Enter / Ctrl+Enter sends as ever)
             if this.slash_list_up(cx) && !enter.secondary {
-                let at = this.slash_list.as_ref().map_or(0, |l| l.pick);
+                let at = this.slash_list.as_ref().map_or(0, |l| l.list.pick);
                 this.slash_accept(at, window, cx);
                 return cx.stop_propagation();
             }
-            let words = this.at_list.as_ref().is_some_and(|l| !l.moved && l.typed.as_deref().is_some_and(|q| q.trim().contains(' ')));
+            let words = this.at_list.as_ref().is_some_and(|l| !l.enter_takes());
             let picking = this.at_list_up(cx) && !words;
             if !picking && !enter.secondary && this.enter_sends_dictated(again, window, cx) {
                 this.at_list = None;
@@ -399,12 +400,7 @@ impl Shell {
 /// that fit it, Baude's own and then the agent's (its host's), each with its other names, arguments and what it does.
 pub(super) struct SlashList {
     chat: Option<client_core::state::HostItem>,
-    /// Its /'s byte.
-    at: usize,
-    typed: String,
-    shown: Rc<Vec<client_core::slash::Command>>,
-    total: usize,
-    pick: usize,
+    list: caret_list::SlashList,
     scroll: UniformListScrollHandle,
 }
 
@@ -412,42 +408,35 @@ impl Shell {
     /// The / list followed as the box changes: a /word typed (the first word, or a / just typed at a word's start)
     /// starts it, what's typed after the / its search; the word left, or pasted in, ends it.
     pub(super) fn slash_list_follow(&mut self, value: &str, caret: usize, edit: Option<(usize, Option<char>)>, cx: &mut Context<Self>) {
-        if self.slash_list.as_ref().is_some_and(|l| l.chat != self.view.selected_chat) {
-            self.slash_list = None;
-        }
-        let keep = self.slash_list.as_ref().map(|l| l.at);
-        let Some((at, q)) = client_core::slash::completion(value, caret, keep, edit) else {
-            self.slash_list = None;
-            return;
-        };
-        if self.slash_list.as_ref().is_some_and(|l| l.at == at && l.typed == q) {
-            return;
-        }
+        let was = self.slash_list.take().filter(|l| l.chat == self.view.selected_chat);
+        let (list, scroll) = was.map(|l| (l.list, l.scroll)).unzip();
         // (the agent's commands as its host lists them (its claude's init), Baude's own before them)
-        let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
-        let agents = self.network.read(|app| {
-            let init = host.as_ref().and_then(|h| app.hosts.remotes.get(h)?.info.as_ref()?.init.as_ref()?.as_ref());
-            client_core::slash::from_init(init)
-        });
-        let all = client_core::slash::commands(&agents);
-        let shown = client_core::slash::matches(&all, &q);
-        let scroll = self.slash_list.take().map(|l| l.scroll).unwrap_or_default();
-        scroll.scroll_to_item(0, ScrollStrategy::Top);
-        self.slash_list = Some(SlashList { chat: self.view.selected_chat.clone(), at, typed: q, total: all.len(), shown: Rc::new(shown), pick: 0, scroll });
-        cx.notify();
+        let agents = || {
+            let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
+            self.network.read(|app| {
+                let init = host.as_ref().and_then(|h| app.hosts.remotes.get(h)?.info.as_ref()?.init.as_ref()?.as_ref());
+                client_core::slash::from_init(init)
+            })
+        };
+        let Some((list, searched)) = caret_list::SlashList::follow(list, value, caret, edit, agents) else { return };
+        let scroll = scroll.unwrap_or_default();
+        if searched {
+            scroll.scroll_to_item(0, ScrollStrategy::Top);
+            cx.notify();
+        }
+        self.slash_list = Some(SlashList { chat: self.view.selected_chat.clone(), list, scroll });
     }
 
     /// The / list's shown (it has rows and the box knows where its / is): only then does it take keys.
     pub(super) fn slash_list_up(&self, cx: &App) -> bool {
-        self.slash_list.as_ref().is_some_and(|l| !l.shown.is_empty() && self.composer.read(cx).bounds_for_offset(l.at).is_some())
+        self.slash_list.as_ref().is_some_and(|l| !l.list.shown.is_empty() && self.composer.read(cx).bounds_for_offset(l.list.at).is_some())
     }
 
     pub(super) fn slash_step(&mut self, step: isize, cx: &mut Context<Self>) {
         if let Some(l) = self.slash_list.as_mut()
-            && !l.shown.is_empty()
+            && l.list.step(step)
         {
-            l.pick = (l.pick as isize + step).clamp(0, l.shown.len() as isize - 1) as usize;
-            l.scroll.scroll_to_item(l.pick, ScrollStrategy::Nearest);
+            l.scroll.scroll_to_item(l.list.pick, ScrollStrategy::Nearest);
             cx.notify();
         }
     }
@@ -455,22 +444,19 @@ impl Shell {
     /// The command picked in place of its /word, a space after it.
     pub(super) fn slash_accept(&mut self, at: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(list) = self.slash_list.take() else { return };
-        let Some(command) = list.shown.get(at) else { return };
-        let put = format!("/{} ", command.name);
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| {
-            let caret = input.cursor();
-            // (a space already after the word: kept as the one, not doubled)
-            let end = caret.max(list.at);
-            let end = if input.value()[end..].starts_with(' ') { end + 1 } else { end };
-            input.replace_range(list.at..end, put, window, cx);
+            if let Some((range, put)) = list.list.put(at, &input.value(), input.cursor()) {
+                input.replace_range(range, put, window, cx);
+            }
         });
         cx.notify();
     }
 
     /// The / list over the box, its left on the /.
     pub(super) fn slash_list_view(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let l = self.slash_list.as_ref().filter(|l| !l.shown.is_empty())?;
+        let l = self.slash_list.as_ref().filter(|l| !l.list.shown.is_empty())?;
+        let (l, scroll) = (&l.list, &l.scroll);
         let spot = ref_list::written(self.composer.read(cx), l.at)?;
         let (shown, pick) = (l.shown.clone(), l.pick);
         let shell = cx.entity().downgrade();
@@ -505,7 +491,7 @@ impl Shell {
                 })
                 .collect()
         })
-        .track_scroll(&l.scroll);
+        .track_scroll(scroll);
         let count = say("glossary.count", &[("matched", (l.shown.len() as i64).into()), ("total", (l.total as i64).into())]);
         Some(frontend_gpui::ui::caret_list("slash-pop", AT_WIDTH, spot, list, rows, count, false, |pop| pop, window, cx))
     }

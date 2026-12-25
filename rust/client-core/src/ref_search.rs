@@ -3,7 +3,7 @@
 //! ranked as you type. One list of rows for both, drawn by one row (the heads' RefRow), so
 //! the two never drift apart.
 
-use crate::{copy::say, side_panel::signal::live::{Entry, Listed}, state::AppState, state::HostItem, when};
+use crate::{copy::say, catalogue::{Entry, Listed}, state::AppState, state::HostItem, when};
 
 /// One name a list shows: its name, its logo (a link's SVG name) or a Bot's face, its kind's word, a dim line on
 /// where it is, its full place under the pointer, when it was last touched, and what opening it does.
@@ -100,7 +100,7 @@ pub const SEARCH_LIMIT: usize = 400;
 /// The folder's GitHub issues and pull requests in its catalogue (signal::live::catalogue_entries, of kinds issue and pr)
 /// as #'s list draws them: #123 (what's written), its title, its logo by kind and state; the newest number first.
 pub fn issue_items(
-    entries: &std::collections::BTreeMap<String, crate::side_panel::signal::live::Entry>,
+    entries: &std::collections::BTreeMap<String, Entry>,
     host: &str,
 ) -> Vec<RefItem> {
     let mut items: Vec<(i64, RefItem)> = entries
@@ -172,11 +172,61 @@ pub fn mark_word(value: &str, at: usize, caret: usize, mark: char) -> Option<Str
             let line_start = value[..at].rfind('\n').map_or(0, |n| n + 1);
             let before = value.get(line_start..caret)?;
             (value.get(at..at + 1) == Some("#") && caret > at)
-                .then(|| crate::record::pages::issue_query(before, at - line_start))
+                .then(|| issue_query(before, at - line_start))
                 .flatten()
         }
         _ => at_word(value, at, caret),
     }
+}
+
+/// What a # at byte at of a line asks GitHub's list for, the line typed as far as the caret (before); None if it asks
+/// for nothing: it isn't at the line's start (past its quote and list marks) or after a space or
+/// an opening bracket (C#, an address's, &#39;); a space or another # follows it (a heading's); it's in a heading; or
+/// it's a number and a space after it (#1 priority: said, and on to what's next).
+pub fn issue_query(before: &str, at: usize) -> Option<String> {
+    let rest = before.get(at + 1..)?;
+    let opened = before[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{<".contains(c));
+    if !opened || rest.starts_with(char::is_whitespace) || rest.starts_with('#') {
+        return None;
+    }
+    let lead = issue_lead(before);
+    let heading = {
+        let from = &before[lead..];
+        let hashes = from.chars().take_while(|c| *c == '#').count();
+        (1..=6).contains(&hashes) && from[hashes..].starts_with(char::is_whitespace)
+    };
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    if (at > lead && heading) || (digits > 0 && rest[digits..].starts_with(char::is_whitespace)) {
+        return None;
+    }
+    Some(rest.to_owned())
+}
+
+/// Where a line's text starts past its quote marks, its list marker and a task's box: a #
+/// there is first on its line.
+fn issue_lead(line: &str) -> usize {
+    let mut at = line.len() - line.trim_start().len();
+    while line[at..].starts_with('>') {
+        at += 1;
+        at += line[at..].len() - line[at..].trim_start().len();
+    }
+    let rest = &line[at..];
+    let marker = if rest.starts_with(['-', '*', '+']) {
+        1
+    } else {
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && rest[digits..].starts_with(['.', ')']) { digits + 1 } else { 0 }
+    };
+    if marker > 0 && rest[marker..].starts_with(char::is_whitespace) {
+        at += marker;
+        at += line[at..].len() - line[at..].trim_start().len();
+        let boxed = &line[at..];
+        if boxed.len() >= 3 && boxed.starts_with('[') && matches!(&boxed[1..3], " ]" | "x]" | "X]") && boxed[3..].starts_with(char::is_whitespace) {
+            at += 3;
+            at += line[at..].len() - line[at..].trim_start().len();
+        }
+    }
+    at
 }
 
 /// A line's first # with nothing typed after it yet: its list waits to see (a heading's, as like as not).
@@ -185,6 +235,7 @@ pub fn issue_waits(value: &str, at: usize, typed: &str) -> bool {
 }
 
 /// +'s list as rows (crate::record::pages::link_items): each item's canonical the link it's written as.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn page_items(pages: &std::collections::BTreeMap<String, String>, page: &str, query: &str) -> Vec<RefItem> {
     crate::record::pages::link_items(pages, page, query)
         .into_iter()
@@ -327,11 +378,13 @@ pub fn at_starts_word(text: &str, at: usize) -> bool {
 
 /// A folder's names on this machine as they're known now: those its glossary looked up, and the catalogue Signal last
 /// read of it, if it has. Reads the disk.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn palette_names(folder: &str, host: &str) -> Vec<RefItem> {
     palette_names_at(crate::side_panel::signal::glossary::place(folder), host)
 }
 
 /// Record also retains the resolved checkout for the Signal reader.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn palette_names_at(place: crate::side_panel::signal::glossary::Place, host: &str) -> Vec<RefItem> {
     use crate::side_panel::signal::{Signal, glossary};
     let signal = Signal::cached(&place);
@@ -376,6 +429,7 @@ fn name_repositories(names: &mut [RefItem]) {
 }
 
 /// A running object takes precedence over its saved manifest, but not an unrelated symbol.
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn preferred_name(
     saved: Option<crate::side_panel::signal::refs::Ref>,
     active: crate::side_panel::signal::refs::Ref,
@@ -385,6 +439,7 @@ pub(crate) fn preferred_name(
 }
 
 /// A name looked up: its line, and when the file it's in last changed.
+#[cfg(not(target_arch = "wasm32"))]
 fn saved_item(r: &crate::side_panel::signal::refs::Ref, root: &str, host: &str) -> RefItem {
     let file = r.locations.iter().find(|l| !l.path.is_empty()).map(|l| std::path::Path::new(root).join(&l.path));
     let changed = |p: &std::path::PathBuf| Some(p.metadata().ok()?.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64());

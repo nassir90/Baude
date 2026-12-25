@@ -1,6 +1,7 @@
 //! A name Signal knows: what it is, how far its lookup got, where it is; and what each view says of it
 //! (its summary, its list line, its status line, its kind's word, its logo).
 
+pub use crate::catalogue::RefPr;
 use serde::{Deserialize, Serialize};
 
 use crate::copy::say;
@@ -64,30 +65,6 @@ pub struct RefDb {
     pub database: String,
     pub container: String,
     pub engine: String,
-}
-
-/// A GitHub pull request or issue attached to a commit/branch/pr ref.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct RefPr {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub number: Option<i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub state: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub created: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub merged: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub updated: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub repo: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub issue: Option<bool>,
 }
 
 /// One input parameter of a Claude Code tool schema.

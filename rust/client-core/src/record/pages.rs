@@ -10,6 +10,7 @@ use regex::Regex;
 use unicode_normalization::UnicodeNormalization;
 
 use super::{HOME, base_name};
+pub use crate::ref_search::issue_query;
 
 /// [[Page]] and [[Page|label]]: in a table [[Page\|label]], a bar there being a column's end without its \.
 pub const LINK: &str = r"\[\[([^\]|\n]+?)(?:\\?\|([^\]\n]*))?\]\]";
@@ -300,56 +301,6 @@ pub fn shift_headings(lines: &[&str], rows: &[usize], by: i32) -> Option<Vec<Str
             })
             .collect(),
     )
-}
-
-/// What a # at byte at of a line asks GitHub's list for, the line typed as far as the caret (before); None if it asks
-/// for nothing: it isn't at the line's start (past its quote and list marks) or after a space or
-/// an opening bracket (C#, an address's, &#39;); a space or another # follows it (a heading's); it's in a heading; or
-/// it's a number and a space after it (#1 priority: said, and on to what's next).
-pub fn issue_query(before: &str, at: usize) -> Option<String> {
-    let rest = before.get(at + 1..)?;
-    let opened = before[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || "([{<".contains(c));
-    if !opened || rest.starts_with(char::is_whitespace) || rest.starts_with('#') {
-        return None;
-    }
-    let lead = issue_lead(before);
-    let heading = {
-        let from = &before[lead..];
-        let hashes = from.chars().take_while(|c| *c == '#').count();
-        (1..=6).contains(&hashes) && from[hashes..].starts_with(char::is_whitespace)
-    };
-    let digits = rest.chars().take_while(char::is_ascii_digit).count();
-    if (at > lead && heading) || (digits > 0 && rest[digits..].starts_with(char::is_whitespace)) {
-        return None;
-    }
-    Some(rest.to_owned())
-}
-
-/// Where a line's text starts past its quote marks, its list marker and a task's box: a #
-/// there is first on its line.
-fn issue_lead(line: &str) -> usize {
-    let mut at = line.len() - line.trim_start().len();
-    while line[at..].starts_with('>') {
-        at += 1;
-        at += line[at..].len() - line[at..].trim_start().len();
-    }
-    let rest = &line[at..];
-    let marker = if rest.starts_with(['-', '*', '+']) {
-        1
-    } else {
-        let digits = rest.chars().take_while(char::is_ascii_digit).count();
-        if digits > 0 && rest[digits..].starts_with(['.', ')']) { digits + 1 } else { 0 }
-    };
-    if marker > 0 && rest[marker..].starts_with(char::is_whitespace) {
-        at += marker;
-        at += line[at..].len() - line[at..].trim_start().len();
-        let boxed = &line[at..];
-        if boxed.len() >= 3 && boxed.starts_with('[') && matches!(&boxed[1..3], " ]" | "x]" | "X]") && boxed[3..].starts_with(char::is_whitespace) {
-            at += 3;
-            at += line[at..].len() - line[at..].trim_start().len();
-        }
-    }
-    at
 }
 
 /// One page +'s list offers: its name, how a link from the page being written goes to it (page_link: +Ideas for a

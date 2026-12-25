@@ -8,9 +8,11 @@ use crate::{
     connection::Client,
     ref_search::{self, RefItem},
     rt::Instant,
-    side_panel::signal::{Signal, glossary::Place, live},
+    catalogue,
 };
 use baude_wire::types::{Catalogue, CatalogueReply};
+#[cfg(not(target_arch = "wasm32"))]
+use crate::side_panel::signal::{Signal, glossary::Place, live};
 
 /// Between two asks for the rest (a host still looking after its own wait, or an older one that doesn't), and how long
 /// it's asked for.
@@ -91,15 +93,16 @@ impl FolderNames {
 
 /// Another host's folder's names, and whether it's still looking (first: what it has at once). None: it didn't answer.
 pub async fn ask(client: Option<Client>, folder: &Folder, first: bool) -> Option<(Vec<RefItem>, bool)> {
-    let request = live::catalogue_request(&folder.path, !first);
+    let request = catalogue::catalogue_request(&folder.path, !first);
     let reply = crate::host_ask::call::<Catalogue, CatalogueReply>(client, &request).await.ok().filter(|r| r.error.is_none())?;
     let more = reply.busy == Some(true);
-    Some((ref_search::listed_items(live::catalogue_listed(reply), &folder.host), more))
+    Some((ref_search::listed_items(catalogue::catalogue_listed(reply), &folder.host), more))
 }
 
 /// This machine's folder's names with its glossary's, kept where Signal opens them from (first: what its host has at
 /// once, the rest and the databases after), and whether there's more to come (None: its host didn't answer). Waits for
 /// the host: not on the main loop.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn live_names(folder: &str, place: Place, host: &str, connection: live::Host, first: bool) -> (Vec<RefItem>, Option<bool>) {
     let signal = Signal::for_place(folder, place.clone(), true);
     signal.set_host(Some(connection));
@@ -117,7 +120,7 @@ mod tests {
 
     fn names(json: serde_json::Value) -> Vec<RefItem> {
         let reply: CatalogueReply = serde_json::from_value(serde_json::json!({ "op": "catalogue", "items": json })).unwrap();
-        ref_search::listed_items(live::catalogue_listed(reply), "shed")
+        ref_search::listed_items(catalogue::catalogue_listed(reply), "shed")
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use client_core::{
+    caret_list::{Followed, Found, MarkList},
     copy::say,
     ref_search::{self, RefItem, RefTarget},
 };
@@ -40,26 +41,31 @@ pub struct Row {
     pub face: Option<Arc<RenderImage>>,
 }
 
-/// The @ list while an @word's being typed: where its @ is (a byte offset in the box), what's typed after it, what it
-/// shows, and whether the arrows have moved the pick (Enter then takes it, even past a space).
+/// The list while an @word's being typed (client_core::caret_list), and how it's drawn here.
 pub struct AtList {
     /// The chat whose box it's in (another opened: it's gone).
     pub chat: Option<client_core::state::HostItem>,
-    /// The mark it came up for: @ (names), + (pages), # (GitHub's issues and pull requests).
-    pub mark: char,
-    pub at: usize,
-    pub typed: Option<String>,
-    pub refresh: bool,
+    list: MarkList,
     pub shown: Rc<Vec<Row>>,
-    matched: usize,
-    total: usize,
-    pub pick: usize,
-    pub moved: bool,
     /// Where the pointer first was over the list, and whether it's moved since (resting where the list came up, it
     /// picks nothing: it'd pick the row that came under it and Enter take that).
     rest: Option<Point<Pixels>>,
     live: bool,
     scroll: UniformListScrollHandle,
+}
+
+impl std::ops::Deref for AtList {
+    type Target = MarkList;
+
+    fn deref(&self) -> &MarkList {
+        &self.list
+    }
+}
+
+impl std::ops::DerefMut for AtList {
+    fn deref_mut(&mut self) -> &mut MarkList {
+        &mut self.list
+    }
 }
 
 /// text with what was typed lit (bold; letters: letter by letter where a word isn't whole, as ⌘K matches).
@@ -171,88 +177,37 @@ pub trait AtHost: Sized + 'static {
     }
 }
 
-/// The @ list followed as the box changes (value and caret now; before: its text before this change, if known): an @
-/// typed at a word's start starts it (chat: the box's chat, if it's a chat's); what's typed after it is its search
-/// (spaces and all); a new line, the caret back before the @, or the @ gone ends it.
+/// The list followed as the box changes (MarkList::follow; chat: the box's chat, if it's a chat's), its rows made.
 pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option<&str>, chat: Option<client_core::state::HostItem>) {
-    // (an edit at or before the @ moves it, as GTK's mark moves: followed, or the list gone if its @ went)
-    if let (Some(l), Some(b)) = (this.at_list().as_mut(), before) {
-        let same = b.bytes().zip(value.bytes()).take_while(|(x, y)| x == y).count();
-        if same <= l.at {
-            let moved = l.at as isize + value.len() as isize - b.len() as isize;
-            let mark = l.mark;
-            match usize::try_from(moved).ok().filter(|&m| value.get(m..).is_some_and(|t| t.starts_with(mark))) {
-                Some(m) => l.at = m,
-                _ => *this.at_list() = None,
-            }
-        }
-    }
-    // (just typed: one mark more, before the caret; @ and + at a word's start, # wherever it asks (issue_query))
-    let marks = this.at_marks();
-    let typed_at = caret.checked_sub(1).and_then(|at| {
-        let mark = value.get(at..caret)?.chars().next().filter(|c| marks.contains(*c))?;
-        let just_typed = before.is_some_and(|b| b.len() + 1 == value.len() && b == format!("{}{}", &value[..at], &value[caret..]));
-        (just_typed && ref_search::mark_starts(value, at, mark)).then_some((at, mark))
-    });
-    if let Some((at, mark)) = typed_at {
-        *this.at_list() = Some(AtList {
-            chat: chat.clone(),
-            mark,
-            at,
-            typed: None,
-            refresh: false,
-            shown: Rc::default(),
-            matched: 0,
-            total: 0,
-            pick: 0,
-            moved: false,
-            rest: None,
-            live: false,
-            scroll: UniformListScrollHandle::new(),
-        });
-    }
-    let Some((at, mark)) = this.at_list_ref().map(|l| (l.at, l.mark)) else { return };
-    let Some(q) = ref_search::mark_word(value, at, caret, mark) else {
-        *this.at_list() = None;
-        return;
-    };
-    let same_query = this.at_list_ref().is_some_and(|l| l.typed.as_deref() == Some(q.as_str()));
-    if same_query && !this.at_list_ref().is_some_and(|l| l.refresh) {
-        return;
-    }
-    let (found, matched, total) = match mark {
+    let mut was = this.at_list().take();
+    let list = was.as_mut().map(|l| std::mem::take(&mut l.list));
+    let search = |mark: char, q: &str| match mark {
         '+' => {
-            let pages = this.at_pages(&q);
+            let pages = this.at_pages(q);
             let n = ref_search::pages_found(&pages);
-            (pages, n, n)
+            Found { items: pages, matched: n, total: n }
         }
-        // (a line's first # with nothing after it yet waits to see: a heading's, as like as not)
-        '#' if ref_search::issue_waits(value, at, &q) => (Vec::new(), 0, 0),
-        '#' => {
-            let issues = this.at_issues(&q);
-            let n = issues.len();
-            (issues, n, n)
+        '#' => Found::all(this.at_issues(q)),
+        _ => {
+            let (items, matched, total) = this.at_search(q, PICK_LIMIT);
+            Found { items, matched, total }
         }
-        _ => this.at_search(&q, PICK_LIMIT),
     };
-    let pick = this.at_list_ref().filter(|l| same_query && l.moved).map_or(0, |l| {
-        ref_search::refreshed_pick(l.shown.get(l.pick).map(|row| &row.item), l.pick, &found)
-    });
-    let rows = this.at_rows(found);
-    if let Some(l) = this.at_list().as_mut() {
-        l.shown = Rc::new(rows);
-        l.matched = matched;
-        l.total = total;
-        l.pick = pick;
-        l.refresh = false;
-        l.typed = Some(q);
-        // (names that came leave the list where it's been scrolled to)
-        if !same_query {
-            l.scroll.scroll_to_item(pick, ScrollStrategy::Top);
-        } else if l.moved {
-            l.scroll.scroll_to_item(pick, ScrollStrategy::Nearest);
-        }
+    let Some((list, followed)) = MarkList::follow(list, value, caret, before, this.at_marks(), search) else { return };
+    let mut now = match was.filter(|_| followed != Followed::Begun) {
+        Some(was) => AtList { list, ..was },
+        None => AtList { chat, list, shown: Rc::default(), rest: None, live: false, scroll: UniformListScrollHandle::new() },
+    };
+    if followed != Followed::Same {
+        now.shown = Rc::new(this.at_rows(now.items.to_vec()));
     }
+    // (names that came leave the list where it's been scrolled to)
+    match followed {
+        Followed::Begun | Followed::Typed => now.scroll.scroll_to_item(now.pick, ScrollStrategy::Top),
+        Followed::Refreshed if now.moved => now.scroll.scroll_to_item(now.pick, ScrollStrategy::Nearest),
+        _ => {}
+    }
+    *this.at_list() = Some(now);
 }
 
 /// The @ list's shown (it has rows, and the box knows where its @ is drawn): only then does it take keys.
@@ -262,11 +217,9 @@ pub fn up<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &App) -> bool {
 
 pub fn step<H: AtHost>(this: &mut H, step: isize, cx: &mut Context<H>) {
     if let Some(l) = this.at_list().as_mut()
-        && !l.shown.is_empty()
+        && l.step(step)
     {
-        l.pick = (l.pick as isize + step).clamp(0, l.shown.len() as isize - 1) as usize;
         l.scroll.scroll_to_item(l.pick, ScrollStrategy::Nearest);
-        l.moved = true;
         cx.notify();
     }
 }
@@ -274,11 +227,10 @@ pub fn step<H: AtHost>(this: &mut H, step: isize, cx: &mut Context<H>) {
 /// The picked name in place of the @word (@name, @{a name} with spaces), a space after it.
 pub fn accept<H: AtHost>(this: &mut H, input: &Entity<InputState>, at: usize, window: &mut Window, cx: &mut Context<H>) {
     let Some(list) = this.at_list().take() else { return };
-    let Some(row) = list.shown.get(at) else { return };
-    let name = ref_search::written(list.mark, &row.item);
     input.update(cx, |input, cx| {
-        let caret = input.cursor();
-        input.replace_range(list.at..caret.max(list.at), name, window, cx);
+        if let Some((range, name)) = list.put(at, input.cursor()) {
+            input.replace_range(range, name, window, cx);
+        }
     });
     cx.notify();
 }
@@ -313,8 +265,7 @@ pub fn keys<H: AtHost>(el: gpui::Stateful<gpui::Div>, input: &Entity<InputState>
             if !up(this, &i2, cx) {
                 return;
             }
-            let words = this.at_list_ref().is_some_and(|l| !l.moved && l.typed.as_deref().is_some_and(|q| q.trim().contains(' ')));
-            if enter.secondary || words {
+            if enter.secondary || this.at_list_ref().is_some_and(|l| !l.enter_takes()) {
                 *this.at_list() = None;
                 return;
             }
@@ -343,8 +294,7 @@ pub fn written(input: &InputState, at: usize) -> Option<gpui::Bounds<Pixels>> {
 /// The @ list by its line, its left on the @'s.
 pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, window: &Window, cx: &mut Context<H>) -> Option<AnyElement> {
     // (nothing of the name yet, with more to come: the foot and its dots, for a word and not a sentence)
-    let coming = |l: &AtList| l.mark == '@' && this.names_loading() && l.typed.as_deref().is_some_and(|q| !q.trim().contains(' '));
-    let l = this.at_list_ref().filter(|l| !l.shown.is_empty() || coming(l))?;
+    let l = this.at_list_ref().filter(|l| l.shows(this.names_loading()))?;
     let spot = written(input.read(cx), l.at)?;
     let input = input.clone();
     let words: Rc<Vec<String>> = Rc::new(l.typed.clone().unwrap_or_default().split_whitespace().map(str::to_owned).collect());

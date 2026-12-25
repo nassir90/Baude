@@ -5,7 +5,7 @@
 use std::{
     io::{Read as _, Seek as _, SeekFrom},
     path::Path,
-    sync::{Mutex, PoisonError},
+    sync::{Arc, Mutex, PoisonError, atomic::{AtomicU64, Ordering}},
 };
 
 use client_core::host_stream::{Reader, Stop, Stream};
@@ -17,10 +17,17 @@ use objc2_foundation::{NSData, NSDictionary, NSError, NSLocalizedDescriptionKey,
 /// Given to the player at a time.
 const EACH: usize = 256 * 1024;
 
+/// A request being answered: which it is (its address, and one of its own: an address can be another's after), and
+/// what stops it.
+struct Answered {
+    at: usize,
+    id: u64,
+    stop: Stop,
+}
+
 pub struct Given {
     stream: Stream,
-    /// The requests being answered, by their address, each stopped by its Stop.
-    asked: Mutex<Vec<(usize, Stop)>>,
+    asked: Arc<Mutex<Vec<Answered>>>,
 }
 
 define_class!(
@@ -45,11 +52,11 @@ define_class!(
         #[unsafe(method(resourceLoader:didCancelLoadingRequest:))]
         fn cancelled(&self, _: &AVAssetResourceLoader, request: &AVAssetResourceLoadingRequest) {
             let key = std::ptr::from_ref(request) as usize;
-            self.held().retain(|(k, stop)| {
-                if *k == key {
-                    stop.stop();
+            self.held().retain(|a| {
+                if a.at == key {
+                    a.stop.stop();
                 }
-                *k != key
+                a.at != key
             });
         }
     }
@@ -63,7 +70,7 @@ unsafe impl Send for Asked {}
 
 impl Loader {
     pub fn new(stream: Stream) -> Retained<Self> {
-        let this = Self::alloc().set_ivars(Given { stream, asked: Mutex::default() });
+        let this = Self::alloc().set_ivars(Given { stream, asked: Arc::default() });
         // SAFETY: NSObject's init.
         unsafe { msg_send![super(this), init] }
     }
@@ -86,7 +93,7 @@ impl Loader {
         }
     }
 
-    fn held(&self) -> std::sync::MutexGuard<'_, Vec<(usize, Stop)>> {
+    fn held(&self) -> std::sync::MutexGuard<'_, Vec<Answered>> {
         self.ivars().asked.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -105,9 +112,15 @@ impl Loader {
             (from, to.min(stream.size()))
         };
         let reader = stream.reader();
-        self.held().push((std::ptr::from_ref(request) as usize, reader.stopper()));
+        static COUNT: AtomicU64 = AtomicU64::new(0);
+        let id = COUNT.fetch_add(1, Ordering::Relaxed);
+        self.held().push(Answered { at: std::ptr::from_ref(request) as usize, id, stop: reader.stopper() });
+        let all = Arc::clone(&self.ivars().asked);
         let request = Asked(request.retain());
-        std::thread::spawn(move || give(request, reader, from, to));
+        std::thread::spawn(move || {
+            give(request, reader, from, to);
+            all.lock().unwrap_or_else(PoisonError::into_inner).retain(|a| a.id != id);
+        });
     }
 }
 

@@ -99,7 +99,7 @@ struct State {
     count: u64,
     failed: Option<String>,
     closed: bool,
-    /// When a part last came.
+    /// When a part last came, or was asked for with no other on its way.
     last: Instant,
 }
 
@@ -254,7 +254,8 @@ impl Stream {
 
     /// That its host's lost, said, if nothing's come of it for long. For who waits for some.
     pub fn lost(&self) -> Option<String> {
-        (self.shared.state().last.elapsed() > PATIENCE).then(|| self.shared.lost())
+        let state = self.shared.state();
+        (!state.coming.is_empty() && state.last.elapsed() > PATIENCE).then(|| self.shared.lost())
     }
 
     /// No more of it wanted: its readers stop, whoever still has it.
@@ -297,6 +298,9 @@ async fn bring(shared: Arc<Shared>, source: Arc<dyn Source>) {
                     return;
                 }
                 let next = if coming.len() < AT_ONCE { state.next() } else { None };
+                if next.is_some() && state.coming.is_empty() {
+                    state.last = Instant::now();
+                }
                 state.coming.extend(next);
                 next
             };
@@ -569,6 +573,10 @@ mod tests {
         away.store(false, Ordering::Relaxed);
         assert_eq!(last.await.unwrap().unwrap(), told(9 * PART, 5));
         assert_eq!((stream.failure(), stream.lost()), (None, None));
+        // (nothing more of it wanted since long ago: not lost)
+        soon(|| stream.shared.state().coming.is_empty()).await;
+        stream.shared.state().last = Instant::now().checked_sub(2 * PATIENCE).unwrap();
+        assert_eq!(stream.lost(), None);
 
         let mut made = Made::new(10 * PART);
         made.let_go = Some(Arc::new(tokio::sync::Semaphore::new(0)));

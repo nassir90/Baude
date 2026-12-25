@@ -60,8 +60,8 @@ pub struct Video {
     /// Told to play, and whether it waits for what isn't here yet.
     on: bool,
     waits: bool,
-    /// Moved, and no frame of where it was moved to has come yet.
-    moved: bool,
+    /// Where it was moved to, no frame of there come yet.
+    moved: Option<Duration>,
 }
 
 fn seconds(t: CMTime) -> Duration {
@@ -86,7 +86,7 @@ impl Video {
             player.setMuted(muted);
             // (as AVPlayer asks of one whose bytes it's given: it stops where they run out, and is told to go on)
             player.setAutomaticallyWaitsToMinimizeStalling(opened.loader.is_none());
-            Ok(Self { player, item, frames, now: None, muted, loader: opened.loader, on: false, waits: false, moved: false })
+            Ok(Self { player, item, frames, now: None, muted, loader: opened.loader, on: false, waits: false, moved: None })
         }
     }
 
@@ -123,7 +123,7 @@ impl Plays for Video {
     }
 
     fn at(&self) -> Duration {
-        seconds(unsafe { self.player.currentTime() })
+        self.moved.unwrap_or_else(|| seconds(unsafe { self.player.currentTime() }))
     }
 
     fn length(&self) -> Duration {
@@ -131,7 +131,7 @@ impl Plays for Video {
     }
 
     fn seek(&mut self, to: Duration) {
-        self.moved = self.loader.is_some();
+        self.moved = self.loader.as_ref().map(|_| to);
         unsafe { self.player.seekToTime_toleranceBefore_toleranceAfter(CMTime::with_seconds(to.as_secs_f64(), 600), kCMTimeZero, kCMTimeZero) };
     }
 
@@ -164,6 +164,10 @@ impl Plays for Video {
         ranges.iter().map(|r| unsafe { r.CMTimeRangeValue() }).map(|r| (seconds(r.start), seconds(r.start) + seconds(r.duration))).collect()
     }
 
+    fn owes(&self) -> bool {
+        self.moved.is_some()
+    }
+
     fn waits(&self) -> bool {
         self.waits
     }
@@ -178,7 +182,7 @@ impl Plays for Video {
                 }
             } else {
                 // (moved to where nothing's here yet: it goes on by itself as that comes)
-                self.waits = self.moved;
+                self.waits = self.moved.is_some();
             }
         }
         unsafe {
@@ -190,7 +194,9 @@ impl Plays for Video {
             let any = next.is_some();
             if let Some(next) = next {
                 // (one of where it was can still come: not till where it was moved to is here)
-                self.moved = self.moved && !self.here();
+                if self.here() {
+                    self.moved = None;
+                }
                 self.now = Some(next.into());
             }
             any

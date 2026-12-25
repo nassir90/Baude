@@ -38,6 +38,10 @@ pub(super) trait Plays {
     fn waits(&self) -> bool {
         false
     }
+    /// Moved, and the frame it was moved to not come yet, playing or not.
+    fn owes(&self) -> bool {
+        false
+    }
     /// A video's next frame taken, if it's time for it: whether there was one.
     fn step(&mut self) -> bool {
         false
@@ -152,7 +156,7 @@ impl Playing {
 
     /// Waiting a moment now for what isn't here yet.
     pub fn waits(&self) -> bool {
-        self.on && self.since.is_some_and(|s| s.elapsed() >= SOON)
+        self.since.is_some_and(|s| s.elapsed() >= SOON)
     }
 
     /// What of it is here, each stretch as shares (0 to 1) of its length: none, all of it.
@@ -278,12 +282,17 @@ impl Playing {
             let opened = match brought.await {
                 Ok(media) => {
                     let read = media.clone();
-                    let _ = weak.update(cx, |this, _| {
-                        this.stream = match &media {
-                            Media::There(stream) => Some(stream.clone()),
-                            Media::Here(_) => None,
+                    let kept = weak.update(cx, |this, _| {
+                        let now = this.turn == turn;
+                        if let Media::There(stream) = &media && now {
+                            this.stream = Some(stream.clone());
                         }
+                        now
                     });
+                    // (let go of, or given up on, meanwhile: nothing's opened for it)
+                    if !kept.unwrap_or(false) {
+                        return;
+                    }
                     let opened = cx.background_spawn(async move {
                         if kind == Kind::Video {
                             video::open(&read).map(Opened::Video)
@@ -320,11 +329,13 @@ impl Playing {
                         if !left.is_zero() {
                             ready.seek(left);
                         }
+                        if this.was.take().is_some_and(|was| was.muted()) {
+                            ready.mute(true);
+                        }
                         if this.on {
                             ready.play();
                         }
                         this.state = State::Open(ready);
-                        this.was = None;
                         this.follow(cx);
                     }
                     Err(why) => this.fail(&why, None),
@@ -351,7 +362,7 @@ impl Playing {
         self.since = None;
         self.turn += 1;
         let stopped = self.stream.take().and_then(|s| {
-            let why = s.failure();
+            let why = s.failure().or_else(|| s.lost());
             s.close();
             why
         });
@@ -389,7 +400,7 @@ impl Playing {
                         cx.notify();
                         return false;
                     }
-                    let waits = p.waits();
+                    let waits = p.waits() || p.owes();
                     if waits != this.since.is_some() {
                         this.since = waits.then(Instant::now);
                     }
@@ -410,7 +421,7 @@ impl Playing {
                     if moved || more || waits || this.kind == Kind::Audio && this.on {
                         cx.notify();
                     }
-                    still = if this.on || more { 0 } else { still + 1 };
+                    still = if this.on || more || waits { 0 } else { still + 1 };
                     still < 250
                 });
                 if !go.unwrap_or(false) {
@@ -433,6 +444,9 @@ impl Playing {
             self.follow(cx);
         } else if matches!(self.state, State::Idle) {
             self.play(cx);
+        } else {
+            // (opening, or stopped: from there, once it's open)
+            self.left = to;
         }
         cx.notify();
     }

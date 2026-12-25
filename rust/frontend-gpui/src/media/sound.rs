@@ -141,7 +141,14 @@ pub struct Sound {
     muted: bool,
     /// Where it's being moved to, and whether it's there yet.
     moving: Option<(Duration, Arc<AtomicBool>)>,
-    _out: Arc<Speakers>,
+    /// One that comes as it's played is moved by being read again from there, on a thread of its own: a move of
+    /// what the speakers have would keep them waiting. Where to, and what gives it.
+    coming: Option<(Duration, mpsc::Receiver<Result<Read, String>>)>,
+    /// Where what the player has now was read from.
+    base: Duration,
+    /// Told to play.
+    on: bool,
+    out: Arc<Speakers>,
 }
 
 impl Sound {
@@ -153,12 +160,46 @@ impl Sound {
         player.append(read);
         let muted = super::silent();
         player.set_volume(if muted { 0. } else { 1. });
-        Self { media: media.clone(), player: Arc::new(player), length, muted, moving: None, _out: out }
+        Self { media: media.clone(), player: Arc::new(player), length, muted, moving: None, coming: None, base: Duration::ZERO, on: false, out }
+    }
+}
+
+impl Sound {
+    /// Where it was moved to is here.
+    #[cfg_attr(target_os = "macos", allow(dead_code))]
+    pub fn settled(&self) -> bool {
+        self.coming.is_none()
+    }
+
+    fn move_there(&mut self, to: Duration) {
+        self.player.pause();
+        let (send, come) = mpsc::channel();
+        self.coming = Some((to, come));
+        let media = self.media.clone();
+        std::thread::spawn(move || {
+            let read = read(&media).and_then(|mut read| {
+                if !to.is_zero() {
+                    read.try_seek(to).map_err(|e| e.to_string())?;
+                }
+                Ok(read)
+            });
+            let _ = send.send(read);
+        });
     }
 }
 
 impl Plays for Sound {
     fn play(&mut self) {
+        self.on = true;
+        if matches!(self.media, Media::There(_)) {
+            if self.coming.is_none() && self.player.empty() {
+                self.move_there(Duration::ZERO);
+            }
+            if self.coming.is_none() {
+                self.player.play();
+            }
+            return;
+        }
         // (ended: played again from its start)
         if self.player.empty() && let Ok(read) = read(&self.media) {
             self.moving = None;
@@ -168,14 +209,18 @@ impl Plays for Sound {
     }
 
     fn pause(&mut self) {
+        self.on = false;
         self.player.pause();
     }
 
     fn at(&self) -> Duration {
+        if let Some((to, _)) = &self.coming {
+            return *to;
+        }
         match &self.moving {
             Some((to, there)) if !there.load(Ordering::Acquire) => *to,
             _ if self.player.empty() => self.length,
-            _ => self.player.get_pos(),
+            _ => self.base + self.player.get_pos(),
         }
     }
 
@@ -183,7 +228,39 @@ impl Plays for Sound {
         self.length
     }
 
+    fn owes(&self) -> bool {
+        self.coming.is_some()
+    }
+
+    /// What it was moved to taken, once it's here.
+    fn step(&mut self) -> bool {
+        let Some((to, come)) = &self.coming else { return false };
+        let (to, read) = match come.try_recv() {
+            Ok(read) => (*to, read),
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => (*to, Err("not read".to_owned())),
+        };
+        self.coming = None;
+        // (none past its end: nothing more of it to play)
+        let player = Sink::connect_new(&self.out.mixer);
+        player.set_volume(self.player.volume());
+        match read {
+            Ok(read) => {
+                if !self.on {
+                    player.pause();
+                }
+                player.append(read);
+            }
+            Err(why) => eprintln!("{}: not moved to {to:?}: {why}", self.media.path().display()),
+        }
+        (self.base, self.player) = (to, Arc::new(player));
+        true
+    }
+
     fn seek(&mut self, to: Duration) {
+        if matches!(self.media, Media::There(_)) {
+            return self.move_there(to);
+        }
         if self.player.empty() {
             let Ok(read) = read(&self.media) else { return };
             self.player.append(read);
@@ -210,6 +287,6 @@ impl Plays for Sound {
     }
 
     fn ended(&self) -> bool {
-        self.player.empty()
+        self.coming.is_none() && self.player.empty()
     }
 }

@@ -42,6 +42,8 @@ pub struct Video {
     /// Told to play, and whether it's held for what isn't here yet.
     on: bool,
     waits: bool,
+    /// Moved, and no frame of there has come yet.
+    owes: bool,
     /// Its frames have all been given.
     last: bool,
     length: Duration,
@@ -82,6 +84,7 @@ impl Video {
             places: opened.places,
             on: false,
             waits: false,
+            owes: false,
             last: false,
             length: opened.length,
             sound,
@@ -102,6 +105,8 @@ impl Video {
             self.since = None;
         }
         match &mut self.sound {
+            // (one that's ended before its picture isn't started again)
+            Some(sound) if on && sound.ended() => {}
             Some(sound) if on => sound.play(),
             Some(sound) => sound.pause(),
             None => {}
@@ -115,7 +120,8 @@ impl Video {
         if !self.on || self.ended() {
             return;
         }
-        if self.waits && stream.ahead(ENOUGH) && (self.next.is_some() || self.last) {
+        let settled = self.sound.as_ref().is_none_or(sound::Sound::settled);
+        if self.waits && settled && stream.ahead(ENOUGH) && (self.next.is_some() || self.last) {
             self.waits = false;
             self.run(true);
         } else if !self.waits && !stream.ahead(FEW) {
@@ -151,6 +157,10 @@ impl Plays for Video {
         }
     }
 
+    fn owes(&self) -> bool {
+        self.owes
+    }
+
     fn waits(&self) -> bool {
         self.waits
     }
@@ -173,6 +183,7 @@ impl Plays for Video {
             self.run(false);
         }
         self.last = false;
+        self.owes = matches!(self.media, Media::There(_));
         self.from = to;
         self.since = self.since.map(|_| Instant::now());
         self.next = None;
@@ -197,6 +208,9 @@ impl Plays for Video {
     }
 
     fn step(&mut self) -> bool {
+        if let Some(sound) = &mut self.sound {
+            sound.step();
+        }
         self.hold();
         let at = self.at();
         let mut any = false;
@@ -214,6 +228,9 @@ impl Plays for Video {
                     any = true;
                 }
                 later => {
+                    if any || later.is_some() || self.last {
+                        self.owes = false;
+                    }
                     self.next = later;
                     return any;
                 }
@@ -272,5 +289,13 @@ mod tests {
         assert!(holds(500) && !holds(6500) && holds(8500), "{here:?}");
         video.pause();
         assert!(!video.waits());
+        // (moved while it's paused to what isn't here: its frame owed, then drawn, nothing played)
+        held.store(true, Ordering::Relaxed);
+        video.seek(Duration::from_millis(6000));
+        video.step();
+        assert!(video.owes());
+        held.store(false, Ordering::Relaxed);
+        till(&mut video, "its frame at 6 s", |v| !v.owes());
+        assert_eq!(video.at(), Duration::from_millis(6000));
     }
 }

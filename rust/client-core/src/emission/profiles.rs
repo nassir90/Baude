@@ -448,18 +448,11 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    /// Tried till it's so, as the app does by asking again every so often: a place let go of can still be held for a
-    /// moment, by a process another test is starting (it has this one's files until it's its own program).
+    /// Tried again till it's so, as a window tries for the home socket: a program another test is starting holds a place
+    /// let go of here a moment longer.
     #[cfg(unix)]
-    fn soon(mut so: impl FnMut() -> bool) -> bool {
-        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !so() {
-            if std::time::Instant::now() > end {
-                return false;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        true
+    fn in_time(mut ok: impl FnMut() -> bool) -> bool {
+        (0..500).any(|_| ok() || { std::thread::sleep(std::time::Duration::from_millis(10)); false })
     }
 
     /// Run again as a second process by the test below: it serves the home socket if it can, says whether it does, and
@@ -511,22 +504,20 @@ mod tests {
         drop(input);
         assert!(!reached(), "it's gone");
         assert!(path.exists(), "its socket file stays");
-        let taken = soon(|| {
-            AtHome::keep(&mut ours, &path, &tx).unwrap();
-            ours.is_some()
-        });
-        assert!(taken && reached(), "taken the next time it's looked");
+        AtHome::keep(&mut ours, &path, &tx).unwrap();
+        assert!(ours.is_some() && reached(), "taken the next time it's looked");
         let (third, has) = start();
         assert!(!has);
         end(third);
         drop(ours);
         assert!(!path.exists());
-        assert!(soon(|| {
-            let (fourth, has) = start();
-            let served = has && reached();
-            end(fourth);
-            served
-        }));
+        let mut fourth = None;
+        assert!(in_time(|| {
+            let (child, has) = start();
+            if has { fourth = Some(child) } else { end(child) }
+            has
+        }) && reached());
+        end(fourth.unwrap());
     }
 
     #[cfg(unix)]
@@ -537,26 +528,23 @@ mod tests {
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
         let older = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).unwrap();
         let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
-        let (mut ours, mut keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
+        let (mut ours, keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
+        let taken = |ours: &mut Option<AtHome>| in_time(|| {
+            keep(ours);
+            ours.is_some()
+        });
         let first = older();
         keep(&mut ours);
         assert!(ours.is_none() && reached(), "it was there before");
         drop(first);
-        assert!(soon(|| {
-            keep(&mut ours);
-            ours.is_some()
-        }));
+        assert!(taken(&mut ours));
         // (it puts its own over ours, and takes that away as it goes)
         let second = older();
         keep(&mut ours);
         assert!(ours.is_none() && reached());
         drop(second);
         assert!(!reached());
-        assert!(soon(|| {
-            keep(&mut ours);
-            ours.is_some()
-        }));
-        assert!(reached());
+        assert!(taken(&mut ours) && reached());
     }
 
     #[cfg(unix)]

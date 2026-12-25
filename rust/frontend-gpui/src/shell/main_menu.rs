@@ -288,6 +288,10 @@ impl Shell {
             return;
         }
         if action == Action::Browser && let Some(host) = host {
+            // (its own browser is signed in as its operator)
+            if let Some(why) = self.network.read(|app| client_core::access::refused(app, &host, client_core::access::Level::HostWrite)) {
+                return self.toast(why, cx);
+            }
             super::side_panel::browser::remote_profile(self, host, cx);
             return;
         }

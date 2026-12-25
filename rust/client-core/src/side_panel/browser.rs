@@ -511,7 +511,9 @@ impl Pane {
         };
         // (the Bot's home first, then the rest of the one host list)
         self.hosts = self.network.read(|app| {
-            let listed = crate::host_filter::host_list(app, crate::host_filter::Listed::Reached);
+            // (a host's own browser, no Bot's, is only its operator's to see)
+            let own = self.whose.as_ref().is_some_and(|w| w.default);
+            let listed = crate::host_filter::host_list(app, if own { crate::host_filter::Listed::MayRun } else { crate::host_filter::Listed::Reached });
             let home_name = listed.iter().find(|h| h.remote == home).map(|h| h.name.clone()).unwrap_or_else(|| {
                 app.hosts.remotes.get(&home).and_then(|r| r.label().map(str::to_owned)).unwrap_or_else(|| home.clone())
             });
@@ -1050,9 +1052,15 @@ impl Pane {
             .collect()
     }
 
-    /// Whether the bar, tabs and prompts can be used (not read-only, not on a phone).
+    /// Whether the bar, tabs and prompts can be used (not read-only, not on a phone, its host's to use).
     pub fn drives(&self) -> bool {
-        !self.read_only && !self.phoned
+        !self.read_only && !self.phoned && self.barred().is_none()
+    }
+
+    /// Why it's only watched from here: its pages reach their machine's own files. None: it can be used.
+    pub fn barred(&self) -> Option<String> {
+        let host = self.remote.as_ref()?;
+        self.network.read(|app| crate::access::refused(app, host, crate::access::Level::HostWrite))
     }
 
     /// Whether the glow and pointer are drawn over the page now.
@@ -1157,7 +1165,7 @@ impl Pane {
 
     fn ask_then(&mut self, call: PaneCall, then: Then) {
         // (read-only: the page not driven, but a PDF of it still made; on a phone, nothing from here)
-        if (self.read_only && !matches!(call, PaneCall::SavePdf { .. })) || self.phoned {
+        if (self.read_only && !matches!(call, PaneCall::SavePdf { .. })) || self.phoned || self.barred().is_some() {
             return;
         }
         let (Some(whose), Some(remote)) = (self.whose.clone(), self.remote.clone()) else {
@@ -1440,7 +1448,7 @@ impl Pane {
 
     /// A streamed Bot's page laid out at the panel's shape, once for each size it's shown at; not while read-only.
     fn fit_page(&mut self) {
-        if self.read_only {
+        if self.read_only || self.barred().is_some() {
             return;
         }
         let size = self.page_size();

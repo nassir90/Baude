@@ -163,6 +163,7 @@ fn render_list<T: 'static>(
         let row = option(SharedString::from(format!("{id}-{}", item.key)), on, &theme);
         list = list.child(
             row.children(face(&item.key))
+                .children(crate::steps::mark(format!("{id}-{}", item.key), item.name.clone()))
                 .children(item.icon.map(|icon| {
                     svg()
                         .path(icon)

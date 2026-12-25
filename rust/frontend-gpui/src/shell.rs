@@ -367,9 +367,10 @@ fn snapshot_once_settled(
         let draw = |cx: &mut gpui::AsyncApp| {
             let _ = cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx));
         };
-        for _ in 0..240 {
+        // (one used as it goes needn't have a chat to show: whoever uses it waits for what's drawn)
+        for n in 0..240 {
             draw(cx);
-            if ready.exists() {
+            if ready.exists() || (n > 20 && frontend_gpui::steps::live()) {
                 break;
             }
             cx.background_executor()
@@ -395,6 +396,17 @@ fn snapshot_once_settled(
         #[cfg(feature = "snapshot")]
         let _ = cx.update_window(any, |_, window, cx| row_menu::snapshot_drag(window, cx));
         frontend_gpui::snapshot::pointer(any, cx).await;
+        #[cfg(feature = "snapshot")]
+        frontend_gpui::steps::run(
+            any,
+            |scene, window, cx| {
+                if let Ok(shell) = window.root::<Root>().flatten().ok_or(()).and_then(|root| root.read(cx).view().clone().downcast::<Shell>().map_err(|_| ())) {
+                    shell.update(cx, |shell, cx| shell.open_scene(scene, window, cx));
+                }
+            },
+            cx,
+        )
+        .await;
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         // (the browser-window scene: the Bot's browser's own window, the other one, is the shot)
@@ -3976,9 +3988,12 @@ impl Shell {
     }
 
     /// Where a new chat on host starts, asked for cwd: on another machine, the folder picked there (Open a folder on
-    /// <host>), else its home; this machine's folder isn't one there.
+    /// <host>), else its home (one it takes, where agents are held in a sandbox: access::held_folder); this machine's
+    /// folder isn't one there.
     fn new_chat_cwd(&self, host: &str, cwd: Option<String>) -> Option<String> {
-        if !self.is_here(host) && (cwd.is_none() || cwd == self.cwd) { self.remote_cwd.get(host).cloned() } else { cwd }
+        if !self.is_here(host) && (cwd.is_none() || cwd == self.cwd) {
+            self.remote_cwd.get(host).cloned().or_else(|| self.network.read(|app| client_core::access::held_folder(app, host)))
+        } else { cwd }
     }
 
     /// A new chat's options as picked, its group the one picked or listed, its mode (none picked) its model's.
@@ -4878,7 +4893,7 @@ impl Shell {
     /// The open chat, while it's what's looked at: this window in front, the chat the page shown, nothing over it.
     fn chat_in_front(&self) -> Option<HostItem> {
         let item = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty())?;
-        (self.window_active && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty()).then_some(item)
+        ((self.window_active || frontend_gpui::steps::live()) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty()).then_some(item)
     }
 
     /// The chat I'm in told to its host as that changes, for whoever else is in it (presence_set).

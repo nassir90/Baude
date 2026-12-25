@@ -7,7 +7,7 @@ use client_core::{
     row_menu::{self, Entry, RowAction, RowFacts},
     state::HostItem,
 };
-use gpui::{AnyElement, App, Context, IntoElement, ParentElement, Styled, Window, div, px};
+use gpui::{AnyElement, App, Context, InteractiveElement as _, IntoElement, ParentElement, StatefulInteractiveElement as _, Styled, Window, div, px};
 use gpui_kit::ActiveTheme;
 use gpui_kit::menu::{MenuAt, PopupMenu, PopupMenuItem};
 
@@ -35,6 +35,19 @@ pub(super) fn fill(
                         act(&s, f.clone(), action.clone(), window, cx);
                     }))
                 }
+                // (greyed, and why on hover)
+                Entry::Barred { label, why } => menu.item(
+                    PopupMenuItem::element(move |_, _| {
+                        let why = why.clone();
+                        div()
+                            .id(gpui::SharedString::from(format!("barred-{label}")))
+                            .w_full()
+                            .children(frontend_gpui::steps::mark(format!("barred-{label}"), why.clone()))
+                            .child(label.clone())
+                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(window, cx))
+                    })
+                    .disabled(true),
+                ),
                 Entry::Group { label, action, ticked } => {
                     let (s, f) = (shell.clone(), facts.clone());
                     menu.item(PopupMenuItem::new(label).checked(ticked).on_click(move |_, window, cx| {

@@ -21,7 +21,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
     relative,
 };
-use frontend_gpui::message_box;
+use frontend_gpui::{message_box, steps};
 use gpui_kit::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -742,7 +742,11 @@ pub fn render(
         for n in 0..questions.len() {
             let q = &questions[n];
             let key = q.key;
+            // (its answer, for a run used as it goes)
+            let answer = || lists::blocks_of(&saids[n].thread).iter().filter_map(|b| if let ChatBlock::Reply(said) = b.as_ref() { Some(said.clone()) } else { None }).collect::<String>();
+            let marked = steps::live().then(|| steps::mark(format!("side:{}", q.question), answer())).flatten();
             let head = row()
+                .children(marked)
                 .gap(px(12.))
                 .pl(px(12.))
                 .pr(px(6.))

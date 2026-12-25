@@ -4,5 +4,5 @@
   "feature": "An invitation lets one person in, once",
   "check": "Given an operator set on a machine, when its owner makes an invitation with a level and somebody uses its code on their own machine, then the two are in one mesh, each has the other's name and picture, and the new one has that level there and nothing on the other machines they reach through it. The code used again, or a day later, or changed in any way, is refused and says so.",
   "gtk": "",
-  "gpui": "baude-daemon tests/operators.rs; daemon-core operators and tailnet tests; rust/scenes/operators.sh invite (the code made); every run of it has Sam and Mina join by one"
+  "gpui": "baude-daemon tests/operators.rs; daemon-core operators and tailnet tests; rust/scenes/operators.sh invite (the code made); every run of it has Sam and Mina join by one; press, part 4b (made in one app, used in another, refused when wrong or used)"
 }

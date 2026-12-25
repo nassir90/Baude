@@ -30,6 +30,7 @@ use crate::{
     host_pages::{HostPagesHost, HostPagesOps as _, input},
     prefs_kit::{self as kit, Look, Response},
     resources::ResourcesHost,
+    steps::mark,
 };
 
 const FACE: f32 = 28.;
@@ -349,7 +350,7 @@ pub trait OperatorsOps: HostPagesHost {
                 .pl(px(12. + FACE + 12.))
                 .pr(px(12.))
                 .pb(px(10.))
-                .child(kit::column().flex_1().gap(px(2.)).children(lines.into_iter().map(|l| note(l, look))))
+                .child(kit::column().flex_1().gap(px(2.)).children(mark("try-said", lines.join("; "))).children(lines.into_iter().map(|l| note(l, look))))
                 .child(kit::text_button("try-cancel", say("common.cancel", &[])).on_click(cx.listener(|this, _, _, cx| {
                     let place = this.ops().trying.take().map(|t| t.place);
                     if let Some(sheet) = place.and_then(|p| this.sheet(&p)) {
@@ -570,6 +571,7 @@ pub trait OperatorsOps: HostPagesHost {
                     .cursor_pointer()
                     .text_color(look.dim)
                     .child(say("git.more_branches", &[("n", (more as i64).into())]))
+                    .children(mark(format!("{}-more", place.id()), ""))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(sheet) = this.sheet(&at) {
                             sheet.all_changes = true;
@@ -597,6 +599,7 @@ pub trait OperatorsOps: HostPagesHost {
                 }
                 let (host, profile) = (host.clone(), p.clone());
                 line.child(kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.fg))
+                    .children(mark(format!("profile-{}-{}", host.key, p.name), access::policy_said(&p.policy)))
                     .id(SharedString::from(format!("profile-{}-{}", host.key, p.name)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_profile(&host, Some(&profile), window, cx)))
@@ -613,6 +616,7 @@ pub trait OperatorsOps: HostPagesHost {
                     .justify_center()
                     .cursor_pointer()
                     .child(kit::icon("adwaita/list-add-symbolic.svg", 16.).text_color(look.fg))
+                    .children(mark(format!("profile-new-{}", host.key), ""))
                     .tooltip(tip(say("common.add", &[])))
                     .on_click(cx.listener(move |this, _, window, cx| this.edit_profile(&host, None, window, cx)))
                     .into_any_element(),
@@ -711,7 +715,7 @@ pub trait OperatorsOps: HostPagesHost {
             }
             Dialog::Join { code, failed, asking } => {
                 let (code, failed, asking) = (code.clone(), failed.clone(), *asking);
-                let extra = kit::column().gap(px(8.)).child(Input::new(&code)).children(failed.map(|why| note(why, look)));
+                let extra = kit::column().gap(px(8.)).child(div().child(Input::new(&code)).children(mark("join-code", ""))).children(failed.map(|why| note(why.clone(), look).children(mark("join-failed", why))));
                 let join = kit::response("join-do", say("operators.join_do", &[]), Response::Suggested)
                     .disabled(asking || code.read(cx).value().trim().is_empty())
                     .on_click(cx.listener(|this, _, _, cx| this.join(cx)))
@@ -813,7 +817,7 @@ pub trait OperatorsOps: HostPagesHost {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let now = access::profile_of(chat);
-        let contained: Option<Contained> = chat.sandbox.as_ref().map(|s| access::contained(s, host));
+        let contained: Option<Contained> = access::contained(chat, host);
         if now.is_none() && contained.is_none() {
             return None;
         }
@@ -845,7 +849,7 @@ pub trait OperatorsOps: HostPagesHost {
         };
         let line = kit::action_row(say("access.profile", &[]), contained.as_ref().map(|c| c.said.clone().into()), vec![], vec![end], look);
         Some(match contained {
-            Some(c) => div().id("agent-sandbox").w_full().tooltip(tip(c.why)).child(line).into_any_element(),
+            Some(c) => div().id("agent-sandbox").children(mark("agent-sandbox", c.said.clone())).w_full().tooltip(tip(c.why)).child(line).into_any_element(),
             None => line.into_any_element(),
         })
     }
@@ -866,7 +870,7 @@ pub trait OperatorsOps: HostPagesHost {
             .collect();
         let sandbox = self.choice_menu("profile-sandbox".into(), access::sandbox_named(policy.sandbox), sandboxes, look, cx);
         let mut rows = vec![
-            kit::row().w_full().p(px(8.)).child(Input::new(&name)).into_any_element(),
+            kit::row().w_full().p(px(8.)).child(Input::new(&name)).children(mark("profile-name", "")).into_any_element(),
             kit::action_row(say("access.sandbox", &[]), None, vec![], vec![sandbox], look).into_any_element(),
         ];
         // (with no sandbox its shell reaches everything: a level would say what isn't so)
@@ -914,6 +918,7 @@ pub trait OperatorsOps: HostPagesHost {
                         // (all of it, however many addresses it names; one very long scrolls)
                         .max_h(px(280.))
                         .overflow_y_scroll()
+                        .children(mark("invite-code", code.clone()))
                         .child(crate::words::words("invite-code", code)),
                 )
                 .children(until.map(|t| note(say("operators.invite_until", &[("time", when::clock_ahead(t, when::now()).into())]), look)));
@@ -970,7 +975,7 @@ pub trait OperatorsOps: HostPagesHost {
         *asking = true;
         let msg = operators::join_msg(&code.read(cx).value());
         let Some(here) = self.res_local() else { return };
-        self.res_call_host::<_, client_core::wire::types::Accepted>(&here, msg, cx, |this, reply, cx| match reply {
+        self.res_call_host::<_, OperatorReply>(&here, msg, cx, |this, reply, cx| match reply {
             Ok(_) => this.close_dialog(cx),
             Err(why) => {
                 if let Some(Dialog::Join { failed, asking, .. }) = &mut this.ops().dialog {
@@ -1008,10 +1013,17 @@ pub trait OperatorsOps: HostPagesHost {
     }
 
     fn pick_picture(&mut self, cx: &mut Context<Self>) {
-        let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None });
+        // (a run used as it goes opens no panel: it's given the file)
+        let asked = match crate::steps::file() {
+            Some(file) => Err(file),
+            None => Ok(cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: false, prompt: None })),
+        };
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = paths.await else { return };
-            let Some(path) = paths.into_iter().next() else { return };
+            let picked = match asked {
+                Err(file) => file,
+                Ok(paths) => paths.await.ok().and_then(Result::ok).flatten().and_then(|paths| paths.into_iter().next()),
+            };
+            let Some(path) = picked else { return };
             let read = cx.background_spawn(async move { std::fs::read(&path) }).await;
             let _ = this.update(cx, |this, cx| match read {
                 Ok(bytes) => this.operator_edit(Edit::Picture(Some(bytes)), cx),
@@ -1039,7 +1051,7 @@ pub trait OperatorsOps: HostPagesHost {
                 .p(px(16.))
                 .gap(px(16.))
                 .child(faces::person(&shown, 64.))
-                .child(div().flex_1().child(Input::new(&entry)))
+                .child(div().flex_1().child(Input::new(&entry)).children(mark("operator-name", entry.read(cx).value().to_string())))
                 .when(me.is_none() || changed, |r| r.child(save))
                 .into_any_element(),
         ];
@@ -1055,6 +1067,7 @@ pub trait OperatorsOps: HostPagesHost {
                     .p(px(2.))
                     .cursor_pointer()
                     .child(div().size_full().rounded_full().bg(faces::hex(c)))
+                    .children(mark(format!("colour-{c}"), if on { "on" } else { "" }))
                     .on_click(cx.listener(move |this, _, _, cx| this.operator_edit(Edit::Color(Some(c.into())), cx)))
             });
             rows.push(kit::action_row(say("operators.color", &[]), None, vec![], vec![kit::row().gap(px(4.)).children(swatches.collect::<Vec<_>>()).into_any_element()], look).into_any_element());

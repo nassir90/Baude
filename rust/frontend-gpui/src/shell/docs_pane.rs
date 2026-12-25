@@ -527,6 +527,9 @@ impl DocsPane {
     }
 
     fn press(&mut self, accept: bool, cx: &mut Context<Self>) {
+        if self.core.barred().is_some() {
+            return;
+        }
         let mut hold = Hold::default();
         hold.press();
         self.hold = Some((accept, hold));
@@ -599,7 +602,7 @@ impl DocsPane {
 
     /// Whether the page may be written in now (while it's being saved too).
     fn can_write(&self) -> bool {
-        self.core.editable && (self.core.sensitive || self.core.saving())
+        self.core.editable && self.core.barred().is_none() && (self.core.sensitive || self.core.saving())
     }
 
     /// The page's box, made as it's first drawn, and given what the core has whenever that's changed other than by
@@ -783,6 +786,7 @@ impl DocsPane {
         let width = if self.full_width { 100_000. } else { WIDTH };
         div()
             .id("docs-page")
+            .children(frontend_gpui::steps::mark("docs-page", self.core.tracked().kept.clone()))
             .flex_1()
             .min_h_0()
             .min_w_0()
@@ -815,6 +819,7 @@ impl DocsPane {
             .and_then(|(accept, h)| h.fill().map(|f| (*accept, if f < 1. { f } else { 0. })));
         let text = bar.text();
         let compact = self.pages_open;
+        let barred = self.core.barred().map(str::to_owned);
         let action = |accept: bool, this: &Self, cx: &mut Context<Self>| {
             let name = if accept { "accept" } else { "reject" };
             let fill = this
@@ -843,16 +848,9 @@ impl DocsPane {
                         cx.notify();
                     }
                 }))
-                .tooltip(move |window, cx| {
-                    gpui_kit::tooltip::Tooltip::new(say(
-                        if accept {
-                            "bot_memory.accept_visible"
-                        } else {
-                            "bot_memory.reject_visible"
-                        },
-                        &[],
-                    ))
-                    .build(window, cx)
+                .tooltip({
+                    let tip = barred.clone().unwrap_or_else(|| say(if accept { "bot_memory.accept_visible" } else { "bot_memory.reject_visible" }, &[]));
+                    move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx)
                 })
                 // (rounded itself: a box's clip is square, so the round box over it didn't round its fill)
                 .child(
@@ -946,6 +944,8 @@ impl Render for DocsPane {
             }
         }
         let shown = self.core.target().is_some();
+        let barred = self.core.target().and_then(|t| self.network.read(|app| client_core::access::docs_refused(app, &t.host, &t.session)));
+        self.core.set_barred(barred.clone());
         // the bar: breadcrumb, Open in Record, the list's toggle
         let bar = (self.core.listed() && shown).then(|| {
             let crumbs = self.core.crumbs();
@@ -1037,6 +1037,15 @@ impl Render for DocsPane {
                 .pr(px(6.))
                 .py(px(4.))
                 .child(trail)
+                // (only to read: why)
+                .children(barred.map(|why| {
+                    div()
+                        .id("docs-barred")
+                        .px(px(4.))
+                        .children(frontend_gpui::steps::mark("docs-barred", why.clone()))
+                        .child(icon("adwaita/changes-prevent-symbolic.svg").text_color(theme.muted_foreground))
+                        .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(window, cx))
+                }))
                 .child(
                     flat("open-in-record")
                         .tooltip(say("bot_memory.open_in_record", &[]))

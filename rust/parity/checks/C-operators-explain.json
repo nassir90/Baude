@@ -4,5 +4,5 @@
   "feature": "What a change of access would do is shown before it's made",
   "check": "Given the access page, or an agent with the access tool, when a level or a share is tried, then it says for each person it touches what they'd gain and lose, in words, and warns where the change is more than it looks; nothing's changed. Asked of one chat, it says who can read, ask and write, and what gives it to them. A change made is in the log with who made it and when, and undoing it puts back what was there.",
   "gtk": "",
-  "gpui": "baude-daemon tests/operators.rs each_has_what_they_were_given_and_no_more; rust/scenes/operators.sh try (what it would do, not applied) and changes (the log, with Undo)"
+  "gpui": "baude-daemon tests/operators.rs each_has_what_they_were_given_and_no_more; rust/scenes/operators.sh try (what it would do, not applied) and changes (the log, with Undo); press, part 2 (applied and undone, the host asked each time)"
 }

@@ -81,9 +81,10 @@ pub struct RowFacts {
     /// What I may do with it; and whether I may share it, archive it and trash it (mine, or its host's mine to run).
     pub can: Shared,
     pub keeps: bool,
-    /// What I may do on its host.
+    /// Whether I may start chats on its host.
     pub starts: bool,
-    pub runs: bool,
+    /// Why I can't make it a Bot, or change it as one; None: I can.
+    pub barred: Option<String>,
     /// Its model can be a Bot: one whose program is told who it is and given a Bot's tools.
     pub model_can_be_bot: bool,
     /// The ops its host takes (a host naming none takes them all).
@@ -111,7 +112,7 @@ impl RowFacts {
             can: access::can(chat),
             keeps: access::owns(app, item),
             starts: access::has(app, &item.host, Level::BaudeWrite),
-            runs: access::has(app, &item.host, Level::HostWrite),
+            barred: access::refused(app, &item.host, Level::HostWrite),
             // (claude's, codex's: not Apple's or a local MLX model)
             model_can_be_bot: match model.as_deref() {
                 None => true,
@@ -128,7 +129,7 @@ impl RowFacts {
     }
 
     fn can_be_bot(&self) -> bool {
-        self.alive && self.runs && self.takes("bot") && (self.bot.is_some() || self.model_can_be_bot)
+        self.alive && self.takes("bot") && (self.bot.is_some() || self.model_can_be_bot)
     }
 }
 
@@ -166,6 +167,8 @@ pub enum RowAction {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
     Item { label: String, action: RowAction, enabled: bool },
+    /// An item that's greyed, and why: what it does would be refused.
+    Barred { label: String, why: String },
     /// A submenu: its sections.
     Submenu { label: String, sections: Vec<Vec<Entry>> },
     /// A group of Move to Group's list, ticked if it's the chat's.
@@ -174,6 +177,14 @@ pub enum Entry {
 
 fn item(key: &str, action: RowAction, enabled: bool) -> Entry {
     Entry::Item { label: say(key, &[]), action, enabled }
+}
+
+/// An item that makes or changes a Bot.
+fn bots(key: &str, action: RowAction, facts: &RowFacts) -> Entry {
+    match &facts.barred {
+        None => item(key, action, true),
+        Some(why) => Entry::Barred { label: say(key, &[]), why: why.clone() },
+    }
 }
 
 /// The menu for a row right-clicked, as sections (a rule between each). groups: Move to Group's submenu (groups_menu);
@@ -220,12 +231,12 @@ pub fn menu(facts: &RowFacts, groups: Vec<Vec<Entry>>, cut: usize) -> Vec<Vec<En
         }
         out.push(vec![
             item("sidebar.new_session", RowAction::NewSession, true),
-            item("bot_settings.settings", RowAction::BotSettings, true),
+            bots("bot_settings.settings", RowAction::BotSettings, facts),
             Entry::Submenu {
                 label: say("bot_memory.edit", &[]),
                 sections: vec![vec![
-                    item("common.rename", RowAction::Rename, true),
-                    item("sidebar.change_photo", RowAction::BotSettings, true),
+                    bots("common.rename", RowAction::Rename, facts),
+                    bots("sidebar.change_photo", RowAction::BotSettings, facts),
                 ]],
             },
             item("sidebar.unbot", RowAction::Unbot, true),
@@ -247,7 +258,7 @@ pub fn menu(facts: &RowFacts, groups: Vec<Vec<Entry>>, cut: usize) -> Vec<Vec<En
             make.insert(0, item("sidebar.new_session", RowAction::NewSession, true));
         }
         if facts.can_be_bot() && (facts.top || (facts.bot_of && !facts.archived)) {
-            make.push(item("bot_settings.promote", RowAction::BotSettings, true));
+            make.push(bots("bot_settings.promote", RowAction::BotSettings, facts));
         }
         out.push(make);
         out.push(moves);
@@ -545,7 +556,7 @@ mod tests {
             can: Shared::Write,
             keeps: true,
             starts: true,
-            runs: true,
+            barred: None,
             model_can_be_bot: true,
             ops: None,
         }
@@ -559,7 +570,7 @@ mod tests {
                     .filter_map(|e| match e {
                         Entry::Item { action, .. } => Some(action.clone()),
                         Entry::Submenu { .. } => Some(RowAction::MoveToGroup("▸".into())),
-                        Entry::Group { .. } => None,
+                        Entry::Group { .. } | Entry::Barred { .. } => None,
                     })
                     .collect()
             })
@@ -615,12 +626,19 @@ mod tests {
         use RowAction::*;
         let sub = || MoveToGroup("▸".into());
         // (shared with me to read, on a host I may start nothing on: nothing)
-        let read = RowFacts { can: Shared::Read, keeps: false, starts: false, runs: false, ..facts() };
+        let read = RowFacts { can: Shared::Read, keeps: false, starts: false, barred: Some("Host Write is needed on Desk".into()), ..facts() };
         assert!(menu(&read, vec![], 0).is_empty());
         let ask = RowFacts { can: Shared::Ask, starts: true, ..read.clone() };
         assert_eq!(actions(&menu(&ask, vec![], 0)), vec![vec![NewSession]]);
-        // (to write: named and stopped, but not shared on, archived, trashed or made a Bot)
+        // (to write: named and stopped, but not shared on, archived or trashed; and to make a Bot of it, why not)
         let write = RowFacts { can: Shared::Write, busy: true, ..ask };
+        let why = |entry: &Entry| if let Entry::Barred { label, why } = entry { Some((label.clone(), why.clone())) } else { None };
+        let needs = "Host Write is needed on Desk".to_owned();
+        assert_eq!(why(&menu(&write, vec![], 0)[0][2]), Some((say("bot_settings.promote", &[]), needs.clone())));
+        // (a Bot: talked to, not changed)
+        let bot = menu(&RowFacts { bot: Some("Fern".into()), ..write.clone() }, vec![], 0);
+        let Entry::Submenu { sections, .. } = &bot[0][2] else { panic!("no Edit") };
+        assert_eq!([why(&bot[0][1]), why(&sections[0][0]), why(&sections[0][1])].into_iter().flatten().map(|(_, why)| why).collect::<Vec<_>>(), [needs.as_str(); 3]);
         assert_eq!(actions(&menu(&write, vec![], 0)), vec![vec![NewSession, Rename], vec![sub(), Stop]]);
     }
 

@@ -6,7 +6,7 @@ use baude_wire::types::{
     Access, AccessChange, AccessChat, AccessExplain, AccessExplained, AccessReply, AccessSet, AccessSetLevel,
     AccessSetReply, AccessSetShare, AccessState, AccessStateLevel, AccessTry, AccessTryLevel, AccessTryShare,
     AgentPolicy, AgentPolicyLevel, AgentPolicySandbox, AgentPolicySet, AgentProfile, AgentProfiles, GrantLevel, OperatorInviteLevel,
-    SandboxState, Session, SessionCan, ShareLevel,
+    Session, SessionCan, ShareLevel,
 };
 
 use crate::{
@@ -486,10 +486,42 @@ pub fn has(app: &AppState, host: &str, level: Level) -> bool {
     app.hosts.remotes.get(host).is_none_or(|r| r.level.is_none_or(|had| had >= level))
 }
 
+/// Why whoever's at this app can't do what needs a level on a host; None where they can (has).
+pub fn refused(app: &AppState, host: &str, level: Level) -> Option<String> {
+    let name = || app.hosts.remotes.get(host).and_then(|r| r.label()).unwrap_or(host).to_owned();
+    (!has(app, host, level)).then(|| say("access.needs", &[("level", level.named().into()), ("host", name().as_str().into())]))
+}
+
+/// Why they can't write in a notebook, nor take or refuse what's proposed in it; None where they can. The Shared one is
+/// read by every agent on every host, so it's written in with Host Write; a Bot's, by whoever may write in its chat.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn docs_refused(app: &AppState, host: &str, session: &str) -> Option<String> {
+    if session == crate::docs::SHARED {
+        return refused(app, host, Level::HostWrite);
+    }
+    chat_refused(app, &HostItem { host: host.to_owned(), id: session.to_owned() })
+}
+
+/// Why nothing of a chat's or a Bot's can be written, stopped or deleted by them; None where it can.
+pub fn chat_refused(app: &AppState, item: &HostItem) -> Option<String> {
+    (may(app, item) < Shared::Write).then(|| {
+        let name = app.hosts.remotes.get(&item.host).and_then(|r| r.label()).unwrap_or(&item.host);
+        say("access.needs_share", &[("level", Level::BaudeWrite.named().into()), ("host", name.into())])
+    })
+}
+
 /// Whether an agent started on a host for whoever's at this app is kept in a sandbox whatever they'd pick: they're
 /// below Host Write there.
 pub fn held(app: &AppState, host: &str) -> bool {
     !has(app, host, Level::HostWrite)
+}
+
+/// Where a held chat starts on a host with no folder picked there: the latest of its chats' folders that isn't its home
+/// or above it, which it refuses (access.not_in_home). None: nothing held, or no such chat.
+pub fn held_folder(app: &AppState, host: &str) -> Option<String> {
+    let remote = app.hosts.remotes.get(host).filter(|_| held(app, host))?;
+    let home = remote.info.as_ref()?.home.as_deref()?;
+    remote.chats.iter().filter_map(|c| c.cwd.clone().flatten()).find(|cwd| !cwd.is_empty() && !std::path::Path::new(home).starts_with(cwd))
 }
 
 /// Whether a mode is one a held agent may be started in: those that ask before what its sandbox doesn't keep in.
@@ -580,15 +612,20 @@ pub struct Contained {
     pub why: String,
 }
 
-pub fn contained(state: &SandboxState, host: &str) -> Contained {
+/// None: its host doesn't say.
+pub fn contained(chat: &Session, host: &str) -> Option<Contained> {
+    let state = chat.sandbox.as_ref()?;
     let on = state.on.flatten();
     let by = state.by.as_ref().and_then(Option::as_deref).unwrap_or_default();
+    let wanted = chat.policy.as_ref().is_some_and(|p| p.sandbox != AgentPolicySandbox::None);
     let said = match on {
+        // (its profile changed as it ran: it's started again with the next message)
+        Some(false) if wanted => say("access.sandbox_next", &[]),
         Some(true) => say("access.sandbox_on", &[("program", by.into())]),
         Some(false) => say("access.sandbox_off", &[("host", host.into())]),
         None => say("access.sandbox_unknown", &[]),
     };
-    Contained { on, said, why: state.why.clone() }
+    Some(Contained { on, said, why: state.why.clone() })
 }
 
 /// What sharing a chat for writing lends with it: its host, where its agent has no sandbox.
@@ -706,7 +743,44 @@ mod tests {
         assert_eq!(lends(Some(&chat(json!(true))), "studio"), "Its agent does for them what it may do for its owner, in its sandbox");
         // (not known is not said to be contained)
         assert_eq!(lends(Some(&chat(json!(null))), "studio"), lends(None, "studio"));
-        assert_eq!(contained(chat(json!(true)).sandbox.as_ref().unwrap(), "studio").said, "Sandboxed by Claude Code");
+        assert_eq!(contained(&chat(json!(true)), "studio").unwrap().said, "Sandboxed by Claude Code");
+        // (given a sandbox as it runs without one: it has it from its next message, and till then says it hasn't)
+        let mut changed = chat(json!(false));
+        assert_eq!(contained(&changed, "studio").unwrap().said, "No sandbox: Host Write on studio");
+        changed.policy = Some(AgentPolicy { sandbox: AgentPolicySandbox::ReadOnly, level: AgentPolicyLevel::HostRead });
+        assert_eq!(contained(&changed, "studio").unwrap().said, "No sandbox till its next message");
+    }
+
+    #[test]
+    fn given_no_folder_picked_when_a_held_chat_starts_then_its_in_the_latest_chats_that_isnt_the_home() {
+        let mut app = AppState::default();
+        let mut host = crate::hosts::Remote::new(0, "desk".into(), Default::default(), crate::hosts::FoundBy::Local);
+        host.info = Some(serde_json::from_value(json!({"id": "desk", "home": "/home/sam"})).unwrap());
+        host.chats = ["/home/sam", "/home", "/home/sam/garden", "/home/sam/older"].map(|cwd| serde_json::from_value(json!({"id": cwd, "cwd": cwd})).unwrap()).to_vec();
+        host.level = Some(Level::BaudeWrite);
+        app.hosts.remotes.insert("desk".into(), host);
+        assert_eq!(held_folder(&app, "desk").as_deref(), Some("/home/sam/garden"));
+        // (with Host Write its home does, as ever)
+        app.hosts.remotes.get_mut("desk").unwrap().level = Some(Level::HostWrite);
+        assert_eq!(held_folder(&app, "desk"), None);
+    }
+
+    #[test]
+    fn given_a_host_somebody_elses_when_below_host_write_then_what_needs_it_says_so() {
+        let mut app = AppState::default();
+        let mut host = crate::hosts::Remote::new(0, "desk".into(), Default::default(), crate::hosts::FoundBy::Local);
+        host.alias = Some("Desk".into());
+        host.chats = vec![serde_json::from_value(json!({"id": "bot", "can": "write"})).unwrap(), serde_json::from_value(json!({"id": "asks", "can": "ask"})).unwrap()];
+        host.level = Some(Level::BaudeWrite);
+        app.hosts.remotes.insert("desk".into(), host);
+        assert_eq!(refused(&app, "desk", Level::HostWrite).as_deref(), Some("Host Write is needed on Desk"));
+        assert_eq!(refused(&app, "desk", Level::BaudeWrite), None);
+        // (its Shared docs only with Host Write; a Bot's by whoever may write to it)
+        assert_eq!(docs_refused(&app, "desk", crate::docs::SHARED).as_deref(), Some("Host Write is needed on Desk"));
+        assert_eq!(docs_refused(&app, "desk", "bot"), None);
+        assert!(docs_refused(&app, "desk", "asks").is_some());
+        app.hosts.remotes.get_mut("desk").unwrap().level = Some(Level::HostWrite);
+        assert_eq!((refused(&app, "desk", Level::HostWrite), docs_refused(&app, "desk", crate::docs::SHARED)), (None, None));
     }
 
     #[test]

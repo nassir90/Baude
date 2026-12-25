@@ -7,6 +7,8 @@
 #
 #   rust/scenes/operators.sh OUT [SHOT …]     all of them, or some: chat read ask share access changes try invite
 #                                             operator usage mesh hosts; MODES="light dark"
+#   rust/scenes/operators.sh OUT press        no pictures: what people do pressed in their real apps, each result asked
+#                                             of the daemons (operators_press.py; ONLY="1 4": those parts of it)
 #
 # Needs cargo build -p baude-daemon -p baude-testkit, -p client-core --example at-app and -p frontend-gpui --features
 # snapshot (macOS: and runtime-shaders).
@@ -45,7 +47,9 @@ as() {  # HOST NAME=VALUE… COMMAND…
         BAUDE_MENU_BAR=0 BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1 \
         BAUDE_NETWORK_FILE="$box/network" "$@"
 }
-named() { case $1 in studio) echo Studio ;; desk) echo Desk ;; loft) echo Loft ;; attic) echo Attic ;; esac; }
+named() { case $1 in studio) echo Studio ;; desk) echo Desk ;; loft) echo Loft ;; attic) echo Attic ;; shed) echo Shed ;; esac; }
+# (one more, whom nobody knows, for press: Noor's, joined by an invitation)
+case " ${shots[*]} " in *" press "*) hosts+=(shed) ;; esac
 for h in "${hosts[@]}"; do
     mkdir -p "$box/$h"/{home,config,data,state,cache,claude}; mkdir -m 700 "$box/$h"/{run,xrun,server}
 done
@@ -56,7 +60,7 @@ serve() {
     as "$1" BAUDE_SSH="$box/ssh" BAUDE_MESH_ADDRESS=$address "$daemon" serve --mesh --no-menu-bar --name "$(named "$1")" --group scenes --state "$box/$1/server" \
         --socket "$box/$1/run/host.sock" --exit-after-hours 0
 }
-for h in desk loft attic studio; do
+for h in "${hosts[@]:1}" studio; do
     serve "$h" >"$box/$h.log" 2>&1 </dev/null & pids+=("$!")
     for _ in $(seq 300); do [ -S "$box/$h/run/host.sock" ] && break; sleep 0.1; done
 done
@@ -141,6 +145,17 @@ say() { printf '%s {"op":"input","session":"%s","msg":{"type":"user","uuid":"%s"
 at desk "$(say Studio "$plan" "Can the greenhouse go on the south wall instead?")" "wait 6" >/dev/null
 at loft "$(say Studio "$plan" "What would that do to the budget?")" "wait 6" >/dev/null
 at studio "$(say Studio "$plan" "Go with the south wall")" "wait 6" >/dev/null
+if [[ " ${shots[*]} " == *" press "* ]]; then
+    # (as, for a program of its own: HOST NAME=VALUE… COMMAND…)
+    { echo '#!/usr/bin/env bash'; declare -p box target answers; declare -f as; echo 'as "$@"'; } >"$box/in"; chmod 700 "$box/in"
+    face 6C5CE7 hills | base64 -D >"$box/new.png" 2>/dev/null || face 6C5CE7 hills | base64 -d >"$box/new.png"
+    /usr/bin/python3 -I "$root/scenes/operators_press.py" "$(/usr/bin/python3 -I -c 'import json, sys; print(json.dumps(dict(a.split("=", 1) for a in sys.argv[1:])))' \
+        box="$box" out="$out" app="$app" at_app="$target/examples/at-app" picture="$box/new.png" ada="$ada" sam="$sam" mina="$mina" \
+        plan="$plan" rota="$rota" notes="$notes" seeds="$(id seeds)")"
+    pressed=$?; rest=(); for s in "${shots[@]}"; do [ "$s" = press ] || rest+=("$s"); done
+    [ ${#rest[@]} -gt 0 ] || exit $pressed
+    shots=("${rest[@]}")
+fi
 # (both of them in it while the pictures are drawn, Sam typing)
 in_it() {  # HOST TYPING
     local n=0

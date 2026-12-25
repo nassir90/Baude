@@ -58,6 +58,7 @@
     "sandbox_read_only": "Writes nothing",
     "sandbox_on": "Sandboxed by {$program}",
     "sandbox_off": "No sandbox: Host Write on {$host}",
+    "sandbox_next": "No sandbox till its next message",
     "sandbox_unknown": "Not known till its agent runs",
     "can_see": "see the host",
     "can_baude_read": "read its chats and usage",

@@ -97,7 +97,7 @@
     },
     {
       "name": "Bot items",
-      "shows": "Only for a top-level session on a host that is alive, supports Bots, and runs a model of Claude's, pi's or Codex's program (not a fork): either \"Promote…\" (a plain chat) or both \"Bot Settings…\" and \"Turn Back into a Chat\" (a Bot). They sit right after Rename…, before Move to Group.",
+      "shows": "Only for a top-level session on a host that is alive, supports Bots, and runs a model of Claude's, pi's or Codex's program (not a fork): either \"Promote…\" (a plain chat) or both \"Bot Settings…\" and \"Turn Back into a Chat\" (a Bot). They sit right after Rename…, before Move to Group. On another person's host where you have less than Host Write they're greyed out, as is a Bot's Rename…, with the reason in a tooltip (access.*).",
       "copy": [
         "bot_settings.promote",
         "bot_settings.settings",

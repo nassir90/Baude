@@ -21,7 +21,9 @@ impl Shell {
         if here.as_deref() == Some(host.as_str()) {
             return None;
         }
-        self.remote_cwd.get(&host).cloned().or_else(|| self.network.read(|app| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone()))
+        self.remote_cwd.get(&host).cloned().or_else(|| {
+            self.network.read(|app| client_core::access::held_folder(app, &host).or_else(|| app.hosts.remotes.get(&host)?.info.as_ref()?.home.clone()))
+        })
     }
 
     pub(super) fn ask_host_folder(&mut self, host: String, window: &mut Window, cx: &mut Context<Self>) {

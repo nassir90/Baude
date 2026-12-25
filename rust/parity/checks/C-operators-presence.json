@@ -4,5 +4,5 @@
   "feature": "Who's in a chat, and who's writing",
   "check": "Given two people with the same chat open, when one is in it, the other sees their picture on its row and in its header, and that they're writing while they do, gone within 6 seconds of their stopping and at once when their app closes. Somebody who can't read the chat is told only that they're about; somebody with nothing on the host is told nothing. None of it is written down.",
   "gtk": "",
-  "gpui": "baude-daemon tests/operators.rs whos_there_and_writing_is_seen_by_those_who_read_the_chat; rust/scenes/operators.sh chat (faces on its row and in its header, Sam typing); client-core presence.rs tests"
+  "gpui": "baude-daemon tests/operators.rs whos_there_and_writing_is_seen_by_those_who_read_the_chat; rust/scenes/operators.sh chat (faces on its row and in its header, Sam typing); press, part 1 (two apps on two hosts, each seen by the other); client-core presence.rs and network.rs tests"
 }

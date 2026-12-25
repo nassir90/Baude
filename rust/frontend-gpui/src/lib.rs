@@ -25,6 +25,8 @@ pub mod alert;
 #[cfg(feature = "gpui")]
 pub mod snapshot;
 #[cfg(feature = "gpui")]
+pub mod steps;
+#[cfg(feature = "gpui")]
 pub mod term;
 #[cfg(feature = "gpui")]
 pub mod term_bots;

@@ -1054,6 +1054,10 @@ impl Shell {
     fn pane_open(&mut self, kind: Kind, host: Option<String>, url: Option<String>, keys: bool, window: &mut Window, cx: &mut Context<Self>) -> Result<PaneId, String> {
         let here = self.pane_host(None);
         let host = host.map_or_else(|| here.clone(), Ok)?;
+        // (a shell there, or its own browser)
+        if let Some(why) = self.network.read(|app| client_core::access::refused(app, &host, client_core::access::Level::HostWrite)) {
+            return Err(why);
+        }
         let quad = self.quad.as_ref().ok_or("No panes here")?;
         match kind {
             Kind::Chat => Err("A chat's pane is its well".into()),
@@ -1097,10 +1101,6 @@ impl Shell {
                 Ok(PaneId::Browser(n))
             }
             Kind::Terminal => {
-                use client_core::access::{Level, has};
-                if !self.network.read(|app| has(app, &host, Level::HostWrite)) {
-                    return Err(say("access.needs", &[("level", Level::HostWrite.named().into()), ("host", self.res_host_name(&host).into())]));
-                }
                 let n = self.next_pane();
                 let runs = self.terminal_runs();
                 let term = cx.new(|cx| {

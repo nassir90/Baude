@@ -105,7 +105,7 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
 /// down there), "X:Y" (moved there, the button as it is), "up" (let go of there), "key=r", "key=cmd-f" or "key=shift-enter" (pressed),
 /// "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
 pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
-    use gpui::{Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
     let steps = std::env::var("BAUDE_POINTER").unwrap_or_default();
     fn place(s: &str) -> Option<gpui::Point<gpui::Pixels>> {
         let (x, y) = s.split_once(':')?;
@@ -129,11 +129,7 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             let button = held.take().unwrap_or(MouseButton::Left);
             vec![PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 })]
         } else if let Some(key) = step.strip_prefix("key=") {
-            let (platform, key) = key.strip_prefix("cmd-").map_or((false, key), |key| (true, key));
-            let (shift, key) = key.strip_prefix("shift-").map_or((false, key), |key| (true, key));
-            let key_char = (!platform && key.chars().count() == 1).then(|| key.to_owned());
-            let key = Keystroke { key: key.to_owned(), key_char, modifiers: Modifiers { platform, shift, ..modifiers } };
-            let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
+            self::key(window, key, cx);
             vec![]
         } else if let Some(ms) = step.strip_prefix("wait=").and_then(|ms| ms.parse::<u64>().ok()) {
             for _ in 0..ms / 100 {
@@ -153,6 +149,16 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             let _ = cx.update_window(window, drawn);
         }
     }
+}
+
+/// A key pressed, as BAUDE_POINTER names it ("cmd-shift-z").
+pub(crate) fn key(window: AnyWindowHandle, key: &str, cx: &mut AsyncApp) {
+    use gpui::{Keystroke, Modifiers};
+    let (platform, key) = key.strip_prefix("cmd-").map_or((false, key), |key| (true, key));
+    let (shift, key) = key.strip_prefix("shift-").map_or((false, key), |key| (true, key));
+    let key_char = (!platform && key.chars().count() == 1).then(|| key.to_owned());
+    let key = Keystroke { key: key.to_owned(), key_char, modifiers: Modifiers { platform, shift, ..Default::default() } };
+    let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
 }
 
 /// Waited for between a frame drawn by hand and image: on Linux it's on screen, where image reads it, only once gpui's

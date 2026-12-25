@@ -201,6 +201,15 @@ pub fn list_foot(count: String, loading: bool, cx: &gpui::App) -> Div {
     div().w_full().flex().text_size(px(12.)).children(loading.then(|| loading_dots(cx))).child(div().flex_1()).child(count)
 }
 
+/// A button greyed where what it does would be refused, its tip why in place of what it does.
+pub fn barred(button: Button, id: &str, why: Option<&str>) -> Button {
+    let button = button.children(crate::steps::mark(id, why.unwrap_or_default()));
+    match why {
+        Some(why) => gpui_kit::Disableable::disabled(button, true).opacity(0.4).tooltip(why.to_owned()),
+        None => button,
+    }
+}
+
 /// A compact 28 px header or sidebar button: an icon, a label, or both (pressed: the toggle's shade).
 pub fn flat(id: impl Into<gpui::ElementId>) -> Button {
     Button::new(id).ghost().small()

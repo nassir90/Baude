@@ -498,6 +498,8 @@ impl Network {
     /// Something a host doesn't answer (presence_set), sent if it's there.
     pub fn tell<Q: Message + Send + Sync + 'static>(&self, key: &str, request: Q) {
         if let Some(client) = self.client(key) {
+            // (told from a window's own thread, as it's looked at and typed in)
+            let _inside = self.shared.home.enter();
             send(client, request);
         }
     }
@@ -1186,6 +1188,49 @@ mod save_tests {
         network.remove(&host);
         let ended = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("still waiting") }).unwrap();
         assert!(ended.is_err() && network.removed(&host) && !unanswered());
+        while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
+    }
+
+    /// What's in front of a window is told its host from the window's own thread.
+    #[test]
+    fn given_a_window_when_a_chat_comes_to_its_front_then_the_host_hears_so() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+        let _alone = SAVES.blocking_lock();
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let socket = home.path().join("host.sock");
+        let (heard, hears) = std::sync::mpsc::channel();
+        let _inside = runtime.enter();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        runtime.spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let heard = heard.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = stream.into_split();
+                    let mut lines = tokio::io::BufReader::new(read).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.contains(r#""op":"hello""#) {
+                            let _ = write.write_all(b"{\"op\":\"hello\",\"server\":{\"id\":\"studio\"}}\n").await;
+                        } else if line.contains("presence_set") {
+                            let _ = heard.send(line);
+                        }
+                    }
+                });
+            }
+        });
+        let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
+        drop(_inside);
+        network.add(Where { via: WhereVia::Unix, path: Some(socket.to_string_lossy().into_owned()), ..Where::default() }, true).expect("added");
+        let there = || network.read(|app| app.hosts.remotes.values().find(|r| r.client.is_some()).map(|r| r.key.clone()));
+        let mut waited = 0;
+        while there().is_none() {
+            assert!(waited < 500, "never connected");
+            std::thread::sleep(Duration::from_millis(10));
+            waited += 1;
+        }
+        let msg = baude_wire::types::PresenceSet { op: Default::default(), req: None, session: Some(Some("plan".into())), typing: Some(true) };
+        network.tell(&there().unwrap(), msg);
+        assert!(hears.recv_timeout(Duration::from_secs(5)).expect("not told").contains("plan"));
         while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
     }
 

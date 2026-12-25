@@ -1364,6 +1364,26 @@ pub fn effort_label(effort: &str) -> String {
     }
 }
 
+/// What a chat says once setting's its own: a model by its name as it's listed, another program's a new conversation
+/// (a Bot's; one with something said in it can't be carried on by another).
+pub fn setting_note(setting: &ChatSetting, was: Option<&str>, models: &crate::models::ModelChoices) -> Option<(String, bool)> {
+    let of = |key: &str, name: &str, said: String| say(key, &[(name, said.as_str().into())]);
+    Some(match setting {
+        ChatSetting::Model(value) => {
+            let new = crate::models::program(value) != crate::models::program(was.unwrap_or_default());
+            let name = models.find(Some(value)).map_or_else(|| value.clone(), |m| m.label.clone());
+            (of(if new { "chat_header.model_note_new" } else { "chat_header.model_note" }, "name", name), new)
+        }
+        ChatSetting::Effort(level) => (of("chat_header.effort_note", "label", effort_label(level)), false),
+        ChatSetting::Mode(mode) => {
+            let label = permission_mode_label(was, mode).unwrap_or_else(|| mode.clone());
+            (of("chat_header.mode_note", "mode", label), false)
+        }
+        ChatSetting::Fast(on) => (say(if *on { "chat_header.fast_on" } else { "chat_header.fast_off" }, &[]), false),
+        ChatSetting::Interrupt => return None,
+    })
+}
+
 /// What's done to a chat from its row's menu: renamed, archived or brought back, its turn
 /// stopped, or moved to the trash, by its host.
 impl Client {

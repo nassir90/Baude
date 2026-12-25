@@ -263,6 +263,28 @@ impl Network {
         })
     }
 
+    /// The host at key about to be asked where its restart stands (restart_status.rs): its slot, connection and
+    /// client, or None if it's being asked already, or isn't reached.
+    pub(crate) fn restart_asking(&self, key: &str) -> Option<(u64, u64, Client)> {
+        let mut inner = self.shared.lock();
+        let remote = inner.state.hosts.remotes.get_mut(key)?;
+        let client = remote.client.clone().filter(|_| !remote.restart.asking)?;
+        remote.restart.asking = true;
+        Some((remote.slot, remote.connection, client))
+    }
+
+    /// What the host in slot (its key may have changed since it was asked) answered, kept.
+    pub(crate) fn restart_known(&self, slot: u64, connection: u64, known: crate::restart_status::Known) {
+        let mut inner = self.shared.lock();
+        let Some(remote) = inner.state.hosts.remotes.values_mut().find(|r| r.slot == slot) else { return };
+        remote.restart.asking = false;
+        let known = Some((connection, known));
+        if remote.restart.known != known {
+            remote.restart.known = known;
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// A session started on the host at key (named: its name, for one not known now), as the mesh's start_session
     /// starts one (baude_wire::starting): a host away or restarting is waited for a while, and one whose answer was
     /// lost is found, not started twice. Failed, why in words.
@@ -399,6 +421,18 @@ impl Network {
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
             entry.push_live(said_frame(uuid, text, attachments));
+            self.shared.changed(&mut inner);
+        }
+    }
+
+    /// A quiet line in a chat, at its end (state::note_frame).
+    pub fn noted(&self, chat: &crate::state::HostItem, text: &str, of: Option<&str>, new: bool) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&chat.host) {
+            if of.is_some() {
+                remote.gone.remove(&chat.id);
+            }
+            remote.transcripts.entry(chat.id.clone()).or_default().push_live(crate::state::note_frame(text, of, new));
             self.shared.changed(&mut inner);
         }
     }

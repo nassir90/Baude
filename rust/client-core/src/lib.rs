@@ -39,7 +39,6 @@ pub mod wedged;
 pub mod code_context;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod code_view;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod codex_relay;
 pub mod composer;
 pub mod markdown_box;

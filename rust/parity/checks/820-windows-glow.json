@@ -2,7 +2,7 @@
  "id": "820-windows-glow",
  "rows": [],
  "feature": "On Windows the glow round a page is there while a Bot's at it, drawn over the page, never in it",
- "check": "On Windows, have a Bot's tools at a page in Emission and at one in a pane of Baude. The blue glow comes up round the page's edges as a tool starts, holds, and fades; a second tool carries it on. Clicks, the wheel and typing go to the page as if it weren't there. It keeps to the page while the window is moved, made larger or smaller, taken to a screen of another scale, and scrolled about in; another app's window over Baude covers it too; it goes with the window as that's minimised, with the page as a menu, a dialog or another tab takes its place, and with the window as it's closed. It isn't in the taskbar or in Alt+Tab. A screenshot by the Bot's tools has none of it.",
+ "check": "On Windows, have a Bot's tools at a page in Emission and at one in a pane of Baude. The blue glow comes up round the page's edges as a tool starts, holds, and fades; a second tool carries it on. Clicks, the wheel and typing go to the page as if it weren't there. It keeps to the page while the window is moved, made larger or smaller, taken to a screen of another scale, and scrolled about in; another app's window over Baude covers it too; it goes with the window as that's minimised, with the page as a menu, a dialog or another tab takes its place, and with the window as it's closed. Minimise the window mid-glow, wait till the glow would be over, and bring it back: no glow. Two pages side by side, both at work: each has its own. It isn't in the taskbar or in Alt+Tab. A screenshot by the Bot's tools has none of it.",
  "gpui": "emission-gpui on Windows, looked at by a person",
  "tests": ""
 }

@@ -6,6 +6,7 @@
 use client_core::glow::glow_frame;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 use client_core::glow::GlowTokens;
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 use gpui_kit::wry;
 
 const RGB: (f64, f64, f64) = (55. / 255., 155. / 255., 1.);

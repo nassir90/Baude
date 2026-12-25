@@ -138,7 +138,7 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/pictures"
           target/debug/multiplex-gpui.exe --size 900x420 --snapshot "$(cygpath -w "$RUNNER_TEMP/pictures/multiplex.png")"
-          target/debug/multiplex-gpui.exe --size 900x420 --snapshot "$(cygpath -w "$RUNNER_TEMP/pictures/before.png")" -- /bin/sh -l
+          MSYS_NO_PATHCONV=1 target/debug/multiplex-gpui.exe --size 900x420 --snapshot "$(cygpath -w "$RUNNER_TEMP/pictures/before.png")" -- /bin/sh -l
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

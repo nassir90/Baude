@@ -1,0 +1,8 @@
+{
+  "id": "795-reduce-motion",
+  "rows": [],
+  "feature": "The system set to reduce motion, Baude, Record, Emission and Multiplex keep still",
+  "check": "Set the system to reduce motion (macOS: Accessibility, Reduce motion; Windows: Animation effects off; GNOME: Animations off) and come back to an app that's open: it's taken without a restart. Then Maximise, Ctrl+B and the side panel's button show and hide their bars at once; a Bot page's list of pages, an item opened in Subagents, Processes or Side questions, a picture opened large, a dialog and a toast are there at once; a video that plays by itself in an Inbox ask is a still picture (clicked, it plays); a chat at work shows its three dots, not moving, and its dot in the left bar steady, and they still go grey when nothing's come for a while; spinners don't turn; the Bot's pointer in the Browser page is at its next place at once, its press still ringed; the chat's name in the header doesn't glide as the bars go; a theme's scene is a still frame. (The box's caret still blinks, and a button held to confirm still fills: that says how long.) Set back, all of it moves again. Whatever the setting: the left bar dragged shut goes with its rows in place, and opens next at the width it had.",
+  "gtk": "",
+  "gpui": "BAUDE_REDUCE_MOTION=1 (or 0) stands in for the system's setting: with --scene panels:maximise the bars' widths are said a frame, and with --scene rest:SECS on a chat at work how many frames were drawn (gpui-kit/src/motion.rs)"
+}

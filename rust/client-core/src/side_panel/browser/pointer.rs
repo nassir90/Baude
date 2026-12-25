@@ -607,7 +607,7 @@ mod tests {
     }
 
     #[test]
-    fn kept_still_its_at_its_next_place_at_once_and_a_press_is_still_shown() {
+    fn kept_still_it_jumps_to_its_next_place_and_a_press_is_still_shown() {
         let click = |x| ev(&format!(r#"{{"kind":"click","x":{x},"y":10,"count":1}}"#));
         for (still, halfway) in [(false, true), (true, false)] {
             let mut p = BotPointer { still, ..Default::default() };

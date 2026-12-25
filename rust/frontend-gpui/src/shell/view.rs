@@ -1396,7 +1396,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 _ => (title_left, title_right),
             };
-            let there = (l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5;
+            let there = cx.reduce_motion() || ((l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5);
             let (l, r) = if there { (title_left, title_right) } else { (l, r) };
             self.title_glide.set(Some((l, r, width, now)));
             if !there && !self.title_gliding.replace(true) {

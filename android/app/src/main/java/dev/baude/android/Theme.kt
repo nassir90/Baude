@@ -159,9 +159,9 @@ object Type {
 
 /** The app's look as Settings has it: light or dark (Appearance: the system's, or one of them), the accent (Accent
  * Colour: accent_bg_color, and accent_color made of it), the theme's colours over them (Theme), and the sizes (Text Scale: the text's, Global Scale:
- * everything's, as the density's). */
+ * everything's, as the density's). overScene: whether the screen up is drawn over the theme's scene. */
 @Composable
-fun BaudeTheme(content: @Composable () -> Unit) {
+fun BaudeTheme(overScene: () -> Boolean = { false }, content: @Composable () -> Unit) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     Settings.load(ctx)
     androidx.compose.runtime.LaunchedEffect(Settings.theme.value) { ThemeScene.load(ctx, list = false) } // (none picked: nothing read)
@@ -174,6 +174,7 @@ fun BaudeTheme(content: @Composable () -> Unit) {
     val c = (if (dark) DarkBaude else LightBaude).copy(accentBg = accent, accent = Settings.standalone(accent, dark))
         .themed(Settings.themeColours.value)
     val skin = ThemeScene.skin.value
+    BarIcons(dark, skin?.takeIf { !it.plain && ThemeScene.active.value?.scene != null && overScene() })
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
         primary = c.accentBg, onPrimary = c.accentFg, background = c.inside, onBackground = c.fg,
         surface = c.inside, onSurface = c.fg, surfaceVariant = c.frame, onSurfaceVariant = c.dim,
@@ -215,6 +216,25 @@ fun BaudeTheme(content: @Composable () -> Unit) {
         }
     }
 }
+
+/** The phone's own bars' icons (the clock, the battery) light where the app under them is dark, as Settings →
+ * Appearance has it, whatever the phone's own is; the status bar's as the header's ink over a theme's scene (skin's). */
+@Composable
+private fun BarIcons(dark: Boolean, skin: Skin?) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val window = (view.context as? android.app.Activity)?.window ?: return
+    val light = lightStatusIcons(dark, skin?.headerInk)
+    androidx.compose.runtime.SideEffect {
+        androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = !light
+            isAppearanceLightNavigationBars = !dark
+        }
+    }
+}
+
+/** Whether the status bar's icons are light: over a scene (headerInk: what its header's drawn in) as the header is,
+ * else in a dark app. */
+internal fun lightStatusIcons(dark: Boolean, headerInk: Color?): Boolean = headerInk?.let { it.luminance() > 0.5f } ?: dark
 
 /** libadwaita's avatar colours (AdwAvatar's .color1 to .color14, Tokens.avatar: a gradient's two ends, and its
  * initials'), picked as it picks them: g_str_hash of the name, mod 14. Under a skin with avatars.colors, a flat one

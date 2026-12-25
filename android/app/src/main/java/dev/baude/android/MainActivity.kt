@@ -78,7 +78,7 @@ class MainActivity : ComponentActivity() {
         Inbox.openChat = { h, s -> go(listOf("chat", h, s)) } // (an ask's From line: its chat)
         ThemeScene.open = { h, s -> go(listOf("chat", h, s)) } // (a present under the theme's tree, tapped: its chat)
         setContent {
-            BaudeTheme {
+            BaudeTheme(overScene = { ThemeScene.shot.value != null }) {
                 val now = screen.value
                 SideEffect { Telemetry.screen = now } // (the screen shown, for Telemetry: a chat's, its host and session)
                 SideEffect { Telemetry.other = Panes.second.value } // (and the other pane's: its chat in front too)
@@ -92,8 +92,8 @@ class MainActivity : ComponentActivity() {
                 }
                 Box(Modifier.fillMaxSize()) {
                 VoiceHost() // (a voice call's page and its chat followed: the app's, whatever screen is up)
-                // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up)
-                SideEffect { ThemeScene.shot.value = when (now[0]) { "contacts" -> "home"; "inbox", "ask" -> "inbox"; "chat" -> "chat"; else -> null } }
+                // (a theme's scene, behind Home, the Inbox, an ask opened from it and a chat: drawn only while one of them is up, in either pane)
+                SideEffect { ThemeScene.shot.value = ThemeScene.shotOf(now) ?: Panes.second.value?.let(ThemeScene::shotOf) }
                 SceneBackdrop()
                 Panes.main = { screen.value }
                 Panes.setMain = { screen.value = it }

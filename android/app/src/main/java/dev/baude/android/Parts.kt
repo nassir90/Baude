@@ -195,19 +195,20 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
     val c = LocalBaude.current
     val over = LocalOverScene.current // (over a theme's scene: see-through, its title the skin's, white)
     val skin = LocalSkin.current
+    val shade = Modifier.overScene(skin.takeIf { over }) // (its buttons with the title's shadow)
     val bar = Modifier.fillMaxWidth().background(if (over) androidx.compose.ui.graphics.Color.Transparent else c.frame)
         .statusBarsPadding().height(Gap.bar).padding(horizontal = 6.dp)
     val titleStyle = if (over) Type.title.skinned(skin, 1.5f).overScene(skin) else Type.title
     if (lead == null && !left) { // (in the middle of the bar, as Adw.HeaderBar's; an end too wide for that: pushed
                                  // aside, between the two ends)
         androidx.compose.ui.layout.Layout({
-            Row(verticalAlignment = Alignment.CenterVertically) { if (start != null) start() }
+            Row(shade, verticalAlignment = Alignment.CenterVertically) { if (start != null) start() }
             Column(Modifier.padding(horizontal = 6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(title, style = titleStyle, color = if (over) titleStyle.color else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 if (subtitle != null) Text(subtitle, style = Type.caption, color = c.dim, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) { if (end != null) end() }
+            Row(shade, verticalAlignment = Alignment.CenterVertically) { if (end != null) end() }
         }, bar) { (s, m, e), k ->
             val loose = k.copy(minWidth = 0, minHeight = 0)
             val sp = s.measure(loose)
@@ -223,7 +224,7 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
         return
     }
     Row(bar, verticalAlignment = Alignment.CenterVertically) {
-        if (start != null) start()
+        if (start != null) Row(shade, verticalAlignment = Alignment.CenterVertically) { start() }
         Row(Modifier.weight(1f).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = if (lead == null && !left) Arrangement.Center else Arrangement.Start) {
             if (lead != null) {
@@ -236,7 +237,7 @@ private fun BarIn(title: String, start: (@Composable RowScope.() -> Unit)?, end:
                     overflow = TextOverflow.Ellipsis)
             }
         }
-        if (end != null) end()
+        if (end != null) Row(shade, verticalAlignment = Alignment.CenterVertically) { end() }
     }
 }
 

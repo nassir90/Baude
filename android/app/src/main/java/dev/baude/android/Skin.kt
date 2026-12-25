@@ -19,8 +19,10 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -232,7 +234,27 @@ val Skin.headerInk: Color get() = Skin.color(header.optString("ink"), Color.Whit
 /** Words drawn over the scene (the header's, a folder's name): white, with a shadow. */
 fun TextStyle.overScene(skin: Skin?): TextStyle = if (skin == null) this else copy(
     color = skin.headerInk,
-    shadow = Shadow(Skin.color(skin.header.optString("shadow"), Color(0x73000000)), Offset(0f, 2f), 12f))
+    shadow = Shadow(skin.headerShadow, Offset(0f, 2f), 12f))
+
+/** The shadow under what's drawn straight on the scene (skin.json's header.shadow). */
+private val Skin.headerShadow: Color get() = Skin.color(header.optString("shadow"), Color(0x73000000))
+
+/** The header's icons over the scene with the shadow its words have (overScene), a few faint copies of them under
+ * them; nothing without a skin. */
+fun Modifier.overScene(skin: Skin?): Modifier = if (skin == null) this else drawWithContent {
+    val r = 1.2.dp.toPx()
+    val paint = androidx.compose.ui.graphics.Paint().apply {
+        colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(skin.headerShadow.copy(alpha = 1f))
+        alpha = skin.headerShadow.alpha * 0.4f
+    }
+    val room = Rect(Offset.Zero, size).inflate(2 * r)
+    for (o in listOf(Offset(0f, r), Offset(-r, 0f), Offset(r, 0f), Offset(0f, -r), Offset(0f, 2 * r))) {
+        drawContext.canvas.saveLayer(room, paint)
+        translate(o.x, o.y) { this@drawWithContent.drawContent() }
+        drawContext.canvas.restore()
+    }
+    drawContent()
+}
 
 /** Content drawn straight on the scene (a bar's buttons, a folder's arrow and +) in the header's ink, as its words
  * are (overScene): not the scheme's, dark in light mode; without a skin, as it is. */

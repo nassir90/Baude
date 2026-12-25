@@ -54,6 +54,8 @@ object ThemeScene {
     var view: SceneView? = null
     /** Whether a screen that shows the scene is up, and which shot of it. */
     val shot = mutableStateOf<String?>(null)
+    /** The shot a screen (MainActivity's screen) shows the scene at, or null: it shows none. */
+    fun shotOf(screen: List<String>): String? = when (screen[0]) { "contacts" -> "home"; "inbox", "ask" -> "inbox"; "chat" -> "chat"; else -> null }
     /** What the UI covers (cards, bars): a touch there isn't the scene's. */
     private val covers = HashMap<Any, Rect>()
 

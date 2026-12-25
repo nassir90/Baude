@@ -3106,7 +3106,7 @@ impl Shell {
             };
             for t in calls {
                 if let Some(ask) = client_core::tool_view::question_ask_for(t, &asks) {
-                    wanted.push((ask.request_id.clone(), tool_cards::questions(&t.input).count()));
+                    wanted.push((ask.request_id.clone(), client_core::tool_view::asked(&t.input).len()));
                 }
             }
         }
@@ -3175,23 +3175,9 @@ impl Shell {
     }
 
 
-    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
-    /// again since).
+    /// The open chat's calls whose background task went without its end told (ChatHistory::cut_tasks).
     fn cut_tasks(&self) -> BTreeSet<String> {
-        use client_core::history::ChatBlock;
-        let Some(chat) = self.current() else { return BTreeSet::new() };
-        // (at a turn, one that turn started may not be listed yet: only those before it)
-        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
-        let before = if turn {
-            self.history.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
-        } else {
-            self.history.blocks.len()
-        };
-        self.history.blocks.iter().take(before).filter_map(|block| {
-            let ChatBlock::Tool(tool) = block else { return None };
-            let task = tool.background.as_ref().filter(|b| !b.over)?;
-            (!client_core::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
-        }).collect()
+        self.current().map(|chat| self.history.cut_tasks(chat)).unwrap_or_default()
     }
 
     /// The end of what each ended background command wrote, read once its card's Output is open.
@@ -3319,55 +3305,32 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
-    /// Code does (background_tasks); Codex, pi and Apple's model have no way to.
+    /// Whether the open chat's agent moves what it runs to the background when asked.
     fn offers_background(&self) -> bool {
-        self.current().is_some_and(|c| c.model.clone().flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
+        self.current().is_some_and(client_core::chat::moves_to_background)
     }
 
-    /// A running command or subagent moved to the background (its card's Background): asked of the chat's agent, its
-    /// answer read off the chat as it comes, for up to 15 s; refused (or nothing to move), said, and its button back.
+    /// A running command or subagent moved to the background (its card's Background); refused (or nothing to move),
+    /// said, and its button back.
     fn to_background(&mut self, tool_use_id: String, what: String, cx: &mut Context<Self>) {
+        use client_core::chat::ToBackground;
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
-        let Some(client) = self.network.client(&item.host) else { return };
+        if self.network.client(&item.host).is_none() {
+            return;
+        }
         self.backgrounding.insert(tool_use_id.clone());
         cx.notify();
-        let (chat, id) = (item.id.clone(), tool_use_id.clone());
-        let asked = self.runtime.spawn(async move {
-            client.control(&chat, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
-        });
+        let (network, id) = (self.network.clone(), tool_use_id.clone());
+        let asked = self.runtime.spawn(async move { network.to_background(&item, &id, &what).await });
         cx.spawn(async move |weak, cx| {
-            let mut answered = true;
-            let outcome = match asked.await.unwrap_or_else(|e| Err(e.to_string())) {
-                Err(why) => Err(Some(why)),
-                Ok(request_id) => {
-                    // (no answer in 15 s: its button back, quietly, as it may have moved all the same)
-                    answered = false;
-                    let mut got = Ok(());
-                    for _ in 0..60 {
-                        cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                        let Ok(answer) = weak.update(cx, |this, _| this.network.read(|app| client_core::chat::background_outcome(app, &item, &request_id))) else { return };
-                        if let Some(answer) = answer {
-                            got = answer;
-                            answered = true;
-                            break;
-                        }
-                    }
-                    got
-                }
-            };
+            // (moved: its card goes on as its call does; not moved, or no answer: its button back)
+            let outcome = asked.await.unwrap_or(ToBackground::Unanswered);
             let _ = weak.update(cx, |this, cx| {
-                if !answered {
+                if outcome != ToBackground::Moved {
                     this.backgrounding.remove(&tool_use_id);
                 }
-                // (moved: its card goes on as its call does; not moved: its button back, and why)
-                if let Err(why) = outcome {
-                    this.backgrounding.remove(&tool_use_id);
-                    let said = match why {
-                        Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
-                        None => say("tool_calls.not_moved", &[("what", what.as_str().into())]),
-                    };
-                    this.toast(said, cx);
+                if let ToBackground::Not(why) = outcome {
+                    this.toast(why, cx);
                 }
                 cx.notify();
             });

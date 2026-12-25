@@ -936,6 +936,23 @@ fn setting_reply_matches_the_agent_request_even_without_a_payload() {
     assert!(host.mode_requests.0.is_empty());
 }
 
+/// Whether the chat's agent moves a command or subagent it's running to the background when asked: only Claude Code does
+/// (background_tasks); Codex, pi and Apple's model have no way to.
+pub fn moves_to_background(chat: &Session) -> bool {
+    chat.model.as_ref().and_then(Option::as_deref).is_none_or(|m| crate::account_picker::program_of(m) == Some("claude"))
+}
+
+/// What came of asking for a call to go to the background.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToBackground {
+    /// Moved: its card goes on as its call does.
+    Moved,
+    /// No answer in time: it may have moved all the same.
+    Unanswered,
+    /// Not moved, and why, in words for the person.
+    Not(String),
+}
+
 /// How a background_tasks request went, once the agent's answered:
 /// Ok, moved; Err(None), nothing to move (it ended, or isn't a task yet: `backgrounded: false`); Err(Some(why)),
 /// refused. None: no answer yet.

@@ -1062,6 +1062,24 @@ impl ChatHistory {
         ids
     }
 
+    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
+    /// again since).
+    pub fn cut_tasks(&self, chat: &crate::wire::types::Session) -> BTreeSet<String> {
+        use crate::wire::types::SessionState;
+        // (at a turn, one that turn started may not be listed yet: only those before it)
+        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
+        let before = if turn {
+            self.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
+        } else {
+            self.blocks.len()
+        };
+        self.blocks.iter().take(before).filter_map(|block| {
+            let ChatBlock::Tool(tool) = block else { return None };
+            let task = tool.background.as_ref().filter(|b| !b.over)?;
+            (!crate::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
+        }).collect()
+    }
+
     pub fn read(transcript: &Transcript) -> Self {
         let mut history = Self::default();
         history.update(transcript);

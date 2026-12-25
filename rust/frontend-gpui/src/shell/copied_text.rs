@@ -125,7 +125,7 @@ impl Said<'_> {
         match tool_view::input_view(tool) {
             InputView::Diff { hunks, .. } => {
                 for hunk in &hunks {
-                    for (prefix, line, _) in tool_cards::diff_rows(hunk) {
+                    for (prefix, line, _) in hunk.rows() {
                         self.push(format!("{prefix}{line}"), true);
                     }
                 }

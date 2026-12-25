@@ -17,6 +17,19 @@ pub fn login_of(app: &AppState, item: &HostItem) -> Option<ChatLogin> {
     app.hosts.remotes.get(&item.host)?.attached.get(&item.id)?.login.clone().flatten()
 }
 
+/// The subscription a chat's on, as its host lists it: its program, and the account's id (None: the CLI's own sign-in).
+/// A sign-in, and its card, is one subscription's: not shown once the chat's moved to another.
+pub fn subscription_of(app: &AppState, item: &HostItem) -> Option<(&'static str, Option<String>)> {
+    let chat = app.hosts.remotes.get(&item.host)?.chats.iter().find(|c| c.id == item.id)?;
+    Some((crate::models::program(chat.model.as_ref().and_then(Option::as_deref).unwrap_or_default()), chat.account.clone().flatten().map(|a| a.id)))
+}
+
+/// Whether a chat whose sign-in was begun on one subscription (on) is on another now. Not listed, as its host's link is
+/// down, or as it began: nothing to go by.
+pub fn moved(on: &Option<(&'static str, Option<String>)>, now: &Option<(&'static str, Option<String>)>) -> bool {
+    on.is_some() && now.is_some() && on != now
+}
+
 /// The host reports the first sentence of the sign-in error, capped at
 /// 200 characters. Keep unrelated errors and all earlier turns visible.
 pub fn replaces_error(last: Option<&crate::history::ChatBlock>, reason: Option<&str>) -> bool {
@@ -171,6 +184,13 @@ mod tests {
             who: Some(Some("naza@example.com".into())),
             turn: None,
         }
+    }
+
+    #[test]
+    fn a_chat_not_listed_isnt_moved() {
+        let (cli, work) = (Some(("claude", None)), Some(("claude", Some("work".to_owned()))));
+        assert!(moved(&cli, &work) && moved(&work, &cli) && moved(&cli, &Some(("codex", None))));
+        assert!(!moved(&work, &work) && !moved(&cli, &None) && !moved(&None, &work));
     }
 
     #[test]

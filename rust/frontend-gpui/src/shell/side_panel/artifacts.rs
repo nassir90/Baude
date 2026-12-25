@@ -10,6 +10,7 @@ use gpui::{
     AnyElement, ClipboardItem, Context, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, px,
 };
+use frontend_gpui::link_menu::LinkMenu as _;
 use gpui_kit::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
@@ -70,6 +71,7 @@ pub fn render(
             .cursor_pointer()
             .child(say("common.open", &[]))
             .tooltip(move |window, cx| Tooltip::new(link.clone()).build(window, cx))
+            .link_menu(url.as_str())
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 cx.open_url(&url)
@@ -105,6 +107,7 @@ pub fn render(
         .id(SharedString::from(format!("artifact:{i}")))
         .cursor_pointer()
         .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+        .link_menu(url3.as_str())
         .on_click(move |_, _, cx| cx.open_url(&url3));
         card = card.child(row);
     }

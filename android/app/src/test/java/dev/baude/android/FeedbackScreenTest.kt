@@ -1,15 +1,12 @@
 package dev.baude.android
 
-import android.view.View
-import android.view.ViewGroup
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.ui.node.RootForTest
 import androidx.compose.ui.semantics.SemanticsActions
-import androidx.compose.ui.semantics.SemanticsNode
 import androidx.compose.ui.semantics.SemanticsProperties
 import dev.baude.android.screenshots.freshCompose
 import org.json.JSONObject
+import dev.baude.android.screenshots.parts
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -44,15 +41,7 @@ class FeedbackScreenTest {
         Mesh.sessions.clear()
     }
 
-    private fun nodes(): List<SemanticsNode> {
-        fun roots(v: View): List<RootForTest> = when (v) {
-            is RootForTest -> listOf(v)
-            is ViewGroup -> (0 until v.childCount).flatMap { roots(v.getChildAt(it)) }
-            else -> emptyList()
-        }
-        fun walk(n: SemanticsNode): List<SemanticsNode> = listOf(n) + n.children.flatMap { walk(it) }
-        return roots(activity.window.decorView).flatMap { walk(it.semanticsOwner.rootSemanticsNode) }
-    }
+    private fun nodes() = parts(activity.window.decorView, merged = true)
 
     private fun mount(capture: () -> Unit = {}) {
         activity.setContent { BaudeTheme { FeedbackScreen(listOf("screen: contacts"), back = {}, capture = capture) } }

@@ -465,6 +465,27 @@ impl Network {
         true
     }
 
+    /// A host of that id there.
+    #[cfg(test)]
+    pub(crate) fn with_host(&self, id: &str) {
+        let remote = crate::hosts::Remote::new(1, id.into(), Default::default(), crate::hosts::FoundBy::Local);
+        self.shared.lock().state.hosts.remotes.insert(id.into(), remote);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gone(&self, host: &str, id: &str) {
+        self.shared.lock().state.hosts.remotes.get_mut(host).unwrap().transcripts.remove(id);
+    }
+
+    /// A page of a transcript that came otherwise than as one (a subagent's, of a host that only sends its files).
+    pub(crate) fn page_came(&self, item: &crate::state::HostItem, page: crate::state::TranscriptChunk) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host) {
+            remote.transcripts.entry(item.id.clone()).or_default().insert(page);
+            self.shared.changed_in_a_chat(&mut inner);
+        }
+    }
+
     /// The chat at item is being read at its newest page (Transcript::at_newest).
     pub(crate) fn at_newest(&self, item: &crate::state::HostItem, passed: u64) {
         if let Some(remote) = self.shared.lock().state.hosts.remotes.get_mut(&item.host) {

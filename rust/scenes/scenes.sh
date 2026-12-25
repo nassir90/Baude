@@ -67,6 +67,8 @@ if [ "$(uname)" = Linux ]; then
     run=(dbus-run-session --)
 fi
 # (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)
+# (SCENES=subagent-panes: its subagents at work till the shots are taken)
+[ "${SCENES:-}" = subagent-panes ] && export FAKE_AGENTS_S=600
 [ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S="${FAKE_STEP_S:-40}"
 "$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
@@ -196,7 +198,6 @@ fi
 if [ "${SCENES:-}" = subagent-panes ]; then
     # (four subagents running in another chat, "Tidy the login code", the third over at once: those running in a grid
     # beside the open chat, as Meta lays them out; then the chat's own Subagents page, one open, its button in the header)
-    export FAKE_AGENTS_S=240
     printf '%s' '{"folders": {"proj": "projects/sessions-proj"}, "chats": [{"key": "tidy", "folder": "proj", "title": "Tidy the login code", "prompts": ["Look into it with SUBAGENTS"]}], "answers": {}}' >"$sandbox/tidy.json"
     tidy=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/tidy.json" | sed -E 's/.*"tidy":"([^"]+)".*/\1/')
     pane() { printf '{"kind": "subagent", "subagent": "agent1_%s"%s}' "$1" "${2:-}"; }

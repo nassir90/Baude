@@ -63,6 +63,9 @@ pub struct Unanswered {
     /// Cancelled, or deleted, with its host away: its host's queue may have it, and is told to drop it.
     #[serde(default)]
     pub cancelled: bool,
+    /// How long its chat's transcript was as it was first given to its host (Network::length).
+    #[serde(default)]
+    pub after: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -813,6 +813,8 @@ struct Shell {
     scene_zoom: Option<f64>,
     /// The code blocks' height at most last drawn at (the list remeasured when it changes).
     applied_code_max: std::cell::Cell<Option<f32>>,
+    /// How wide the chat's room was when it was last drawn.
+    applied_room: std::cell::Cell<Option<f32>>,
     /// Text, icon and chat scales used for the last list measurements.
     #[cfg(target_os = "linux")]
     window_logo: frontend_gpui::accent::WindowLogo,
@@ -1369,6 +1371,7 @@ impl Shell {
             window_logo: Default::default(),
             applied_sizes: None,
             applied_code_max: std::cell::Cell::new(None),
+            applied_room: std::cell::Cell::new(None),
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,
             draft_put: None,
@@ -2853,6 +2856,17 @@ impl Shell {
             self.list.scroll_to_reveal_item(at);
         }
         at.is_some()
+    }
+
+    /// Whether what's before the open chat's top is on its way (asked of its host, or being read) with that top in sight.
+    fn reading_older(&self) -> bool {
+        let top = self.list.logical_scroll_top().item_ix == 0 && !self.shown.is_empty();
+        let Some(item) = self.view.selected_chat.as_ref().filter(|_| top) else { return false };
+        let first = self
+            .network
+            .read(|app| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?.held())
+            .map_or(0, |(first, _)| first);
+        self.reading_pages.is_some() || (first > 0 && self.fetching_older.contains(&(item.clone(), first)))
     }
 
     /// The open chat's page before what's held of it, asked of its host (read_chat_before), once per place; a read that

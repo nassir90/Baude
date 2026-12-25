@@ -76,13 +76,20 @@ impl Shell {
         }
     }
 
+    /// The widest the sidebar can be in a window this wide: its share of it, and no more than leaves the chat its least
+    /// beside the side panel at its own.
+    pub(super) fn sidebar_most(&self, window: f32) -> f32 {
+        let panel = if self.view.side_panel_open { client_core::side_panel::width::LEAST as f32 } else { 0. };
+        (window * SIDEBAR_MOST).min(window - 8. - panel - frontend_gpui::side_pages::CHAT_LEAST).max(SIDEBAR_LEAST)
+    }
+
     /// The sidebar dragged wider or narrower: between its least and a share of the window; dragged all the way to the
     /// window's left edge, it shuts, as the side panel does dragged to the right (width::dragged's SHUT, BaudeInternal
     /// #696): held shut while the pointer's there, opening again if it's dragged back out, its width as the drag found
     /// it for when it's next opened.
     pub(super) fn sidebar_dragged(&mut self, event: &gpui::DragMoveEvent<SidebarDrag>, window: &Window, cx: &mut Context<Self>) {
         let Some((x, from)) = self.sidebar_drag else { return };
-        let most = (f32::from(window.viewport_size().width) * SIDEBAR_MOST).max(SIDEBAR_LEAST);
+        let most = self.sidebar_most(f32::from(window.viewport_size().width));
         let want = from + f32::from(event.event.position.x) - x;
         if want <= client_core::side_panel::width::SHUT as f32 {
             if self.sidebar {
@@ -551,7 +558,12 @@ impl Render for Shell {
             }
         }
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
-        let split = f32::from(window.viewport_size().width) - self.left_edge() - 8.;
+        let whole = f32::from(window.viewport_size().width);
+        // (the left bar narrower where the window has no room for it, the panel at its least and the chat at its)
+        if self.sidebar {
+            self.sidebar_width = self.sidebar_width.min(self.sidebar_most(whole));
+        }
+        let split = whole - self.left_edge() - 8.;
         let panel = self.side_panel_column(split, &skin, metrics, window, cx);
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
@@ -2832,7 +2844,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             // (in 40 px steps: a line more in the box, or each frame of a resize, doesn't measure the whole list again)
             item_metrics.code_max = ((seen * 2. / 3. / 40.).floor() * 40.).max(160. * zoom);
         }
-        if self.applied_code_max.replace(Some(item_metrics.code_max)) != Some(item_metrics.code_max) {
+        // (and as its width does: the list would measure it all again anyway, but keep its place by the pixels scrolled
+        // past the top of the message there, another part of it once its lines are longer or shorter: this keeps it by
+        // how far through that message it is)
+        let turned = self.applied_room.replace(Some(room)).is_some_and(|was| was != room);
+        if self.applied_code_max.replace(Some(item_metrics.code_max)) != Some(item_metrics.code_max) || turned {
             self.list.remeasure();
         }
         let entity = cx.entity().downgrade();
@@ -3431,6 +3447,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .relative()
                             .child(self.with_pinned(transcript.into_any_element(), Some(well), metrics.body, cx))
+                            .children(self.reading_older().then(|| older_spinner(cx)))
                             // (after the messages: what they've selected is known once they're painted)
                             .children(self.keep_sel_ends(window))
                             // (a right-click: Copy what's selected, Select All, as GTK's selectable text has them; a
@@ -4201,6 +4218,16 @@ fn fold(
 }
 
 
+
+/// At the chat's top while what's before it is on its way: over the chat, so nothing moves as it comes and goes.
+fn older_spinner(cx: &App) -> gpui::Div {
+    use gpui_kit::Sizable as _;
+    let theme = cx.theme();
+    div().absolute().top(px(8.)).left_0().right_0().flex().justify_center().child(
+        div().p(px(6.)).rounded_full().bg(theme.list).border_1().border_color(theme.border)
+            .child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)),
+    )
+}
 
 /// What's said under a message its host hasn't confirmed it has, in the chat's column.
 fn unanswered_row(why: &super::outgoing::Unconfirmed, shell: &gpui::WeakEntity<Shell>, chat_h: f32, chat_max: f32, cx: &App) -> gpui::Div {

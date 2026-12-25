@@ -1,7 +1,8 @@
 """Emission's own window used by hand (hand.m) on a Mac: python3 emission.py EMISSION HAND.DYLIB OUT CASE…
-Cases: keys (⌘C, ⌘X, ⌘V and ⌘A typed in a page), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
+Cases: keys (⌘C, ⌘X, ⌘V and ⌘A typed in a page), tabs (⌘Z in one of two), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
 (a download's banner), over (a menu, then a dialog, over the page). Everything's in a home of its own; a local page;
 nothing's opened."""
+import contextlib
 import hashlib
 import http.server
 import json
@@ -21,6 +22,7 @@ PAGE = b"""<!doctype html><title>Workshop</title><body style="margin:0;font:16px
 <textarea id=a style="position:absolute;left:20px;top:20px;width:300px;height:60px">North wind</textarea>
 <textarea id=b style="position:absolute;left:20px;top:110px;width:300px;height:60px"></textarea>
 <p style="position:absolute;left:20px;top:200px">Plain words</p>
+<a id=again href="/" target=_blank style="position:absolute;left:20px;top:300px">Again</a>
 <a id=file href="/notes.zip" download style="position:absolute;left:20px;top:260px">A file</a>
 <script>window.heard=[];addEventListener('keydown',e=>{heard.push((e.metaKey?'cmd+':'')+e.key);if(e.key==window.kept)e.preventDefault()});for(const k of ['copy','cut','paste'])addEventListener(k,e=>heard.push(k))</script>"""
 
@@ -138,7 +140,8 @@ class App:
 
     def close(self):
         for pid in self.bots_own():
-            os.kill(pid, signal.SIGKILL)
+            with contextlib.suppress(ProcessLookupError):  # (gone since)
+                os.kill(pid, signal.SIGKILL)
         if self.proc.poll() is None:
             self.proc.terminate()
             try:
@@ -146,7 +149,12 @@ class App:
             except subprocess.TimeoutExpired:
                 self.proc.kill()
         # (WebKit keeps a profile's store in the person's own Library, by its id: these profiles')
-        for profile in json.loads((self.kept / "profiles.json").read_text())["profiles"]:
+        try:
+            profiles = json.loads((self.kept / "profiles.json").read_text())["profiles"]
+        except (OSError, ValueError) as why:
+            profiles = []
+            print("   its stores left in", STORES, why)
+        for profile in profiles:
             if profile["name"] in (self.name, "Juniper"):
                 for case in (str.lower, str.upper):
                     shutil.rmtree(STORES / case(str(uuid.UUID(profile["id"]))), ignore_errors=True)
@@ -192,8 +200,30 @@ def keys(app, out, check):
     app.js("(window.kept='a',b.setSelectionRange(0,0),1)")
     app.key("cmd+a")
     check("⌘A, kept by the page", app.js("b.selectionEnd"), 0)
+    # (the address box focused, then the page: its keys are the page's)
+    app.hand("clip East wind")
+    app.bar(500, 23)
+    app.click(60, 140)
+    app.js("(window.kept='',b.value='',1)")
+    app.key("cmd+v")
+    check("⌘V, after the address box", app.js("b.value"), "East wind")
     print("   the page heard:", app.js("heard.join(' ')"))
     print("   picture:", app.hand(f"shot {out}/keys.png"))
+
+
+def tabs(app, out, check):
+    app.click(60, 140)
+    app.hand("text !")
+    check("typed in one tab", app.js("b.value"), "!")
+    app.click(40, 308)
+    time.sleep(3)
+    pages = app.hand("views")["pages"]
+    check("another in front", [page["hidden"] for page in pages], [True, False])
+    app.hand(f"click {pages[1]['at'][0] + 60} {pages[1]['at'][1] + 140}")
+    time.sleep(0.5)
+    app.key("cmd+z")
+    check("⌘Z there leaves the first's words", app.js("b.value"), "!")
+    print("   picture:", app.hand(f"shot {out}/tabs.png"))
 
 
 def said(app, out, check):

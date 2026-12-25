@@ -158,6 +158,8 @@ pub struct Model {
     /// a native page is above everything the window draws, so it's put out of sight and a picture of it shown in its
     /// place till nothing's over it.
     covered: Cell<bool>,
+    /// Its window's focus while the page has the keys (edit.rs).
+    focus: gpui::FocusHandle,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     controller: RefCell<std::rc::Weak<Control<Model>>>,
@@ -625,6 +627,7 @@ impl Model {
             hosted,
             hidden: Cell::new(false),
             covered: Cell::new(false),
+            focus: cx.focus_handle(),
             unseen: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
@@ -895,7 +898,8 @@ impl Model {
                     wry::NewWindowResponse::Deny
                 });
             // (where each download under way was put, by its address: WebKit doesn't say once it's done, so on a Mac
-            // nothing was ever said of one)
+            // nothing was ever said of one. Two of one address at once can be said in each other's place: the address
+            // is all there is to tell them by)
             let going: Rc<RefCell<Vec<(String, PathBuf)>>> = Rc::default();
             #[cfg(not(target_os = "linux"))]
             let put = Rc::clone(&going);
@@ -2134,7 +2138,7 @@ impl EmissionView {
         let drawn = Rc::clone(&self.model);
         let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
-            div().flex_1().min_h_0().relative().children(frozen).child(
+            div().track_focus(&self.model.focus).flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
                         // (drawn: shown, if it was out of sight only for not being drawn (host.rs puts a Bot's

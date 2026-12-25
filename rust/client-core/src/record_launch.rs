@@ -4,10 +4,9 @@
 //! gone within RECORD_DIED_S is said, with where to read why.
 
 use std::{
-    io::{Read, Write},
     path::PathBuf,
     process::{Child, Command, Stdio},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::Serialize;
@@ -15,6 +14,9 @@ use serde::Serialize;
 use crate::{copy::say, folders, prefs};
 
 pub const RECORD_DIED_S: u64 = 8;
+
+/// How long a start waits for the Record running to take what it's for: it says so before it's no longer watched.
+pub const ANSWERS_WITHIN: Duration = Duration::from_secs(RECORD_DIED_S - 4);
 
 /// What Record's opened on: nothing in particular, a chat's file, or a host's notebook (a Bot's docs: bot:<id>).
 #[derive(Clone, Copy, Debug)]
@@ -101,34 +103,50 @@ fn notebook_requests_keep_host_and_prefer_ids() {
 }
 
 /// Whether a Record is running here.
-#[cfg(unix)]
 pub fn running() -> bool {
-    std::os::unix::net::UnixStream::connect(crate::record::listen::socket_path()).is_ok()
+    baude_pipe::answers(&crate::record::listen::socket_path())
 }
 
-#[cfg(not(unix))]
-pub fn running() -> bool {
-    false
-}
-
-/// The request handed to the Record running here: its pid (0 if it didn't say) if it took it, None if none runs.
-#[cfg(unix)]
+/// The request handed to the Record running here: its pid (0 if it didn't say) if it took it, None if none runs (or it
+/// doesn't answer).
 pub fn hand_over(what: Open) -> Option<u32> {
-    let mut stream =
-        std::os::unix::net::UnixStream::connect(crate::record::listen::socket_path()).ok()?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
-    let request = what.request_line();
-    stream.write_all(format!("{request}\n").as_bytes()).ok()?;
-    let mut buf = [0u8; 64];
-    let n = stream.read(&mut buf).ok()?;
-    let said = String::from_utf8_lossy(&buf[..n]);
+    let request = format!("{}\n", what.request_line());
+    let said = baude_pipe::ask_line(&crate::record::listen::socket_path(), request.as_bytes(), Duration::from_secs(2)).ok()?;
+    let said = String::from_utf8_lossy(&said);
     let mut words = said.split_whitespace();
     (words.next() == Some("ok")).then(|| words.next().and_then(|p| p.parse().ok()).unwrap_or(0))
 }
 
-#[cfg(not(unix))]
-pub fn hand_over(_what: Open) -> Option<u32> {
-    None
+/// How a start of Record goes on.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Start {
+    /// It's the one Record here, its place held.
+    Here,
+    /// The one running took what it was started for.
+    Handed,
+    /// There's another, and it didn't answer in this long.
+    NoAnswer,
+}
+
+/// This start's place among the Records here: the one, or what it's for handed to the one there is (waited for, up to
+/// within: it may only be starting).
+pub fn place_or_hand_over(what: Open, within: Duration) -> Start {
+    let end = Instant::now() + within;
+    loop {
+        if hand_over(what).is_some() {
+            return Start::Handed;
+        }
+        match crate::record::listen::take_place() {
+            Ok(true) => return Start::Here,
+            Ok(false) if Instant::now() >= end => return Start::NoAnswer,
+            Ok(false) => std::thread::sleep(Duration::from_millis(100)),
+            // (its folder can't be written to: Record says so as it saves)
+            Err(e) => {
+                eprintln!("record: record.lock: {e}");
+                return Start::Here;
+            }
+        }
+    }
 }
 
 /// Where a Record started from here writes what it says.

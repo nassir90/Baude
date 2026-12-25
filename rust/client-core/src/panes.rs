@@ -409,7 +409,7 @@ pub enum LayoutSpec {
 pub struct PaneSpec {
     pub pane: Option<PaneId>,
     pub kind: Option<Kind>,
-    /// A terminal's or browser's host, by name (none: this machine).
+    /// A terminal's, browser's or subagent's host, by name (none: this machine).
     pub host: Option<String>,
     /// A chat's id (a subagent's: the chat it's in).
     pub chat: Option<String>,

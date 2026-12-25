@@ -99,8 +99,14 @@ impl Track {
                     let call = self.calls.remove(&tid);
                     changed |= call.is_some();
                     let text = &c.content;
-                    // (its call's answered: it's over, unless its task goes on in the background)
-                    if self.running_agents.get(&tid).is_some_and(|a| a.task.is_none()) && !text.contains("Async agent launched") {
+                    // (its call's answered: it's over, unless its task goes on. One that failed or was stopped has no
+                    // notification to come)
+                    let failed = c.is_error == Some(true);
+                    if self.running_agents.get(&tid).is_some_and(|a| failed || a.task.is_none()) && !text.contains("Async agent launched") {
+                        if failed {
+                            self.agent_tasks.retain(|_, agent| agent.as_ref() != Some(&tid));
+                            self.background_agents.remove(&tid);
+                        }
                         self.agent_over(&tid);
                         changed = true;
                     }
@@ -405,6 +411,12 @@ mod tests {
         assert!(ids(&t).is_empty());
         follow(&mut t, json!({"type": "system", "subtype": "task_started", "task_id": "a8", "task_type": "local_agent", "tool_use_id": "told", "description": "Told of"}));
         assert_eq!(t.running_subagents()[0].what.as_deref(), Some("Told of"));
+        // (one whose task goes on past its answer does; one that failed is over, its task with it)
+        follow(&mut t, json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "told", "content": "Started"}]}}));
+        assert_eq!(ids(&t), set(&["told"]));
+        follow(&mut t, json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "told", "content": "It failed", "is_error": true}]}}));
+        assert!(ids(&t).is_empty() && t.agent_tasks.is_empty());
+        follow(&mut t, start("last", None, false));
         t.forget();
         assert!(ids(&t).is_empty());
     }

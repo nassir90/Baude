@@ -2,7 +2,11 @@
 //! not: read from its chat's host as the side panel's Subagents page reads one's (side_panel::work::Subagents), its
 //! newest kept in sight till it's scrolled up. A subagent that's ended stays till its pane's closed.
 
-use std::{rc::Rc, sync::Arc};
+use std::{
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use client_core::{
     copy::say,
@@ -33,8 +37,13 @@ pub(super) struct AgentPane {
     pub chat: HostItem,
     /// Its Agent call's id.
     pub call: String,
+    /// Its task's, once that's known (kept as it ends): its transcript's file is named by it.
+    task: Option<String>,
     files: Subagents,
     fetching: bool,
+    /// How many reads have failed since one came, and when to ask again.
+    failed: u32,
+    again: Option<Instant>,
     /// What it was started for, as last listed.
     what: Option<String>,
     shown: Rc<Vec<Arc<ChatBlock>>>,
@@ -50,8 +59,11 @@ impl AgentPane {
         Self {
             chat,
             call,
+            task: None,
             files: Subagents::default(),
             fetching: false,
+            failed: 0,
+            again: None,
             what: None,
             shown: Rc::default(),
             list,
@@ -71,6 +83,11 @@ impl AgentPane {
         super::wells::splice_rows(&self.list, old, now.len(), same, 0);
         self.shown = Rc::new(now.to_vec());
     }
+}
+
+/// How long till a read that failed is asked for again, failed others having before it.
+fn again_in(failed: u32) -> Duration {
+    Duration::from_secs(2 << failed.min(4))
 }
 
 impl Shell {
@@ -97,7 +114,7 @@ impl Shell {
     /// there is anything).
     pub(super) fn agent_panes_read(&mut self, cx: &mut Context<Self>) {
         let panes: Vec<(u32, HostItem)> = match &self.quad {
-            Some(q) => q.agents.iter().filter(|(_, p)| !p.fetching).map(|(n, p)| (*n, p.chat.clone())).collect(),
+            Some(q) => q.agents.iter().filter(|(_, p)| !p.fetching && p.again.is_none_or(|at| Instant::now() >= at)).map(|(n, p)| (*n, p.chat.clone())).collect(),
             None => return,
         };
         for (n, chat) in panes {
@@ -107,7 +124,10 @@ impl Shell {
             if let Some(what) = running.and_then(|a| a.what.clone()).filter(|w| !w.is_empty()) {
                 pane.what = Some(what);
             }
-            pane.files.show(Some((&pane.call, running.and_then(|a| a.task.as_deref()))));
+            if let Some(task) = running.and_then(|a| a.task.clone()) {
+                pane.task = Some(task);
+            }
+            pane.files.show(Some((&pane.call, pane.task.as_deref())));
             let stamp = listing.subagents.as_ref().map(ToString::to_string);
             let Some(ask) = pane.files.ask(stamp.as_deref()) else { continue };
             pane.fetching = true;
@@ -117,14 +137,28 @@ impl Shell {
                 let _ = weak.update(cx, |this, cx| {
                     let Some(pane) = this.quad.as_mut().and_then(|q| q.agents.get_mut(&n)) else { return };
                     pane.fetching = false;
+                    (pane.again, pane.failed) = match &got {
+                        Ok(Ok(_)) => (None, 0),
+                        _ => (Some(Instant::now() + again_in(pane.failed)), pane.failed + 1),
+                    };
                     match got {
                         Ok(Ok(got)) => {
                             pane.files.take(got);
                             pane.reshape();
                             this.agent_panes_read(cx);
                         }
-                        // (its host lost on the way: asked again as the window next refreshes)
-                        _ => pane.files.unasked(),
+                        // (it won't: asked again only once there's more)
+                        Ok(Err(client_core::connection::Error::Refused { .. })) => pane.again = None,
+                        // (its host lost on the way: asked again in a while)
+                        _ => {
+                            pane.files.unasked();
+                            let wait = again_in(pane.failed - 1);
+                            cx.spawn(async move |weak, cx| {
+                                cx.background_executor().timer(wait).await;
+                                let _ = weak.update(cx, |this, cx| this.agent_panes_read(cx));
+                            })
+                            .detach();
+                        }
                     }
                     cx.notify();
                 });
@@ -165,18 +199,33 @@ impl Shell {
 
     /// The subagent page's button: the subagent in a pane, beside the chat (the next one under the last), or the pane it's
     /// in already given the keys.
-    pub(super) fn agent_to_pane(&mut self, chat: HostItem, call: String, cx: &mut Context<Self>) {
+    pub(super) fn agent_to_pane(&mut self, chat: HostItem, call: String, task: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let there = self.quad.as_ref().and_then(|q| q.agents.iter().find(|(_, p)| p.chat == chat && p.call == call)).map(|(n, _)| *n);
         if let Some(n) = there {
-            return self.pane_active(PaneId::Subagent(n), cx);
+            self.pane_active(PaneId::Subagent(n), cx);
+            return self.agent_pane_focus(n, window, cx);
         }
         let last = self.quad.as_ref().and_then(|q| q.agents.keys().next_back().copied());
         let (beside, side) = match last {
             Some(n) => (PaneId::Subagent(n), client_core::panes::Side::Below),
             None => (PaneId::Chat(self.active_well()), client_core::panes::Side::Right),
         };
-        if let Err(why) = self.agent_beside(chat, call, beside, side, cx) {
-            self.toast(why, cx);
+        match self.agent_beside(chat, call, beside, side, cx) {
+            Ok(PaneId::Subagent(n)) => {
+                if let Some(pane) = self.quad.as_mut().and_then(|q| q.agents.get_mut(&n)) {
+                    pane.task = task;
+                }
+                self.agent_pane_focus(n, window, cx);
+            }
+            Ok(_) => {}
+            Err(why) => self.toast(why, cx),
+        }
+    }
+
+    /// The keys given to a subagent's pane.
+    pub(super) fn agent_pane_focus(&self, n: u32, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.quad.as_ref().and_then(|q| q.agents.get(&n)) {
+            pane.focus.focus(window, cx);
         }
     }
 

@@ -1187,9 +1187,27 @@ impl Shell {
             PaneId::Chat(n) => self.well_chat(n).map(|c| c.id).filter(|c| !c.is_empty()),
             _ => agent.map(|a| a.chat.id.clone()),
         };
-        // (a chat's, or a subagent's, is its chat's)
-        let host = host.filter(|_| !matches!(id, PaneId::Chat(_) | PaneId::Subagent(_)));
+        // (a subagent's is said: chats on two hosts may have one id)
+        let host = host.filter(|_| !matches!(id, PaneId::Chat(_)));
         PaneSpec { pane: Some(id), kind: Some(id.kind()), host, chat, subagent: agent.map(|a| a.call.clone()), title: Some(title), focused: false }
+    }
+
+    /// The chat a subagent's pane says it's in: on the host it names, else on this machine if it has that chat, else
+    /// wherever it is.
+    fn subagent_chat(&self, pane: &PaneSpec) -> Result<client_core::state::HostItem, String> {
+        let chat = pane.chat.as_deref().unwrap_or_default();
+        let on: Vec<String> = self
+            .network
+            .read(|app| app.hosts.remotes.iter().filter(|(_, h)| h.chats.iter().any(|c| c.id == chat)).map(|(key, _)| key.clone()).collect());
+        let host = match &pane.host {
+            Some(name) => on.iter().find(|key| key.eq_ignore_ascii_case(name) || self.res_host_name(key).eq_ignore_ascii_case(name)),
+            None => on.iter().find(|key| Some(*key) == self.frame.local.as_ref()),
+        };
+        match (host, &pane.host) {
+            (Some(host), _) => Ok(client_core::state::HostItem { host: host.clone(), id: chat.to_owned() }),
+            (None, None) => self.chat_named(Some(chat)),
+            (None, Some(name)) => Err(format!("{name} has no chat {chat}.")),
+        }
     }
 
     /// A pane's title (a chat's name, a page's title), and its host's name.
@@ -1255,7 +1273,8 @@ impl Shell {
         let mut chats = Vec::new();
         for p in spec.panes().into_iter().filter(|p| p.pane.is_none_or(|id| !old.contains(&id))) {
             match p.kind {
-                Some(Kind::Chat | Kind::Subagent) => chats.push(p.chat.as_deref().map(|c| self.chat_named(Some(c))).transpose()?),
+                Some(Kind::Chat) => chats.push(p.chat.as_deref().map(|c| self.chat_named(Some(c))).transpose()?),
+                Some(Kind::Subagent) => chats.push(Some(self.subagent_chat(p)?)),
                 _ => drop(self.pane_host(p.host.as_deref())?),
             }
         }
@@ -1353,8 +1372,9 @@ impl Shell {
     }
 
     /// A subagent in a pane beside another, given the keys.
-    pub(super) fn agent_beside(&mut self, chat: client_core::state::HostItem, call: String, base: PaneId, side: Side, cx: &mut Context<Self>) -> Result<(), String> {
-        let base = self.pane_named(&base.to_string())?;
+    pub(super) fn agent_beside(&mut self, chat: client_core::state::HostItem, call: String, base: PaneId, side: Side, cx: &mut Context<Self>) -> Result<PaneId, String> {
+        // (a chat in a window of its own isn't among these panes)
+        let base = self.pane_named(&base.to_string()).unwrap_or(PaneId::MAIN);
         if self.quad.as_ref().is_some_and(|q| q.tree.panes().len() >= panes::MOST) {
             return Err(say("tiles.full", &[("n", (panes::MOST as i64).into())]));
         }
@@ -1365,7 +1385,7 @@ impl Shell {
         }
         self.pane_active(new, cx);
         self.panes_changed(cx);
-        Ok(())
+        Ok(new)
     }
 
     /// A pane closed: those beside it take its room. The window's own chat stays.
@@ -1413,7 +1433,8 @@ impl Shell {
         const LAST: std::time::Duration = std::time::Duration::from_secs(60);
         let Some(mut r) = self.restoring.take() else { return };
         let there = |p: &PaneSpec| match (p.kind, &p.chat, &p.host) {
-            (Some(Kind::Chat | Kind::Subagent), Some(chat), _) => self.chat_named(Some(chat)).is_ok(),
+            (Some(Kind::Subagent), ..) => self.subagent_chat(p).is_ok(),
+            (Some(Kind::Chat), Some(chat), _) => self.chat_named(Some(chat)).is_ok(),
             (Some(Kind::Chat), None, _) => true,
             (_, _, Some(host)) => self.pane_host(Some(host)).is_ok(),
             _ => self.frame.local.is_some(),
@@ -1464,7 +1485,8 @@ impl Shell {
                                 term.read(cx).pane.clone().update(cx, |p, cx| p.focus_current(cx));
                             }
                         }
-                        PaneId::Browser(_) | PaneId::Subagent(_) => {}
+                        PaneId::Subagent(n) => self.agent_pane_focus(n, window, cx),
+                        PaneId::Browser(_) => {}
                     }
                     self.pane_active(id, cx);
                 }

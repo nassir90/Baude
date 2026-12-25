@@ -205,8 +205,9 @@ pub fn render(
     let item = lists::chat_item(shell);
     let to_pane = item.clone().map(|chat| {
         let call = id.clone();
+        let task = shell.side.lists.chats.get(&chat).and_then(|c| Some(c.work.agent(&id)?.task_id.clone())).filter(|t| !t.is_empty());
         lists::icon_button("agent-pane", "adwaita/view-grid-symbolic.svg", say("side_panel.open_in_pane", &[]), &theme)
-            .on_click(cx.listener(move |this, _, _, cx| this.agent_to_pane(chat.clone(), call.clone(), cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.agent_to_pane(chat.clone(), call.clone(), task.clone(), window, cx)))
             .into_any_element()
     });
     let header = widgets::detail_header_with(

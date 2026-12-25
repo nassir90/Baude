@@ -899,11 +899,22 @@ fn laid_out(network: &Network, layout: Value) -> Result<LayoutSpec, String> {
     spec.each(&mut |pane| {
         // (a subagent running is found by its own id: which chat it's in needn't be said)
         if let (None, None, Some(agent)) = (pane.pane, &pane.chat, &pane.subagent) {
-            let found = network.read(|app| running_subagents(app).into_iter().find(|(.., a)| a.id == *agent).map(|(item, ..)| item.id));
-            pane.chat = Some(found.ok_or_else(|| format!("No subagent {agent} is running (app_index subagents lists them): say its chat too for one that's over."))?);
-        }
-        if let (None, Some(chat)) = (pane.pane, &mut pane.chat) {
-            *chat = network.read(|app| find_chat(app, chat))?.id;
+            let found = network.read(|app| running_subagents(app).into_iter().find(|(.., a)| a.id == *agent).map(|(item, ..)| item));
+            let found = found.ok_or_else(|| format!("No subagent {agent} is running (app_index subagents lists them): say its chat too for one that's over."))?;
+            (pane.chat, pane.host) = (Some(found.id), Some(found.host));
+        } else if let (None, Some(chat)) = (pane.pane, &mut pane.chat) {
+            let found = network.read(|app| find_chat(app, chat));
+            match pane.host {
+                // (its host's said, which has that chat if the window finds it there)
+                Some(_) if pane.subagent.is_some() && found.is_err() => {}
+                _ => {
+                    let found = found?;
+                    *chat = found.id;
+                    if pane.subagent.is_some() && pane.host.is_none() {
+                        pane.host = Some(found.host);
+                    }
+                }
+            }
         }
         Ok::<_, String>(())
     })?;

@@ -81,8 +81,10 @@ impl Shell {
         let settings = &self.area.settings;
         let scales = (settings.scale(Scale::Text), settings.scale(Scale::Icon), settings.zoom());
         gpui_kit::set_display_scale(scales.0 as f32, scales.1 as f32);
-        if self.applied_scales != Some(scales) {
-            self.applied_scales = Some(scales);
+        let wraps = settings.flag(client_core::prefs::Flag::CodeWrap);
+        gpui_kit::inner_scroll::set_code_wraps(wraps);
+        if self.applied_sizes != Some((scales, wraps)) {
+            self.applied_sizes = Some((scales, wraps));
             self.remeasure_wells();
             self.meta.list().remeasure();
         }

@@ -3046,6 +3046,7 @@ impl Record {
         self.metrics = self.base_metrics.with_text_scale(settings);
         self.body = self.metrics.body;
         gpui_kit::set_display_scale(settings.scale(Scale::Text) as f32, settings.scale(Scale::Icon) as f32);
+        gpui_kit::inner_scroll::set_code_wraps(settings.flag(client_core::prefs::Flag::CodeWrap));
     }
 
     /// ☰ → Settings… (⌘,): Record's Settings, drawn as Baude's (frontend_gpui::prefs_kit: its dialog, its groups of

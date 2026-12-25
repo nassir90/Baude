@@ -428,40 +428,23 @@ impl CodeBlock {
             }
             all.entry(key).or_insert_with(gpui::ScrollHandle::new).clone()
         });
-        // (a wheel over a block that can scroll that way scrolls the block alone, not the page under it too: the
-        // content decides before the block scrolls, the wrapper stops the event after)
-        let (inside, round) = crate::inner_scroll::wheel(&handle);
+        let block = div()
+            .id(("codeblock", key))
+            .p_3()
+            .rounded(cx.theme().radius)
+            .bg(super::style::code_shade(cx))
+            .font_family(cx.theme().mono_font_family.clone())
+            // (against the text around it, so it follows the text's zoom)
+            .text_size(
+                window.text_style().font_size.to_pixels(window.rem_size())
+                    * (cx.theme().mono_font_size / cx.theme().font_size),
+            )
+            .refine_style(&style.code_block);
+        let lines = Inline::new("code", self.state.clone(), vec![], self.styles.clone()).measure_first_line();
         div()
             .when(!options.is_last, |this| this.pb(style.paragraph_gap))
             .child(
-                div()
-                    .relative()
-                    .on_scroll(round)
-                    .child(
-                        div()
-                            .id(("codeblock", key))
-                            .p_3()
-                            .rounded(cx.theme().radius)
-                            .bg(super::style::code_shade(cx))
-                            .font_family(cx.theme().mono_font_family.clone())
-                            // (against the text around it, so it follows the text's zoom)
-                            .text_size(
-                                window.text_style().font_size.to_pixels(window.rem_size())
-                                    * (cx.theme().mono_font_size / cx.theme().font_size),
-                            )
-                            .refine_style(&style.code_block)
-                            .track_scroll(&handle)
-                            .child(
-                                div()
-                                    .on_scroll(inside)
-                                    .child(Inline::new(
-                                        "code",
-                                        self.state.clone(),
-                                        vec![],
-                                        self.styles.clone(),
-                                    ).measure_first_line()),
-                            ),
-                    )
+                crate::inner_scroll::code_scroll(block, &handle, lines)
                     // (Copy over the block's corner, not scrolled away with its lines)
                     .when_some(node_cx.code_block_actions.clone(), |this, actions| {
                         this.child(

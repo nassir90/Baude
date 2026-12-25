@@ -1591,7 +1591,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Mode),
             ))
-            .child(super::side_panel::signal::header_button(header_ink, cx))
+            .child(super::side_panel::signal::header_button(header_ink, size, cx))
             .child(wear(
                 "panel-toggle",
                 &panel_look,
@@ -1970,11 +1970,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             let bounds = self.host_button_bounds.clone();
                             div()
                             .flex()
+                            .min_w_0()
                             .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
                             .id("new-host-menu")
-                            .child(flat("new-host").h_auto().selected(self.menu == Some(Menu::Host))
+                            .child(flat("new-host").h_auto().flex_shrink(1.).min_w_0().selected(self.menu == Some(Menu::Host))
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
-                                .child(row().gap(px(6.)).text_size(px(metrics.body)).child(host)
+                                .child(row().min_w_0().gap(px(6.)).text_size(px(metrics.body)).child(div().min_w_0().truncate().child(host))
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
                                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
@@ -1994,7 +1995,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 })))
                         },
                         menu_for(Menu::Host),
-                    ).flex()),
+                    // (a long name cut short: New session keeps some of the row)
+                    ).flex().min_w_0().max_w(gpui::relative(0.6))),
             )
             // (Open folder: the open chat carried on in a folder picked, else a new chat there; on another machine's
             // host picked beside New session, a folder there: Shell::open_folder)

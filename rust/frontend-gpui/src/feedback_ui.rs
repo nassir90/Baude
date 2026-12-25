@@ -201,7 +201,7 @@ pub fn dialog<H: FeedbackHost>(this: &mut H, look: Look, cx: &mut Context<H>) ->
         .on_click(cx.listener(|this: &mut H, _, _, cx| start_capture(this, cx)));
     // (the host's button in the corner: Baude's dictation; else Save)
     let action = this.feedback_note_action(&note, cx).unwrap_or_else(|| {
-        kit::icon_button("feedback-corner-save", "icons/arrow-up.svg", say("common.save", &[]))
+        kit::icon_button("feedback-corner-save", "lucide/arrow-up.svg", say("common.save", &[]))
             .on_click(cx.listener(|this: &mut H, _, _, cx| save(this, cx)))
             .into_any_element()
     });

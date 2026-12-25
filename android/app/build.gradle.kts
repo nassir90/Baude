@@ -243,6 +243,7 @@ androidComponents {
 abstract class BaudeTokens : DefaultTask() {
     @get:InputDirectory abstract val tokens: DirectoryProperty
     @get:OutputDirectory abstract val outputDir: DirectoryProperty
+    @get:OutputDirectory abstract val resDir: DirectoryProperty
 
     private class Token(val type: String, val value: Any?, val ext: Map<String, Any?>)
 
@@ -446,16 +447,30 @@ abstract class BaudeTokens : DefaultTask() {
         val dir = outputDir.get().asFile.resolve("dev/baude/android")
         dir.mkdirs()
         dir.resolve("Tokens.kt").writeText(out.toString())
+
+        // (the window's own colour before Compose draws, themes.xml's @color/frame: baude.frame, light and dark)
+        for ((context, tokens) in resolved) {
+            val hex = (tokens.getValue("baude.frame").value as Map<String, Any?>)["hex"]
+            val values = resDir.get().asFile.resolve(if (context == "dark") "values-night" else "values")
+            values.mkdirs()
+            values.resolve("tokens.xml").writeText(
+                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<!-- Made from schema/tokens as the app's built. -->\n" +
+                    "<resources>\n    <color name=\"frame\">$hex</color>\n</resources>\n")
+        }
     }
 }
 
 val baudeTokens = tasks.register<BaudeTokens>("baudeTokens") {
     tokens.set(rootProject.layout.projectDirectory.dir("../schema/tokens"))
     outputDir.set(layout.buildDirectory.dir("generated/baudeTokens"))
+    resDir.set(layout.buildDirectory.dir("generated/baudeTokensRes"))
 }
 
 androidComponents {
-    onVariants { variant -> variant.sources.java?.addGeneratedSourceDirectory(baudeTokens, BaudeTokens::outputDir) }
+    onVariants { variant ->
+        variant.sources.java?.addGeneratedSourceDirectory(baudeTokens, BaudeTokens::outputDir)
+        variant.sources.res?.addGeneratedSourceDirectory(baudeTokens, BaudeTokens::resDir)
+    }
 }
 
 /** schema/copy (each file a group of messages, each message Unicode MessageFormat 2's, as rust/client-core/src/copy.rs reads

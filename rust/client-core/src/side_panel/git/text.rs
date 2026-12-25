@@ -320,50 +320,12 @@ pub fn without_co(message: &str, pictured: &[Who]) -> String {
     lines.join("\n").trim().to_owned()
 }
 
-/// Someone's initials, as Adw.Avatar draws them: the first letters of their first and last words.
-pub fn initials(name: &str) -> String {
-    let words: Vec<&str> = name.split_whitespace().collect();
-    let first = |w: &str| {
-        w.chars()
-            .next()
-            .map(|c| c.to_uppercase().collect::<String>())
-    };
-    match words.as_slice() {
-        [] => String::new(),
-        [one] => first(one).unwrap_or_default(),
-        [a, .., b] => format!(
-            "{}{}",
-            first(a).unwrap_or_default(),
-            first(b).unwrap_or_default()
-        ),
-    }
-}
-
-/// The colours Adw.Avatar puts initials on (its 14, picked by the name's g_str_hash): its gradient's top and bottom,
-/// and the initials' (libadwaita's _avatar.scss).
+/// The colours a name's initials are drawn on, as Adw.Avatar has them (schema/tokens' avatar.1 to .14, avatar_colour's
+/// pick): its gradient's top and bottom, and the initials'.
 pub fn avatar_colors(name: &str) -> (&'static str, &'static str, &'static str) {
-    const COLORS: [(&str, &str, &str); 14] = [
-        ("#83b6ec", "#337fdc", "#cfe1f5"),
-        ("#7ad9f1", "#0f9ac8", "#caeaf2"),
-        ("#8de6b1", "#29ae74", "#cef8d8"),
-        ("#b5e98a", "#6ab85b", "#e6f9d7"),
-        ("#f8e359", "#d29d09", "#f9f4e1"),
-        ("#ffcb62", "#d68400", "#ffead1"),
-        ("#ffa95a", "#ed5b00", "#ffe5c5"),
-        ("#f78773", "#e62d42", "#f8d2ce"),
-        ("#e973ab", "#e33b6a", "#fac7de"),
-        ("#cb78d4", "#9945b5", "#e7c2e8"),
-        ("#9e91e8", "#7a59ca", "#d5d2f5"),
-        ("#e3cf9c", "#b08952", "#f2eade"),
-        ("#be916d", "#785336", "#e5d6ca"),
-        ("#c0bfbc", "#6e6d71", "#d8d7d3"),
-    ];
-    // (g_str_hash: djb2, as GLib has it)
-    let mut h: u32 = 5381;
-    for b in name.bytes() {
-        h = h.wrapping_mul(33).wrapping_add(u32::from(b));
-    }
-    COLORS[(h % COLORS.len() as u32) as usize]
+    let n = crate::desktop::avatar_colour(name);
+    let part = |part: &str| crate::prefs::token_hex(&format!("avatar.{n}.{part}")).unwrap_or_default();
+    (part("top"), part("bottom"), part("initials"))
 }
 
 #[cfg(test)]
@@ -457,8 +419,22 @@ mod tests {
 
     #[test]
     fn initials_of() {
+        use crate::desktop::initials;
         assert_eq!(initials("Ada Lovelace King"), "AK");
         assert_eq!(initials("ada"), "A");
         assert_eq!(initials(""), "");
+    }
+
+    /// The tokens' colours, one of the 14 for each name; a byte over 127 counts as GLib's signed char does, so a name
+    /// with an accent has the colour Adwaita, the phone and the web page give it.
+    #[test]
+    fn avatar_colours_are_the_tokens() {
+        assert_eq!(avatar_colors("ada"), ("#f78773", "#e62d42", "#f8d2ce"));
+        assert_eq!(avatar_colors("Zoë"), ("#be916d", "#785336", "#e5d6ca"));
+        for n in 1..=14 {
+            for part in ["top", "bottom", "initials"] {
+                assert!(crate::prefs::token_hex(&format!("avatar.{n}.{part}")).is_some(), "avatar.{n}.{part}");
+            }
+        }
     }
 }

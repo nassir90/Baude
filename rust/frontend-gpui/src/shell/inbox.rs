@@ -1712,12 +1712,7 @@ impl Shell {
         let theme = cx.theme().clone();
         let item = HostItem { host: row.host.clone(), id: row.chat.id.clone() };
         let dot = |d: Dot| {
-            let colour = match d {
-                Dot::Working => Some(theme.muted_foreground),
-                Dot::Waiting => Some(theme.warning),
-                Dot::Done => Some(theme.primary),
-                Dot::Inactive => None,
-            };
+            let colour = frontend_gpui::theme::dot_colour(d, cx);
             div().w(px(DOT)).flex().justify_end().children(colour.map(|c| div().size(px(8.)).rounded_full().bg(c)))
         };
         let face = div().w(px(FACE)).flex_shrink_0().children(row.chat.bot.clone().flatten().map(|b| {

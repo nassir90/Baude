@@ -121,6 +121,7 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
         for words in ["Docked", "Uncategorised"] {
             let _ = chrome.eval(&pick(words)).await;
         }
+        let _ = chrome.eval("document.querySelector('.questions').scrollIntoView({block: 'end'})").await;
         walk.shot("questions").await;
         walk.check("questions").await;
         let _ = chrome.eval("document.querySelector('.questions .suggested-action').click()").await;

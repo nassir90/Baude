@@ -49,6 +49,7 @@ mod chat_line;
 mod chat_login;
 mod composer_corner;
 mod chat_select;
+mod copied_text;
 mod revert;
 mod desktop_tell;
 mod desktop_toast;
@@ -261,7 +262,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
             let snapshot = snapshot.filter(|_| !probing);
 
-            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "select-edge:frame" || s == "voice:click-media:frame");
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame");
             let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
@@ -1191,8 +1192,10 @@ impl Shell {
                 return disclosure_probe::scene_blocks(&launch.scene).map(Rc::new);
                 #[cfg(not(feature = "snapshot"))]
                 None
-            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh").map(|which| {
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh" || s.starts_with("copy-tools")).map(|which| {
                 let (blocks, open) = match which.as_str() {
+                    #[cfg(feature = "snapshot")]
+                    "copy-tools" | "copy-tools:frame" => copied_text::scene_blocks(),
                     "quiet" => tool_cards::quiet_blocks(),
                     "mesh" => tool_cards::mesh_blocks(),
                     _ => tool_cards::scene_blocks(),
@@ -1500,6 +1503,10 @@ impl Shell {
                 shell.scene_select_edge(window, cx);
             } else if scene == "select-edge:frame" {
                 shell.scene_in_frame(Self::scene_select_edge, window, cx);
+            } else if scene == "copy-tools" {
+                shell.scene_copy_tools(window, cx);
+            } else if scene == "copy-tools:frame" {
+                shell.scene_in_frame(Self::scene_copy_tools, window, cx);
             } else if scene == "voice:files-picture" {
                 shell.scene_files_picture(window, cx);
             } else if scene == "voice:enter-sends" {

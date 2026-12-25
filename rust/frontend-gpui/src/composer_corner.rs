@@ -2,27 +2,34 @@
 //! chat's box, Meta's and an Inbox reply's, whatever voice is doing: the buttons never take a column of their own
 //! beside the text, so one growing (Space held) moves only words it would cover (BaudeInternal#730).
 
-use frontend_gpui::theme::number_or;
+use crate::theme::number_or;
 use gpui::{AnyElement, App, Div, IntoElement, ParentElement, Pixels, Styled, px};
 use gpui_kit::input::Input;
 
 /// A held key's chip's words ("Dictate", "Configure") at their full width, beside its icon.
-pub(super) const HOLD_WORDS: f32 = 80.;
+pub const HOLD_WORDS: f32 = 80.;
 
 /// What's in the corner, left to right: square buttons, and a held key's chip. The room kept for them is told from what's
 /// put in, so the two can't differ.
 #[derive(Default)]
-pub(super) struct Corner {
+pub struct Corner {
     parts: Vec<AnyElement>,
     chip: bool,
+    line: Pixels,
 }
 
 /// A button's side, and the gap between two and to the box's edges (composer.button, composer.inset).
-pub(super) fn sizes(cx: &App) -> (f32, f32) {
+pub fn sizes(cx: &App) -> (f32, f32) {
     (number_or("composer.button", 28., cx), number_or("composer.inset", 4., cx))
 }
 
 impl Corner {
+    /// How tall a line of its text is: the buttons are centred on one taller than they are.
+    pub fn line(mut self, line: Pixels) -> Self {
+        self.line = line;
+        self
+    }
+
     pub fn button(mut self, button: Option<impl IntoElement>) -> Self {
         self.parts.extend(button.map(IntoElement::into_any_element));
         self
@@ -42,17 +49,18 @@ impl Corner {
 
     /// The box's text, wrapped round it. `beside`: the box's own padding on the right, already between them.
     pub fn wrap(&self, input: Input, beside: Pixels, cx: &App) -> Input {
-        input.bottom_right((self.width(cx) - beside).max(px(0.)), px(sizes(cx).0))
+        input.bottom_right((self.width(cx) - beside).max(px(0.)), px(sizes(cx).0).max(self.line))
     }
 
     pub fn row(self, cx: &App) -> Div {
-        super::view::row().gap(px(sizes(cx).1)).children(self.parts)
+        crate::ui::row().gap(px(sizes(cx).1)).children(self.parts)
     }
 
     /// The row, over the box's corner (the box is .relative()).
     pub fn over(self, cx: &App) -> Div {
-        let gap = px(sizes(cx).1);
-        self.row(cx).absolute().bottom(gap).right(gap)
+        let (side, gap) = sizes(cx);
+        let up = ((self.line - px(side)) / 2.).max(px(0.));
+        self.row(cx).absolute().bottom(px(gap) + up).right(px(gap))
     }
 }
 
@@ -75,7 +83,7 @@ mod tests {
                 .button((!self.held).then(|| div().size(side)));
             let input = corner.wrap(Input::new(&self.input).appearance(false).px(px(0.)).py(px(4.)), px(0.), cx);
             let kept = corner.width(cx);
-            super::super::view::row().relative().w_full()
+            crate::ui::row().relative().w_full()
                 .child(div().flex_1().min_w_0().debug_selector(|| "text".into()).child(input))
                 .child(corner.over(cx).debug_selector(|| "buttons".into()))
                 .child(div().absolute().top_0().right_0().h(side).w(kept).debug_selector(|| "kept".into()))

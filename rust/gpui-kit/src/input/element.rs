@@ -192,7 +192,12 @@ impl TextElement {
                 scroll_offset.y =
                     if scroll_offset.y + cursor_pos.y > bounds.size.height - top_bottom_margin {
                         // cursor is out of bottom
-                        scroll_offset.y - line_height
+                        // (Baude: a page's rows aren't all one height: by as much as it's out)
+                        if state.text_wrapper.page_layout.is_some() {
+                            (bounds.size.height - top_bottom_margin - cursor_pos.y).min(scroll_offset.y - line_height)
+                        } else {
+                            scroll_offset.y - line_height
+                        }
                     } else if scroll_offset.y + cursor_pos.y < top_bottom_margin {
                         // cursor is out of top
                         (scroll_offset.y + line_height).min(px(0.))
@@ -1036,8 +1041,8 @@ impl Element for TextElement {
                 style.min_size.height = if state.text_wrapper.page_layout.is_none() {
                     (rows * line_height).into()
                 } else {
-                    let most = state.mode.max_rows() as f32 * line_height;
-                    state.text_wrapper.page_height(line_height).max(line_height).min(most).into()
+                    let (least, most) = (state.mode.min_rows() as f32 * line_height, state.mode.max_rows() as f32 * line_height);
+                    state.text_wrapper.page_height(line_height).max(least).min(most).into()
                 };
             } else {
                 style.min_size.height = line_height.into();

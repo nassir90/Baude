@@ -27,6 +27,8 @@ pub fn item_inset(level: u8) -> f32 {
 /// In a message box: a list's bullet's column, at its edge, and the space round a heading against the text's size.
 const CLOSE_COL: f32 = 14.;
 const CLOSE: f32 = 0.3;
+/// About as wide as a list's number has a digit.
+const DIGIT: f32 = 8.;
 /// A code block's words in from its shade's sides.
 pub const CODE_PAD: f32 = 12.;
 pub const RULE: f32 = 2.;
@@ -148,7 +150,12 @@ fn lines(text: &str, shown: &BTreeSet<usize>, close: bool, cx: &App) -> Vec<Page
                     }
                 }
                 LineKind::Item { level, bullet } => {
-                    item = if close { CLOSE_COL + INDENT * level as f32 } else { item_inset(level) };
+                    // (a long number has the room it takes)
+                    let number = if bullet { 0. } else { DIGIT * (line[..item_head(line)].trim().len() + 1) as f32 };
+                    item = match close {
+                        true => CLOSE_COL.max(number) + INDENT * level as f32,
+                        false => item_inset(level) + (number - MARKER_COL - MARKER_GAP).max(0.),
+                    };
                     (out.inset, out.hang) = (px(item), item_head(line));
                     // (a * or + is kept as it's written, and drawn as the bullet it is)
                     let at = line.len() - line.trim_start().len();

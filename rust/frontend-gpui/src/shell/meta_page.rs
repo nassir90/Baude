@@ -55,6 +55,14 @@ pub(super) enum Shown {
     Trash(HostItem),
 }
 
+/// A question Meta's put to the user before it acts (what the button that says yes reads), and who waits for the answer.
+pub(super) struct MetaAsk {
+    id: u64,
+    question: String,
+    button: String,
+    answer: futures::channel::oneshot::Sender<bool>,
+}
+
 pub(super) struct MetaPage {
     link: Rc<Link>,
     pub(super) journal: Rc<Journal>,
@@ -77,11 +85,17 @@ pub(super) struct MetaPage {
     /// What went wrong last (a host away, a model that isn't Claude's), under the conversation.
     note: Option<String>,
     pub(super) shown: Shown,
+    /// What it's asking, oldest first: the first is shown, over what's shown else.
+    asks: Vec<MetaAsk>,
+    asked: u64,
     /// The chats a tool pointed out in the left bar (highlight_chats), till the next.
     pub marked: Vec<HostItem>,
     dots: RefCell<client_core::dots::DotsClock>,
     /// A message asked by the meta:TEXT scene, sent once there's a host to send it to.
     pub scene_ask: Option<String>,
+    /// The meta-yes scene: what Meta asks to be told yes to is pressed, a moment after it's shown.
+    #[cfg(feature = "snapshot")]
+    pub scene_yes: bool,
     /// What a new conversation was started with: shown as said till its transcript has it (the host doesn't echo a
     /// start's prompt to the window that started it, as it doesn't a send's: network.said).
     first_said: Option<String>,
@@ -145,9 +159,13 @@ impl MetaPage {
             echo: (String::new(), false),
             note: None,
             shown: Shown::None,
+            asks: Vec::new(),
+            asked: 0,
             marked: Vec::new(),
             dots: RefCell::default(),
             scene_ask: None,
+            #[cfg(feature = "snapshot")]
+            scene_yes: false,
             pending: Default::default(),
             shown_hint: String::new(),
             first_said: None,
@@ -240,6 +258,58 @@ impl meta::Env for GpuiEnv {
             .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
     }
 
+    fn confirm<'a>(&'a self, question: &str, button: &str) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<bool>> + 'a>> {
+        let (answer, rx) = futures::channel::oneshot::channel();
+        let (question, button) = (question.to_owned(), button.to_owned());
+        self.cx.update(|cx| {
+            let _ = self.shell.update(cx, |this, cx| {
+                this.meta.asked += 1;
+                let id = this.meta.asked;
+                #[cfg(feature = "snapshot")]
+                if this.meta.scene_yes {
+                    cx.spawn(async move |weak, cx| {
+                        cx.background_executor().timer(std::time::Duration::from_secs(1)).await;
+                        let _ = weak.update(cx, |this, cx| this.meta_answer(id, true, cx));
+                    })
+                    .detach();
+                }
+                this.meta_asks_told(&question, cx);
+                this.meta.asks.push(MetaAsk { id, question, button, answer });
+                cx.notify();
+            });
+        });
+        Box::pin(async move { rx.await.ok() })
+    }
+
+    fn unasked(&self) {
+        self.cx.update(|cx| {
+            let _ = self.shell.update(cx, |this, cx| {
+                this.meta.asks.retain(|ask| !ask.answer.is_canceled());
+                cx.notify();
+            });
+        });
+    }
+
+    fn stopped(&self) -> bool {
+        self.cx.update(|cx| self.shell.read_with(cx, |this, _| !this.meta_working())).unwrap_or(true)
+    }
+
+    fn watch(&self, job: client_core::meta_models::Job) {
+        self.cx.update(|cx| {
+            let _ = self.shell.update(cx, |this, cx| {
+                // (this conversation's: another may be open when it's over)
+                let (journal, network, runtime) = (Rc::clone(&this.meta.journal), this.network.clone(), this.runtime.clone());
+                cx.spawn(async move |_, _| {
+                    let told = runtime.spawn(async move { client_core::meta_models::over(&network, &job).await }).await;
+                    if let Ok(told) = told {
+                        journal.tell(told);
+                    }
+                })
+                .detach();
+            });
+        });
+    }
+
     fn show_access(&self, capability: &str, hosts: &[client_core::host_filter::HostChoice], now: Option<client_core::access_rules::State>) {
         self.cx.update(|cx| {
             let Some(window) = self.shell.upgrade().map(|s| s.read(cx).window) else { return };
@@ -313,6 +383,14 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Whether Meta's at a turn (one with no conversation of its own, a scene's calls, counts as at one).
+    fn meta_working(&self) -> bool {
+        let Some(chat) = self.meta.chat() else { return true };
+        self.network.read(|app| {
+            app.session(&chat).is_some_and(|s| matches!(s.state, Some(client_core::wire::types::SessionState::Working | client_core::wire::types::SessionState::Waiting)))
+        })
     }
 
     /// Whether this window answers Meta's tools, and shows a chat picked in the menu bar: the first still open.
@@ -394,6 +472,14 @@ impl Shell {
                 i.set_value(now, window, cx);
             }));
         });
+    }
+
+    /// One of its questions answered: the next shown.
+    fn meta_answer(&mut self, id: u64, yes: bool, cx: &mut Context<Self>) {
+        if let Some(at) = self.meta.asks.iter().position(|ask| ask.id == id) {
+            let _ = self.meta.asks.remove(at).answer.send(yes);
+            cx.notify();
+        }
     }
 
     /// text couldn't be said to Meta: its message (id) let go of, its words back in the box.
@@ -551,6 +637,10 @@ impl Shell {
 
     fn refresh_meta_history(&mut self, cx: &mut Context<Self>) {
         self.meta_resume(cx);
+        // (stopped with a question up: it goes, unanswered)
+        if !self.meta.asks.is_empty() && !self.meta_working() {
+            self.meta.asks.clear();
+        }
         // (the scene's: once the launch's own new chat's started (it'd take the page away) and there's a host)
         if self.meta.scene_ask.is_some()
             && !self.start_draft
@@ -733,6 +823,25 @@ impl Shell {
         .min_h_0()
         .w_full()
         .pt(px(8.));
+        let ask = self.meta.asks.first().map(|ask| {
+            let red = frontend_gpui::theme::token("accent.red", cx).unwrap_or(theme.danger);
+            let (shell, id) = (cx.entity().downgrade(), ask.id);
+            let word = |key: &str, word: String, yes: bool| {
+                let shell = shell.clone();
+                super::tool_cards::ask_button(format!("meta-ask-{key}-{id}"), word, Some(yes), false, red, &theme, move |cx| {
+                    let _ = shell.update(cx, |this, cx| this.meta_answer(id, yes, cx));
+                })
+            };
+            column()
+                .gap(px(8.))
+                .mb(px(8.))
+                .p(px(12.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(theme.border)
+                .child(ask.question.clone())
+                .child(super::tool_cards::ask_actions().child(word("yes", ask.button.clone(), true)).child(word("no", say("common.deny", &[]), false)))
+        });
         let shown: Option<AnyElement> = match self.meta.shown.clone() {
             Shown::None => None,
             Shown::Setting(title) => Some(
@@ -920,7 +1029,7 @@ impl Shell {
                     .on_mouse_move(cx.listener(|this, ev, window, cx| this.chat_sel_move(ev, window, cx)))
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                     .relative()
-                    .child(conversation)
+                    .child(self.with_pinned(conversation.into_any_element(), None, metrics.body, cx))
                     .children(self.keep_sel_ends(window)),
             )
             .children(unplaced)
@@ -928,6 +1037,7 @@ impl Shell {
             .child(column()
                 .flex_shrink_0().w_full().px(px(10.)).pt(px(4.))
                 .children(shown)
+                .children(ask)
                 .child(actions)
                 .when_some(self.meta.note.clone(), |el, note| {
                     el.child(div().text_size(px(metrics.caption)).text_color(theme.danger).child(note))

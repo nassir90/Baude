@@ -315,6 +315,11 @@ impl TextWrapper {
         }
         self.split_tail = true;
         self.soft_lines += 1;
+        // (no room for one more row: the buttons are under it all, as where the box is full)
+        if self.rows_tall() > max as f32 {
+            self.restore_tail();
+            self.footer = true;
+        }
     }
 
     /// How many of the box's rows its text is as tall as.

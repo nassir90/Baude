@@ -1497,6 +1497,8 @@ impl Shell {
                 shell.scene_escape_media(None, window, cx);
             } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
                 shell.scene_escape_media(Some(path), window, cx);
+            } else if let Some(path) = scene.strip_prefix("voice:recording:") {
+                shell.scene_recording(path, window, cx);
             } else if scene == "voice:click-media" {
                 shell.scene_click_media(window, cx);
             } else if scene == "voice:attached" {
@@ -1584,6 +1586,10 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             shell.meta.journal.sample_turns();
         }
+        #[cfg(feature = "snapshot")]
+        {
+            shell.meta.scene_yes = launch.scene.iter().any(|s| s == "meta-yes");
+        }
         if launch.scene.iter().any(|s| s == "voice:meta-form") {
             shell.voice.drawer = true;
             shell.sidebar = false;
@@ -1611,6 +1617,10 @@ impl Shell {
         shell.disclosed.extend(disclosed_scene);
         #[cfg(feature = "snapshot")]
         disclosure_probe::of(&launch.scene, cx.entity().downgrade());
+        #[cfg(feature = "snapshot")]
+        if let Some(past) = launch.scene.iter().find_map(|s| s.strip_prefix("summary:")?.parse().ok()) {
+            Self::summary_scene(past, cx);
+        }
         // (open-tool:ID, a scene's: that call's Output open in the chat shown, as a click on its Output does)
         shell.disclosed.extend(
             launch.scene.iter().filter_map(|s| s.strip_prefix("open-tool:")).map(|id| (id.to_owned(), true)),
@@ -1627,6 +1637,9 @@ impl Shell {
             async move { timer.await }
         })
         .detach();
+        if client_core::unsaved_pages::any() {
+            side_panel::memory::pane(&mut shell, cx);
+        }
         // (the Memory and Shared pages' writing saved as the app quits, not left to their debounce)
         cx.on_app_quit(|this, cx| {
             if let Some(pane) = this.shared.clone() {

@@ -14,7 +14,7 @@ pub fn bullet_for(depth: usize) -> char {
     if depth % 2 == 0 { '•' } else { '◦' }
 }
 
-static FENCE_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*```\s*(\S*)").expect("a regex"));
+static FENCE_LINE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(`{3,})\s*(\S*)").expect("a regex"));
 static BULLET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)([-*+•◦]) ").expect("a regex"));
 
 /// Where the code blocks are in text being written, of its lines: (first line, last line, closed), in order
@@ -23,27 +23,31 @@ static BULLET: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(\s*)([-*+•◦
 /// on the line being typed on (typing), as it's the new one; else the one that leaves the fewest lines in code, so a
 /// fence typed above blocks that were there doesn't turn them inside out.
 pub fn fence_spans(lines: &[&str], typing: Option<usize>) -> Vec<(usize, usize, bool)> {
-    let fences: Vec<(usize, bool)> = lines
+    // (each its line, whether it's bare, its backticks: a block's closed by a bare one of as many, those of fewer in it)
+    let fences: Vec<(usize, bool, usize)> = lines
         .iter()
         .enumerate()
         .filter(|(_, line)| line.contains("```"))
-        .filter_map(|(n, line)| FENCE_LINE.captures(line).map(|c| (n, c[1].is_empty())))
+        .filter_map(|(n, line)| FENCE_LINE.captures(line).map(|c| (n, c[2].is_empty(), c[1].len())))
         .collect();
-    let paired = |some: &[(usize, bool)]| {
+    let paired = |some: &[(usize, bool, usize)]| {
         let (mut closed, mut loose, mut i) = (Vec::new(), Vec::new(), 0);
         while i < some.len() {
-            if i + 1 < some.len() && some[i + 1].1 {
-                closed.push((some[i].0, some[i + 1].0));
-                i += 2;
-            } else {
-                loose.push(some[i].0);
-                i += 1;
+            match some[i + 1..].iter().position(|f| f.2 >= some[i].2).map(|n| i + 1 + n) {
+                Some(end) if some[end].1 => {
+                    closed.push((some[i].0, some[end].0));
+                    i = end + 1;
+                }
+                _ => {
+                    loose.push(some[i].0);
+                    i += 1;
+                }
             }
         }
         (closed, loose)
     };
     let (mut closed, mut loose) = paired(&fences);
-    if fences.len() % 2 == 1 && fences.len() <= 64 {
+    if !loose.is_empty() && fences.len() % 2 == 1 && fences.len() <= 64 {
         let without = |j: usize| {
             let rest: Vec<_> = fences.iter().enumerate().filter(|(i, _)| *i != j).map(|(_, f)| *f).collect();
             let (kept, mut left) = paired(&rest);

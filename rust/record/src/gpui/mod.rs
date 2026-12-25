@@ -67,6 +67,8 @@ mod pending;
 mod passage_scene;
 #[cfg(feature = "snapshot")]
 mod reading_scene;
+#[cfg(feature = "snapshot")]
+mod typed_over_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -928,6 +930,8 @@ impl Record {
                     action if action.starts_with("proof-") => this.proof_scene(action[6..].into(),window,cx),
                     #[cfg(feature = "snapshot")]
                     "late-host" => this.late_host_scene(window,cx),
+                    #[cfg(feature = "snapshot")]
+                    act if act.starts_with("typed-over:") => this.typed_over_scene(act["typed-over:".len()..].to_owned(), window, cx),
                     #[cfg(feature = "snapshot")]
                     "page-decisions" => this.decision_scene(window, cx),
                     #[cfg(feature = "snapshot")]

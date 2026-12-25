@@ -96,6 +96,7 @@ mod server;
 mod sessions;
 mod shared;
 mod state;
+mod subscribed;
 mod tasks;
 mod tailnet;
 mod taskvars;

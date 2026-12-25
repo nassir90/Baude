@@ -157,7 +157,7 @@ fn forward(
         .and_then(|v| v.to_str().ok())
         .filter(|v| !v.is_empty())
     {
-        head.insert("Content-Type".into(), Value::String(v.to_owned()));
+        head.insert("Content-Type".to_owned(), v.to_owned());
     }
     send(Outgoing::from(wire::InferHead {
         req: asked.clone(),

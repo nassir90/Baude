@@ -467,7 +467,7 @@ pub(crate) fn serve(name: &str, asked: wire::Files, tx: Sender) {
             wire::InferHead {
                 req: req.clone(),
                 status: Some(i64::from(status).into()),
-                headers: Some(h.into_iter().map(|(k, v)| (k, Value::String(v))).collect()),
+                headers: Some(h),
                 ..Default::default()
             }
             .into(),

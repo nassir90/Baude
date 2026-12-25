@@ -33,10 +33,10 @@ use tokio::{
 
 use crate::filelines::FileLines;
 use crate::forms::{self, answered, clean_field, coerce, field_said};
-use crate::imagehead;
 
 use crate::{
     given::{self, Scalar},
+    pictures::{self, Copied},
     server::{Host, Server},
     sessions,
     state::{Session, bot_dir, expand, from_json, new_id, now, number, os_text, write_json_indented},
@@ -81,8 +81,6 @@ const SECRETS_MAX: usize = 50;
 const SECRET_MIN: usize = 3;
 const MASK: &str = "[secret]";
 const RUNTIMES: [&str; 3] = ["python", "shell", "bot"];
-const PICTURE_MAX: usize = baude_wire::constants::IMAGE_BYTES_MAX as usize;
-const VIDEO_MAX: usize = 20_000_000;
 const TICK: Duration = Duration::from_millis(250);
 
 /// What Baude's copy (schema/copy) says for key, with no arguments.
@@ -1105,39 +1103,6 @@ fn picture_name_ok(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(c))
 }
 
-/// A picture given ({name, mime?, data}), checked: (its listing, its bytes), or why it can't be shown.
-fn picture(p: &wire::InboxPictureData) -> Result<(wire::InboxPicture, Vec<u8>), String> {
-    let Some(name) = Some(p.name.as_str()).filter(|n| picture_name_ok(n)) else {
-        return Err(say_with("inbox.bad_name", &[("name", p.name.as_str().into())]));
-    };
-    let bad = || say_with("inbox.bad_picture", &[("name", name.into())]);
-    let given = &p.data;
-    let data = STANDARD.decode(given.as_bytes()).map_err(|_| bad())?;
-    let mime = imagehead::mime_of(&data).ok_or_else(bad)?;
-    let limit = if mime == "video/mp4" {
-        VIDEO_MAX
-    } else {
-        PICTURE_MAX
-    };
-    if data.len() > limit {
-        return Err(say_with(
-            "inbox.too_big",
-            &[("name", name.into()), ("max", limit.into())],
-        ));
-    }
-    let size = imagehead::size_of(&data, mime);
-    Ok((
-        wire::InboxPicture {
-            name: name.to_owned(),
-            mime: mime.to_owned(),
-            size: (data.len() as i64).into(),
-            width: Some(size.map(|s| (s.0 as i64).into())),
-            height: Some(size.map(|s| (s.1 as i64).into())),
-        },
-        data,
-    ))
-}
-
 // --------------------------------------------------------------------------------------------------------- Store
 
 fn yes() -> bool {
@@ -1419,7 +1384,7 @@ impl Store {
     }
 
     /// A script's pictures (a list of them, any JSON) kept with its run: their listings, or why they can't be.
-    fn keep_pictures(&self, rid: &str, given: &[wire::InboxPictureData]) -> Result<Vec<wire::InboxPicture>, String> {
+    fn keep_pictures(&self, rid: &str, given: &[wire::InboxPictureData], copied: Option<&Copied>) -> Result<Vec<wire::InboxPicture>, String> {
         let folder = self.pictures_dir(rid);
         let mut have: BTreeSet<String> = fs::read_dir(&folder)
             .into_iter()
@@ -1432,9 +1397,13 @@ impl Store {
         };
         let mut out = Vec::new();
         for p in given {
-            let (mut listed, data) = picture(p)?;
-            let original = listed.name.clone();
-            if !listed.mime.starts_with("image/") {
+            let original = p.name.clone();
+            if !picture_name_ok(&original) {
+                return Err(say_with("inbox.bad_name", &[("name", original.into())]));
+            }
+            let picture = pictures::Given::of(p, copied)?;
+            let about = picture.about();
+            if !about.mime.starts_with("image/") {
                 return Err(say_with("inbox.bad_picture", &[("name", original.into())]));
             }
             let (mut name, mut n) = (original.clone(), 1);
@@ -1445,10 +1414,14 @@ impl Store {
             have.insert(name.clone());
             crate::platform::mkdir_mode(&folder, true, 0o700)
                 .map_err(|e| os_text(&e, Some(&folder)))?;
-            crate::state::write_strict(&folder.join(&name), &data, None)
-                .map_err(|e| os_text(&e, None))?;
-            listed.name = name;
-            out.push(listed);
+            picture.put(&folder.join(&name)).map_err(|e| os_text(&e, None))?;
+            out.push(wire::InboxPicture {
+                name,
+                mime: about.mime.to_owned(),
+                size: (about.size as i64).into(),
+                width: Some(about.shape.map(|s| i64::from(s.0).into())),
+                height: Some(about.shape.map(|s| i64::from(s.1).into())),
+            });
         }
         Ok(out)
     }
@@ -1473,7 +1446,8 @@ impl Store {
             out.push(wire::InboxPictureData {
                 name: p.name.clone(),
                 mime: Some(Some(p.mime.clone())),
-                data: STANDARD.encode(&data),
+                data: Some(STANDARD.encode(&data)),
+                ..Default::default()
             });
         }
         out.reverse();
@@ -2894,7 +2868,7 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
     }
     let ask = match request {
         Request::TaskReport(r) => {
-            return Some(match report(server, r) {
+            return Some(match report(server, conn, r) {
                 Ok(()) => wire::TaskReported { req, ..Default::default() }.into(),
                 Err(e) => crate::server::failed(req, e).into(),
             });
@@ -2919,7 +2893,7 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
     None
 }
 
-fn report(server: &mut Server, r: &wire::TaskReport) -> Result<(), String> {
+fn report(server: &mut Server, conn: u64, r: &wire::TaskReport) -> Result<(), String> {
     let sid = held_sid(server, &r.run, &r.token).ok_or_else(|| copy("host_errors.no_run"))?;
     let rid = r.run.clone();
     let Some(st) = server.tasks.stores.get_mut(&sid) else {
@@ -2941,7 +2915,7 @@ fn report(server: &mut Server, r: &wire::TaskReport) -> Result<(), String> {
     }
     let (mut shown, mut why) = (None, None);
     if !pictures.is_empty() {
-        match st.keep_pictures(&rid, &pictures) {
+        match st.keep_pictures(&rid, &pictures, server.copied.get(&conn)) {
             Ok(got) => shown = Some(got),
             Err(e) => why = Some(e),
         }

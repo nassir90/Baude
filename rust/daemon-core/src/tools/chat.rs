@@ -21,7 +21,6 @@ use crate::state::{expand, number};
 
 const NAME: &str = "chat";
 pub(crate) const WAIT_MAX_S: i64 = 600;
-const PICTURE_MAX: usize = 20_000_000;
 const TOOLS: &str = super::lists::CHAT;
 const SHARED: &str = "shared";
 
@@ -491,7 +490,7 @@ fn picture(p: PictureArg, base: &mut dyn FnMut() -> String) -> R<wire::InboxPict
         };
         return Ok(wire::InboxPictureData {
             name,
-            data: data.split_whitespace().collect::<String>(),
+            data: Some(data.split_whitespace().collect()),
             ..Default::default()
         });
     }
@@ -505,38 +504,13 @@ fn picture(p: PictureArg, base: &mut dyn FnMut() -> String) -> R<wire::InboxPict
     } else {
         PathBuf::from(base()).join(path)
     };
-    let read = || -> std::io::Result<Result<Vec<u8>, String>> {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true);
-        #[cfg(unix)]
-        opts.custom_flags(libc::O_NONBLOCK);
-        let mut f = opts.open(&path)?;
-        if !f.metadata()?.is_file() {
-            return Ok(Err(format!("{name}: not a regular file")));
+    // (the host copies it: a video's never read here, however big)
+    match std::fs::metadata(&path) {
+        Ok(there) if there.is_file() => {
+            Ok(wire::InboxPictureData { name, path: Some(path.to_string_lossy().into_owned()), ..Default::default() })
         }
-        let mut data = Vec::new();
-        (&mut f)
-            .take(PICTURE_MAX as u64 + 1)
-            .read_to_end(&mut data)?;
-        if data.len() > PICTURE_MAX {
-            return Ok(Err(format!("{name}: larger than {PICTURE_MAX} bytes")));
-        }
-        Ok(Ok(data))
-    };
-    match read() {
-        Ok(Ok(data)) => Ok(wire::InboxPictureData {
-            name,
-            data: STANDARD.encode(data),
-            ..Default::default()
-        }),
-        Ok(Err(why)) => Err(Error::value(why)),
-        Err(e) => {
-            let said = e.to_string();
-            Err(Error::value(format!(
-                "{name}: {}",
-                said.split(" (os error ").next().unwrap_or_default()
-            )))
-        }
+        Ok(_) => Err(Error::value(say_with("inbox.not_a_file", &[("name", name.into())]))),
+        Err(e) => Err(Error::value(format!("{name}: {}", crate::state::os_text(&e, None)))),
     }
 }
 

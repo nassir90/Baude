@@ -20,7 +20,11 @@
     },
     "data": {
       "type": "string",
-      "description": "Its bytes, base64."
+      "description": "Its bytes, base64: those asked for."
+    },
+    "size": {
+      "type": "integer",
+      "description": "How many bytes all of it is (none: an older host's, which sends all of it whatever's asked for)."
     }
   },
   "required": [

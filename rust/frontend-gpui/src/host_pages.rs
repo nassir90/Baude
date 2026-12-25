@@ -392,9 +392,9 @@ pub trait HostPagesOps: HostPagesHost {
             .sum();
         // (centred, so as much room at its start as its close takes at its end)
         let across = tabs + 2. * 44. <= kit::dialog_width(SETTINGS_W, window);
-        let button = if across { kit::switcher_button } else { kit::foot_switcher_button };
         let switcher = kit::row().gap(px(2.)).children(offered.iter().map(|&page| {
-            button(format!("page-{page:?}").into(), kit::icon_path(page.icon()), page.title().into(), page == self.hp().page, look)
+            let (id, icon, on) = (SharedString::from(format!("page-{page:?}")), kit::icon_path(page.icon()), page == self.hp().page);
+            if across { kit::switcher_button(id, icon, page.title(), on, look) } else { kit::foot_switcher_button(id, icon, page.title(), on, look) }
                 .on_click(cx.listener(move |this, _: &gpui::ClickEvent, window, cx| {
                     this.hp_mut().page = page;
                     *this.settings_drop() = None;

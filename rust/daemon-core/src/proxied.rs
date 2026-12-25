@@ -203,6 +203,7 @@ fn bare(msg: Value) -> Value {
 pub(crate) struct PiHeader {
     #[serde(rename = "type")]
     kind: PiSessionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     timestamp: Option<String>,

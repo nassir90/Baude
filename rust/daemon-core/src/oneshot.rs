@@ -132,6 +132,7 @@ type Raw = Map<String, Value>;
 struct Said {
     #[serde(rename = "type", deserialize_with = "given::string")]
     kind: Option<String>,
+    #[serde(deserialize_with = "given::lenient")]
     request_id: Option<RpcId>,
     request: Lenient<Asked>,
     is_error: Lenient<bool>,

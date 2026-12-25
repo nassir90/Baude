@@ -32,11 +32,13 @@ fn an_app_reads_what_a_chats_own_tools_do() {
     let socket = home.path().join("run/host.sock");
     let sessions = home.path().join("state/sessions");
     std::fs::create_dir_all(&sessions).unwrap();
+    let mut sizes = Vec::new();
     for (n, id) in CHATS.iter().enumerate() {
         let transcript = home.path().join(format!("{id}.jsonl"));
         let lines: String = (0..5 + n)
             .map(|i| json!({"type": "user", "uuid": format!("{i}"), "sessionId": id, "message": {"role": "user", "content": format!("line {i} of {n}")}}).to_string() + "\n")
             .collect();
+        sizes.push(lines.len());
         std::fs::write(&transcript, lines).unwrap();
         let meta = json!({"id": id, "cwd": home.path(), "title": format!("Chat {n}"), "created": n, "path": transcript});
         std::fs::write(sessions.join(format!("{id}.json")), meta.to_string()).unwrap();
@@ -54,8 +56,10 @@ fn an_app_reads_what_a_chats_own_tools_do() {
         }
     }
     // (each its own, and the whole of it)
-    let text = app(json!({"op": "transcript", "session": CHATS[1]})).to_string();
-    assert!(text.contains("line 5 of 1") && !text.contains("of 0"), "{text}");
+    for (id, size) in CHATS.iter().zip(sizes) {
+        let read = app(json!({"op": "transcript", "session": id}));
+        assert_eq!((&read["session"], &read["size"], &read["next"]), (&json!(id), &json!(size), &json!(size)));
+    }
     // (one deleted is gone for the next that asks, on another connection too)
     let deleted = tools(json!({"op": "delete", "session": CHATS[0]}));
     assert_ne!(deleted["op"], "error", "{deleted}");

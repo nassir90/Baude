@@ -1,16 +1,16 @@
 //! The box a message is written in, one for every box: a chat's, an Inbox ask's, and a
 //! chat's reply to its own ask. Ctrl+Enter (⌘Enter on a Mac) sends and Enter starts a new line, a list's next item;
-//! Tab and Shift+Tab move list items and code lines in or out (client-core's composer); images and PDFs are attached
+//! Tab and Shift+Tab move list items and code lines in or out (client-core's composer); files of any kind are attached
 //! with + or pasted, each a chip in a tray over the box, and go with what's sent.
 
-use client_core::{composer, copy::say, inboxask::Attachment};
+use client_core::{composer, copy::say, inboxask::Attachment, resend::Attached, size};
 use leptos::{html, prelude::*, task::spawn_local};
 use wasm_bindgen::JsCast;
 
 use crate::widgets::{Icon, IconButton};
 
 /// What a box sends: its words and what's attached, its own to see through (outgoing).
-pub type OnSend = std::sync::Arc<dyn Fn(String, Vec<Attachment>) + Send + Sync>;
+pub type OnSend = std::sync::Arc<dyn Fn(String, Vec<Attached>) + Send + Sync>;
 
 fn mac() -> bool {
     web_sys::window()
@@ -46,7 +46,7 @@ pub fn Composer(
 ) -> impl IntoView {
     let text = RwSignal::new(String::new());
     let kept = StoredValue::new_local(crate::boxdraft::HostDraft::open(draft.clone(), text));
-    let attached = RwSignal::new(Vec::<Attachment>::new());
+    let attached = RwSignal::new(Vec::<Attached>::new());
     let note = RwSignal::new(None::<String>);
     let area = NodeRef::<html::Textarea>::new();
     let picker = NodeRef::<html::Input>::new();
@@ -153,39 +153,15 @@ pub fn Composer(
     let take = move |files: web_sys::FileList| {
         for i in 0..files.length() {
             let Some(file) = files.get(i) else { continue };
-            let (name, kind) = (file.name(), file.type_());
-            if !Attachment::taken(&kind) {
-                note.set(Some(say(
-                    "inbox.bad_picture",
-                    &[("name", name.clone().into())],
-                )));
-                continue;
-            }
-            if file.size() as usize > Attachment::BYTES {
-                note.set(Some(say(
-                    "inbox.too_big",
-                    &[
-                        ("name", name.clone().into()),
-                        ("max", Attachment::BYTES.to_string().into()),
-                    ],
-                )));
-                continue;
-            }
             spawn_local(async move {
-                let Ok(buffer) = wasm_bindgen_futures::JsFuture::from(file.array_buffer()).await
-                else {
-                    return;
-                };
-                let data = js_sys::Uint8Array::new(&buffer).to_vec();
-                attached.update(|a| {
-                    if a.len() < Attachment::MOST {
-                        a.push(Attachment {
-                            name,
-                            media_type: kind,
-                            data,
-                        });
+                match crate::picked::picked(file).await {
+                    Ok(picked) if attached.with_untracked(Vec::len) < Attachment::MOST => attached.update(|a| a.push(picked)),
+                    Ok(picked) => {
+                        crate::picked::let_go(&picked);
+                        note.set(Some(say("attachments.too_many", &[("most", (Attachment::MOST as i64).into())])));
                     }
-                });
+                    Err(why) => note.set(Some(why)),
+                }
             });
         }
     };
@@ -211,13 +187,14 @@ pub fn Composer(
         <div class="attachment-tray" hidden=move || attached.with(Vec::is_empty)>
             <For
                 each=move || attached.get().into_iter().enumerate()
-                key=|(i, a)| (*i, a.name.clone(), a.data.len())
+                key=|(i, a)| (*i, a.name().to_owned(), match a { Attached::Inline(a) => a.data.len() as u64, Attached::File(f) => f.size })
                 children=move |(i, a)| view! {
                     <span class="attachment-chip">
-                        <Icon name=if a.media_type == "application/pdf" { "x-office-document-symbolic" } else { "image-x-generic-symbolic" }/>
-                        <span class="row-title">{a.name.clone()}</span>
+                        <Icon name=if matches!(&a, Attached::Inline(a) if a.media_type != "application/pdf") { "image-x-generic-symbolic" } else { "x-office-document-symbolic" }/>
+                        <span class="row-title">{a.name().to_owned()}</span>
+                        {if let Attached::File(f) = &a { Some(view! { <span class="dim-label">{size::said(Some(f.size as f64), size::Bytes::Decimal)}</span> }) } else { None }}
                         <IconButton icon="window-close-symbolic" tip=say("common.remove", &[])
-                            on_click=move || attached.update(|all| { if i < all.len() { all.remove(i); } })/>
+                            on_click=move || attached.update(|all| { if i < all.len() { crate::picked::let_go(&all.remove(i)); } })/>
                     </span>
                 }
             />
@@ -225,7 +202,7 @@ pub fn Composer(
         <form class="composer" on:submit={let go = go.clone(); move |e| { e.prevent_default(); go(); }}>
             <textarea rows="1" node_ref=area aria-label=label prop:value=text
                 on:input=move |e| { text.set(event_target_value(&e)); kept.with_value(|k| k.typed(None)); } on:keydown=on_key on:paste=on_paste></textarea>
-            <input type="file" node_ref=picker hidden multiple accept="image/png,image/jpeg,image/gif,image/webp,application/pdf"
+            <input type="file" node_ref=picker hidden multiple
                 on:change=on_pick/>
             <IconButton icon="list-add-symbolic" tip=say("attachments.attach_tip", &[]) class="attach"
                 on_click=move || { if let Some(p) = picker.get_untracked() { p.click(); } }/>

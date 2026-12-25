@@ -525,7 +525,7 @@ private fun DockerError(st: DockerState, f: Msg.DockerFault) {
             SelectionContainer(Modifier.weight(1f, fill = false)) { Text(f.fix, style = Type.mono, color = c.fg) }
             IconButton(Adwaita.EditCopy, Wording.Common.copy) {
                 clip.setText(AnnotatedString(f.fix))
-                toast(Wording.Kube.copiedTryAgain)
+                toast(Wording.Deps.copiedTryAgain)
             }
         }
         Button(Wording.Common.tryAgain) { st.load(switch = true) }

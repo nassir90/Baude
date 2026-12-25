@@ -1084,12 +1084,12 @@ impl Shell {
             });
         }
         // (what you wrote that its host hasn't confirmed it has: still to be sent again, not out of sight)
-        for (words, why) in self.unanswered_replies(&HostItem { host: ask.host.clone(), id: id.clone() }) {
+        for (words, files, why) in self.unanswered_replies(&HostItem { host: ask.host.clone(), id: id.clone() }) {
             card = card.child(div().flex().flex_col().gap(px(4.)).w_full()
                 .child(div().flex().justify_end().w_full().child(
                     div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
                 ))
-                .child(super::outgoing::unanswered_line(&why, &cx.weak_entity(), cx)));
+                .children(super::outgoing::going_under(&files, Some(&why), &cx.weak_entity(), cx)));
         }
         if matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn) {
             // (done: how, when nothing was said to it (AskCard.done_summary): Withdrawn, Dismissed, or Dismissed without

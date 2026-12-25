@@ -63,6 +63,10 @@ netwatcher = "0.8"
 pprof = "0.15"
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+# (a disk's free space: health.rs)
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 # (the telemetry sampler reads disks' bytes and the battery from IOKit's registry: no ioreg or pmset run for them)
 io-kit-sys = "0.5"

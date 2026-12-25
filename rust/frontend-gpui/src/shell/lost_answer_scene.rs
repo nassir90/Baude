@@ -178,7 +178,7 @@ impl Shell {
                         let going = s.unanswered_replies(ask);
                         let kept = s.network.read(|app| app.hosts.remotes.get(&ask.host).into_iter().flat_map(|r| &r.inbox)
                             .filter(|a| a.id == ask.id).flat_map(|a| a.comments.iter().flatten()).filter(|c| c.text == WORDS).count());
-                        (boxed, going.len() + kept, going.first().map(|(_, said)| said.why.clone()))
+                        (boxed, going.len() + kept, going.first().map(|(_, _, said)| said.why.clone()))
                     }
                     None if meta => {
                         let said = s.meta.blocks.iter().chain(&s.outgoing_meta_blocks()).filter(|b| matches!(b.as_ref(), ChatBlock::User(t) if *t == WORDS)).count();

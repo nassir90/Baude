@@ -60,7 +60,8 @@ object Replies {
 
     private fun read(f: File): Pair<Long, Reply>? = try {
         val o = JSONObject(f.readText())
-        val files = o.optJSONArray("files").list().map {
+        val files = o.optJSONArray("files").list().mapNotNull {
+            it.optJSONObject("big")?.let { b -> return@mapNotNull BigFiles.read(b)?.let { big -> Picked(it.getString("name"), big) } }
             Picked(it.getString("name"), it.getString("mime"), java.util.Base64.getDecoder().decode(it.getString("data"))) }
         o.optLong("at") to Reply(o.getString("id"), o.getString("host"), o.getString("ask"), o.getString("text"), files,
             o.optString("chat").ifBlank { null }, o.optString("subject")).apply { tried = true; lost = true }
@@ -72,7 +73,8 @@ object Replies {
         val to = dir ?: return
         val o = JSONObject().put("id", r.id).put("at", at).put("host", r.host).put("ask", r.ask).put("text", r.text)
             .put("subject", r.subject).put("files", JSONArray(r.files.map {
-                JSONObject().put("name", it.name).put("mime", it.mime).put("data", it.base64()) }))
+                JSONObject().put("name", it.name).put("mime", it.mime).apply {
+                    if (it.big != null) put("big", BigFiles.json(it.big)) else put("data", it.base64()) } }))
         r.chat?.let { o.put("chat", it) }
         try {
             File(to, "${r.id}.new").apply { writeText(o.toString()) }.renameTo(File(to, "${r.id}.json"))
@@ -93,6 +95,8 @@ object Replies {
         }
     }
 
+    fun files() = going.flatMap { it.files }
+
     /** Those of a chat's box. */
     fun ofChat(chat: Chat) = going.filter { it.host == chat.hostId && it.chat == chat.sid }
 
@@ -110,10 +114,16 @@ object Replies {
         val once = Mesh.conn(host)?.info?.takesOnce == true
         if (r.tried && !once) return back(r, Wording.HostStatus.connectionDropped) // (it may have it, and can't tell)
         r.asking = true
-        io.execute {
-            val say = Msg.InboxSay(ask = ask, text = r.text, id = r.id.takeIf { once }).json()
-            fileBlocks(r.files).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
-            Mesh.post { Mesh.ask(host, say) { answered(r, it, once) } }
+        // (its files are for the chat that asked, whose agent reads the reply)
+        val asker = r.chat ?: Inbox.asks[host]?.firstOrNull { it.id == ask }?.session.orEmpty()
+        BigFiles.first(host, asker, r.files) { why ->
+            if (why != null) return@first answered(r, why, once)
+            io.execute {
+                val text = listOf(r.text, BigFiles.said(r.files)).filter { it.isNotBlank() }.joinToString("\n\n")
+                val say = Msg.InboxSay(ask = ask, text = text, id = r.id.takeIf { once }).json()
+                fileBlocks(r.files).takeIf { it.length() > 0 }?.let { say.put("attachments", it) }
+                Mesh.post { Mesh.ask(host, say) { answered(r, it, once) } }
+            }
         }
     }
 
@@ -123,6 +133,7 @@ object Replies {
         when (e?.error) {
             null -> {
                 gone(r)
+                BigFiles.gone(r.files)
                 r.done?.invoke()
             }
             Connection.NOT_CONNECTED -> {
@@ -135,6 +146,7 @@ object Replies {
                 if (once) return
                 back(r, Wording.HostStatus.connectionDropped)
             }
+            BigFiles.STOPPED -> back(r, null)
             else -> back(r, e.said?.ifBlank { null } ?: Wording.BotBrowser.hostSaidNo)
         }
         next(r.host, r.ask)
@@ -198,6 +210,7 @@ private fun ReplyGoing(r: Replies.Reply) {
             for (f in r.files) Text(f.name, style = Type.body, color = c.dim, maxLines = 1)
             if (r.text.isNotBlank()) MessageBubbleMarkdown(r.text, bubble)
         }
+        if (r.asking) FilesGoing(r.files.filter { it.big != null && it.big.there == null })
         if (r.lost) Text(if (r.asking) Wording.Unanswered.slow(host = host) else Wording.Unanswered.lost(host = host),
             style = Type.caption, color = c.dim, textAlign = androidx.compose.ui.text.style.TextAlign.End, modifier = Modifier.padding(top = 4.dp))
         if (r.lost && !r.asking) Text(Wording.Common.cancel, style = Type.caption.copy(textDecoration = TextDecoration.Underline),

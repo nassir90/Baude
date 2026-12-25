@@ -14,9 +14,10 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     side_panel::{
         Page,
-        rows::{Clock, Row, tree_lines},
+        kept::ChatLists,
+        rows::{Row, tree_lines},
         side_questions::ChatQuestions,
-        work::{self, Subagents, Work},
+        work,
     },
     state::{HostItem, Transcript},
     wire::types::Session,
@@ -37,23 +38,27 @@ use super::super::{
 /// One chat's background work and what its pages keep for it.
 #[derive(Default)]
 pub struct ChatWork {
-    pub work: Work,
-    pub subagents: Subagents,
-    fetching: bool,
-    pub agents_clock: Clock,
-    pub procs_clock: Clock,
-    pub agent_shown: Option<String>,
-    pub agents_finished: bool,
-    pub procs_finished: bool,
-    pub procs_open: HashSet<String>,
-    pub proc_shown: Option<String>,
-    pub outputs: HashMap<String, String>,
+    lists: ChatLists,
     pub questions: ChatQuestions,
     pub scened: HashSet<String>,
     /// Each side question's own box.
     pub inputs: HashMap<u64, Entity<InputState>>,
     /// The conversations its pages have shown.
     pub threads: HashMap<Whose, Thread>,
+}
+
+impl std::ops::Deref for ChatWork {
+    type Target = ChatLists;
+
+    fn deref(&self) -> &ChatLists {
+        &self.lists
+    }
+}
+
+impl std::ops::DerefMut for ChatWork {
+    fn deref_mut(&mut self) -> &mut ChatLists {
+        &mut self.lists
+    }
 }
 
 /// Whose conversation a page shows: a side question's (its key), or a subagent's.
@@ -123,19 +128,6 @@ pub fn escape(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -
     match whose {
         Whose::Question(key) => super::side_questions::escape(shell, &item, key, cx),
         Whose::Agent(_) => false,
-    }
-}
-
-impl ChatWork {
-    /// What's read again as its pages are next shown, let go of: its transcript was, this chat left a while ago. What
-    /// you did there stays (its side questions and drafts, what's open, when what finished did). Not while its
-    /// subagents are being asked for: what comes is only what's new since those held.
-    fn let_go(&mut self) {
-        if !self.fetching {
-            self.work = Work::default();
-            self.subagents = Subagents::default();
-            self.outputs = HashMap::new();
-        }
     }
 }
 
@@ -213,18 +205,14 @@ pub fn with<R>(
             .remotes
             .get(&item.host)
             .and_then(|r| r.transcripts.get(&item.id))
-            && chat.work.update(transcript)
         {
-            chat.work.take_subagents(&chat.subagents);
+            chat.read(transcript);
         }
     });
-    // (the transcript of the one subagent whose page is open: let go as it's shut, or another chat's opened)
-    let shown = chat.agent_shown.as_deref();
-    let task = shown.and_then(|id| chat.work.agent(id)).map(|t| t.task_id.as_str());
-    chat.subagents.show(shown.map(|id| (id, task)));
+    chat.open(true);
     network.read(|app| {
         for (other, chat) in shell.side.lists.chats.iter_mut().filter(|(other, _)| **other != item) {
-            chat.subagents.show(None);
+            chat.open(false);
             let transcript = app.hosts.remotes.get(&other.host).and_then(|r| r.transcripts.get(&other.id));
             if transcript.is_none_or(|t| t.held().is_none()) {
                 chat.let_go();
@@ -242,14 +230,9 @@ fn fetch_subagents(shell: &mut Shell, item: &HostItem, listing: Option<&Session>
     let Some(client) = shell.network.client(&item.host) else {
         return;
     };
-    let Some(chat) = shell.side.lists.chats.get_mut(item).filter(|chat| !chat.fetching) else {
+    let Some(ask) = shell.side.lists.chats.get_mut(item).and_then(|chat| chat.ask_subagents(listing)) else {
         return;
     };
-    let stamp = listing.and_then(|l| l.subagents.as_ref()).map(|n| n.to_string());
-    let Some(ask) = chat.subagents.ask(stamp.as_deref()) else {
-        return;
-    };
-    chat.fetching = true;
     let (item, id) = (item.clone(), item.id.clone());
     let task = shell
         .runtime
@@ -258,11 +241,7 @@ fn fetch_subagents(shell: &mut Shell, item: &HostItem, listing: Option<&Session>
         let result = task.await;
         let _ = weak.update(cx, |this, cx| {
             if let Some(chat) = this.side.lists.chats.get_mut(&item) {
-                chat.fetching = false;
-                if let Ok(Ok(got)) = result {
-                    chat.subagents.take(got);
-                    chat.work.take_subagents(&chat.subagents);
-                }
+                chat.took_subagents(result.ok().and_then(Result::ok));
             }
             cx.notify();
         });
@@ -297,22 +276,7 @@ pub fn poll_outputs(shell: &mut Shell, cx: &mut Context<Shell>) {
 /// The open chat's processes' output read: those running and those never read (all: every one).
 pub fn read_outputs(shell: &mut Shell, cx: &mut Context<Shell>, all: bool) {
     let Some((asks, item)) = with(shell, cx, |chat, listing, item| {
-        let asks: Vec<(String, String)> = chat
-            .work
-            .tasks
-            .iter()
-            .filter(|t| !t.is_agent())
-            .filter(|t| {
-                all || chat.work.status(t, listing) == "running"
-                    || !chat.outputs.contains_key(&t.task_id)
-            })
-            .filter_map(|t| Some((t.task_id.clone(), t.output_file.clone()?)))
-            .collect();
-        // (asked once: not again till it's answered, however often it's drawn meanwhile)
-        for (tid, _) in &asks {
-            chat.outputs.entry(tid.clone()).or_default();
-        }
-        (asks, item.clone())
+        (chat.ask_outputs(listing, all), item.clone())
     }) else {
         return;
     };
@@ -335,14 +299,7 @@ pub fn read_outputs(shell: &mut Shell, cx: &mut Context<Shell>, all: bool) {
         let Ok(tails) = task.await else { return };
         let _ = weak.update(cx, |this, cx| {
             if let Some(chat) = this.side.lists.chats.get_mut(&item) {
-                let mut changed = false;
-                for (tid, text) in tails {
-                    if chat.outputs.get(&tid) != Some(&text) {
-                        chat.outputs.insert(tid, text);
-                        changed = true;
-                    }
-                }
-                if changed {
+                if chat.took_outputs(tails) {
                     cx.notify();
                 }
             }
@@ -694,33 +651,11 @@ pub fn moving(
 mod tests {
     use super::*;
 
-    fn worked() -> ChatWork {
+    #[test]
+    fn a_chat_let_go_of_keeps_its_side_questions() {
         let mut chat = ChatWork::default();
-        chat.work.take(
-            &serde_json::json!({"type": "system", "subtype": "task_started", "task_id": "b1", "tool_use_id": "t1", "description": "Build"}),
-            true,
-        );
-        chat.outputs.insert("b1".into(), "Compiling".into());
         chat.questions.draft = "and what about".into();
-        chat.procs_open.insert("b1".into());
-        assert_eq!(chat.work.tasks.len(), 1);
-        chat
-    }
-
-    #[test]
-    fn a_chat_let_go_of_keeps_what_you_did_there() {
-        let mut chat = worked();
-        chat.let_go();
-        assert!(chat.work.tasks.is_empty() && chat.outputs.is_empty());
+        assert!(chat.let_go());
         assert_eq!(chat.questions.draft, "and what about");
-        assert!(chat.procs_open.contains("b1"));
-    }
-
-    #[test]
-    fn a_chat_whose_subagents_are_being_asked_for_isnt_let_go_of() {
-        let mut chat = worked();
-        chat.fetching = true;
-        chat.let_go();
-        assert_eq!(chat.work.tasks.len(), 1);
     }
 }

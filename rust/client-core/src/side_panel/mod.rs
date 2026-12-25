@@ -15,6 +15,7 @@ pub mod files;
 pub mod git;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod memory;
+pub mod kept;
 pub mod rows;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod side_questions;

@@ -8,8 +8,8 @@ use client_core::{
     copy::say,
     side_panel::{
         Page,
-        rows::{FINISHED, Mark, Row, fold},
-        work::describe,
+        kept::AgentPage,
+        rows::{FINISHED, Row, fold},
     },
 };
 use gpui::{
@@ -117,25 +117,9 @@ pub fn render(
             }
         }
         let folded = fold(rows, &chat.agents_clock, now);
-        let detail = chat.agent_shown.clone().map(|id| {
-            let mut task = chat.work.agent(&id).cloned().unwrap_or_default();
-            // (its numbers, where its stream and notes didn't give them: from its own transcript)
-            if !task.told_usage {
-                task.usage = chat.subagents.usage();
-            }
-            let status = chat.work.status(&task, listing).to_owned();
-            let index = folded.live.iter().position(|r| r.id == id).unwrap_or(0);
-            (
-                task.description
-                    .clone()
-                    .filter(|d| !d.is_empty())
-                    .unwrap_or_else(|| say("side_panel.subagent", &[])),
-                describe(&task, &status),
-                Mark::of(&status),
-                chat.subagents.blocks().to_vec(),
-                index,
-                id,
-            )
+        let detail = chat.agent_page(listing).map(|page| {
+            let index = folded.live.iter().position(|r| r.id == page.id).unwrap_or(0);
+            (page, index)
         });
         (folded, chat.agents_finished, detail)
     });
@@ -179,7 +163,7 @@ pub fn render(
         }
         page
     };
-    let Some((title, info, mark, transcript, index, id)) = detail else {
+    let Some((AgentPage { id, task_id: task, title, info, mark, blocks: transcript }, index)) = detail else {
         if let Some((m, t)) = moving
             && !m.opening
         {
@@ -205,7 +189,6 @@ pub fn render(
     let item = lists::chat_item(shell);
     let to_pane = item.clone().map(|chat| {
         let call = id.clone();
-        let task = shell.side.lists.chats.get(&chat).and_then(|c| Some(c.work.agent(&id)?.task_id.clone())).filter(|t| !t.is_empty());
         lists::icon_button("agent-pane", "adwaita/view-grid-symbolic.svg", say("side_panel.open_in_pane", &[]), &theme)
             .on_click(cx.listener(move |this, _, window, cx| this.agent_to_pane(chat.clone(), call.clone(), task.clone(), window, cx)))
             .into_any_element()

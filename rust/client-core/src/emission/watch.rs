@@ -11,7 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tokio::sync::mpsc;
+use baude_pipe::ServerStream;
+use tokio::{io::WriteHalf, sync::mpsc};
 
 use super::{
     control::{Picture, jpeg_of},
@@ -179,9 +180,8 @@ impl WatchHub {
     }
 
     /// Add a connected watcher stream; spawns a dedicated per-watcher Tokio task.
-    #[cfg(unix)]
     /// leftover: what the watcher said after its request, read before the stream (lines::Asked's).
-    pub fn add(&mut self, stream: tokio::net::UnixStream, leftover: Vec<u8>, req: &WatchRequest) {
+    pub fn add(&mut self, stream: ServerStream, leftover: Vec<u8>, req: &WatchRequest) {
         let max_w = req.max_w.unwrap_or(1280).clamp(100, 3840);
         let max_h = req.max_h.unwrap_or(900).clamp(100, 2400);
         let (tx, rx) = mpsc::unbounded_channel();
@@ -321,9 +321,8 @@ impl WatchHub {
     }
 }
 
-#[cfg(unix)]
 async fn run_watcher(
-    stream: tokio::net::UnixStream,
+    stream: ServerStream,
     leftover: Vec<u8>,
     mut rx: mpsc::UnboundedReceiver<Update>,
     newest: Arc<Newest>,
@@ -334,14 +333,15 @@ async fn run_watcher(
 ) {
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-    let (read, mut write) = stream.into_split();
+    let (read, mut write) = tokio::io::split(stream);
     // (what came with the request read first, then the stream)
     let mut reader = BufReader::new(tokio::io::AsyncReadExt::chain(std::io::Cursor::new(leftover), read));
     let mut line = Vec::new();
 
     let mut seq: u64 = 0;
     let mut flight = Flight::new();
-    let mut sent_crc: Option<u32> = None;
+    // (the last sent: its pixels, and the size its page had)
+    let mut sent: Option<(u32, Option<[u32; 2]>)> = None;
     let mut sent_state: Option<Arc<WatchState>> = None;
     let (mut max_w, mut max_h) = bounds.lock().map(|b| *b).unwrap_or((1280, 900));
 
@@ -367,7 +367,7 @@ async fn run_watcher(
                                 if let Ok(mut b) = bounds.lock() {
                                     *b = (max_w, max_h);
                                 }
-                                sent_crc = None;
+                                sent = None;
                                 kicked.store(true, Ordering::Relaxed);
                             }
                         }
@@ -397,7 +397,8 @@ async fn run_watcher(
             }
             // (with no room it waits, a newer one taking its place)
             frame = newest.take(), if room => {
-                if Some(frame.crc) == sent_crc {
+                // (one taken as its page was resized may say the size before: the same picture's sent again to put that right)
+                if sent == Some((frame.crc, frame.view)) {
                     continue;
                 }
                 // (said before it's made and written: a picture taken meanwhile for one there's no room for would be
@@ -406,7 +407,7 @@ async fn run_watcher(
                 if !send_frame(&mut write, &frame, max_w, max_h, &mut seq).await {
                     break;
                 }
-                sent_crc = Some(frame.crc);
+                sent = Some((frame.crc, frame.view));
                 flight.sent(seq, Instant::now());
             }
         }
@@ -415,8 +416,7 @@ async fn run_watcher(
     alive.store(false, Ordering::Relaxed);
 }
 
-#[cfg(unix)]
-async fn write_msg(write: &mut tokio::net::unix::OwnedWriteHalf, msg: &WatchMessage) -> bool {
+async fn write_msg(write: &mut WriteHalf<ServerStream>, msg: &WatchMessage) -> bool {
     use tokio::io::AsyncWriteExt;
     let Ok(mut bytes) = serde_json::to_vec(msg) else {
         return true;
@@ -427,9 +427,8 @@ async fn write_msg(write: &mut tokio::net::unix::OwnedWriteHalf, msg: &WatchMess
         .is_ok_and(|r| r.is_ok())
 }
 
-#[cfg(unix)]
 async fn send_frame(
-    write: &mut tokio::net::unix::OwnedWriteHalf,
+    write: &mut WriteHalf<ServerStream>,
     frame: &Arc<RawFrame>,
     max_w: u32,
     max_h: u32,
@@ -474,10 +473,25 @@ async fn send_frame(
     write_msg(write, &msg).await
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    /// A watcher's end and the hub's, connected as an app's are.
+    async fn pair() -> (baude_pipe::ClientStream, ServerStream) {
+        #[cfg(unix)]
+        return tokio::net::UnixStream::pair().unwrap();
+        #[cfg(windows)]
+        {
+            use std::sync::atomic::AtomicU32;
+            static MADE: AtomicU32 = AtomicU32::new(0);
+            let name = format!("watch-{}-{}", std::process::id(), MADE.fetch_add(1, Ordering::Relaxed));
+            let mut listener = baude_pipe::PipeListener::bind(name.as_ref()).unwrap();
+            let (client, server) = tokio::join!(baude_pipe::connect(name.as_ref()), listener.accept());
+            (client.unwrap(), server.unwrap())
+        }
+    }
 
     #[test]
     fn changing_pages_keep_the_fast_cadence_and_input_wakes_a_still_page() {
@@ -547,7 +561,7 @@ mod tests {
             let mut hub = WatchHub::new();
             let mut readers = Vec::new();
             for _ in 0..2 {
-                let (client, server) = tokio::net::UnixStream::pair().unwrap();
+                let (client, server) = pair().await;
                 hub.add(server, vec![], &WatchRequest {
                     from_pane: false, max_w: None, max_h: None, shm: false,
                 });
@@ -578,11 +592,44 @@ mod tests {
         });
     }
 
+    /// A picture taken as its page was resized, said to be of the size before: the next says the size it is, though the
+    /// page is still. The same again isn't sent.
+    #[test]
+    fn a_still_page_says_its_new_size() {
+        crate::lines::runtime().block_on(async {
+            let (client, server) = pair().await;
+            let mut hub = WatchHub::new();
+            hub.add(server, vec![], &WatchRequest { from_pane: false, max_w: None, max_h: None, shm: false });
+            let (read, mut write) = tokio::io::split(client);
+            let mut lines = BufReader::new(read).lines();
+            let mut next = async |seq: u64| {
+                let line = tokio::time::timeout(Duration::from_secs(5), lines.next_line()).await.unwrap().unwrap().unwrap();
+                write.write_all(format!("{{\"ack\":{seq}}}\n").as_bytes()).await.unwrap();
+                match serde_json::from_str::<WatchMessage>(&line).unwrap() {
+                    WatchMessage::Frame { frame, view, .. } => {
+                        assert_eq!(frame, seq);
+                        view
+                    }
+                    other => panic!("expected a frame, got {other:?}"),
+                }
+            };
+            let picture = |shade| Picture { width: 2, height: 2, rgba: vec![shade; 16] };
+            hub.push_frame(picture(9), Some([500, 400]));
+            assert_eq!(next(1).await, Some([500, 400]));
+            hub.push_frame(picture(9), Some([752, 465]));
+            assert_eq!(next(2).await, Some([752, 465]));
+            hub.push_frame(picture(9), Some([752, 465]));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            hub.push_frame(picture(200), Some([752, 465]));
+            assert_eq!(next(3).await, Some([752, 465]));
+        });
+    }
+
     #[test]
     fn watcher_streams_state_and_flow_controlled_frames() {
         let rt = crate::lines::runtime();
         rt.block_on(async {
-            let (client, server) = tokio::net::UnixStream::pair().unwrap();
+            let (client, server) = pair().await;
             let mut hub = WatchHub::new();
             hub.add(
                 server,
@@ -606,7 +653,7 @@ mod tests {
                 now: None,
                 pointer: Vec::new(),
             });
-            let (read, mut write) = client.into_split();
+            let (read, mut write) = tokio::io::split(client);
             let mut lines = BufReader::new(read);
             let mut buf = String::new();
             lines.read_line(&mut buf).await.unwrap();

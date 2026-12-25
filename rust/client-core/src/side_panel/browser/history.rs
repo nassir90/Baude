@@ -2,26 +2,13 @@
 //! (BaudeInternal#533): its profile's SQLite file beside its pages to open again, read only. An address whose site
 //! begins with what's typed first, then by frecency (Firefox's: visits weighted by how recent the last was).
 
-use std::path::PathBuf;
-
-use etcetera::BaseStrategy;
+pub use crate::emission::profiles::bot_profile_id;
+use crate::emission::profiles::data_home;
 
 /// What the address bar offers at most.
 pub const SHOWN: usize = 8;
 const BUCKETS: [(f64, f64); 4] = [(4., 100.), (14., 70.), (31., 50.), (90., 30.)];
 const OLDEST: f64 = 10.;
-
-/// Emission's data folder.
-pub fn data_home() -> Option<PathBuf> {
-    let strategy = etcetera::choose_base_strategy().ok()?;
-    Some(strategy.data_dir().join("baude/emission"))
-}
-
-/// A Bot's own profile's id on any host.
-pub fn bot_profile_id(bot_id: &str) -> String {
-    let space = uuid::Uuid::parse_str("6b1f0d3e-3c4e-4f51-9b0e-7a1e5e6d2c11").unwrap();
-    uuid::Uuid::new_v5(&space, format!("bot:{bot_id}").as_bytes()).to_string()
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Offer {
@@ -81,11 +68,7 @@ pub fn rank(mut rows: Vec<(String, String, i64, f64)>, typed: &str, now: f64) ->
 /// What profile pid's history offers for typed (nothing where it has none, or it can't be read now).
 pub fn suggest(pid: &str, typed: &str) -> Vec<Offer> {
     let typed = typed.trim().to_lowercase();
-    let Some(path) =
-        data_home().map(|home| home.join("profiles").join(format!("{pid}.history.sqlite")))
-    else {
-        return Vec::new();
-    };
+    let path = data_home().join("profiles").join(format!("{pid}.history.sqlite"));
     if typed.is_empty() || !path.exists() {
         return Vec::new();
     }

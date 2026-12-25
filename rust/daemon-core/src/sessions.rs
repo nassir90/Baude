@@ -3542,45 +3542,31 @@ fn peek(peeks: &BTreeMap<String, crate::state::Peek>, browser: &baude_wire::type
     out
 }
 
-/// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most.
-#[cfg(unix)]
+/// The first frame an Emission sends a watcher ({jpeg, w, h}), waited for PEEK_WAIT at most. Blocks its thread, one
+/// of the runtime's for that.
 fn watch_frame(path: &Path) -> Option<wire::PeekReplyBrowser> {
-    use std::io::{BufRead, BufReader, Write};
-    let end = Instant::now() + PEEK_WAIT;
-    let mut sock = std::os::unix::net::UnixStream::connect(path).ok()?;
-    sock.set_write_timeout(Some(PEEK_WAIT)).ok()?;
-    let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
-    sock.write_all(format!("{ask}\n").as_bytes()).ok()?;
-    let mut reader = BufReader::new(sock);
-    let mut read = 0usize;
-    let mut line = Vec::new();
-    while read < 8 << 20 {
-        let left = end
-            .checked_duration_since(Instant::now())
-            .filter(|d| !d.is_zero())?;
-        reader.get_ref().set_read_timeout(Some(left)).ok()?;
-        line.clear();
-        let n = reader.read_until(b'\n', &mut line).ok()?;
-        if n == 0 {
-            return None;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    let first = async {
+        let mut sock = crate::platform::connect_local(path).await.ok()?;
+        let ask = json!({"op": "watch", "from_pane": false, "max_w": PEEK_W, "max_h": PEEK_H});
+        sock.write_all(format!("{ask}\n").as_bytes()).await.ok()?;
+        let mut reader = BufReader::new(sock.take(8 << 20));
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line).await.ok()? > 0 {
+            if let Ok(said) = serde_json::from_slice::<Value>(&line)
+                && let Some(jpeg) = said["jpeg"].as_str()
+            {
+                return Some(wire::PeekReplyBrowser {
+                    jpeg: jpeg.to_owned(),
+                    w: said["w"].as_i64().map(Into::into),
+                    h: said["h"].as_i64().map(Into::into),
+                });
+            }
+            line.clear();
         }
-        read += n;
-        if let Ok(said) = serde_json::from_slice::<Value>(&line)
-            && let Some(jpeg) = said["jpeg"].as_str()
-        {
-            return Some(wire::PeekReplyBrowser {
-                jpeg: jpeg.to_owned(),
-                w: said["w"].as_i64().map(Into::into),
-                h: said["h"].as_i64().map(Into::into),
-            });
-        }
-    }
-    None
-}
-
-#[cfg(not(unix))]
-fn watch_frame(_path: &Path) -> Option<wire::PeekReplyBrowser> {
-    None
+        None
+    };
+    tokio::runtime::Handle::current().block_on(async { tokio::time::timeout(PEEK_WAIT, first).await.ok().flatten() })
 }
 
 /// Emission's tools' names, as an agent calls them.
@@ -4028,6 +4014,34 @@ pub(crate) fn resolve_asks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The first picture an Emission sends is what a peek has, whatever it says before; none when it goes without one,
+    /// or nothing's there.
+    #[test]
+    fn a_peek_is_the_first_picture_sent() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.sock");
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut emission = crate::platform::LocalListener::bind(&path).unwrap();
+            let peek = |path: &Path| {
+                let path = path.to_owned();
+                tokio::task::spawn_blocking(move || watch_frame(&path))
+            };
+            let asked = peek(&path);
+            let mut client = BufReader::new(emission.accept().await.unwrap());
+            let mut ask = String::new();
+            client.read_line(&mut ask).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&ask).unwrap()["op"], "watch");
+            client.write_all(b"{\"state\":{}}\n{\"jpeg\":\"abc\",\"w\":240,\"h\":150}\n").await.unwrap();
+            let got = asked.await.unwrap().unwrap();
+            assert_eq!((got.jpeg.as_str(), got.w, got.h), ("abc", Some(240.into()), Some(150.into())));
+            let asked = peek(&path);
+            drop(emission.accept().await.unwrap());
+            assert!(asked.await.unwrap().is_none());
+            assert!(peek(&dir.path().join("none.sock")).await.unwrap().is_none());
+        });
+    }
 
     #[test]
     fn permission_mode_idle_stopping_and_pending_gate() {

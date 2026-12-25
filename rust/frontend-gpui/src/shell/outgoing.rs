@@ -933,8 +933,8 @@ impl Shell {
                         }
                     }
                 }).await;
-                // (refused: kept, for the app to put back in its box, and say why, as it next starts)
-                if answer.is_ok() && let Some(kept) = kept { kept.let_go(); }
+                // (refused: kept, for the app to put back in its box, and say why, as it next starts; its host removed: let go)
+                if (answer.is_ok() || network.removed(&to.host)) && let Some(kept) = kept { kept.let_go(); }
             }
         });
     }

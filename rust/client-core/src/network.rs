@@ -226,7 +226,7 @@ impl Network {
 
     /// Whether a host was removed here (by remove, or in the other app): what was meant for it is dropped, not kept.
     pub fn removed(&self, host: &str) -> bool {
-        self.read(|app| app.hosts.is_removed(host, None))
+        self.read(|app| !app.hosts.remotes.contains_key(host) && app.hosts.is_removed(host, None))
     }
 
     /// A host deactivated (off) or activated again. Deactivated, it isn't reached by this window or this

@@ -62,8 +62,8 @@ impl Shell {
                     let folder = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").expect("scenes.sh's")).join("baude/unsent");
                     std::fs::read_dir(folder).into_iter().flatten().count()
                 };
-                let host = owner.update(cx, |s, cx| {
-                    let path = Some("/tmp/baude-scene-no-host.sock".into());
+                let away = |s: &mut Shell, name: &str, cx: &mut Context<Shell>| {
+                    let path = Some(format!("/tmp/baude-scene-no-{name}.sock"));
                     let nowhere = client_core::wire::types::Where { via: client_core::wire::types::WhereVia::Unix, path, ..Default::default() };
                     let _inside = s.runtime.enter();
                     let host = s.network.add(nowhere, true).expect("listed");
@@ -71,7 +71,16 @@ impl Shell {
                     let kept = |id: &str, text: &str, cancelled| Unanswered { id: id.into(), to: to("chat"), text: text.into(), queued: cancelled, chat: None, files: Vec::new(), named: "den".into(), cancelled };
                     s.resume_unanswered(vec![kept("m1", WORDS, false), kept("m2", BEHIND, false), kept("m3", "", true)], cx);
                     host
-                }).unwrap();
+                };
+                // (a window closed on them first, the app going on: BaudeInternal#762's review)
+                let closed = owner.update(cx, |s, cx| { let host = away(s, "closed", cx); s.send_unsent(); host }).unwrap();
+                wait(cx, 500).await;
+                let kept = files();
+                let _ = owner.update(cx, |s, _| s.network.remove(&closed));
+                wait(cx, 500).await;
+                eprintln!("lost-answer removed: a window closed first: {kept} files, and {} once its host's removed", files());
+                assert_eq!((kept, files()), (3, 0));
+                let host = owner.update(cx, |s, cx| away(s, "host", cx)).unwrap();
                 wait(cx, 500).await;
                 let look = |s: &mut Shell, _: &mut Context<Shell>| (s.outbox.iter().count(), s.network.read(|app| app.unanswered.len()));
                 let before = owner.update(cx, look).unwrap();

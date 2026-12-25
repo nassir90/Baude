@@ -3,7 +3,7 @@
 //! Each chat's, and each ask's, go one at a time and in order. Kept in the browser till they're answered for, so a
 //! page loaded again goes on with them. Only one its host refuses, or that's cancelled, comes back to its box.
 
-use std::sync::Arc;
+use std::{cell::Cell, rc::Rc, sync::Arc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use client_core::{
@@ -267,15 +267,25 @@ impl Outgoing {
         let (held, let_go) = oneshot::channel::<()>();
         let locks = js_sys::Reflect::get(&window().navigator(), &"locks".into()).ok().filter(|l| l.is_object());
         if let Some(locks) = locks {
+            let ours = Rc::new(Cell::new(Some(ours)));
+            let refused = ours.clone();
             // (the browser holds it till the promise it's given is done)
             let hold = Closure::once_into_js(move |_: JsValue| {
-                let _ = ours.send(());
+                if let Some(ours) = ours.take() { let _ = ours.send(()); }
                 wasm_bindgen_futures::future_to_promise(async move {
                     let _ = let_go.await;
                     Ok(JsValue::UNDEFINED)
                 })
             });
-            let _ = locks.unchecked_into::<Locks>().request(&self.key(id), &hold);
+            let asked = locks.unchecked_into::<Locks>().request(&self.key(id), &hold);
+            // (a lock the browser won't give isn't waited for)
+            rt::detach(async move {
+                let given = match asked {
+                    Ok(asked) => wasm_bindgen_futures::JsFuture::from(asked).await.is_ok(),
+                    Err(_) => false,
+                };
+                if !given { refused.take(); }
+            });
             self.claimed.update_value(|c| c.push((id.to_owned(), held)));
         }
         granted

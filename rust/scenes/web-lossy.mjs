@@ -91,12 +91,12 @@ if (name.startsWith("old-")) {
     console.log(`${Date.now() - sent} ms: the other tab's there`);
     if (name === "old-gone") await fetch(`http://${devtools}/json/close/${id}`);
     // (what came back is in the ask's box, or, the ask answered by now, its chat's)
-    let last = "", held = "";
+    let last = "", held = "", why = null;
     const see = async () => {
         const now = await look();
         if (now !== last) console.log(`${Date.now() - sent} ms: the other tab: ${last = now}`);
-        const { box } = JSON.parse(now);
-        if (box && !held) { held = box; await wait(300); await shot("back"); }
+        const { box, error } = JSON.parse(now);
+        if (box && !held) { held = box; why = error; await wait(300); await shot("back"); }
     };
     for (const end = sent + 9000; Date.now() < end; await wait(50)) await see();
     await click(row("Release notes"));
@@ -106,8 +106,8 @@ if (name.startsWith("old-")) {
     const unsent = await run(`Object.keys(localStorage).filter((k) => k.startsWith("baude.unsent.")).length`);
     let firstBox = "";
     if (name === "old-tabs") { socket = first; firstBox = JSON.parse(await look()).box ?? ""; }
-    const got = [held, firstBox, unsent];
-    const wanted = [name === "old-gone" ? WORDS : "", "", 0];
+    const got = [held, !!why, firstBox, unsent];
+    const wanted = [name === "old-gone" ? WORDS : "", name === "old-gone", "", 0];
     console.log(`web ${name} ${JSON.stringify(got) === JSON.stringify(wanted) ? "passed" : `FAILED: ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`}`);
     browser.kill();
     process.exit(0);

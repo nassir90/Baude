@@ -309,7 +309,7 @@ pub(crate) struct Server {
     pub next: u64,
     pub checkout: PathBuf,
     pub inbox: crate::inbox::Inbox,
-    pub shared: crate::shared::Shared,
+    pub shared: Arc<crate::shared::Shared>,
     pub notes: crate::notes::Notes,
     /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
     pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
@@ -1872,7 +1872,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         access: Access::load(&options.state),
         sessions,
         inbox,
-        shared: crate::shared::Shared::default(),
+        shared: Arc::default(),
         notes: crate::notes::Notes::new(),
         peeked: std::collections::HashMap::new(),
         prefetched: None,

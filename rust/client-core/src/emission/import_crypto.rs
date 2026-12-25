@@ -1,4 +1,5 @@
 //! Adapted from Rookie Cookies (MIT), pinned in vendor/rookie-cookies/README.md.
+use crate::copy::say;
 use aes::cipher::{BlockDecryptMut, KeyIvInit, block_padding::Pkcs7};
 use zeroize::Zeroizing;
 
@@ -10,12 +11,12 @@ pub fn derive(password: &[u8], rounds: u32) -> Zeroizing<[u8; 16]> {
 
 pub fn decrypt(bytes: &[u8], key: &[u8; 16]) -> Result<Zeroizing<Vec<u8>>, String> {
     if !(bytes.starts_with(b"v10") || bytes.starts_with(b"v11")) {
-        return Err("Unsupported Chrome encryption version".into());
+        return Err(say("emission.chrome_encryption", &[]));
     }
     let mut plain = Zeroizing::new(bytes[3..].to_vec());
     let n = cbc::Decryptor::<aes::Aes128>::new(key.into(), (&[b' '; 16]).into())
         .decrypt_padded_mut::<Pkcs7>(&mut plain)
-        .map_err(|_| "Cannot decrypt Chrome data with this credential-store key")?
+        .map_err(|_| say("emission.chrome_undecrypted", &[]))?
         .len();
     plain.truncate(n);
     Ok(plain)
@@ -34,7 +35,7 @@ impl ChromeKey {
         #[cfg(target_os = "macos")]
         {
             if !bytes.starts_with(b"v10") {
-                return Err("Unsupported Chrome encryption version on macOS".into());
+                return Err(say("emission.chrome_encryption_mac", &[]));
             }
             if self.key.is_none() {
                 let password = Zeroizing::new(
@@ -42,7 +43,7 @@ impl ChromeKey {
                         &format!("{} Safe Storage", self.brand),
                         &self.brand,
                     )
-                    .map_err(|_| "Cannot unlock Chrome Safe Storage in Keychain")?,
+                    .map_err(|_| say("emission.chrome_keychain", &[]))?,
                 );
                 self.key = Some(derive(&password, 1003));
             }
@@ -53,7 +54,7 @@ impl ChromeKey {
                 return decrypt(bytes, &derive(b"peanuts", 1)).map(|v| v.to_vec());
             }
             if !bytes.starts_with(b"v11") {
-                return Err("Unsupported Chrome encryption version on Linux".into());
+                return Err(say("emission.chrome_encryption_linux", &[]));
             }
             if self.key.is_none() {
                 let application = match self.brand.as_str() { "Microsoft Edge" => "microsoft-edge".into(), other => other.to_lowercase() };
@@ -61,10 +62,10 @@ impl ChromeKey {
                     .args(["lookup", "application", &application])
                     .output()
                     .map_err(
-                        |_| "Chrome import needs secret-tool and an unlocked desktop keyring",
+                        |_| say("emission.chrome_no_keyring", &[]),
                     )?;
                 if !result.status.success() {
-                    return Err("Cannot unlock Chrome's desktop keyring entry".into());
+                    return Err(say("emission.chrome_keyring_locked", &[]));
                 }
                 let mut password = Zeroizing::new(result.stdout);
                 if password.last() == Some(&b'\n') {
@@ -76,7 +77,7 @@ impl ChromeKey {
         let key = self
             .key
             .as_ref()
-            .ok_or("Chrome credential import is unavailable on this platform")?;
+            .ok_or_else(|| say("emission.chrome_no_platform", &[]))?;
         decrypt(bytes, key).map(|v| v.to_vec())
     }
 }

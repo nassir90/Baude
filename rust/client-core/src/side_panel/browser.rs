@@ -44,9 +44,6 @@ pub const IDLE_S: u64 = 5;
 /// A window's browser that stopped, the window in front: watched again after this long.
 pub const RETRY_S: u64 = 3;
 /// What the bar says where schema/copy has no words for it.
-pub const MOVE_OUT: &str = "Move to Its Own Window";
-pub const PUT_BACK: &str = "Put Back in the Side Panel";
-pub const DISEMBODIED: &str = "Currently disembodied";
 pub const HOST: &str = "Profile";
 
 /// The settings key read-only is kept under, for each browser's id.
@@ -1215,8 +1212,8 @@ impl Pane {
 
     pub fn exit_label(&self) -> String {
         match self.exit_nodes.iter().find(|(id,_)| id == &self.exit_node) {
-            Some((_,name)) => format!("Exit Node · {name}"),
-            None => "Exit Node".into(),
+            Some((_,name)) => say("emission.exit_node_named", &[("name", name.to_string().into())]),
+            None => say("emission.exit_node", &[]),
         }
     }
 

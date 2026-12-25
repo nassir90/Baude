@@ -2,6 +2,7 @@
 //! opened from it (a window of its own: each profile's store is one process's); New Profile…, Copy Sign-ins to a
 //! Bot…, Rename Profile…, Remove Profile…; Prevent Cross-Site Tracking.
 
+use client_core::copy::say;
 use super::*;
 use client_core::emission::{
     control::sites_of,
@@ -56,20 +57,20 @@ pub(super) fn profile_menu(menu: PopupMenu, me: WeakEntity<EmissionView>, standa
     };
     menu = menu
         .separator()
-        .item(PopupMenuItem::new("New Profile…").on_click(act(EmissionView::ask_new_profile)))
+        .item(PopupMenuItem::new(say("emission.new_profile_menu", &[])).on_click(act(EmissionView::ask_new_profile)))
         .item(
-            PopupMenuItem::new("Copy Sign-ins to a Bot…")
+            PopupMenuItem::new(say("emission.copy_menu", &[]))
                 .disabled(!(other_bots && !mine_bot))
                 .on_click(act(EmissionView::ask_copy)),
         )
         .item(
-            PopupMenuItem::new("Rename Profile…")
+            PopupMenuItem::new(say("emission.rename_profile_menu", &[]))
                 .disabled(profile == DEFAULT || mine_bot)
                 .on_click(act(EmissionView::ask_rename)),
         )
         // (the window's own profile removed, this window going with it: only Emission's own window, not one hosted)
         .item(
-            PopupMenuItem::new("Remove Profile…")
+            PopupMenuItem::new(say("emission.remove_profile_menu", &[]))
                 .disabled(profile == DEFAULT || !standalone)
                 .on_click(act(EmissionView::ask_remove)),
         );
@@ -79,7 +80,7 @@ pub(super) fn profile_menu(menu: PopupMenu, me: WeakEntity<EmissionView>, standa
         let blocked = blocks_tracking(&pid);
         let m = Rc::downgrade(&model);
         menu = menu.separator().item(
-            PopupMenuItem::new("Prevent Cross-Site Tracking").checked(blocked).on_click(
+            PopupMenuItem::new(say("emission.no_tracking", &[])).checked(blocked).on_click(
                 move |_, _, _| {
                     let Some(m) = m.upgrade() else { return };
                     let pid = m.profile_id.borrow().clone();
@@ -165,7 +166,7 @@ impl EmissionView {
                         return false;
                     }
                     if profile_id(&name).is_some() {
-                        say_to(window, cx, "Name already in use", &format!("Choose a name other than “{name}”."));
+                        say_to(window, cx, say("emission.name_taken", &[]), &say("emission.name_taken_body", &[("name", name.to_string().into())]));
                         return false;
                     }
                     if let Some(me) = me.upgrade() {
@@ -186,8 +187,8 @@ impl EmissionView {
 
     fn ask_new_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ask_name(
-            "New Profile",
-            "A profile keeps its own cookies and logins: sign in once, and it stays signed in.",
+            say("emission.new_profile", &[]),
+            say("emission.new_profile_body", &[]),
             say("common.add", &[]),
             String::new(),
             |_, name, _, _| {
@@ -202,8 +203,8 @@ impl EmissionView {
     fn ask_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let start = self.model.profile.borrow().clone();
         self.ask_name(
-            "Rename Profile",
-            "Its cookies and logins stay with it.",
+            say("emission.rename_profile", &[]),
+            say("emission.rename_profile_body", &[]),
             say("common.rename", &[]),
             start,
             |this, name, _, cx| {
@@ -226,8 +227,8 @@ impl EmissionView {
         let (cancel, remove) = (say("common.cancel", &[]), say("common.remove", &[]));
         let asked = window.prompt(
             PromptLevel::Warning,
-            &format!("Remove “{name}”?"),
-            Some("Its cookies, logins and the sites' data it keeps are deleted. This can't be undone."),
+            &say("emission.remove_ask", &[("name", name.to_string().into())]),
+            Some(say("emission.remove_body", &[])),
             &[cancel.as_str(), remove.as_str()],
             cx,
         );
@@ -256,11 +257,11 @@ impl EmissionView {
         cx.spawn_in(window, async move |_, cx| {
             let got = read.await;
             let _ = cx.update(|window, cx| match got {
-                Err(why) => say_to(window, cx, "Couldn't read the sign-ins", &why),
+                Err(why) => say_to(window, cx, say("emission.copy_unread", &[]), &why),
                 Ok(cookies) => {
                     let sites = sites_of(&cookies);
                     if sites.is_empty() {
-                        return say_to(window, cx, "No sign-ins yet", "Sign in to some sites in this profile first.");
+                        return say_to(window, cx, say("emission.copy_none", &[]), say("emission.copy_none_body", &[]));
                     }
                     let profile = model.profile.borrow().clone();
                     let copy = cx.new(|_| CopyView { bots, bot: 0, sites, chosen: vec![], cookies });
@@ -268,7 +269,7 @@ impl EmissionView {
                     window.open_dialog(cx, move |dialog, _, _| {
                         let (copy, ok, restore) = (copy.clone(), copy.clone(), restore.clone());
                         dialog
-                            .title("Copy Sign-ins to a Bot")
+                            .title(say("emission.copy_title", &[]))
                             .width(px(420.))
                             .confirm()
                             .button_props(
@@ -288,7 +289,7 @@ impl EmissionView {
                             .child(
                                 gpui_kit::v_flex()
                                     .gap(px(10.))
-                                    .child(format!("Copy your sign-ins for the chosen sites from “{profile}” to the Bot."))
+                                    .child(say("emission.copy_body", &[("profile", profile.to_string().into())]))
                                     .child(copy),
                             )
                     });
@@ -328,8 +329,8 @@ impl CopyView {
             .spawn(cx, async move |cx| {
                 let got = task.await;
                 let _ = cx.update(|window, cx| match got {
-                    Ok(_) => say_to(window, cx, "Sign-ins copied", &format!("“{name}” is now signed in to {sites}.")),
-                    Err(why) => say_to(window, cx, "Couldn't copy the sign-ins", &why),
+                    Ok(_) => say_to(window, cx, say("emission.copied", &[]), &say("emission.copied_body", &[("name", name.to_string().into()), ("sites", sites.to_string().into())])),
+                    Err(why) => say_to(window, cx, say("emission.not_copied", &[]), &why),
                 });
             })
             .detach();
@@ -413,7 +414,7 @@ fn add_cookies(pid: &str, bot_id: &str, cookies: Vec<Cookie>) -> Result<usize, S
     // (its own session: the Bot's browser outlives this window, as the host's are)
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
-    let mut child = command.spawn().map_err(|e| format!("couldn't start the Bot's browser: {e}"))?;
+    let mut child = command.spawn().map_err(|e| say("emission.bot_not_started", &[("why", e.to_string().into())]))?;
     let until = Instant::now() + Duration::from_secs(20);
     while Instant::now() < until {
         std::thread::sleep(Duration::from_millis(300));
@@ -424,7 +425,7 @@ fn add_cookies(pid: &str, bot_id: &str, cookies: Vec<Cookie>) -> Result<usize, S
         if let Ok(Some(status)) = child.try_wait()
             && !status.success()
         {
-            got = Err(format!("the Bot's browser didn't start (its log: {})", log.display()));
+            got = Err(say("emission.bot_start_failed", &[("log", log.display().to_string().into())]));
             break;
         }
     }
@@ -454,8 +455,8 @@ fn remove_profile(model: Rc<Model>, name: String, cx: &mut App) {
                     let ok = say("common.ok", &[]);
                     window.prompt(
                         PromptLevel::Warning,
-                        &format!("Couldn't remove “{name}”"),
-                        Some(&format!("{why}. It's kept: open it again from the profile menu, and its pages come back.")),
+                        &say("emission.not_removed", &[("name", name.to_string().into())]),
+                        Some(&say("emission.not_removed_body", &[("why", why.to_string().into())])),
                         &[ok.as_str()],
                         cx,
                     )

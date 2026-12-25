@@ -921,8 +921,8 @@ impl Model {
                 // (failed with nowhere to show for it: said, by the name its address gives)
                 if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
                     let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
-                    let why = "the download failed".to_string();
-                    *m.said.borrow_mut() = Some((format!("Couldn't download {name}: {why}"), None));
+                    let why = say("emission.download_failed", &[]);
+                    *m.said.borrow_mut() = Some((say("emission.not_downloaded", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None));
                     m.downloads.borrow_mut().push(DownloadInfo { name, path: None, error: Some(why) });
                     m.refresh();
                     return;
@@ -931,10 +931,10 @@ impl Model {
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     // (said in the banner, its Show opening its folder; kept for
                     // the tools)
-                    let why = (!ok).then(|| "the download failed".to_string());
+                    let why = (!ok).then(|| say("emission.download_failed", &[]));
                     *m.said.borrow_mut() = Some(match &why {
-                        None => (format!("Saved {name} to Downloads"), Some(path.clone())),
-                        Some(why) => (format!("Couldn't download {name}: {why}"), None),
+                        None => (say("emission.download_saved", &[("name", name.to_string().into())]), Some(path.clone())),
+                        Some(why) => (say("emission.not_downloaded", &[("name", name.as_str().into()), ("why", why.as_str().into())]), None),
                     });
                     m.downloads.borrow_mut().push(DownloadInfo {
                         name,
@@ -1517,12 +1517,12 @@ impl EmissionView {
     fn clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let profile=self.model.profile.borrow().clone();
         cx.spawn_in(window, async move |this,cx| {
-            let answer=cx.prompt(gpui::PromptLevel::Warning, &format!("Clear history for {profile}?"), Some("Remove this profile's browsing history and address suggestions. Cookies and saved passwords are kept. Open tabs and their back/forward lists remain."), &["Cancel", "Clear history"]).await;
+            let answer=cx.prompt(gpui::PromptLevel::Warning, &say("emission.clear_history_ask", &[("profile", profile.to_string().into())]), Some(say("emission.clear_history_body", &[])), &[say("common.cancel", &[]), say("emission.clear_history", &[])]).await;
             if answer != Ok(1) {return;}
             let _=this.update(cx, |this,cx| {
                 let result=this.model.history.borrow_mut().clear();
                 this.offers.clear();
-                this.told=Some((match result {Ok(())=>"Browsing history cleared".into(),Err(e)=>format!("Could not clear history: {e}")},None));
+                this.told=Some((match result {Ok(())=>say("emission.history_cleared", &[]),Err(e)=>say("emission.history_not_cleared", &[("why", e.to_string().into())])},None));
                 cx.notify();
             });
         }).detach();
@@ -1534,7 +1534,7 @@ impl EmissionView {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Import passwords".into()),
+            prompt: Some(say("emission.import_passwords", &[])),
         });
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = paths.await else { return };
@@ -1571,12 +1571,12 @@ impl EmissionView {
             };
             let labels = choices.labels();
             let mut buttons = labels.iter().map(String::as_str).collect::<Vec<_>>();
-            buttons.push("Cancel");
+            buttons.push(say("common.cancel", &[]));
             let Ok(i) = cx
                 .prompt(
                     gpui::PromptLevel::Warning,
-                    &format!("Fill on {}?", choices.site),
-                    Some(passwords::WARNING),
+                    &say("emission.fill_ask", &[("site", choices.site.to_string().into())]),
+                    Some(&say("emission.fill_warning", &[])),
                     &buttons,
                 )
                 .await
@@ -1595,7 +1595,7 @@ impl EmissionView {
             }
             if tab.web.run_js(js, false).await.as_deref() != Ok("true") {
                 let _ = this.update(cx, |this, cx| {
-                    this.told = Some(("No matching login form".into(), None));
+                    this.told = Some((say("emission.no_login_form", &[]), None));
                     cx.notify()
                 });
             }
@@ -1746,7 +1746,7 @@ impl Render for EmissionView {
         };
         let show_nodes = show_menu.clone();
         let standalone = !self.model.hosted && !self.model.agent;
-        let route = self.model.routing.borrow().title("Exit Node");
+        let route = self.model.routing.borrow().title(say("emission.exit_node", &[]));
         // (not drawn yet: as if there's room)
         let bar_width = match self.bar_width.get() {
             0. => f32::INFINITY,
@@ -1804,13 +1804,13 @@ impl Render for EmissionView {
                 let csv=me.clone();
                 let clear=me.clone();
                 let pdf=me.clone();
-                menu.item(PopupMenuItem::new("Import Credentials").on_click(move |_,window,cx| {
+                menu.item(PopupMenuItem::new(say("emission.import_title", &[])).on_click(move |_,window,cx| {
                     if let Some(me)=import.upgrade(){let model=me.read(cx).model.clone();credentials::open(model,window,cx);}
                 }))
-                .item(PopupMenuItem::new(passwords::FILL).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
-                .item(PopupMenuItem::new("Import password CSV…").on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
+                .item(PopupMenuItem::new(say("emission.fill_menu", &[])).on_click(move |_,window,cx|{if let Some(me)=fill.upgrade(){me.update(cx,|this,cx|this.fill_password(window,cx));}}))
+                .item(PopupMenuItem::new(say("emission.import_csv", &[])).on_click(move |_,_,cx|{if let Some(me)=csv.upgrade(){me.update(cx,|this,cx|this.import_passwords(cx));}}))
                 .separator()
-                .item(PopupMenuItem::new("Clear history…").on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
+                .item(PopupMenuItem::new(say("emission.clear_history_menu", &[])).on_click(move |_,window,cx|{if let Some(me)=clear.upgrade(){me.update(cx,|this,cx|this.clear_history(window,cx));}}))
                 .item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_,window,cx|{if let Some(me)=pdf.upgrade(){me.update(cx,|this,cx|this.ask_pdf(window,cx));}}))
             }).on_visibility_change(show_menu);
         let bar = crate::header::Header::new()

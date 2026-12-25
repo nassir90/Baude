@@ -633,7 +633,7 @@ impl Render for BrowserPane {
             flat_icon(
                 "b-out",
                 "adwaita/window-new-symbolic.svg",
-                (if out { core::PUT_BACK } else { core::MOVE_OUT }).to_owned(),
+                say(if out { "emission.put_back" } else { "common.move_out" }, &[]),
             )
             .selected(out)
             .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.disembody(!out, window, cx)))
@@ -965,7 +965,7 @@ impl Render for BrowserPane {
                         .text_size(px(20.))
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(theme.muted_foreground)
-                        .child(core::DISEMBODIED),
+                        .child(say("emission.disembodied", &[])),
                 )
                 .child(presence)
                 .into_any_element(),

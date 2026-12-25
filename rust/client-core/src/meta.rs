@@ -1382,6 +1382,28 @@ mod tests {
         }
     }
 
+    /// BaudeInternal#760: the subagents running in every chat are listed, oldest first, each with the chat it's in.
+    #[test]
+    fn subagents_running_in_every_chat_are_listed() {
+        use crate::hosts::{FoundBy, Remote};
+        let mut app = AppState::default();
+        for (host, chats) in [
+            ("work", json!([{"id": "chat-one", "title": "Login bug", "running_subagents": [
+                {"id": "toolu_2", "what": "Read the tests", "kind": "Explore", "since": 20, "parent": "toolu_1"},
+                {"id": "toolu_1", "what": "Trace the redirect", "since": 10}]}])),
+            ("home", json!([{"id": "chat-two", "title": "Pears", "running_subagents": [{"id": "toolu_3", "what": "", "since": 15}]}, {"id": "idle", "title": "Idle"}])),
+        ] {
+            let mut remote = Remote::new(0, host.into(), wire::Where::default(), FoundBy::Local);
+            remote.chats = serde_json::from_value(chats).unwrap();
+            app.hosts.remotes.insert(host.into(), remote);
+        }
+        let rows = section(&Settings::default(), &app, "subagents").unwrap();
+        assert_eq!(rows.iter().map(|r| r.split(' ').next().unwrap()).collect::<Vec<_>>(), ["toolu_1", "toolu_3", "toolu_2"]);
+        assert!(rows[2].contains("\"Read the tests\" · Explore · chat chat-one \"Login bug\" · started by toolu_1"), "{}", rows[2]);
+        let running = running_subagents(&app);
+        assert_eq!((running[1].0.host.as_str(), running[1].0.id.as_str()), ("home", "chat-two"));
+    }
+
     #[test]
     fn settings_are_checked_against_what_they_take() {
         let def = SETTINGS.iter().find(|s| s.name == "text_scale").unwrap();

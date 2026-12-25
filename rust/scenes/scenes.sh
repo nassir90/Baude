@@ -193,6 +193,22 @@ if [ "${SCENES:-}" = restart-toast ]; then
     done
     exit 0
 fi
+if [ "${SCENES:-}" = subagent-panes ]; then
+    # (four subagents running in another chat, "Tidy the login code", the third over at once: those running in a grid
+    # beside the open chat, as Meta lays them out; then the chat's own Subagents page, one open, its button in the header)
+    export FAKE_AGENTS_S=240
+    printf '%s' '{"folders": {"proj": "projects/sessions-proj"}, "chats": [{"key": "tidy", "folder": "proj", "title": "Tidy the login code", "prompts": ["Look into it with SUBAGENTS"]}], "answers": {}}' >"$sandbox/tidy.json"
+    tidy=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/tidy.json" | sed -E 's/.*"tidy":"([^"]+)".*/\1/')
+    pane() { printf '{"kind": "subagent", "subagent": "agent1_%s"%s}' "$1" "${2:-}"; }
+    over=', "chat": "Tidy the login code"'
+    grid='{"layout": {"column": [{"row": [{"pane": "chat"}, '$(pane 0)']}, {"row": ['$(pane 3)', '$(pane 2 "$over")']}]}}'
+    for mode in ${MODES:-light dark}; do
+        shot subagent-panes default "$mode" --session "$(id login)" --scene 'meta-tool:app_index:{"section": "subagents"}' \
+            --scene "meta-tool:set_layout:$grid" --scene "wait:${WAIT:-6000}"
+        shot subagent-page default "$mode" --session "$tidy" --panel --scene open:agent1_0
+    done
+    exit 0
+fi
 if [ "${SCENES:-}" = panes ]; then
     # (the main area in panes, laid out by Meta's own set_layout: chat, browser, chat; rows in columns; one of them
     # undone; a layout that can't be, refused; the left bar and side panel beside them. Each tool's answer's in the log)

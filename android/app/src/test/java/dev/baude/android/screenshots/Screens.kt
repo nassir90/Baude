@@ -2777,7 +2777,9 @@ Which one leads the listing?
                         v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
                 }
                 if (place() != rest) moved += "$prefix$name: $rest -> ${place()}"
-                activity.window.decorView.captureRoboImage("$shots/voice-states/$prefix$name.png")
+                // (not Roborazzi's, which waits for a screen at rest: a held button never is)
+                java.io.File("$shots/voice-states").mkdirs()
+                withMenus("voice-states/$prefix$name")
             }
             type(text)
             rest = place()

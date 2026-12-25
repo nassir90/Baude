@@ -2619,7 +2619,7 @@ impl Record {
         }
         let Ok(text) = client_core::code_view::read(std::path::Path::new(&real)) else { return false };
         let settings = self.res_settings();
-        let (wrap, zoom) = (settings.code_wrap.unwrap_or(false), settings.code_zoom.unwrap_or(1.));
+        let (wrap, zoom) = (settings.flag(client_core::prefs::Flag::CodeWrap), settings.code_zoom.unwrap_or(1.));
         let view = cx.new(|cx| {
             let mut v = CodeView::new(wrap, zoom, window, cx);
             v.load(&real, &text, line, None, cx);
@@ -3061,6 +3061,7 @@ impl Record {
         self.metrics = self.base_metrics.with_text_scale(settings);
         self.body = self.metrics.body;
         gpui_kit::set_display_scale(settings.scale(Scale::Text) as f32, settings.scale(Scale::Icon) as f32);
+        gpui_kit::inner_scroll::set_code_wraps(settings.flag(client_core::prefs::Flag::CodeWrap));
     }
 
     /// ☰ → Settings… (⌘,): Record's Settings, drawn as Baude's (frontend_gpui::prefs_kit: its dialog, its groups of
@@ -4057,19 +4058,12 @@ impl Record {
                                     ),
                             )
                             .into_any_element(),
-                        // (a reply's names linked as Signal links them, as Baude's chat draws them (B-48); a reply with
-                        // none, or Signal off, Markdown as ever)
+                        // (a reply's names linked as Signal links them, as Baude's chat draws them (B-48); none
+                        // with Signal off)
                         Said::Assistant { text, .. } => {
-                            let message = said_id(c, i);
-                            let red = c.unexplained.of(i, text);
-                            let draw = |id: SharedString, md: &str, window: &mut Window, cx: &mut App| {
-                                TextView::markdown(SharedString::from(format!("{}-{id}", message)), md.to_owned(), window, cx)
-                                    .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(red.clone())
-                                    .into_any_element()
-                            };
-                            let body = frontend_gpui::signal_ui::reply(text, i, &weak, metrics, red.as_ref(), &draw, window, cx).unwrap_or_else(|| {
-                                TextView::markdown(said_id(c, i), text.clone(), window, cx).links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(red.clone()).into_any_element()
-                            });
+                            let names = frontend_gpui::signal_ui::names(text, &weak, cx);
+                            let body = TextView::markdown(said_id(c, i), text.clone(), window, cx)
+                                .links_from(found_links).names(names).picture_lines(true).selectable(true).passage_marks(marks.clone()).red_words(c.unexplained.of(i, text));
                             div().px(px(2.)).py_1().child(body).into_any_element()
                         }
                         Said::Start { text, .. } => {
@@ -5858,21 +5852,13 @@ impl frontend_gpui::signal_ui::SignalHost for Record {
         true
     }
 
-    fn signal_find_links(text: &str) -> Vec<(std::ops::Range<usize>, String)> {
-        found_links(text)
-    }
-
     fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App) {
         if !open_feedback_issue(this, url, cx) {
             cx.open_url(url);
         }
     }
 
-    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: frontend_gpui::signal_ui::LinkAt, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) {
-        let copied = match link {
-            frontend_gpui::signal_ui::LinkAt::Url(url) => client_core::links::Copied::Link(url),
-            frontend_gpui::signal_ui::LinkAt::Name(copied) => copied,
-        };
+    fn signal_name_menu(this: &gpui::WeakEntity<Self>, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut App) {
         let _ = this.update(cx, |this, cx| {
             this.show_link_menu(copied, at, window, cx);
         });

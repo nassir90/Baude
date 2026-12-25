@@ -9,6 +9,10 @@ marked latest).
 | Daemon | `baude-daemon --features integrations` | tarball | tarball | zip |
 | Baude (GPUI) | `frontend-gpui --features gpui` | `Baude GPUI.app` | tarball | zip |
 
+The Linux packages are built in an `ubuntu:22.04` container, so they start wherever glibc is 2.35 or later (a program
+needs the glibc it was built with, or a newer one). `package.sh` fails if anything in one needs a newer glibc,
+so a package made by hand is made in that container too.
+
 A new app (Record, Emission, Multiplex) joins by adding its rows to the workflow's matrix and a case to
 `package.sh`.
 

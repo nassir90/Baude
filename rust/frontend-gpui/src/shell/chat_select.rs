@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use client_core::history::ChatBlock;
+use gpui_kit::inner_scroll::Aside;
 use gpui::{
     ClipboardItem, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, point, px,
 };
@@ -39,6 +40,20 @@ type Block = (usize, u64);
 /// Whether any of a block is in the chat's view (one below it keeps the bounds it was last measured at).
 fn in_sight(block: &gpui::Bounds<Pixels>, view: &gpui::Bounds<Pixels>) -> bool {
     block.bottom() > view.top() && block.top() < view.bottom()
+}
+
+/// An end of a selection: its block, its place in that, and what it's moved by since in a box of code scrolled sideways.
+#[derive(Clone)]
+struct End {
+    block: Block,
+    place: Point<Pixels>,
+    aside: Aside,
+}
+
+impl End {
+    fn place(&self) -> Point<Pixels> {
+        point(self.place.x + self.aside.moved(), self.place.y)
+    }
 }
 
 /// What a block says, as a number.
@@ -98,8 +113,8 @@ pub(super) struct ChatSel {
     pane: SelPane,
     /// The chat it's in (another opened: it's gone).
     chat: Option<client_core::state::HostItem>,
-    anchor: (Block, Point<Pixels>),
-    head: (Block, Point<Pixels>),
+    anchor: End,
+    head: End,
     pressed: bool,
     moved: bool,
     all: bool,
@@ -164,7 +179,7 @@ impl Shell {
     }
 
     /// The window the selection's drawn in: the Baude window (Meta's page is always its), or the one the active chat's in.
-    fn sel_window(&self) -> gpui::WindowId {
+    pub(super) fn sel_window(&self) -> gpui::WindowId {
         let frame = self.active_frame.filter(|_| self.pane() == SelPane::Chat);
         frame.map_or(self.window.window_id(), gpui::WindowId::from)
     }
@@ -226,6 +241,11 @@ impl Shell {
         self.pane_blocks().iter().enumerate().filter(|(_, b)| key(b) == said).map(|(i, _)| i).min_by_key(|i| i.abs_diff(was))
     }
 
+    /// The end of a selection at pos, which is at place in block ix.
+    fn sel_end(&self, ix: usize, place: Point<Pixels>, pos: Point<Pixels>) -> End {
+        End { block: self.block_ptr(ix), place, aside: Aside::at(self.sel_window(), pos) }
+    }
+
     fn block_ptr(&self, ix: usize) -> Block {
         (ix, self.pane_blocks().get(ix).map_or(0, |b| key(b)))
     }
@@ -255,7 +275,7 @@ impl Shell {
             let last = self.pane_blocks().len().checked_sub(1)?;
             return Some(((0, point(px(0.), px(0.))), (last, point(px(FAR), px(FAR)))));
         }
-        Some(((self.index_of(&sel.anchor.0)?, sel.anchor.1), (self.index_of(&sel.head.0)?, sel.head.1)))
+        Some(((self.index_of(&sel.anchor.block)?, sel.anchor.place()), (self.index_of(&sel.head.block)?, sel.head.place())))
     }
 
     pub(super) fn chat_sel_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -270,7 +290,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        let at = (self.block_ptr(ix), place);
+        let at = self.sel_end(ix, place, ev.position);
         let (pane, chat) = (self.pane(), self.pane_chat());
         match self.chat_sel.as_mut().filter(|s| ev.modifiers.shift && s.moved && !s.all && s.pane == pane && s.chat == chat) {
             Some(sel) => {
@@ -312,7 +332,7 @@ impl Shell {
         else {
             return;
         };
-        let at = (self.block_ptr(ix), place);
+        let at = self.sel_end(ix, place, ev.position);
         if let Some(sel) = self.chat_sel.as_mut() {
             sel.head = at;
             let d = ev.position - sel.down_at;
@@ -377,7 +397,7 @@ impl Shell {
                             let view = this.pane_list().viewport_bounds();
                             let y = pointer.y.clamp(view.top(), view.bottom() - px(1.));
                             if let Some((ix, place)) = this.block_at(point(pointer.x, y)) {
-                                let head = (this.block_ptr(ix), place);
+                                let head = this.sel_end(ix, place, point(pointer.x, y));
                                 if let Some(sel) = this.chat_sel.as_mut() {
                                     sel.head = head;
                                 }
@@ -412,8 +432,8 @@ impl Shell {
         self.chat_sel = Some(ChatSel {
             pane: self.pane(),
             chat: self.pane_chat(),
-            anchor: (self.block_ptr(a), pa),
-            head: (self.block_ptr(b), pb),
+            anchor: self.sel_end(a, pa, from),
+            head: self.sel_end(b, pb, to),
             pressed: false,
             moved: true,
             all: false,
@@ -430,7 +450,7 @@ impl Shell {
         if self.pane_blocks().is_empty() {
             return;
         }
-        let none = ((0, 0), point(px(0.), px(0.)));
+        let none = End { block: (0, 0), place: point(px(0.), px(0.)), aside: Aside::default() };
         self.chat_sel =
             Some(ChatSel { pane: self.pane(), chat: self.pane_chat(), anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)), ticking: false, kept: Rc::default() });
         cx.notify();

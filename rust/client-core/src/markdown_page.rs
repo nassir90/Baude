@@ -379,7 +379,7 @@ fn patterns() -> &'static Patterns {
         Patterns {
             inline: vec![
                 (r(r"`([^`\n]+)`"), Look::Code, 1),
-                (r(r"\*\*(?=\S)(.+?)(?<=\S)\*\*"), Look::Bold, 2),
+                (r(r"\*\*(?=\S)(.+?)(?<=\S)\*\*(?!\*)"), Look::Bold, 2),
                 (
                     r(r"(?<![\w_])__(?=\S)(.+?)(?<=\S)__(?![\w_])"),
                     Look::Bold,
@@ -421,6 +421,41 @@ fn link_name(m: &fancy_regex::Captures<'_, str>) -> Range<usize> {
     target.start() + plus..target.end()
 }
 
+/// A stretch of a line already drawn some way, and the part of it that can have looks of its own (a link's label, what's
+/// bold), if any can (not code, not an address).
+struct Taken {
+    whole: Range<usize>,
+    inside: Option<Range<usize>>,
+}
+
+/// The looks within a stretch of line, then those inside each: ***both***, **bold with *italic* in it**.
+fn styled(p: &Patterns, line: &str, within: Range<usize>, taken: &mut Vec<Taken>, spans: &mut Vec<(Range<usize>, Look)>) {
+    let holds = |inside: &Option<Range<usize>>, r: &Range<usize>| {
+        inside.as_ref().is_some_and(|i| i.start <= r.start && r.end <= i.end)
+    };
+    for (rx, look, side) in &p.inline {
+        for m in rx.find_iter(&line[within.clone()]).flatten() {
+            let whole = within.start + m.start()..within.start + m.end();
+            let words = whole.start + side..whole.end - side;
+            let inside = (*look != Look::Code).then(|| words.clone());
+            // (beside each one there is, in the part of it that can be styled, or round it)
+            let fits = |t: &Taken| {
+                whole.end <= t.whole.start || whole.start >= t.whole.end || holds(&t.inside, &whole) || holds(&inside, &t.whole)
+            };
+            if !taken.iter().all(fits) {
+                continue;
+            }
+            spans.push((whole.start..words.start, Look::Markup));
+            spans.push((words.clone(), *look));
+            spans.push((words.end..whole.end, Look::Markup));
+            taken.push(Taken { whole, inside: inside.clone() });
+            if let Some(inside) = inside {
+                styled(p, line, inside, taken, spans);
+            }
+        }
+    }
+}
+
 /// Each line of text as it reads (DiaryEditor._highlight), its code blocks found across lines. written(page) says
 /// whether a [[link]]'s page has anything in it (else it's drawn as a new one).
 pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
@@ -430,9 +465,9 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
     let mut in_item = false;
     for line in text.split('\n') {
         let mut spans: Vec<(Range<usize>, Look)> = Vec::new();
-        let mut taken: Vec<Range<usize>> = Vec::new();
-        let free = |taken: &[Range<usize>], r: &Range<usize>| {
-            taken.iter().all(|t| r.end <= t.start || r.start >= t.end)
+        let mut taken: Vec<Taken> = Vec::new();
+        let free = |taken: &[Taken], r: &Range<usize>| {
+            taken.iter().all(|t| r.end <= t.whole.start || r.start >= t.whole.end)
         };
         let trimmed = line.trim_start();
         if trimmed.starts_with("```") {
@@ -525,13 +560,13 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
                 Look::NewLink
             };
             spans.push((name, look));
-            taken.push(whole);
+            taken.push(Taken { whole, inside: None });
         }
         for m in p.reference.find_iter(line).flatten() {
             let r = m.range();
             if r.start >= body && free(&taken, &r) {
                 spans.push((r.clone(), Look::Ref));
-                taken.push(r);
+                taken.push(Taken { whole: r, inside: None });
             }
         }
         for m in p.md_link.captures_iter(line).flatten() {
@@ -543,27 +578,16 @@ pub fn line_looks(text: &str, written: &dyn Fn(&str) -> bool) -> Vec<LineLook> {
             spans.push((whole.start..label.start, Look::Markup));
             spans.push((label.clone(), Look::Link));
             spans.push((label.end..whole.end, Look::Markup));
-            taken.push(whole);
+            taken.push(Taken { whole, inside: Some(label) });
         }
         for m in p.url.find_iter(line).flatten() {
             let r = m.range();
             if r.start >= body && free(&taken, &r) {
                 spans.push((r.clone(), Look::Link));
-                taken.push(r);
+                taken.push(Taken { whole: r, inside: None });
             }
         }
-        for (rx, look, side) in &p.inline {
-            for m in rx.find_iter(line).flatten() {
-                let r = m.range();
-                if r.start < body || !free(&taken, &r) {
-                    continue;
-                }
-                spans.push((r.start..r.start + side, Look::Markup));
-                spans.push((r.start + side..r.end - side, *look));
-                spans.push((r.end - side..r.end, Look::Markup));
-                taken.push(r);
-            }
-        }
+        styled(p, line, body..line.len(), &mut taken, &mut spans);
         spans.retain(|(r, _)| !r.is_empty());
         spans.sort_by_key(|(r, _)| (r.start, r.end));
         out.push(LineLook { kind, spans, marker: own });
@@ -912,5 +936,38 @@ mod tests {
         assert!(got[1].spans.iter().any(|(_, l)| *l == Look::Link));
         assert_eq!(got[3].kind, LineKind::Code { fence: false });
         assert_eq!(got[4].kind, LineKind::Code { fence: true });
+    }
+
+    #[test]
+    fn a_look_inside_a_look() {
+        // (what's drawn, its markup gone, and what's bold, italic, a link or code of it)
+        let read = |line: &str| {
+            let look = line_looks(line, &|_| true).remove(0);
+            let of = |want: Look| -> Vec<String> { look.spans.iter().filter(|(_, l)| *l == want).map(|(r, _)| line[r.clone()].to_owned()).collect() };
+            let mut drawn = String::new();
+            for (at, c) in line.char_indices() {
+                if !look.spans.iter().any(|(r, l)| r.contains(&at) && matches!(l, Look::Markup | Look::Hidden)) {
+                    drawn.push(c);
+                }
+            }
+            (drawn, of(Look::Bold).len(), of(Look::Italic).len(), of(Look::Link).len(), of(Look::Code).len())
+        };
+        for (line, drawn, bold, italic, link, code) in [
+            ("a ***both*** b", "a both b", 1, 1, 0, 0),
+            ("## A ***both*** b", "A both b", 1, 1, 0, 0),
+            ("___both___", "both", 1, 1, 0, 0),
+            ("**bold with *italic* in it**", "bold with italic in it", 1, 1, 0, 0),
+            ("**bold then *italic***", "bold then italic", 1, 1, 0, 0),
+            ("*italic with **bold** in it*", "italic with bold in it", 1, 1, 0, 0),
+            ("**[a link](https://x.org) and `code`**", "a link and code", 1, 0, 1, 1),
+            ("**see [[Work]]**", "see Work", 1, 0, 1, 0),
+            ("[a **bold** link](https://x.org)", "a bold link", 1, 0, 1, 0),
+            ("**one** and *two*, **three**", "one and two, three", 2, 1, 0, 0),
+            // (code's as it's written)
+            ("`**a**`", "**a**", 0, 0, 0, 1),
+            ("2 * 3 * 4 and a**b", "2 * 3 * 4 and a**b", 0, 0, 0, 0),
+        ] {
+            assert_eq!(read(line), (drawn.to_owned(), bold, italic, link, code), "{line}");
+        }
     }
 }

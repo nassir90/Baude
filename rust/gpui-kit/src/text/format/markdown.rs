@@ -76,6 +76,18 @@ pub fn is_html(raw: &str) -> bool {
     ELEMENTS.contains(&name.to_ascii_lowercase().as_str())
 }
 
+/// What's inside bold, italic or struck words, mark added to the looks each part has: a link, code or bold in italic
+/// stays one. Its text.
+fn styled(paragraph: &mut Paragraph, children: &[mdast::Node], mark: TextMark, cx: &mut NodeContext) -> String {
+    let mut inner = Paragraph::default();
+    let text = children.iter().map(|child| parse_paragraph(&mut inner, child, cx)).collect();
+    for child in inner.children.iter_mut().filter(|child| !child.text.is_empty()) {
+        child.marks.push((0..child.text.len(), mark.clone()));
+    }
+    paragraph.merge(inner);
+    text
+}
+
 fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeContext) -> String {
     let span = node.position().map(|pos| Span {
         start: pos.start.offset,
@@ -98,32 +110,13 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
             paragraph.push_str(&val.value)
         }
         Node::Emphasis(val) => {
-            let mut child_paragraph = Paragraph::default();
-            for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
-            }
-            paragraph.push(
-                InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().italic())]),
-            );
+            text = styled(paragraph, &val.children, TextMark::default().italic(), cx);
         }
         Node::Strong(val) => {
-            let mut child_paragraph = Paragraph::default();
-            for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
-            }
-            paragraph.push(
-                InlineNode::new(&text).marks(vec![(0..text.len(), TextMark::default().bold())]),
-            );
+            text = styled(paragraph, &val.children, TextMark::default().bold(), cx);
         }
         Node::Delete(val) => {
-            let mut child_paragraph = Paragraph::default();
-            for child in val.children.iter() {
-                text.push_str(&parse_paragraph(&mut child_paragraph, &child, cx));
-            }
-            paragraph.push(
-                InlineNode::new(&text)
-                    .marks(vec![(0..text.len(), TextMark::default().strikethrough())]),
-            );
+            text = styled(paragraph, &val.children, TextMark::default().strikethrough(), cx);
         }
         Node::InlineCode(val) => {
             text = val.value.clone();
@@ -459,5 +452,27 @@ mod written_tests {
     #[test]
     fn a_hard_break_is_a_new_line() {
         assert_eq!(words("one  \ntwo\\\nthree"), "one\ntwo\nthree");
+    }
+
+    #[test]
+    fn looks_inside_looks() {
+        let read = |md: &str| {
+            let mut cx = NodeContext::default();
+            let node::Node::Root { children } = parse(md, &TextViewStyle::default(), &mut cx, &HighlightTheme::default_light()).unwrap() else { panic!() };
+            let node::Node::Paragraph(p) = &children[0] else { panic!() };
+            p.children.iter().map(|c| {
+                let mut looks = String::new();
+                let any = |has: fn(&TextMark) -> bool| c.marks.iter().any(|(r, m)| *r == (0..c.text.len()) && has(m));
+                for (letter, on) in [("b", any(|m| m.bold)), ("i", any(|m| m.italic)), ("s", any(|m| m.strikethrough)), ("c", any(|m| m.code)), ("l", any(|m| m.link.is_some()))] {
+                    if on { looks.push_str(letter) }
+                }
+                format!("{}:{looks}", c.text)
+            }).collect::<Vec<_>>().join("|")
+        };
+        assert_eq!(read("a ***both***"), "a :|both:bi");
+        assert_eq!(read("**bold *both* bold**"), "bold :b|both:bi| bold:b");
+        assert_eq!(read("**[link](https://x.org) and `code`**"), "link:bl| and :b|code:bc");
+        assert_eq!(read("~~gone **and bold**~~"), "gone :s|and bold:bs");
+        assert_eq!(read("[a **b**](https://x.org)"), "a :l|b:bl");
     }
 }

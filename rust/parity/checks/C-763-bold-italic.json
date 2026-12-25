@@ -1,0 +1,7 @@
+{
+ "id": "C-763-bold-italic",
+ "rows": [],
+ "feature": "Bold, italic and what's inside them are all drawn, in a reply and on a page",
+ "check": "Have a reply say, in a heading, a paragraph, a list, a quote and a table: ***bold italic***, **bold with *italic* in it**, **[a bold link](https://example.org)** and **bold `code`**. Each word has every look it was given, the link opens, and no * is left showing. Write the same on a Record page: it reads the same, and the * show only on the caret's line.",
+ "gpui": "tests client_core::markdown_page a_look_inside_a_look, gpui_kit::text::format::markdown looks_inside_looks"
+}

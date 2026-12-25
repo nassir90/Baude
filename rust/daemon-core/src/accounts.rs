@@ -177,9 +177,9 @@ pub(crate) fn tell(server: &mut Server, session: &crate::state::Session) {
 }
 
 /// A chat's sign-in as attach's answer tells a head attaching (one that finished isn't news).
-pub(crate) fn attached(server: &Server, conn: u64, sid: &str) -> Option<wire::ChatLogin> {
-    let on = login_key(&server.sessions.get(sid)?.meta);
-    let login = server.setup.chat_logins.get(sid).and_then(|c| c.of.get(&on)).and_then(|c| c.login.as_ref());
+pub(crate) fn attached(server: &Server, conn: u64, session: &crate::state::Session) -> Option<wire::ChatLogin> {
+    let on = login_key(&session.meta);
+    let login = server.setup.chat_logins.get(session.session_id()).and_then(|c| c.of.get(&on)).and_then(|c| c.login.as_ref());
     if login.is_some_and(|l| l.state == LoginState::SignedIn) {
         return None;
     }

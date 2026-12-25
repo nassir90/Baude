@@ -1003,7 +1003,7 @@ fn session_request(
                         .collect(),
                 ),
                 writes: Some(writes),
-                login: Some(crate::accounts::attached(server, conn, session.session_id())),
+                login: Some(crate::accounts::attached(server, conn, session)),
                 draft: Some(session.meta.composer.clone().filter(|_| writes)),
                 queue: Some(session.meta.queue.clone().filter(|_| writes)),
                 ..Default::default()

@@ -21,7 +21,7 @@ pub fn login_of(app: &AppState, item: &HostItem) -> Option<ChatLogin> {
 /// A sign-in, and its card, is one subscription's: not shown once the chat's moved to another.
 pub fn subscription_of(app: &AppState, item: &HostItem) -> Option<(&'static str, Option<String>)> {
     let chat = app.hosts.remotes.get(&item.host)?.chats.iter().find(|c| c.id == item.id)?;
-    Some((crate::models::program(chat.model.as_deref().unwrap_or_default()), chat.account.clone().flatten().map(|a| a.id)))
+    Some((crate::models::program(chat.model.as_ref().and_then(Option::as_deref).unwrap_or_default()), chat.account.clone().flatten().map(|a| a.id)))
 }
 
 /// The host reports the first sentence of the sign-in error, capped at

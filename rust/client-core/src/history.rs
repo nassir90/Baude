@@ -1082,10 +1082,10 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
-        // (what was said here before the first of its pages came, as the app starts on a message to send again: they're
-        // before it)
-        let before = self.pages.is_empty() && self.live > 0 && !transcript.chunks.is_empty()
-            && transcript.live.iter().take(self.live).all(|f| f.kind == crate::state::LiveKind::Said);
+        // (a page come after what was said here was drawn, its own copy maybe in it: that was drawn too early, before
+        // what came between: a chat left and opened again, grown meanwhile, BaudeInternal#797)
+        let before = (!self.said.is_empty() || !self.local_said.is_empty())
+            && transcript.chunks.keys().any(|offset| !self.pages.contains_key(offset));
         replaced || earlier || before
     }
 
@@ -1121,6 +1121,8 @@ impl ChatHistory {
             live: self.live,
             pages: self.pages.clone(),
             seen: self.seen.clone(),
+            said: self.said.clone(),
+            local_said: self.local_said.clone(),
             rebuilds: self.rebuilds,
             ..Self::default()
         })
@@ -3261,6 +3263,46 @@ mod turn_tests {
         // (scrolled up: each where it was sent, and the one not taken in yet still at the end)
         unread.seed_bytes(0, file.len() as u64, file[..from].as_bytes().to_vec());
         assert_eq!(said(&ChatHistory::read(&unread)), ["question 1", "question 2", "question 3", "question 4", "one more"]);
+    }
+
+    /// A chat left with messages sent in it and opened again, grown meanwhile: its pages come after what was said here
+    /// is drawn, some of them without any of it.
+    #[test]
+    fn messages_said_here_are_where_they_were_sent_as_a_chats_newer_pages_come() {
+        let row = |kind: &str, id: &str, text: &str| format!("{}\n", serde_json::json!({"type": kind, "uuid": id, "message": {"id": id, "role": kind, "content": text}}));
+        let turn = |n: usize| row("user", &format!("u{n}"), &format!("question {n}")) + &row("assistant", &format!("a{n}"), &format!("answer {n}"));
+        let words = |h: &ChatHistory| h.blocks.iter().filter_map(|b| match b { ChatBlock::User(t) | ChatBlock::Reply(t) => Some(t.to_string()), _ => None }).collect::<Vec<_>>();
+        // (as the app does: a page read by a reader of its own)
+        let update = |history: &mut ChatHistory, transcript: &Transcript| {
+            let snapshot = history.snapshot(transcript);
+            if let Some(mut reader) = history.page_reader(&snapshot) {
+                reader.apply_snapshot(snapshot);
+                *history = reader;
+            } else {
+                history.apply_snapshot(snapshot);
+            }
+        };
+        let pages = [turn(0), turn(1) + &turn(2), row("assistant", "a3", "meanwhile"), turn(4)];
+        let size: usize = pages.iter().map(String::len).sum();
+        let (mut transcript, mut history) = (Transcript::default(), ChatHistory::default());
+        transcript.seed_bytes(0, pages[0].len() as u64, pages[0].clone().into_bytes());
+        update(&mut history, &transcript);
+        for n in [1, 2, 4, 5] {
+            transcript.push_live(crate::network::said_frame(&format!("u{n}"), &format!("question {n}"), &[]));
+            update(&mut history, &transcript);
+        }
+        // (left, and opened again)
+        transcript.clear_live();
+        update(&mut history, &transcript);
+        let mut from = pages[0].len();
+        for page in &pages[1..] {
+            transcript.seed_bytes(from as u64, size as u64, page.clone().into_bytes());
+            from += page.len();
+            update(&mut history, &transcript);
+        }
+        let whole = ["question 0", "answer 0", "question 1", "answer 1", "question 2", "answer 2", "meanwhile", "question 4", "answer 4", "question 5"];
+        assert_eq!(words(&history), whole);
+        assert_eq!(words(&ChatHistory::read(&transcript)), whole);
     }
 
     #[test]

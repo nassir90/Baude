@@ -11,6 +11,7 @@ mod cards;
 mod cdp;
 mod files;
 mod rig;
+mod settings;
 
 use std::{
     path::{Path, PathBuf},
@@ -179,14 +180,15 @@ async fn main() -> ExitCode {
     }
     let mut out = PathBuf::from("web-shots");
     let mut long_turns = 1500;
-    let (mut web, mut only_cards, mut only_files) = (None, false, false);
+    let (mut web, mut only_cards, mut only_files, mut only_settings) = (None, false, false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            // (another build of the page, to picture beside this one; only the chat's cards, or what's sent,
-            // walked)
+            // (another build of the page, to picture beside this one; only the chat's cards, what's sent or
+            // Settings walked)
             "--web" => web = args.next().map(PathBuf::from),
             "--cards" => only_cards = true,
             "--files" => only_files = true,
+            "--settings" => only_settings = true,
             "--out" => out = args.next().map(PathBuf::from).unwrap_or(out),
             "--long" => {
                 long_turns = args
@@ -310,6 +312,11 @@ async fn main() -> ExitCode {
             }
             if only_files {
                 report.extend(files::walk(&mut walk, &rig, mobile).await);
+                failures.extend(walk.failures);
+                continue;
+            }
+            if only_settings {
+                settings::walk(&mut walk, &rig, mobile).await;
                 failures.extend(walk.failures);
                 continue;
             }
@@ -559,6 +566,7 @@ async fn main() -> ExitCode {
                     .eval("document.querySelector('.headerbar .start button')?.click()")
                     .await;
             }
+            settings::walk(&mut walk, &rig, mobile).await;
             // The long chat: how long until all of it is drawn, and how smooth scrolling it is.
             let started = Instant::now();
             let _ = chrome.eval(&click_text("Long chat")).await;

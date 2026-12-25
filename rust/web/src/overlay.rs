@@ -670,6 +670,7 @@ pub fn Dialog(heading: String, on_close: impl Fn() + Clone + 'static, #[prop(opt
     let back = focused();
     // (its own: one may open over another)
     let id = next_dialog();
+    let labelled = id.clone();
     Effect::new(move |_| {
         if let Some(el) = el.get()
             && !el.open()
@@ -692,7 +693,7 @@ pub fn Dialog(heading: String, on_close: impl Fn() + Clone + 'static, #[prop(opt
         })
     };
     view! {
-        <dialog class=format!("dialog {class}") aria-labelledby=id.clone() node_ref=el
+        <dialog class=format!("dialog {class}") aria-labelledby=labelled node_ref=el
             on:cancel=move |e: web_sys::Event| { e.prevent_default(); cancelled() }
             on:mousedown=move |e: MouseEvent| off.set_value(outside(&e))
             on:click=move |e: MouseEvent| if off.get_value() && outside(&e) { on_close() }>

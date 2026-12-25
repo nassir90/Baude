@@ -27,6 +27,72 @@ pub struct Rig {
     _runtime: tempfile::TempDir,
     _host: Child,
     _dial: tokio::task::JoinHandle<()>,
+    /// What the host was started with, and the server's accounts: another is started alike.
+    root: PathBuf,
+    daemon: String,
+    env: Vec<(String, String)>,
+    store: Arc<Store>,
+    others: std::sync::Mutex<Vec<(Child, tokio::task::JoinHandle<()>, tempfile::TempDir)>>,
+}
+
+/// The programs a host finds on its machine: the fake claude and stand-ins, in a folder of the walk's own, so what
+/// Settings → Dependencies says is the same everywhere and names nobody's folders.
+fn programs(bin: &Path, claude: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(bin)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::os::unix::fs::symlink(claude, bin.join("claude"))?;
+        for name in ["kubectl", "node"] {
+            std::fs::write(bin.join(name), "#!/bin/sh\nexit 1\n")?;
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o755))?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = claude;
+    Ok(())
+}
+
+async fn listening(socket: &Path, root: &Path) -> Result<(), String> {
+    for _ in 0..200 {
+        if socket.exists() {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
+    Err(format!("the host didn't start:\n{log}"))
+}
+
+fn serve(daemon: &str, env: &[(String, String)], home: &Path, root: &Path) -> Result<Child, String> {
+    Command::new(daemon)
+        .arg("serve")
+        .env_clear()
+        .envs(env.iter().cloned())
+        .current_dir(home)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(std::fs::File::create(root.join("host.log")).map_err(|e| e.to_string())?))
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|e| format!("starting the host: {e}"))
+}
+
+/// The host command the server's streams run: the same host, its connect.
+fn connect_command(root: &Path, daemon: &str, env: &[(String, String)]) -> Result<PathBuf, String> {
+    let command = root.join("host-command");
+    let mut script = String::from("#!/bin/sh\nexec env -i");
+    for (key, value) in env {
+        script.push_str(&format!(" {key}='{}'", value.replace('\'', "'\\''")));
+    }
+    script.push_str(&format!(" '{daemon}' \"$@\"\n"));
+    std::fs::write(&command, script).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())?;
+    }
+    Ok(command)
 }
 
 /// Where this checkout is: the folder holding rust/.
@@ -175,9 +241,11 @@ impl Rig {
         let kept = root.join("xdg-data/baude/server/sessions");
         write_chats(&claude, &home, &kept, long_turns).map_err(|e| e.to_string())?;
         let repo = checkout();
-        let path: Vec<_> = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
-            .filter(|p| !p.ends_with(".local/bin"))
-            .collect();
+        // (rust/testkit's: BAUDE_FAKE_CLAUDE, else beside the daemon this rig runs)
+        let fake = std::env::var_os("BAUDE_FAKE_CLAUDE").map_or_else(|| repo.join("rust/target/debug/fake-claude"), PathBuf::from);
+        let bin = runtime.path().join("bin");
+        programs(&bin, &fake).map_err(|e| e.to_string())?;
+        let path = [bin.clone(), "/usr/bin".into(), "/bin".into(), "/usr/sbin".into(), "/sbin".into()];
         let env: Vec<(String, String)> = vec![
             ("HOME".into(), home.display().to_string()),
             (
@@ -210,15 +278,7 @@ impl Rig {
             ("BAUDE_MENU_BAR".into(), "0".into()),
             ("BAUDE_UPDATE".into(), "0".into()),
             ("BAUDE_GH".into(), String::new()),
-            (
-                "BAUDE_CLAUDE".into(),
-                // (rust/testkit's: BAUDE_FAKE_CLAUDE, else beside the daemon this rig runs)
-                std::env::var("BAUDE_FAKE_CLAUDE").unwrap_or_else(|_| {
-                    repo.join("rust/target/debug/fake-claude")
-                        .display()
-                        .to_string()
-                }),
-            ),
+            ("BAUDE_CLAUDE".into(), bin.join("claude").display().to_string()),
             ("FAKE_CLAUDE_SESSION_IDS".into(), "1".into()),
             ("FAKE_CLAUDE_TRANSCRIPTS".into(), "1".into()),
             ("FAKE_STEPS".into(), STEPS.to_string()),
@@ -245,51 +305,17 @@ impl Rig {
                 .display()
                 .to_string()
         });
-        let host = Command::new(&daemon)
-            .arg("serve")
-            .env_clear()
-            .envs(env.iter().cloned())
-            .current_dir(&home)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::from(
-                std::fs::File::create(root.join("host.log")).map_err(|e| e.to_string())?,
-            ))
-            .kill_on_drop(true)
-            .spawn()
-            .map_err(|e| format!("starting the host: {e}"))?;
+        let host = serve(&daemon, &env, &home, root)?;
         let socket = runtime.path().join("host.sock");
-        for _ in 0..200 {
-            if socket.exists() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        if !socket.exists() {
-            let log = std::fs::read_to_string(root.join("host.log")).unwrap_or_default();
-            return Err(format!("the host didn't start:\n{log}"));
-        }
-        // The host command the server's streams run: the same host, its connect.
-        let command = root.join("host-command");
-        let mut script = String::from("#!/bin/sh\nexec env -i");
-        for (key, value) in &env {
-            script.push_str(&format!(" {key}='{}'", value.replace('\'', "'\\''")));
-        }
-        script.push_str(&format!(" '{daemon}' \"$@\"\n"));
-        std::fs::write(&command, script).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755))
-                .map_err(|e| e.to_string())?;
-        }
+        listening(&socket, root).await?;
+        let command = connect_command(root, &daemon, &env)?;
 
         let store = Arc::new(Store::in_memory());
         store
             .add_account(ACCOUNT, PASSWORD)
             .map_err(|e| e.to_string())?;
         let code = store.pairing_code(ACCOUNT);
-        let relay = Arc::new(Relay::new(store));
+        let relay = Arc::new(Relay::new(store.clone()));
         let router = http::router(
             relay,
             http::Options {
@@ -318,6 +344,11 @@ impl Rig {
             _runtime: runtime,
             _host: host,
             _dial: dialling,
+            root: root.clone(),
+            daemon,
+            env,
+            store,
+            others: Default::default(),
         })
     }
 }
@@ -417,6 +448,45 @@ impl Rig {
     /// The Inbox's fixtures raised again: a walk's random clicks answer asks on the one host every walk shares.
     pub async fn reseed(&self) -> Result<(), String> {
         seed_inbox(&self.socket, &self.claude, &self.home).await
+    }
+
+    pub fn has_others(&self) -> bool {
+        !self.others.lock().unwrap().is_empty()
+    }
+
+    /// Another host of the account's, with nothing on it.
+    pub async fn add_host(&self, name: &str) -> Result<(), String> {
+        let runtime = tempfile::Builder::new().prefix("bw-").tempdir_in("/tmp").map_err(|e| e.to_string())?;
+        let root = self.root.join(name);
+        std::fs::create_dir_all(root.join("home")).map_err(|e| e.to_string())?;
+        let bin = runtime.path().join("bin");
+        std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+        let (was, now) = (self.root.display().to_string(), root.display().to_string());
+        let env: Vec<_> = self
+            .env
+            .iter()
+            .map(|(key, value)| {
+                let value = match key.as_str() {
+                    "BAUDE_RUNTIME_DIR" => runtime.path().display().to_string(),
+                    "BAUDE_CLAUDE" => bin.join("claude").display().to_string(),
+                    "PATH" => format!("{}:/usr/bin:/bin", bin.display()),
+                    _ => value.replace(&was, &now),
+                };
+                (key.clone(), value)
+            })
+            .collect();
+        let host = serve(&self.daemon, &env, &root.join("home"), &root)?;
+        listening(&runtime.path().join("host.sock"), &root).await?;
+        let command = connect_command(&root, &self.daemon, &env)?;
+        let paired = dial::pair(&self.url, &self.store.pairing_code(ACCOUNT), name).await.map_err(|e| e.to_string())?;
+        let dialling = tokio::spawn(dial::run(paired, command));
+        self.others.lock().unwrap().push((host, dialling, runtime));
+        Ok(())
+    }
+
+    /// Messages to the host from a head on its own machine.
+    pub async fn say(&self, messages: &[Value]) -> Result<Vec<Value>, String> {
+        host_says(&self.socket, "", messages).await
     }
 
     /// The throwaway folder everything's in.

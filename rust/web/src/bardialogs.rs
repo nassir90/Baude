@@ -439,7 +439,7 @@ pub(crate) fn AccessField(
                 move || send(keys.with_untracked(|k| ar::remove(k, &key)))
             };
             view! {
-                <span class="access-pill" class:access-all=icon.is_some() class:folded=n >= shown>
+                <span class="access-pill" class:access-all=icon.is_some() class:folded={n >= shown}>
                     {match icon {
                         Some(icon) => view! { <Icon name=icon/> }.into_any(),
                         None => view! { <Avatar name=name.clone() size=18/> }.into_any(),

@@ -52,7 +52,7 @@ pub fn Trouble(why: String) -> impl IntoView {
 
 /// On or off, a click anywhere on the row.
 #[component]
-pub fn SwitchRow(title: String, #[prop(into)] on: Signal<bool>, set: impl Fn(bool) + 'static) -> impl IntoView {
+pub fn SwitchRow(title: String, #[prop(into)] on: Signal<bool>, set: impl Fn(bool) + Send + Sync + 'static) -> impl IntoView {
     view! {
         <label class="setting-row pressed">
             <span class="setting-title">{title}</span>
@@ -178,16 +178,16 @@ pub fn PickRow(
 
 /// A size, a step smaller or larger at a press; none past its range.
 #[component]
-pub fn SizeRow(title: String, #[prop(into)] value: Signal<f64>, range: (f64, f64), step: impl Fn(bool) + Clone + 'static) -> impl IntoView {
+pub fn SizeRow(title: String, #[prop(into)] value: Signal<f64>, range: (f64, f64), step: impl Fn(bool) + Clone + Send + Sync + 'static) -> impl IntoView {
     let (smaller, larger) = (say("phone_settings.smaller", &[]), say("phone_settings.larger", &[]));
     let (down, up) = (format!("{title}: {smaller}"), format!("{title}: {larger}"));
     let more = step.clone();
     view! {
         <Row title=title>
             <span class="size-value" aria-live="polite">{move || format!("{:.2}", value.get())}</span>
-            <button type="button" class="flat image-button" title=smaller aria-label=down disabled=move || value.get() <= range.0
+            <button type="button" class="flat image-button" title=smaller aria-label=down disabled={move || value.get() <= range.0}
                 on:click=move |_| step(false)><Icon name="list-remove-symbolic"/></button>
-            <button type="button" class="flat image-button" title=larger aria-label=up disabled=move || value.get() >= range.1
+            <button type="button" class="flat image-button" title=larger aria-label=up disabled={move || value.get() >= range.1}
                 on:click=move |_| more(true)><Icon name="list-add-symbolic"/></button>
         </Row>
     }

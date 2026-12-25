@@ -154,8 +154,11 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
     /** Whether it's done with once its chat's on another subscription: a sign-in from here, going on, done or cancelled,
      * for the one the chat was on. What's its host's to say it says itself (hostSaid), unless it's one that keeps no
      * sign-in. */
-    fun over(chat: Chat): Boolean = on != subscriptionOf(hostId, sid) &&
-        (conn != null || !chat.chrome.keepsLogin || stage.value in setOf("signed", "cancelled"))
+    fun over(chat: Chat): Boolean {
+        val now = subscriptionOf(hostId, sid) ?: return false // (not listed: nothing to go by)
+        val was = on ?: now.also { on = it }
+        return was != now && (conn != null || !chat.chrome.keepsLogin || stage.value in setOf("signed", "cancelled"))
+    }
 
     /** Whether its host saying there's nothing to sign in for takes it out: it's there on its host's word, not one asked
      * for here (/login) and going on, done or cancelled. */

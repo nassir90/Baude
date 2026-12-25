@@ -65,7 +65,9 @@ impl Shell {
     fn own_sign_in(&self) -> Option<&Running> {
         let open = self.view.selected_chat.as_ref()?;
         let running = self.login.running.as_ref().filter(|r| &r.item == open)?;
-        (self.network.read(|app| chat_login::subscription_of(app, open)) == running.on).then_some(running)
+        // (not listed, its host's link down: nothing to go by)
+        let now = self.network.read(|app| chat_login::subscription_of(app, open));
+        (now.is_none() || now == running.on).then_some(running)
     }
 
     /// /login (args: claude auth login's), or Sign in: claude auth login run on the open chat's host, for it.

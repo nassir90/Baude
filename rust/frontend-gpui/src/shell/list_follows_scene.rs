@@ -29,6 +29,7 @@ impl Shell {
             entries.iter().flatten().any(|e| match e {
                 Entry::Item { action, enabled, .. } => *enabled && action == wanted,
                 Entry::Group { action, .. } => action == wanted,
+                Entry::Barred { .. } => false,
                 Entry::Submenu { sections, .. } => has(sections, wanted),
             })
         }

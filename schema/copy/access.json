@@ -17,7 +17,6 @@
     "unclaimed": "Machines with no operator",
     "add_operator": "Add an Operator",
     "share_read": "Read",
-    "share_ask": "Ask",
     "share_write": "Write",
     "share_means_read": "All of it, live",
     "share_means_ask": "Reads it, and asks a copy of it questions. Nothing enters the chat",

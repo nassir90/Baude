@@ -14,6 +14,7 @@
   "copy": [
     "access",
     "file_view",
+    "side_questions",
     "common"
   ],
   "parts": [
@@ -22,7 +23,7 @@
       "shows": "A row for each person it's shared with: picture, name, and Read, Ask or Write as a drop-down, each with what it means under it, then Remove. Add an Operator offers everyone else the host knows, and Every operator invited here. A pick is tried first, as Settings → Access's.",
       "copy": [
         "access.share_read",
-        "access.share_ask",
+        "side_questions.ask",
         "access.share_write",
         "access.share_means_read",
         "access.share_means_ask",

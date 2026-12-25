@@ -244,6 +244,13 @@ impl Lab {
             .to_owned()
     }
 
+    /// What a member may do on a host set, as its own user sets it.
+    pub fn lets(&self, on: &str, member: &str, level: &str) {
+        let set = json!({"op": "access_set", "who": format!("machine:{}", self.id(member)), "level": level, "req": 5});
+        let got = self.ask(on, None, &set).unwrap();
+        assert_ne!(got["op"], "error", "{got}");
+    }
+
     pub fn mesh(&self, name: &str) -> Value {
         self.ask(name, None, &json!({"op": "hello", "client": "tool", "version": 57, "req": 1})).unwrap()["server"]["mesh"].take()
     }
@@ -338,4 +345,3 @@ impl Drop for Lab {
         }
     }
 }
-

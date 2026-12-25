@@ -3,7 +3,7 @@
 //! drawn from client-core's models; the page switcher over them. Usage, Access and Operator are crate::operators_ui's.
 //! The window keeps their state (HostPages) and opens their dialogs.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::{sync::Arc, time::Instant};
 
 use client_core::{

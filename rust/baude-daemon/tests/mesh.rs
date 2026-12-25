@@ -362,7 +362,7 @@ fn another_hosts_restart_is_told_and_forced_only_as_its_rules_let() {
     lab.host("a", false);
     lab.host("b", false);
     lab.link("a", "b");
-    let (a, b) = (lab.id("a"), lab.id("b"));
+    let b = lab.id("b");
     // (a terminal someone's at on b)
     let mut terminal = UnixStream::connect(lab.socket("b")).unwrap();
     terminal.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -377,11 +377,7 @@ fn another_hosts_restart_is_told_and_forced_only_as_its_rules_let() {
         lab.ask(host, member, &json!({"op": "restart_status", "req": 3})).unwrap()
     };
     let force = || lab.ask("a", Some(&b), &json!({"op": "restart", "do": "now", "req": 4}));
-    let level = |level: &str| {
-        let set = json!({"op": "access_set", "who": format!("machine:{a}"), "level": level, "req": 5});
-        let got = lab.ask("b", None, &set).unwrap();
-        assert_ne!(got["op"], "error", "{got}");
-    };
+    let level = |level: &str| lab.lets("b", "a", level);
 
     let quiet = status(Some(&b));
     assert_eq!((&quiet["op"], &quiet["pending"]), (&json!("restart_status"), &json!(false)), "{quiet}");
@@ -430,7 +426,7 @@ fn what_holds_a_restart_is_named_only_to_who_may_see_it() {
     lab.host("a", false);
     lab.host("b", false);
     lab.link("a", "b");
-    let (a, b) = (lab.id("a"), lab.id("b"));
+    let b = lab.id("b");
     let open = |host: &str| {
         let out = UnixStream::connect(lab.socket(host)).unwrap();
         out.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -446,10 +442,7 @@ fn what_holds_a_restart_is_named_only_to_who_may_see_it() {
             return (got["server"]["restart"].clone(), line);
         }
     };
-    let level = |level: &str| {
-        let set = json!({"op": "access_set", "who": format!("machine:{a}"), "level": level, "req": 5});
-        assert_ne!(lab.ask("b", None, &set).unwrap()["op"], "error");
-    };
+    let level = |level: &str| lab.lets("b", "a", level);
     let mut terminal = open("b");
     tell(&mut terminal, json!({"op": "terminal", "req": 1, "title": SECRET[0], "argv": ["/bin/sleep", "612"]}));
     terminal.read_line(&mut String::new()).unwrap();
@@ -517,8 +510,7 @@ fn a_members_ask_shows_no_file_of_the_host() {
     let file = lab.home("b").join("dot.png");
     fs::write(&file, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0").unwrap();
     let b = lab.id("b");
-    let rule = json!({"op": "access_set", "capability": "manage_write", "rule": {"who": "chosen", "members": [lab.id("a")]}, "req": 5});
-    assert_ne!(lab.ask("b", None, &rule).unwrap()["op"], "error");
+    lab.lets("b", "a", "host_write");
     let raise = json!({"op": "inbox_raise", "req": 1, "session": chat, "body": "Which?", "buttons": [{"label": "OK"}]});
     // (by the chat's own tools, on b)
     let mut own = UnixStream::connect(lab.socket("b")).unwrap();
@@ -538,4 +530,54 @@ fn a_members_ask_shows_no_file_of_the_host() {
     // (its bytes, which it has itself, it may give)
     let given = revise(json!({"name": "dot.png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAA="}));
     assert_eq!(given["op"], "inbox_raised", "{given}");
+}
+
+/// The host that keeps the Shared docs gone, another still there: the one that read them goes on showing its last copy,
+/// to read only, and still does started again; never an empty notebook in their place, nor one begun beside them.
+#[test]
+fn shared_docs_stay_to_be_read_while_the_host_that_keeps_them_is_gone() {
+    let lab = Lab::new();
+    for name in ["a", "attic", "c"] {
+        lab.host(name, false);
+    }
+    let docs = |host: &str, more: Value| {
+        let mut ask = json!({"op": "bot_docs", "session": "shared", "req": 1});
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        lab.ask(host, None, &ask).unwrap()
+    };
+    let wrote = docs("attic", json!({"action": "write", "path": "Plans.md", "text": "Sow in March"}));
+    assert_eq!(wrote["op"], "bot_docs", "{wrote}");
+    lab.link("a", "attic");
+    lab.link("a", "c");
+    // (one person's machines, each let do all on the others)
+    for (on, member) in [("a", "attic"), ("a", "c"), ("attic", "a"), ("c", "a")] {
+        lab.lets(on, member, "host_write");
+    }
+    // (started again with its links known, it looks for the docs once they're up: with none, not for 5 min)
+    lab.kill("a");
+    lab.host("a", false);
+    let copied = || docs("a", json!({"action": "read", "path": "Plans.md", "copy": true}));
+    lab.until(60, "the docs read by a", || copied()["text"] == "Sow in March");
+    let read_only = || {
+        let got = copied();
+        assert_eq!((&got["text"], &got["copy_of"]), (&json!("Sow in March"), &json!("attic")), "{got}");
+        let refused = docs("a", json!({"action": "write", "path": "New.md", "text": "mine"}));
+        assert_eq!(refused["op"], "error", "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("attic keeps the Shared docs"), "{refused}");
+    };
+    read_only();
+    // (an app that doesn't ask for a copy isn't given one for the notebook itself)
+    assert_eq!(docs("a", json!({"action": "list"}))["copy_of"], Value::Null);
+    lab.kill("attic");
+    lab.kill("a");
+    lab.host("a", false);
+    lab.until(20, "a and c linked again", || lab.hops("a", "c") == Some(1));
+    read_only();
+    // (looked for again with c there, which has none: 20 s after it started)
+    thread::sleep(Duration::from_secs(25));
+    read_only();
+    // (its keeper back, and what's changed there read)
+    lab.host("attic", false);
+    docs("attic", json!({"action": "write", "path": "Plans.md", "text": "Sow in April"}));
+    lab.until(90, "the change read by a", || copied()["text"] == "Sow in April");
 }

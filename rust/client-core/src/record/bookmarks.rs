@@ -101,7 +101,7 @@ impl Client {
             seen,
             revision,
             was: None,
-            decision: None,
+            decision: None, copy: None,
         };
         let now = self.call::<_, BotDocsReply>(&docs(BotDocsAction::Read, None, None, None)).await?;
         let text = now.text.unwrap_or_default();

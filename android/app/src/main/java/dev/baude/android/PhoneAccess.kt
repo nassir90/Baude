@@ -41,7 +41,7 @@ enum class ShareLevel(val wire: String) {
 
     val said: String get() = when (this) {
         READ -> Wording.Access.shareRead
-        ASK -> Wording.Access.shareAsk
+        ASK -> Wording.SideQuestions.ask
         WRITE -> Wording.Access.shareWrite
     }
     val means: String get() = when (this) {

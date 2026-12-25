@@ -127,7 +127,10 @@ impl Shared {
     }
 
     pub fn named(self) -> String {
-        say(&format!("access.share_{}", self.key()), &[])
+        match self {
+            Self::Ask => say("side_questions.ask", &[]),
+            _ => say(&format!("access.share_{}", self.key()), &[]),
+        }
     }
 
     pub fn means(self) -> String {

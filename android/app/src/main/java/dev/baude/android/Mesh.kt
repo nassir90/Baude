@@ -481,7 +481,10 @@ object Mesh {
 
     /** Where a connection's id is, as you'd say it: this phone's own host, local (as Baude names its own machine's); a
      * host's name, or a member's (the one it's given here, if it's been renamed). */
-    fun label(id: String): String {
+    fun label(id: String): String = labelled(id) ?: "a host"
+
+    /** What label says, or null for one it knows nothing of. */
+    fun labelled(id: String): String? {
         if (id == "phone") return Wording.Senders.local
         (hosts.firstOrNull { it.id == id } ?: conns[id]?.host)?.let { h ->
             return h.name.ifBlank { null } ?: infos[id]?.name?.ifBlank { null }
@@ -489,7 +492,7 @@ object Mesh {
         }
         HostStore.alias(app, id.removePrefix("mesh:"))?.let { return it }
         val m = members[id.removePrefix("mesh:")]?.first
-        return m?.name?.ifBlank { null } ?: conns[id]?.info?.name?.ifBlank { null } ?: "a host"
+        return m?.name?.ifBlank { null } ?: conns[id]?.info?.name?.ifBlank { null }
     }
 
     /** (a host's info changed, or whether it's up) Each member of its mesh reached through it, as Baude reaches each

@@ -296,12 +296,19 @@ impl Render for Shell {
             }
             self.area_ready(path, window, cx);
         }
-        // (the lightbox scene: the newest picture opened large, as a click on it would)
-        if self.scene_lightbox
-            && let Some(last) = self.pictures().pop()
-        {
-            self.scene_lightbox = false;
-            self.open_picture(&last, None, window, cx);
+        // (the lightbox scene: the newest picture opened large, as a click on it would; lightbox:ZOOM, the oldest, zoomed
+        // so far once it's open)
+        if self.scene_lightbox.is_some() && !self.shown.is_empty() {
+            let mut all = self.pictures();
+            let zoom = self.scene_lightbox.filter(|z| *z > 0.);
+            if !all.is_empty() {
+                self.scene_lightbox = None;
+                let me = if zoom.is_some() { all.swap_remove(0) } else { all.swap_remove(all.len() - 1) };
+                self.open_picture(&me, None, window, cx);
+                if let Some(zoom) = zoom {
+                    self.lightbox_zoom(zoom, None, window, cx);
+                }
+            }
         }
         #[cfg(feature = "snapshot")]
         self.scene_linked(window, cx);
@@ -1153,11 +1160,15 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let model_value = &options.model;
         let provider = self.provider_picker();
         let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
-        let selected = self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref()));
+        let selected = choice
+            .and_then(|c| self.frame.models.with_digest(&c.source, c.digest.as_deref()))
+            .or_else(|| self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref())));
         let model_name = selected.map(|m| m.label.clone())
             .or_else(|| choice.map(|c| c.label.clone()))
-            .or_else(|| model_value.clone())
+            .or_else(|| model_value.as_deref().map(|value| self.frame.models.name(value)))
             .unwrap_or_default();
+        // (what it's called where it runs, only on its button's hover)
+        let model_slug = selected.map(|m| m.slug().to_owned()).or_else(|| model_value.as_deref().map(|v| client_core::models::slug(v).to_owned())).filter(|slug| !slug.is_empty());
         // (the model's own mark, as the picker shows it beside each: its family's; none known, Claude's)
         let model_icon = client_core::models::icon(model_value.as_deref().unwrap_or_default(), &model_name)
             .map(|i| super::prefs_kit::icon_path(&i))
@@ -1444,7 +1455,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     &model_look,
                     false,
                     label_button("model-button")
-                        .tooltip(say("common.model", &[]))
+                        .tooltip(model_slug.unwrap_or_else(|| say("common.model", &[])))
                         .child(
                             row()
                                 .gap(px(6.))
@@ -2623,6 +2634,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         let host = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
                         let picked = self.frame.models.find(picked_model.as_deref()).map(|c| {
                             let value = c.value.clone();
+                            // (run on another host: its copy there, not its namesake here)
+                            let there = self.provider_picker().and_then(|p| {
+                                let run = &p.choices[p.picked];
+                                self.frame.models.key_with(&run.source, run.digest.as_deref())
+                            });
+                            if let Some(key) = there { return key; }
                             match &host {
                                 Some(host) => self.network.read(|app| self.frame.models.key_on(app, host, &value)),
                                 None => c.key.clone(),
@@ -3789,7 +3806,7 @@ pub(super) fn transcript_item_beside(
         TextView::markdown(id, text.to_owned(), window, cx)
             // (selected with the rest of the chat, across paragraphs: chat_select.rs)
             .shared_selection(true)
-            .links_from(super::md_links::find_in_chat)
+            .links_from(super::md_links::find_in_chat).picture_lines(true)
             .style(TextViewStyle::default().code_block(refinement).over(over))
             .code_block_actions(move |block, _, _| {
                 let code = block.code();
@@ -4286,7 +4303,7 @@ fn queued_turns(
                         let _ = e2.update(cx, |this, cx| this.held_send(c2.clone(), i2.clone(), cx));
                     }),
             );
-        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx).links_from(super::md_links::find_in_chat);
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("held-text-{}", h.id)), h.said.clone(), window, cx).links_from(super::md_links::find_in_chat).picture_lines(true);
         let line_row = row()
             .group(group)
             .w_full()
@@ -4349,7 +4366,7 @@ fn queued_turns(
                     this.queue_change(c3.clone(), super::QueueChange::Drop(i3.clone()), cx)
                 });
             }));
-        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx).links_from(super::md_links::find_in_chat);
+        let words = gpui_kit::text::TextView::markdown(SharedString::from(format!("queued-text-{}", turn.id)), turn.text.clone(), window, cx).links_from(super::md_links::find_in_chat).picture_lines(true);
         let line_row = row()
             .group(group)
             .w_full()

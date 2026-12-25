@@ -3,8 +3,6 @@
 #[cfg(feature = "gpui")]
 mod assets;
 #[cfg(feature = "gpui")]
-mod http;
-#[cfg(feature = "gpui")]
 mod shell;
 
 #[cfg(feature = "gpui")]

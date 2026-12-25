@@ -1075,7 +1075,7 @@ impl Shell {
             .as_ref()
             .and_then(|s| s.model.clone().flatten())
             .unwrap_or_else(|| client_core::meta_settings::model(&self.area.settings));
-        let named = client_core::meta_settings::entry(&model, &offered).map_or_else(|| model.clone(), |m| m.label.clone());
+        let named = client_core::meta_settings::entry(&model, &offered).map_or_else(|| client_core::models::unlisted_name(&model), |m| m.label.clone());
         let dots = self.network.read(|app| self.meta.dots.borrow_mut().read(app, chat.as_ref(), self.meta.call_running));
         self.tick_dots(dots, cx);
         let context = session.as_ref().and_then(|s| s.context.clone().flatten());

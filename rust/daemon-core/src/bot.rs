@@ -594,6 +594,10 @@ pub(crate) fn told(
     server: &Server,
     session: &Session,
 ) -> (Option<String>, Option<std::path::PathBuf>) {
+    // (Meta on a local model: its own prompt says it all, and its window's small)
+    if session.meta.local_meta() {
+        return (None, None);
+    }
     let program = crate::sessions::program(session.meta.model.as_deref());
     let mut told = None;
     let mut folder = None;

@@ -419,12 +419,16 @@ fn count(text: &str, words: &str) -> usize {
 }
 
 /// Markdown's text as it's drawn: its words and code, not its marks, links' targets or fences (each paragraph, item
-/// and block a line of its own), so a match counted here is one a view marks.
+/// and block a line of its own), so a match counted here is one a view marks. A picture's alt text isn't: it's drawn.
 fn drawn_text(markdown: &str) -> String {
-    use pulldown_cmark::{Event, Parser, TagEnd};
+    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut out = String::new();
+    let mut in_picture = false;
     for event in Parser::new(markdown) {
         match event {
+            Event::Start(Tag::Image { .. }) => in_picture = true,
+            Event::End(TagEnd::Image) => in_picture = false,
+            Event::Text(_) | Event::Code(_) if in_picture => {}
             Event::Text(t) | Event::Code(t) => out.push_str(&t),
             Event::SoftBreak | Event::HardBreak => out.push('\n'),
             Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => out.push('\n'),
@@ -479,6 +483,7 @@ mod tests {
     #[test]
     fn a_links_target_and_marks_arent_counted() {
         assert_eq!(count("see [docs](https://x/login) then **login**", "login"), 1);
+        assert_eq!(drawn_text("![the login page](login.png)\n\nIts login").trim(), "Its login");
     }
 
     #[test]

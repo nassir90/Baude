@@ -350,6 +350,8 @@ pub fn run(launch: Launch) -> ExitCode {
             gpui_kit::init(cx);
             #[cfg(target_os = "linux")]
             typing::init(cx);
+            #[cfg(target_os = "linux")]
+            crate::asked::init(cx);
             gpui_kit::motion::follow(cx);
             crate::picture::init(cx);
             #[cfg(target_os = "linux")]
@@ -2412,14 +2414,27 @@ impl EmissionView {
         window: &mut Window,
         cx: &mut App,
     ) -> Result<Entity<Self>, String> {
-        #[cfg(target_os = "linux")]
-        {
-            gtk3::init().map_err(|e| e.to_string())?;
-            gtk_beside(cx);
-        }
         let pid = profile_id(&profile).unwrap_or_else(|| add_profile(&profile));
         if !lock_profile(&pid) {
             return Err(say("emission.profile_in_use", &[]));
+        }
+        Self::host_locked(profile, pid, url, window, cx)
+    }
+
+    /// A browser pane of a Baude window, on a profile of the panes' own (pane_profile).
+    pub fn pane(window: &mut Window, cx: &mut App) -> Result<Entity<Self>, String> {
+        let (profile, pid) = profiles::pane_profile().ok_or_else(|| say("emission.profile_in_use", &[]))?;
+        Self::host_locked(profile, pid, None, window, cx)
+    }
+
+    fn host_locked(profile: String, pid: String, url: Option<String>, window: &mut Window, cx: &mut App) -> Result<Entity<Self>, String> {
+        #[cfg(target_os = "linux")]
+        {
+            if let Err(e) = gtk3::init() {
+                profiles::unlock_profile(&pid);
+                return Err(e.to_string());
+            }
+            gtk_beside(cx);
         }
         Ok(Self::host_in(profile, pid, false, url, window, cx))
     }

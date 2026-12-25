@@ -149,16 +149,7 @@ impl Frame {
         match kind {
             "browser" => {
                 let index = self.panes.len();
-                let browser = EmissionView::hosted(
-                    format!(
-                        "Frame {} · {}",
-                        window.window_handle().window_id().as_u64(),
-                        index + 1
-                    ),
-                    None,
-                    window,
-                    cx,
-                )?;
+                let browser = EmissionView::pane(window, cx)?;
                 cx.subscribe(&browser, move |this, _, _: &Selected, cx| {
                     this.active = index;
                     this.interacted = true;
@@ -934,8 +925,7 @@ impl Restoring {
 
 /// What a browser pane shows: this machine's Emission, its page drawn here, or another host's, streamed.
 enum Browser {
-    /// (its profile's number, the lowest free as it opened: the same pages again for the next one)
-    Here(Entity<EmissionView>, u32, #[allow(dead_code)] gpui::Subscription),
+    Here(Entity<EmissionView>, #[allow(dead_code)] gpui::Subscription),
     There(Entity<BrowserPane>, String),
 }
 
@@ -1076,27 +1066,15 @@ impl Shell {
         match kind {
             Kind::Chat | Kind::Subagent => Err("Say which chat or subagent the pane shows".into()),
             Kind::Browser => {
-                let slot = panes::free(quad.browsers.values().filter_map(|b| match b {
-                    Browser::Here(_, slot, _) => Some(*slot),
-                    Browser::There(..) => None,
-                }));
                 let n = self.next_pane();
                 let browser = if here.as_ref() == Ok(&host) {
-                    let profile = match (&url, slot) {
-                        (Some(_), 1) => "GPUI frame preview".to_owned(),
-                        _ => format!("Frame {} · {slot}", window.window_handle().window_id().as_u64()),
+                    // (url: a scene's)
+                    let view = match url {
+                        Some(_) => EmissionView::hosted("GPUI frame preview".into(), url, window, cx)?,
+                        None => EmissionView::pane(window, cx)?,
                     };
-                    // (another Baude's window has that one: a profile of its own)
-                    let mut view = EmissionView::hosted(profile.clone(), url.clone(), window, cx);
-                    for more in 2..=9 {
-                        if view.is_ok() {
-                            break;
-                        }
-                        view = EmissionView::hosted(format!("{profile} · {more}"), url.clone(), window, cx);
-                    }
-                    let view = view?;
                     let picked = cx.subscribe(&view, move |this, _, _: &Selected, cx| this.pane_active(PaneId::Browser(n), cx));
-                    Browser::Here(view, slot, picked)
+                    Browser::Here(view, picked)
                 } else {
                     let (network, handle) = (self.network.clone(), self.runtime.handle().clone());
                     let metrics = Metrics::of(&self.package);

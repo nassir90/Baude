@@ -604,12 +604,6 @@ impl LayoutSpec {
     }
 }
 
-/// The lowest number from 1 not taken: a new pane's.
-pub fn free(taken: impl IntoIterator<Item = u32>) -> u32 {
-    let taken: std::collections::BTreeSet<u32> = taken.into_iter().collect();
-    (1..).find(|n| !taken.contains(n)).unwrap_or(1)
-}
-
 /// A grid's gaps: where the top and bottom halves of the upright one are, and the left and right halves of the level one,
 /// as shares.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -809,7 +803,6 @@ mod tests {
         assert!(check(r#"{"row": [{"pane": "chat"}, {"pane": "browser-1"}]}"#).unwrap_err().contains("No pane browser-1"));
         assert!(check(r#"{"row": [{"pane": "chat"}, {"pane": "chat"}]}"#).unwrap_err().contains("only once"));
         assert_eq!(check(r#"{"row": [{"pane": "chat"}, {"pane": "browser-1", "kind": "browser"}, {"kind": "terminal"}]}"#), Ok(()));
-        assert_eq!(free([1, 3]), 2);
     }
 
     /// BaudeInternal#760: a subagent's pane is said by its chat and its own id, and kept so over a restart.

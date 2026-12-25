@@ -74,7 +74,7 @@ impl AgentPane {
 }
 
 impl Shell {
-    fn listed(&self, chat: &HostItem) -> Option<Session> {
+    fn agent_listing(&self, chat: &HostItem) -> Option<Session> {
         self.network.read(|app| app.session(chat).cloned())
     }
 
@@ -84,10 +84,8 @@ impl Shell {
         let pane = AgentPane::new(chat, call, cx);
         self.quad.as_mut().ok_or("No panes here")?.agents.insert(n, pane);
         // (asked for once it's laid out: a pane whose layout fails asks for nothing)
-        cx.defer({
-            let weak = cx.entity().downgrade();
-            move |cx| drop(weak.update(cx, |this, cx| this.agent_panes_read(cx)))
-        });
+        let weak = cx.entity().downgrade();
+        cx.defer(move |cx| drop(weak.update(cx, |this, cx| this.agent_panes_read(cx))));
         Ok(PaneId::Subagent(n))
     }
 
@@ -99,7 +97,7 @@ impl Shell {
             None => return,
         };
         for (n, chat) in panes {
-            let (Some(listing), Some(client)) = (self.listed(&chat), self.network.client(&chat.host)) else { continue };
+            let (Some(listing), Some(client)) = (self.agent_listing(&chat), self.network.client(&chat.host)) else { continue };
             let Some(pane) = self.quad.as_mut().and_then(|q| q.agents.get_mut(&n)) else { continue };
             let running = listing.running_subagents.iter().flatten().find(|a| a.id == pane.call);
             if let Some(what) = running.and_then(|a| a.what.clone()).filter(|w| !w.is_empty()) {
@@ -134,7 +132,7 @@ impl Shell {
     /// Whether a subagent's running, done, stopped short or failed: as its chat's listing has it, else as the chat's own
     /// transcript told the side panel, else as its file says.
     fn agent_mark(&self, pane: &AgentPane) -> Option<Mark> {
-        let listing = self.listed(&pane.chat);
+        let listing = self.agent_listing(&pane.chat);
         if listing.as_ref()?.running_subagents.iter().flatten().any(|a| a.id == pane.call) {
             return Some(Mark::Running);
         }
@@ -153,7 +151,7 @@ impl Shell {
     pub(super) fn agent_pane_said(&self, n: u32) -> Option<(Option<Mark>, String, String)> {
         let pane = self.quad.as_ref()?.agents.get(&n)?;
         let title = pane.what.clone().or_else(|| pane.files.told(&pane.call)?.description);
-        let chat = self.listed(&pane.chat).map(|c| chat_title(&c)).filter(|t| !t.is_empty());
+        let chat = self.agent_listing(&pane.chat).map(|c| chat_title(&c)).filter(|t| !t.is_empty());
         Some((
             self.agent_mark(pane),
             title.filter(|t| !t.is_empty()).unwrap_or_else(|| say("side_panel.subagent", &[])),
@@ -206,7 +204,7 @@ impl Shell {
     pub(super) fn agent_pane_body(&mut self, n: u32, width: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(pane) = self.quad.as_ref().and_then(|q| q.agents.get(&n)) else { return column().into_any_element() };
         let (shown, rows, focus, find, chat) = (Rc::clone(&pane.shown), pane.list.clone(), pane.focus.clone(), pane.find.clone(), pane.chat.clone());
-        let folder = self.listed(&chat).and_then(|c| c.cwd.flatten());
+        let folder = self.agent_listing(&chat).and_then(|c| c.cwd.flatten());
         let base = self.link_base_of(&chat, folder.clone().map(Into::into));
         let place = folder.map(|f| (chat.host.clone(), f));
         let mut metrics = Metrics::of(&self.package).with_text_scale(&self.area.settings);

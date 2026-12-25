@@ -84,7 +84,7 @@ fun SpawnAgentForm(f: JSONObject) {
     FormFrame(f, wrong, submit = ::start) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             FormRow(Wording.NewSession.host) {
-                if (known.isEmpty() && named.isBlank()) Text("None of your hosts is connected", style = Type.body, color = c.dim)
+                if (known.isEmpty() && named.isBlank()) Text(Wording.NewSession.noHosts, style = Type.body, color = c.dim)
                 else Picker(at?.let { a -> hostName(a) } ?: named.ifBlank { Wording.NewSession.host }, Wording.NewSession.host,
                     known.map { hostName(it.first) to it.first }, at, dimmed = known.filter { !it.third }.map { it.first }.toSet()) {
                     setFormValues(id, "host" to Mesh.label(it), "folder" to home(it), "group" to Mesh.conn(it)?.info?.group.orEmpty(),
@@ -100,7 +100,7 @@ fun SpawnAgentForm(f: JSONObject) {
                         cursorBrush = SolidColor(c.accentBg), modifier = Modifier.fillMaxWidth().heightIn(min = 84.dp))
                 }
             }
-            FormRow("With") {
+            FormRow(Wording.NewSession.with) {
                 StartPickers(at, model, effort, mode) { m, e, md ->
                     setFormValues(id, "agent" to (at?.let { h -> chosen(models(h), m ?: defaultModel(h))?.name }).orEmpty(),
                         "effort" to e.orEmpty(), "mode" to md)

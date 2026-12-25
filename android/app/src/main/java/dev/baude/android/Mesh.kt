@@ -352,7 +352,7 @@ object Mesh {
 
     /** Is why a reason a link goes and comes back (the network, the host's machine asleep or restarting), not one that
      * needs you (null: none said yet)? */
-    private fun passing(why: String?): Boolean = why == null || listOf("authorized_keys", "couldn't sign", "Baude commands",
+    private fun passing(why: String?): Boolean = why == null || listOf(Wording.Link.keyNotListed, Wording.Link.keyNotSigned(why = ""), "authorized_keys", "Baude commands",
         "key").none { why.contains(it) }
 
     // ---- hosts
@@ -610,7 +610,7 @@ object Mesh {
     fun ask(hostId: String, msg: JSONObject, answered: (JSONObject) -> Unit) {
         val c = conns[hostId]
         if (c == null) {
-            PhoneErrors.watching(msg, answered)(Msg.Error(error = "the server isn't there").json())
+            PhoneErrors.watching(msg, answered)(Msg.Error(error = Wording.Hosts.notThere).json())
             return
         }
         c.request(msg) { r -> main.post { answered(r) } }
@@ -842,7 +842,7 @@ object Mesh {
             }
         }
         sendAnswer(chat.hostId, chat.sid, ask.rid, response) { r ->
-            chat.said.value = "Couldn't answer: " + Msg.Error.from(r).said.orEmpty()
+            chat.said.value = Wording.Asks.notAnswered(why = Msg.Error.from(r).said.orEmpty())
             if (isOpen(chat) && chat.asks.none { it.rid == ask.rid }) chat.asks.add(ask) // (still asked: again)
         }
     }
@@ -870,7 +870,7 @@ object Mesh {
     fun sendAnswer(hostId: String, sid: String, rid: String, response: JSONObject, refused: (JSONObject) -> Unit = {}) {
         val c = conns[hostId]
         if (c == null) {
-            main.post { refused(Msg.Error(error = "the server isn't there").json()) }
+            main.post { refused(Msg.Error(error = Wording.Hosts.notThere).json()) }
             return
         }
         val msg = JSONObject().put("type", "control_response").put("response", JSONObject().put("subtype", "success")

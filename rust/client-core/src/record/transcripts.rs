@@ -441,11 +441,8 @@ pub fn read_chat(path: &Path) -> Vec<Said> {
 
 /// A chat as Markdown: its title and folder, then who said what (a task's ending said by neither).
 pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
-    let title = if title.is_empty() {
-        "Untitled chat"
-    } else {
-        title
-    };
+    let untitled = say("record.untitled_chat", &[]);
+    let title = if title.is_empty() { &untitled } else { title };
     let mut parts = vec![format!("# {title}\n\n{cwd}").trim().to_string()];
     for it in read_chat(path) {
         parts.push(match it {
@@ -546,7 +543,7 @@ pub fn session_facts_named(path: &Path, bot: Option<&str>) -> (String, String, O
         .or(title)
         .or(ai_title)
         .or(first_line)
-        .unwrap_or_else(|| "Untitled chat".into());
+        .unwrap_or_else(|| say("record.untitled_chat", &[]));
     let when = said
         .as_deref()
         .and_then(|s| s.parse::<jiff::Timestamp>().ok())

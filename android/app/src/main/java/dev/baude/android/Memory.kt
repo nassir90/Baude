@@ -82,7 +82,7 @@ fun merge3(base: String, ours: String, theirs: String): String? {
     return applied(b, all).joinToString("\n")
 }
 
-private val UNREACHED = setOf("the server isn't there", "the server didn't answer", "the server's gone", "not connected",
+private val UNREACHED = setOf(Wording.Hosts.notThere, Wording.Hosts.noAnswer, Wording.Hosts.gone, "not connected",
     "the connection went")
 
 /** Do two changes (of the same text) touch the same lines? One going in at another's edge (a line added just above
@@ -226,7 +226,7 @@ fun MemoryText(m: MemoryState) {
         return
     }
     Column(Modifier.fillMaxSize()) {
-        if (offline != null) GreyBanner(if (m.edits > 0) "$offline Your changes are saved once it's back."
+        if (offline != null) GreyBanner(if (m.edits > 0) Wording.BotMemory.savedOnceBack(offline = offline)
             else Wording.BotMemory.lastSaved(said = offline))
         ReviewText(m, m.seen, m.text, enabled = failed == null, edit = m::edit, decide = m::decide)
     }

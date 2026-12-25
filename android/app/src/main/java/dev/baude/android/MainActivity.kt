@@ -111,9 +111,9 @@ class MainActivity : ComponentActivity() {
                     if (Dictating.pending != null) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).navigationBarsPadding(),
                             verticalAlignment = Alignment.CenterVertically) {
-                            androidx.compose.material3.Text("Dictation paused · Open a chat to continue",
+                            androidx.compose.material3.Text(Wording.Speech.pausedOpenChat,
                                 Modifier.weight(1f), style = Type.caption, color = LocalBaude.current.dim)
-                            Button("Stop dictating") { Dictating.cancel() }
+                            Button(Wording.Speech.stop) { Dictating.cancel() }
                         }
                     }
                     if (shell) MetaShellDrawer(chatHost = if (now[0] == "chat") now[1] else null) { go(listOf("meta")) }

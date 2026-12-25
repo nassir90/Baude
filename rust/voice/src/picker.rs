@@ -1,4 +1,5 @@
 //! Shared choices and preference migration for the two desktop palettes.
+use client_core::copy::say;
 use crate::{Engine, local};
 use serde_json::json;
 use std::{fs, io, path::PathBuf};
@@ -59,7 +60,7 @@ pub enum Choice {
 }
 
 pub struct Row {
-    pub group: &'static str,
+    pub group: String,
     pub label: String,
     pub icon: &'static str,
     pub checked: bool,
@@ -205,7 +206,7 @@ impl Settings {
         ] {
             if input.supported() == input {
                 add(
-                    "Input Model",
+                    say("speech.input_model", &[]),
                     icon,
                     label,
                     self.input == input,
@@ -240,7 +241,7 @@ impl Settings {
         ] {
             if engine.available(codex) {
                 add(
-                    "Output Model",
+                    say("speech.output_model", &[]),
                     icon,
                     label,
                     active.output == engine,
@@ -249,20 +250,20 @@ impl Settings {
             }
         }
         if remote {
-            add("Input Model", OPENAI, "Codex Realtime", true, None);
+            add(say("speech.input_model", &[]), OPENAI, "Codex Realtime", true, None);
             match account {
                 Account::Loading => add(
-                    "Voice · Codex account",
+                    say("speech.codex_voice", &[]),
                     OPENAI,
-                    "Loading voices…",
+                    &say("speech.loading_voices", &[]),
                     false,
                     None,
                 ),
-                Account::Error(e) => add("Voice · Codex account", OPENAI, e, false, None),
+                Account::Error(e) => add(say("speech.codex_voice", &[]), OPENAI, e, false, None),
                 Account::Ready { selected, voices } => {
                     for (id, name) in voices {
                         add(
-                            "Voice · Codex account",
+                            say("speech.codex_voice", &[]),
                             MIC,
                             name,
                             id == selected,
@@ -281,7 +282,7 @@ impl Settings {
                 }
                 let name = format!("{}{}", voice[..1].to_uppercase(), &voice[1..]);
                 add(
-                    "Voice",
+                    say("deps.voice", &[]),
                     MIC,
                     &name,
                     voice == active.voice,

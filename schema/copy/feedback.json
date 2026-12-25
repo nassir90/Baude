@@ -21,6 +21,10 @@
     "capture": "Capture",
     "disk_full_filing": "The disk is full, so it wasn't saved here: filing it straight to {$repo}…",
     "disk_full_kept": "The disk is full, so it couldn't be saved. It's kept open here till there's room.",
-    "disk_full_not_filed": "The disk is full and it couldn't be filed either: it's kept open here. {$why}"
+    "disk_full_not_filed": "The disk is full and it couldn't be filed either: it's kept open here. {$why}",
+    "not_captured": "Couldn't capture the window",
+    "dictate": "Dictate feedback",
+    "gone": "it isn't kept here any more",
+    "being_sent": "it's being sent already"
   }
 }

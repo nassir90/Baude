@@ -8,6 +8,7 @@
     "while_disabled": "It can't be sent while this chat's subscription is disabled",
     "while_other": "It can't be sent while nothing can be sent in this chat",
     "not_sent": "Not sent: {$why}",
-    "not_deleted": "Not deleted: {$why}"
+    "not_deleted": "Not deleted: {$why}",
+    "send_now": "Send now"
   }
 }

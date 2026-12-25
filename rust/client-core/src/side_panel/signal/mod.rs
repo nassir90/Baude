@@ -632,7 +632,7 @@ fn work(
                     signal.read_catalogue(false);
                 }
                 // (its databases' tables as far as they're read: Job::Tables comes once they are, if it's any more)
-                let found = signal.databases();
+                let databases = signal.databases();
                 let cat = signal.catalogue_now();
                 // (the names the replies shown have that the catalogue knows: linked from what it says, nothing
                 // looked up, while Signal isn't running; looked up once it is)
@@ -651,7 +651,7 @@ fn work(
                         if !st.refs.contains_key(&name)
                             && let Some(entry) = cat.get(&name)
                         {
-                            let table = found.tables().find(|t| t.name == name);
+                            let table = databases.tables().find(|t| t.name == name);
                             st.refs.insert(name.clone(), live::catalogue_ref(&name, entry, table));
                             st.strong.insert(name);
                         }

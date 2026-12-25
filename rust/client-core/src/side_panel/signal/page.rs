@@ -1433,7 +1433,7 @@ mod tests {
         let tables = [Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(),
             schema: "sales".into(), name: "payments".into(), columns: vec![] }];
         for kind in ["k8s", "file", "branch"] {
-            let item = catalogue_ref("payments", &Entry { kind: kind.into(), ..Default::default() }, &tables);
+            let item = catalogue_ref("payments", &Entry { kind: kind.into(), ..Default::default() }, tables.first());
             assert_eq!(item.kind, kind);
             assert!(item.data.db.is_none());
         }

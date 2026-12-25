@@ -1,5 +1,7 @@
 """Emission's own window used by hand (hand.m) on a Mac: python3 emission.py EMISSION HAND.DYLIB OUT CASE…
-Cases: keys (⌘C, ⌘X, ⌘V and ⌘A typed in a page), tabs (⌘Z in one of two), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
+On Linux (emission_x11.py): xvfb-run -a dbus-run-session -- python3 emission.py EMISSION - OUT CASE…
+Cases: keys (⌘C, ⌘X, ⌘V, ⌘A and ⌘Z typed in a page: Ctrl on Linux), tabs (⌘Z in one of two), aim (what's typed goes where
+the focus is, not the pointer), shifted, dead (Linux), shut (⌘W with two tabs), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
 (a download's banner), over (a menu, then a dialog, over the page). Everything's in a home of its own; a local page;
 nothing's opened."""
 import contextlib
@@ -28,7 +30,10 @@ PAGE = b"""<!doctype html><title>Workshop</title><body style="margin:0;font:16px
 
 
 class Site(http.server.BaseHTTPRequestHandler):
+    opened = []
+
     def do_GET(self):
+        self.opened.append(self.path)
         file = self.path == "/notes.zip"
         self.send_response(200)
         self.send_header("Content-Type", "application/zip" if file else "text/html")
@@ -59,8 +64,14 @@ def until(what, read, ok=bool, seconds=20):
 
 
 class App:
+    # (where a click lands in a window 1000 wide: the profile's menu, two of its items, the sites dialog's tick and Copy)
+    MENU, NEW, COPY, SITE, DO = (785, 23), (770, 205), (800, 238), (321, 249), (657, 289)
+    PIXELS = 2
+    # (whether what's opened in another app is caught, and a message read)
+    SHOWS = True
+
     def __init__(self, root, binary, hand, url, name):
-        self.root, self.name = root, name
+        self.root, self.name, self.url = root, name, url
         self.env = dict(os.environ, BAUDE_UPDATE="0", BAUDE_MENU_BAR="0", BAUDE_SSH="false")
         for key in "HOME XDG_STATE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_CACHE_HOME BAUDE_RUNTIME_DIR XDG_RUNTIME_DIR TMPDIR".split():
             (root / key).mkdir(mode=0o700, exist_ok=True)
@@ -134,9 +145,15 @@ class App:
         self.hand("key " + keys)
         time.sleep(0.3)
 
+    def point(self, x, y):
+        """The pointer moved: a Mac's keys don't go by it."""
+
     def bar(self, x, y):
         self.hand(f"click {x} {y}")
         time.sleep(1)
+
+    def bmp(self, png, bmp):
+        subprocess.run(["sips", "-s", "format", "bmp", png, "--out", bmp], check=True, stdout=subprocess.DEVNULL)
 
     def close(self):
         for pid in self.bots_own():
@@ -160,14 +177,14 @@ class App:
                     shutil.rmtree(STORES / case(str(uuid.UUID(profile["id"]))), ignore_errors=True)
 
 
-def colour(png, x, y):
+def colour(app, png, x, y):
     """A picture's colour (red, green, blue) at a point of the window's."""
     bmp = str(png) + ".bmp"
-    subprocess.run(["sips", "-s", "format", "bmp", str(png), "--out", bmp], check=True, stdout=subprocess.DEVNULL)
+    app.bmp(str(png), bmp)
     data = Path(bmp).read_bytes()
     os.remove(bmp)
     start, wide, high, bits = (int.from_bytes(data[at:at + n], "little", signed=True) for at, n in ((10, 4), (18, 4), (22, 4), (28, 2)))
-    x, y = int(x * 2), int(y * 2)
+    x, y = int(x * app.PIXELS), int(y * app.PIXELS)
     row = (wide * bits // 8 + 3) // 4 * 4
     at = start + (high - 1 - y if high > 0 else y) * row + x * bits // 8
     return data[at + 2], data[at + 1], data[at]
@@ -214,6 +231,7 @@ def keys(app, out, check):
 def tabs(app, out, check):
     app.click(60, 140)
     app.hand("text !")
+    time.sleep(0.3)
     check("typed in one tab", app.js("b.value"), "!")
     app.click(40, 308)
     time.sleep(3)
@@ -226,6 +244,72 @@ def tabs(app, out, check):
     print("   picture:", app.hand(f"shot {out}/tabs.png"))
 
 
+def aim(app, out, check):
+    """What's typed goes where the window's focus is, wherever the pointer is."""
+    app.click(60, 140)
+    app.point(500, 23)
+    app.hand("text ab")
+    time.sleep(0.3)
+    check("typed for the page, the pointer off it", app.js("b.value"), "ab")
+    check("the page knows it has the keys", app.js("document.hasFocus()"), True)
+    print("   picture:", app.hand(f"shot {out}/aim-page.png"))
+    app.bar(500, 23)
+    app.point(300, 400)
+    app.hand("text zz")
+    time.sleep(0.3)
+    check("typed for the address, the pointer on the page", app.js("b.value"), "ab")
+    print("   picture:", app.hand(f"shot {out}/aim-address.png"))
+    app.click(60, 140)
+    app.key("cmd+l")
+    app.point(300, 400)
+    app.hand(f"text {app.url}aimed")
+    app.key("enter")
+    until("the address typed from the page", lambda: "/aimed" in Site.opened, seconds=8)
+
+
+def shifted(app, out, check):
+    """A key's page hears Shift with it, and types what the keyboard does."""
+    app.click(60, 140)
+    app.js("(window.shifts=[],addEventListener('keydown',e=>shifts.push(e.key+(e.ctrlKey?' ctrl':'')+(e.shiftKey?' shift':''))),1)")
+    app.hand("text a&")
+    app.key("ctrl+shift+7")
+    time.sleep(0.3)
+    check("typed", app.js("b.value"), "a&")
+    check("heard", [k for k in app.js("shifts") if k[0] in "a&"], ["a", "& shift", "& ctrl shift"])
+
+
+def dead(app, out, check):
+    """Accents by dead keys, on Linux: a US keyboard with them."""
+    app.hand("layout us intl")
+    app.click(60, 140)
+    app.key("dead_acute")
+    time.sleep(0.5)
+    print("   composing:", app.js("b.value"), app.hand(f"shot {out}/dead.png"))
+    app.key("e")
+    app.key("dead_circumflex")
+    app.key("o")
+    app.key("x")
+    time.sleep(0.5)
+    check("composed", app.js("b.value"), "éôx")
+
+
+def shut(app, out, check):
+    """The tab in front closed by its key: the one before it is there, with the keys; and the last, Emission with it."""
+    app.click(40, 308)
+    time.sleep(3)
+    check("another in front", [page["hidden"] for page in app.hand("views")["pages"]], [True, False])
+    app.key("cmd+w")
+    time.sleep(1.5)
+    check("Emission still there", app.proc.poll(), None)
+    check("the first tab back", [page["hidden"] for page in app.hand("views")["pages"]], [False])
+    app.js("(b.focus(),1)")
+    app.hand("text m")
+    time.sleep(0.3)
+    check("typed in it, unclicked", app.js("b.value"), "m")
+    app.key("cmd+w")
+    check("the last closed, Emission is done", app.proc.wait(timeout=10), 0)
+
+
 def said(app, out, check):
     top = app.at()[1]
     app.click(40, 268)
@@ -235,24 +319,25 @@ def said(app, out, check):
     now = app.view()
     check("the banner's row is over the page", now["at"][1] > top and not now["hidden"], True)
     print("   picture:", app.hand(f"shot {out}/said.png"))
-    app.bar(960, now["at"][1] - 22)
-    check("its Show shows the file", app.hand("opened"), [str(file)])
+    if app.SHOWS:
+        app.bar(960, now["at"][1] - 22)
+        check("its Show shows the file", app.hand("opened"), [str(file)])
     time.sleep(9)
     check("gone after 8 s, the page back in its place", app.at()[1], top)
 
 
 def over(app, out, check):
     app.click(60, 50)
-    app.bar(785, 23)
+    app.bar(*app.MENU)
     check("a menu: the page out of its way", app.view()["hidden"], True)
     print("   picture:", app.hand(f"shot {out}/over-menu.png"))
-    check("a menu: a picture of the page in its place", min(colour(f"{out}/over-menu.png", 300, 500)) > 200, True)
-    app.bar(770, 205)  # (New Profile…)
+    check("a menu: a picture of the page in its place", min(colour(app, f"{out}/over-menu.png", 300, 500)) > 200, True)
+    app.bar(*app.NEW)  # (New Profile…)
     check("a dialog: the page out of its way", app.view()["hidden"], True)
     app.hand("text Meadow")
     time.sleep(0.5)
     print("   picture:", app.hand(f"shot {out}/over-dialog.png"))
-    check("a dialog: a picture of the page in its place", min(colour(f"{out}/over-dialog.png", 300, 500)) > 200, True)
+    check("a dialog: a picture of the page in its place", min(colour(app, f"{out}/over-dialog.png", 300, 500)) > 200, True)
     check("typed in it, not in the page", app.js("a.value"), "North wind")
     app.key("escape")
     time.sleep(1)
@@ -266,14 +351,20 @@ def over(app, out, check):
 
 def signins(app, out, check):
     check("the Bot's browser isn't running", [app.ask(app.bots, "sites"), app.bots_own()], [None, []])
-    app.bar(785, 23)
-    app.bar(800, 238)  # (Copy Sign-ins to a Bot…)
-    app.bar(321, 249)  # (the site)
+    app.bar(*app.MENU)
+    app.bar(*app.COPY)  # (Copy Sign-ins to a Bot…)
+    app.bar(*app.SITE)  # (the site)
     print("   picture:", app.hand(f"shot {out}/signins.png"))
-    app.bar(657, 289)  # (Copy)
-    sheet = until("word of it", lambda: app.hand("sheet"), seconds=40)
-    check("said", sheet[:2], ["Sign-ins copied", "“Juniper” is now signed in to 127.0.0.1."])
-    check("the Bot's browser was started", len(app.bots_own()), 1)
+    app.bar(*app.DO)  # (Copy)
+    if app.SHOWS:
+        sheet = until("word of it", lambda: app.hand("sheet"), seconds=40)
+        check("said", sheet[:2], ["Sign-ins copied", "“Juniper” is now signed in to 127.0.0.1."])
+    else:
+        until("the Bot's browser", app.bots_own, seconds=40)
+        time.sleep(5)
+        check("the page out of the message's way", app.view()["hidden"], True)
+        print("   picture:", app.hand(f"shot {out}/signins-said.png"))
+    check("the Bot's browser was started", bool(app.bots_own()), True)
     check("signed in there", (app.ask(app.bots, "sites") or {}).get("sites"), ["127.0.0.1"])
     app.hand("press OK")
     time.sleep(1)
@@ -287,6 +378,9 @@ def signins(app, out, check):
 if __name__ == "__main__":
     binary, hand, out, *cases = sys.argv[1:]
     Path(out).mkdir(parents=True, exist_ok=True)
+    if sys.platform == "linux":
+        import emission_x11
+        App, Site = emission_x11.App, emission_x11.Site
     with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site) as server:
         threading.Thread(target=server.serve_forever, daemon=True).start()
         url = f"http://127.0.0.1:{server.server_port}/"

@@ -1,0 +1,7 @@
+{
+ "id": "763-accents-in-a-page",
+ "rows": [],
+ "feature": "Accents and shifted signs typed in a page are those of the keyboard (BaudeInternal#763)",
+ "check": "Given a page with a box to type in and a US keyboard with dead keys, when the acute key, e, the circumflex key, o and x are pressed, then the box has éôx and nothing else. When Ctrl+Shift+7 is pressed, then the page hears it with both Ctrl and Shift held.",
+ "gpui": "rust/frontend-gpui/tests/by-hand/emission.py dead shifted (Linux)"
+}

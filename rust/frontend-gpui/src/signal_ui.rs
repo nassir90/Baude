@@ -1058,7 +1058,7 @@ pub fn overlay<H: SignalHost + crate::resources::ResourcesHost>(shell: &mut H, w
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(gpui_kit::above::above(
+                    .child(gpui_kit::above::passing(
                         row()
                             .gap(px(12.))
                             .px(px(16.))

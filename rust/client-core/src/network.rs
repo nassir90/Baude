@@ -314,6 +314,52 @@ impl Network {
         }
     }
 
+    /// What the restart of the host in slot waits for shown by one more of this app's views, or one fewer
+    /// (restart_status::Shown): the last gone, its pause is let go of.
+    pub(crate) fn restart_shown(&self, slot: u64, shown: bool) {
+        let mut inner = self.shared.lock();
+        let Some(key) = inner.state.hosts.remotes.values().find(|r| r.slot == slot).map(|r| r.key.clone()) else { return };
+        let older = crate::restart_status::pending(&inner.state, &key);
+        let Some(remote) = inner.state.hosts.remotes.get_mut(&key) else { return };
+        if shown {
+            remote.restart.shown += 1;
+            return;
+        }
+        remote.restart.shown = remote.restart.shown.saturating_sub(1);
+        if remote.restart.shown > 0 {
+            return;
+        }
+        // (a pause goes with the connection it was asked on)
+        let client = remote.restart.paused_on.take().filter(|on| *on == remote.connection).and(remote.client.clone());
+        drop(inner);
+        if let Some(client) = client {
+            let _home = self.shared.home.enter();
+            rt::detach(async move { crate::restart_status::let_go(client, older).await });
+        }
+    }
+
+    /// Whether the restart of the host in slot is to be paused on this connection now: taken as being so, till
+    /// restart_paused says how it went.
+    pub(crate) fn restart_pausing(&self, slot: u64, connection: u64) -> bool {
+        let mut inner = self.shared.lock();
+        let Some(key) = inner.state.hosts.remotes.values().find(|r| r.slot == slot).map(|r| r.key.clone()) else { return false };
+        let to = crate::restart_status::to_pause(&inner.state, &key);
+        let Some(remote) = inner.state.hosts.remotes.get_mut(&key).filter(|r| to && r.connection == connection) else { return false };
+        remote.restart.paused_on = Some(connection);
+        true
+    }
+
+    /// The pause asked on this connection answered: taken or not. Whether it's to be let go of: nothing shows it now.
+    pub(crate) fn restart_paused(&self, slot: u64, connection: u64, taken: bool) -> bool {
+        let mut inner = self.shared.lock();
+        let Some(remote) = inner.state.hosts.remotes.values_mut().find(|r| r.slot == slot) else { return false };
+        let gone = remote.restart.shown == 0;
+        if (gone || !taken) && remote.restart.paused_on == Some(connection) {
+            remote.restart.paused_on = None;
+        }
+        taken && gone
+    }
+
     /// A session started on the host at key (named: its name, for one not known now), as the mesh's start_session
     /// starts one (baude_wire::starting): a host away or restarting is waited for a while, and one whose answer was
     /// lost is found, not started twice. Failed, why in words.

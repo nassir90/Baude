@@ -1,7 +1,9 @@
 # SCENE_SETUP for scenes.sh: Baude for the Web on a chat whose host loses the answer to one message (#754): lossy.sh's
 # relay between a real daemon and a real baude-server, and the page driven in a headless Chrome (web-lossy.mjs). Draws
 # no window of the app's. CASE: chat, ask (with ASKCHAT=1), reload, cancel,
-# tabs (LOSS=lost AWAY=9000: cancelled in one tab with another open). WEB_DIST: the page built (web/build.sh); CHROME: a
+# tabs (LOSS=lost AWAY=9000: cancelled in one tab with another open), old-tabs and old-gone (#762; with ASKCHAT=1
+# LOSS=slow OLD=1 AWAY=7000: another tab opened on an ask while one replies to it on an older host; the first left open,
+# or shut meanwhile). WEB_DIST: the page built (web/build.sh); CHROME: a
 # headless Chrome; lossy.sh's LOSS, AWAY and TOLD.
 #
 #   CASE=chat SCENE_SETUP=rust/scenes/web-lossy.sh rust/scenes/scenes.sh OUT

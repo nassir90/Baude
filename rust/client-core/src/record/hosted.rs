@@ -837,7 +837,8 @@ impl Books {
             return false;
         }
         let mut books = Vec::new();
-        for b in listed.into_iter().filter(|b| !self.dropping.contains(&b.id)) {
+        for b in listed {
+            if self.dropping.contains(&b.id) { continue; }
             self.compare(&b);
             if let Some(refused) = self.refused.get_mut(&b.id) {
                 let old = refused.len();

@@ -88,7 +88,8 @@ fn follow(stack: &mut Vec<Change>, edits: &Elsewhere, sides: fn(&Change) -> (Sel
                 return;
             }
         }
-        for side in [&mut stack[n].old_range, &mut stack[n].new_range] {
+        let change = &mut stack[n];
+        for side in [&mut change.old_range, &mut change.new_range] {
             *side = (side.start.saturating_add_signed(by)..side.end.saturating_add_signed(by)).into();
         }
     }

@@ -184,16 +184,17 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
         b.back().await;
     }
 
-    // A row's menu, and Rename from it and with F2.
-    if b.menu("a chat's row", &row(LISTING)).await {
+    // A row's menu, and Rename from it and with F2 (of one that isn't running: a running one's agent is asked, and the
+    // stand-in, waiting on a permission, never answers).
+    if b.menu("a chat's row", &row(crate::cards::TITLE)).await {
         b.page("bar-menu").await;
         b.pick("Rename").await;
-        b.names("Rename", "List every file").await;
-        b.sees("the new name", &row("List every file")).await;
-        b.eval(&format!("{}.focus()", row("List every file"))).await;
+        b.names("Rename", "Each kind of call").await;
+        b.sees("the new name", &row("Each kind of call")).await;
+        b.eval(&format!("{}.focus()", row("Each kind of call"))).await;
         b.key("F2", 0).await;
-        b.names("Rename with F2", LISTING).await;
-        b.sees("the old name", &row(LISTING)).await;
+        b.names("Rename with F2", crate::cards::TITLE).await;
+        b.sees("the old name", &row(crate::cards::TITLE)).await;
     }
 
     // Move to Group: a new one, its chat in it; the filter; renamed, deleted, brought back.
@@ -285,8 +286,11 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
         b.pick("New session").await;
         b.sees("the child's blank chat", "document.querySelector('.headerbar h1')?.textContent == 'New session'").await;
         b.back().await;
-        b.sees("under its parent", "document.querySelector('.chat-row.pending.sub-row')").await;
-        b.page("bar-child").await;
+        // (a phone shows the chat or the list, never both)
+        if !mobile {
+            b.sees("under its parent", "document.querySelector('.chat-row.pending.sub-row')").await;
+            b.page("bar-child").await;
+        }
     }
 
     // Several picked together (a pointer's: a phone has no Ctrl).

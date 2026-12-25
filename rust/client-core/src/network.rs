@@ -374,9 +374,10 @@ impl Network {
     fn draft_saved(&self, key: &str, saved: &crate::wire::types::DraftSaved) {
         let mut inner = self.shared.lock();
         let (Some(chat), Some(remote)) = (saved.session.clone(), inner.state.hosts.remotes.get_mut(key)) else { return };
+        let at = |draft| { let d = crate::boxdraft::Draft::from_wire(draft); (d.epoch, d.rev) };
         let kept = remote.state.chat_drafts.get(&chat).and_then(Option::as_ref);
         // (another app's write that came meanwhile is the later one)
-        if kept.is_some_and(|kept| (kept.epoch, kept.rev) >= (saved.draft.epoch, saved.draft.rev)) {
+        if kept.is_some_and(|kept| at(kept) >= at(&saved.draft)) {
             return;
         }
         remote.state.chat_drafts.insert(chat, Some(saved.draft.clone()));

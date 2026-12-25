@@ -5,11 +5,14 @@
 
 use std::{future::Future, time::Duration};
 
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64};
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::{
     connection::{Client, Error},
     network::Network,
+    state::HostItem,
 };
 
 /// The longest an answer's waited for before it's asked for again on the same connection.
@@ -25,6 +28,69 @@ pub struct Sent<'a> {
     pub again: bool,
     /// One an older host would take twice (Info's takes_once): sent it once, as before.
     pub needs_once: bool,
+}
+
+/// What's said under the message with this id while its host hasn't confirmed it has it, and whether the host is there.
+/// kept: the host's name as the message has it (Unanswered::named), till the app, started again, has heard from it.
+pub fn unconfirmed(app: &crate::state::AppState, host: &str, id: &str, kept: &str) -> Option<(String, bool)> {
+    if !app.unanswered.contains(id) { return None; }
+    let remote = app.hosts.remotes.get(host);
+    let there = remote.is_some_and(|r| r.client.is_some());
+    let heard = remote.filter(|r| r.info.is_some() || kept.is_empty()).and_then(|r| r.label());
+    let name = heard.unwrap_or(if kept.is_empty() { host } else { kept });
+    Some((crate::copy::say(if there { "unanswered.slow" } else { "unanswered.lost" }, &[("host", name.into())]), there))
+}
+
+/// A message its host may or may not have: as a draft it could be sent twice, so it's sent again as itself
+/// (Network::answered, BaudeInternal#743).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Unanswered {
+    pub id: String,
+    pub to: SentTo,
+    pub text: String,
+    /// For its chat's queue (crate::outbox::Message::queued).
+    #[serde(default)]
+    pub queued: bool,
+    /// A reply's: the chat whose box has its words if its ask won't take them.
+    #[serde(default)]
+    pub chat: Option<HostItem>,
+    #[serde(default)]
+    pub files: Vec<KeptFile>,
+    /// Its host's name, to say while the app, started again, hasn't heard from it.
+    #[serde(default)]
+    pub named: String,
+    /// Cancelled, or deleted, with its host away: its host's queue may have it, and is told to drop it.
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum SentTo {
+    Chat(HostItem),
+    /// An ask in the Inbox.
+    Ask(HostItem),
+}
+
+/// What's attached to one, kept with it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct KeptFile {
+    name: String,
+    media_type: String,
+    /// Its bytes, base64.
+    data: String,
+}
+
+impl From<crate::inboxask::Attachment> for KeptFile {
+    fn from(a: crate::inboxask::Attachment) -> Self {
+        Self { name: a.name, media_type: a.media_type, data: BASE64.encode(a.data) }
+    }
+}
+
+impl KeptFile {
+    pub fn attachment(self) -> Option<crate::inboxask::Attachment> {
+        let data = BASE64.decode(self.data).ok()?;
+        Some(crate::inboxask::Attachment { name: self.name, media_type: self.media_type, data })
+    }
 }
 
 /// How its host is reached now.

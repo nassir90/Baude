@@ -11,6 +11,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use client_core::{
     copy::say,
     history::{ChatBlock, ChatHistory},
+    resend::SentTo,
     state::HostItem,
 };
 use leptos::prelude::*;
@@ -73,6 +74,17 @@ pub fn ChatPane() -> impl IntoView {
             }
         });
     }
+    // (what's on its way to it, till its transcript shows it)
+    let unsent = {
+        let (shell, outgoing) = (shell.clone(), crate::outgoing::outgoing());
+        Signal::derive(move || {
+            blocks.track();
+            let Some(chat) = shell.view.with(|v| v.selected_chat.clone()) else { return Vec::new() };
+            let mut going = outgoing.to_chat(&chat);
+            going.retain(|g| !kept.with_value(|kept| kept.history.shows_turn(&g.message.id)));
+            going
+        })
+    };
     let runs = Memo::new(move |_| blocks.with(|blocks| blocks.len().div_ceil(RUN)));
     let title = {
         let shell = shell.clone();
@@ -96,6 +108,7 @@ pub fn ChatPane() -> impl IntoView {
                             key=|run| *run
                             children=move |run| view! { <Run run=run blocks=blocks/> }
                         />
+                        <crate::outgoing::Unsent messages=unsent/>
                     </div>
                 </div>
                 <ChatComposer/>
@@ -291,45 +304,18 @@ fn ChatComposer() -> impl IntoView {
             .into(),
         )],
     );
+    let outgoing = crate::outgoing::outgoing();
     let send: crate::composerview::OnSend = std::sync::Arc::new(move |words, files| {
-        let shell = shell.clone();
-        Box::pin(async move {
-            if let Some(ask) = replying.get_untracked() {
-                let client = shell
-                    .network
-                    .client(&ask.host)
-                    .ok_or_else(|| say("server.host_offline", &[]))?;
+        let Some(chat) = shell.view.with_untracked(|v| v.selected_chat.clone()) else { return };
+        let from = crate::boxdraft::Whose { host: chat.host.clone(), field: "session", key: chat.id.clone() };
+        let (to, home) = match replying.get_untracked() {
+            Some(ask) => {
                 replying.set(None);
-                return client
-                    .inbox_say(&ask.ask.id, &words, &files)
-                    .await
-                    .map_err(|e| e.to_string());
+                (SentTo::Ask(ask.item()), Some(chat))
             }
-            let chat = shell
-                .view
-                .with_untracked(|v| v.selected_chat.clone())
-                .ok_or_default()?;
-            let client = shell
-                .network
-                .client(&chat.host)
-                .ok_or_else(|| say("server.host_offline", &[]))?;
-            let uuid = client
-                .send_chat_with(&chat.id, &words, &files)
-                .await
-                .map_err(|e| e.to_string())?;
-            // (its host tells only the chat's other windows: shown here at once, till its transcript has it. One its
-            // host holds for its subscription is listed in its queue, not shown as said)
-            let held = shell.network.read(|app| {
-                app.session(&chat)
-                    .is_some_and(|c| client_core::account_picker::asleep(c, None))
-            });
-            if !held {
-                shell
-                    .network
-                    .said_with(&chat.host, &chat.id, &uuid, &words, &files);
-            }
-            Ok(())
-        })
+            None => (SentTo::Chat(chat), None),
+        };
+        outgoing.send(&shell, to, home, from, words, files, None);
     });
     view! {
         <div class="reply-bar" hidden=move || replying.with(Option::is_none)>
@@ -342,15 +328,5 @@ fn ChatComposer() -> impl IntoView {
             let whose = chat.get().map(|c| crate::boxdraft::Whose { host: c.host, field: "session", key: c.id });
             view! { <crate::composerview::Composer label=say("composer.label", &[]) send_tip=tip.clone() send=send.clone() draft=whose/> }
         }}
-    }
-}
-
-trait OkOrDefault<T> {
-    fn ok_or_default(self) -> Result<T, String>;
-}
-
-impl<T> OkOrDefault<T> for Option<T> {
-    fn ok_or_default(self) -> Result<T, String> {
-        self.ok_or_else(String::new)
     }
 }

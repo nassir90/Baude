@@ -398,7 +398,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
                     .flex_shrink_0()
                     .px(px(7.))
                     .py(px(1.))
-                    .rounded(px(4.))
+                    .rounded(px(4.).min(theme.radius))
                     .text_size(px(m.body * 0.85))
                     .font_weight(FontWeight::BOLD)
                     .bg(theme.foreground.opacity(0.1))
@@ -423,7 +423,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
                     .flex_shrink_0()
                     .px(px(7.))
                     .py(px(1.))
-                    .rounded(px(4.))
+                    .rounded(px(4.).min(theme.radius))
                     .text_size(px(m.body * 0.85))
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
@@ -617,7 +617,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                 .border_color(if on { theme.primary } else { theme.muted_foreground })
                 .when(on, |el| el.bg(theme.primary));
             if multi {
-                ring.rounded(px(4.)).when(on, |el| {
+                ring.rounded(px(4.).min(theme.radius)).when(on, |el| {
                     el.child(icon("adwaita/object-select-symbolic.svg").size(px(12.)).text_color(theme.primary_foreground))
                 })
             } else {

@@ -1,8 +1,16 @@
 {
   "description": "Files attached to a message: the composer's attach button.",
   "messages": {
-    "attach_tip": "Attach images, PDFs or files (or paste / drop them)",
+    "attach_tip": "Attach files of any kind (or paste / drop them)",
     "pasted": "pasted image.png",
-    "too_many": "At most {$most} attachments go with one message"
+    "too_many": "At most {$most} attachments go with one message",
+    "no_room": "{$host} has {$free} free, and {$name} is {$size}: {$floor} has to stay free there",
+    "disk_full": "{$name} couldn't be sent: the disk is full on {$host}",
+    "changed": "{$name} changed while it was being sent: send it again",
+    "not_kept": "{$name} couldn't be saved on {$host}: {$why}",
+    "unread": "{$name} couldn't be read: {$why}",
+    "folder": "{$name} is a folder on this computer, and this chat is on {$host}: attach its files instead",
+    "host_old": "Baude on {$host} has to be updated before it can take files like {$name}",
+    "sending": "Sending {$name}: {$done} of {$size}"
   }
 }

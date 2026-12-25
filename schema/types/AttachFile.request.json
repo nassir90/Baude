@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A file for a chat's agent, sent with a message to it: a piece at a time, in order, kept in the chat's own attachments folder on its host (BaudeInternal#771). Taken from one who may write to the chat, as a message is; sent only to a host whose hello says it takes them (Info's takes_files). Answered with how much of it is there; the message then names its path.",
+  "properties": {
+    "op": {
+      "const": "attach_file",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "session": {
+      "type": "string",
+      "description": "The chat it's for."
+    },
+    "id": {
+      "type": "string",
+      "description": "The file's id, the client's pick (a uuid): each of its pieces has it, and one sent again by it goes on from where it was."
+    },
+    "name": {
+      "type": "string",
+      "description": "Its name. The host makes a safe file name of it, and numbers one that's taken."
+    },
+    "size": {
+      "type": "integer",
+      "description": "How big all of it is, in bytes."
+    },
+    "offset": {
+      "type": "integer",
+      "description": "Where in it data goes: how much of it is there already, else nothing is written and the answer says how much is."
+    },
+    "data": {
+      "type": "string",
+      "description": "This piece of it, base64. None: how much of it is there is asked."
+    },
+    "sha256": {
+      "type": "string",
+      "description": "All of its sha256 in hex, with its last piece: it has its name only if that's what came."
+    },
+    "drop": {
+      "type": "boolean",
+      "description": "true: it's not wanted after all, and what's there of it is let go of."
+    }
+  },
+  "required": [
+    "op",
+    "session",
+    "id",
+    "name",
+    "size"
+  ],
+  "additionalProperties": false
+}

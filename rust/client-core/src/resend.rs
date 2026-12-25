@@ -11,6 +11,7 @@ use tokio::sync::watch;
 
 use crate::{
     connection::{Client, Error},
+    filesend::GivenFile,
     network::Network,
     state::HostItem,
 };
@@ -78,18 +79,47 @@ pub struct KeptFile {
     media_type: String,
     /// Its bytes, base64.
     data: String,
+    /// A file sent to its host as one (crate::filesend), read from where it is: none of its bytes here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<GivenFile>,
+}
+
+/// Something attached: what goes in the message itself, or a file for its chat's host.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Attached {
+    Inline(crate::inboxask::Attachment),
+    File(GivenFile),
+}
+
+impl Attached {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Inline(a) => &a.name,
+            Self::File(f) => &f.name,
+        }
+    }
+}
+
+impl From<Attached> for KeptFile {
+    fn from(a: Attached) -> Self {
+        match a {
+            Attached::Inline(a) => a.into(),
+            Attached::File(file) => Self { name: file.name.clone(), media_type: String::new(), data: String::new(), file: Some(file) },
+        }
+    }
 }
 
 impl From<crate::inboxask::Attachment> for KeptFile {
     fn from(a: crate::inboxask::Attachment) -> Self {
-        Self { name: a.name, media_type: a.media_type, data: BASE64.encode(a.data) }
+        Self { name: a.name, media_type: a.media_type, data: BASE64.encode(a.data), file: None }
     }
 }
 
 impl KeptFile {
-    pub fn attachment(self) -> Option<crate::inboxask::Attachment> {
+    pub fn attached(self) -> Option<Attached> {
+        if let Some(file) = self.file { return Some(Attached::File(file)); }
         let data = BASE64.decode(self.data).ok()?;
-        Some(crate::inboxask::Attachment { name: self.name, media_type: self.media_type, data })
+        Some(Attached::Inline(crate::inboxask::Attachment { name: self.name, media_type: self.media_type, data }))
     }
 }
 
@@ -330,6 +360,16 @@ mod tests {
             assert!(heard.sent.iter().all(|id| id == "m1"), "always by its own id");
             (heard.sent.len(), heard.taken.len())
         }
+    }
+
+    #[test]
+    fn a_file_is_kept_as_where_it_is_and_one_kept_before_is_read() {
+        let file = Attached::File(GivenFile::new("room.mp4".into(), 104_000_000, "/here/room.mp4".into()));
+        let kept = serde_json::to_string(&KeptFile::from(file.clone())).unwrap();
+        assert!(kept.len() < 300, "{kept}");
+        assert_eq!(serde_json::from_str::<KeptFile>(&kept).unwrap().attached(), Some(file));
+        let before = r#"{"name":"a.png","media_type":"image/png","data":"AAA="}"#;
+        assert!(matches!(serde_json::from_str::<KeptFile>(before).unwrap().attached(), Some(Attached::Inline(a)) if a.data == [0, 0]));
     }
 
     const MESSAGE: Sent = Sent { host: "studio", id: "m1", again: false, needs_once: false };

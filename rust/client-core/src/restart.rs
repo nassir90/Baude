@@ -12,7 +12,7 @@ use baude_wire::types::{
 };
 use serde::{Deserialize, Serialize};
 
-pub use crate::resend::{KeptFile, SentTo, Unanswered};
+pub use crate::resend::{Attached, KeptFile, SentTo, Unanswered};
 use crate::{
     connection::Client,
     copy::say,

@@ -17,6 +17,7 @@ pub mod app_update;
 pub mod chat_login;
 pub mod chat_tiles;
 pub mod wells;
+pub mod filesend;
 pub mod folder_browser;
 pub mod folders;
 #[cfg(not(target_arch = "wasm32"))]

@@ -959,6 +959,7 @@ impl HostBook {
                     traces: None,
                     lists_changes: None,
                     takes_once: None,
+                    takes_files: None,
                     models: None,
                     host: member.host.clone(),
                     home: None,

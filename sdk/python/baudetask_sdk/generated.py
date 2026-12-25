@@ -798,6 +798,8 @@ class Info(Obj):
             again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't
             say would refuse an inbox_say with one, may queue a message its agent has had, and start another
             chat.
+        takes_files (boolean): true: it takes files sent for a chat's agent (attach_file); one that doesn't say
+            has to be updated for that.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.

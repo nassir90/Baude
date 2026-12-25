@@ -345,8 +345,11 @@ fn begun(part: &Path, size: u64) -> io::Result<Going> {
     let mut file = opened(part)?;
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut have = file.metadata()?.len();
+    // (longer than the file: not it. One opened to be added to can't be cut short on Windows)
     if have > size {
-        file.set_len(0)?;
+        drop(file);
+        fs::remove_file(part)?;
+        file = opened(part)?;
         have = 0;
     }
     let mut buffer = vec![0; if have > 0 { 1 << 20 } else { 0 }];
@@ -635,6 +638,10 @@ mod tests {
         assert_eq!(last(4), Ok(Took { have: 6, path: None }));
         assert!(last(6).is_err());
         assert_eq!(there(dir), [""; 0]);
+        // (longer than the file: begun again)
+        fs::write(&part, "something else").unwrap();
+        assert_eq!(last(4), Ok(Took { have: 0, path: None }));
+        assert_eq!(last(0).unwrap().have, 9);
     }
 
     #[test]

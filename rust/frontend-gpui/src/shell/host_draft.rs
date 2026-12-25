@@ -186,6 +186,13 @@ impl Shell {
         }
     }
 
+    /// The well's box is new's: the same chat, its host known by another id. What's unsaved in it still is.
+    pub(super) fn draft_renamed(&mut self, old: &HostItem, new: &HostItem) {
+        if let Some(hd) = self.host_draft.as_mut().filter(|hd| hd.item == *old) {
+            hd.item = new.clone();
+        }
+    }
+
     /// The open chat's box let go of: what's typed in it saved now (before the box holds another chat's text).
     pub(super) fn leave_draft(&mut self, cx: &mut Context<Self>) {
         // Cancel even if the user switches back before formatting completes.

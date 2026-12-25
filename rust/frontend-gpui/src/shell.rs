@@ -80,6 +80,8 @@ mod new_host_scene;
 #[cfg(feature = "snapshot")]
 mod names_scene;
 #[cfg(feature = "snapshot")]
+mod stream_scene;
+#[cfg(feature = "snapshot")]
 mod notes_scene;
 mod permission_mode;
 mod markdown_input;
@@ -1539,6 +1541,10 @@ impl Shell {
             shell.scene_send_timing(chat, window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("stream:")) {
+            shell.scene_stream(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {
             shell.scene_new_host(spec.to_owned(), window, cx);
         }
@@ -1628,6 +1634,10 @@ impl Shell {
         shell.disclosed.extend(disclosed_scene);
         #[cfg(feature = "snapshot")]
         disclosure_probe::of(&launch.scene, cx.entity().downgrade());
+        #[cfg(feature = "snapshot")]
+        if let Some(past) = launch.scene.iter().find_map(|s| s.strip_prefix("summary:")?.parse().ok()) {
+            Self::summary_scene(past, cx);
+        }
         // (open-tool:ID, a scene's: that call's Output open in the chat shown, as a click on its Output does)
         shell.disclosed.extend(
             launch.scene.iter().filter_map(|s| s.strip_prefix("open-tool:")).map(|id| (id.to_owned(), true)),
@@ -1859,6 +1869,7 @@ impl Shell {
         {
             self.network.scene_neon(chat);
         }
+        self.follow_host_ids(cx);
         let here = self.cwd.clone();
         let picked_new = self.picked_new_host();
         let scene_health = self.scene_health;
@@ -2689,9 +2700,10 @@ impl Shell {
 
     /// The name of a host as it's picked beside New session, one not known now by the name it was kept with.
     pub(super) fn new_host_name(&self, key: &str) -> String {
-        self.network.read(|app| app.hosts.remotes.get(key).and_then(|r| r.label().map(str::to_owned)))
-            .or_else(|| self.kept_host().filter(|(k, _)| k == key).map(|(_, n)| n))
-            .unwrap_or_else(|| key.to_owned())
+        self.network.read(|app| app.hosts.known(key).and_then(|r| r.label().map(str::to_owned)))
+            .or_else(|| self.kept_host().filter(|(k, n)| k == key && n != key).map(|(_, n)| n))
+            .or_else(|| self.network.read(|app| app.hosts.name_of(key).map(str::to_owned)))
+            .unwrap_or_else(|| say("hosts.picked", &[]))
     }
 
     /// A run with a picture opened by itself, once: closed after, it stays closed.
@@ -3571,7 +3583,7 @@ impl Shell {
         let Some(host) = self.host_for_new() else { return };
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
         if here.as_deref() != Some(host.as_str()) {
-            let name = self.frame.new_hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            let name = self.new_host_name(&host);
             if let Some(said) = self.network.read(|app| desktop::host_state(app, &host, &name)) {
                 return self.toast(said, cx);
             }
@@ -3620,7 +3632,7 @@ impl Shell {
         let host = item.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
         if let Some(host) = host.filter(|h| here.as_deref() != Some(h.as_str())) {
-            let name = self.frame.hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            let name = self.host_label(&host);
             self.failure = Some(say("slash_commands.cd_elsewhere", &[("host", name.into())]));
             cx.notify();
             return false;

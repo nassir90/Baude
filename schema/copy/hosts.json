@@ -2,6 +2,9 @@
   "description": "The hosts of the mesh as Baude's, Record's and the phone's windows show them: each one's state, its right-click menu, and its daemon's restart (the toast while one is pending, and what it waits for).",
   "messages": {
     "looking": "Looking for {$host} on the network…",
+    "this_chats": "this chat's host",
+    "picked": "the host picked",
+    "these_notebooks": "these notebooks' host",
     "looking_here": "Looking for daemon…",
     "down": "Can't connect to {$host} at the moment",
     "down_because": "Can't connect to {$host} at the moment: {$why}",

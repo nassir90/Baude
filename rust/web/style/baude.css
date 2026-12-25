@@ -106,8 +106,8 @@ button.circular { border-radius: 9999px; }
 .fork-title { opacity: 0.8; }
 .status-dot { width: var(--gap-dot); height: var(--gap-dot); border-radius: 50%; flex: none; }
 .status-dot.working { background: color-mix(in srgb, currentColor 45%, transparent); animation: pulse 1.6s ease-in-out infinite; }
-.status-dot.waiting { background: var(--accent-yellow); }
-.status-dot.done { background: var(--accent-blue); }
+.status-dot.waiting { background: var(--status-waiting); }
+.status-dot.done { background: var(--status-done); }
 @keyframes pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .status-dot.working { animation: none; } }
 

@@ -1,7 +1,8 @@
 //! A dictation kept over the app's own restart (BaudeInternal#773), with the draft it's written in: the microphone comes
 //! back on by itself in the same chat, only where its person left it on and only as they'd see it. That is: after a
 //! restart its person asked for (Update, ☰ → Restart Baude: what restart_onto keeps; an app quit and opened again keeps
-//! nothing, and an automatic restart waits for a dictation to end: app_update.rs, holds_restart), within DictationState::SOON of going down, and in that chat's box, in sight.
+//! nothing, and an automatic one waits for a dictation to end: app_update.rs, holds_restart), within
+//! DictationState::SOON of going down, and in that chat's box, in sight.
 use super::*;
 use client_core::restart::DictationState;
 

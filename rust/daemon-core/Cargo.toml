@@ -12,6 +12,7 @@ runtime = []
 baude-bundled-themes = { path = "../bundled-themes" }
 baude-toolnames.workspace = true
 baude-children.workspace = true
+baude-agentdone.workspace = true
 baude-clears.workspace = true
 baude-plaintext.workspace = true
 baude-units.workspace = true

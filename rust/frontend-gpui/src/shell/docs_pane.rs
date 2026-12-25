@@ -698,7 +698,7 @@ impl DocsPane {
             return;
         }
         // (one not taken, the page not read yet or being decided on: looked at again at the next)
-        if self.core.typed_from(&self.given_text, &text, Instant::now()) {
+        if self.core.typed(&self.given_text, &text, Instant::now()) {
             self.given_text = text;
         }
         self.arm(cx);

@@ -573,22 +573,12 @@ impl DocsView {
         )
     }
 
-    /// What's written in the editor now (what's accepted of the page, without the changes shown in it): saved a
-    /// moment after.
-    pub fn typed(&mut self, kept: &str, now: Instant) {
-        // (a page put in or taken away whole isn't written in till that's decided)
-        if self.target.is_none() || !self.editable || !(self.sensitive || self.saving()) || kept == self.tracked.kept {
-            return;
-        }
-        set_kept(&mut self.tracked, kept);
-        self.save_soon(now);
-    }
-
-    /// The same, from an editor that was last given given: if the page has been read again since, what was typed goes
-    /// into that. A line both changed is as it's written here, with the other's shown as a change to it. Whether it was
-    /// taken: typed in a page the Bot's put in, taken away or moved meanwhile, it's held till that's decided; in one
-    /// whose host has just gone, it's saved once it's back.
-    pub fn typed_from(&mut self, given: &str, text: &str, now: Instant) -> bool {
+    /// What's written in the editor now (what's accepted of the page, without the changes shown in it), and what it was
+    /// last given: saved a moment after. If the page has been read again since, what was typed goes into that. A line
+    /// both changed is as it's written here, with the other's shown as a change to it. Whether it was taken: typed in a
+    /// page the Bot's put in, taken away or moved meanwhile, it's held till that's decided; in one whose host has just
+    /// gone, it's saved once it's back.
+    pub fn typed(&mut self, given: &str, text: &str, now: Instant) -> bool {
         if self.target.is_none() || given == text {
             return given == text;
         }
@@ -1544,6 +1534,12 @@ mod tests {
     use super::*;
     use baude_wire::types::{BotDocsReplyOp, ErrorOp};
 
+    /// Written in an editor that shows the page as it is.
+    fn write(view: &mut DocsView, text: &str, now: Instant) {
+        let given = view.tracked().kept.clone();
+        view.typed(&given, text, now);
+    }
+
     fn target() -> Option<DocsTarget> {
         Some(DocsTarget {
             host: "h".into(),
@@ -1573,7 +1569,7 @@ mod tests {
         );
         assert!(view.take_reload());
         assert_eq!(view.bar().n, 1);
-        view.typed("A\nb\n", now);
+        write(&mut view, "A\nb\n", now);
         assert!(view.tick(now).is_empty());
         let later = now + Duration::from_millis(SAVE_MS + 1);
         let save = view.tick(later);
@@ -1646,7 +1642,7 @@ mod tests {
         let read = view.pick("Notes").pop().unwrap().token;
         assert!(!view.saving());
         view.took(read, doc("a\n", "1"), now);
-        view.typed("a\nb\n", now);
+        write(&mut view, "a\nb\n", now);
         let later = now + Duration::from_secs(5);
         let save = view.tick(later).pop().unwrap().token;
         assert!(view.saving() && !view.sensitive, "written in, and held");
@@ -1655,7 +1651,7 @@ mod tests {
         assert_eq!(view.tracked().kept, "a\nb\n");
 
         // (what's read once it's written in, somebody else's line put in meanwhile: both)
-        view.typed("a\nb\nc\n", later);
+        write(&mut view, "a\nb\nc\n", later);
         let read = view.load_doc("Notes").token;
         view.took(read, doc("first\na\nb\n", "3"), later);
         assert_eq!(view.tracked().kept, "first\na\nb\nc\n");
@@ -1712,10 +1708,10 @@ mod tests {
             let read = view.pick(page).pop().unwrap().token;
             view.took(read, doc("a\n", "1"), now);
         }
-        view.typed("a first\n", now);
+        write(&mut view, "a first\n", now);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         assert_eq!(sent(&save).0, "a first\n");
-        view.typed("a first second\n", now);
+        write(&mut view, "a first second\n", now);
         (view, save)
     }
 
@@ -1763,7 +1759,7 @@ mod tests {
                 }
                 assert_eq!(view.tracked().kept, "a first second\n", "{page} {leave}");
                 assert!(view.left.is_empty());
-                view.typed("a first second third\n", later);
+                write(&mut view, "a first second third\n", later);
                 let mut next = view.took(save.token, saved(page, "a first\n", "a first\n", 2), later);
                 next.extend(view.tick(later + Duration::from_secs(5)));
                 assert_eq!(sent(&a_save(next)).0, "a first second third\n");
@@ -1856,7 +1852,7 @@ mod tests {
             view.took(save.token, Err("gone".into()), now);
             view.take_toasts();
             // (tried again on what it had before: refused, as it has the first)
-            view.typed("a first second third\n", now);
+            write(&mut view, "a first second third\n", now);
             let again = a_save(view.tick(now + Duration::from_secs(5)));
             let next = if page == HOME {
                 let refused = DocsReply::Error(Box::new(WireError {
@@ -1881,7 +1877,7 @@ mod tests {
     fn a_page_left_with_nothing_more_to_save_is_let_go_of() {
         let now = Instant::now();
         let (mut view, save) = written_while_saved("Notes", now);
-        view.typed("a first\n", now);
+        write(&mut view, "a first\n", now);
         view.pick(HOME);
         view.took(save.token, saved("Notes", "a first\n", "a first\n", 2), now);
         assert!(view.tick(now + Duration::from_secs(5)).is_empty());
@@ -1952,7 +1948,7 @@ mod tests {
     fn a_save_not_taken_isnt_taken_for_one_that_was() {
         let now = Instant::now();
         let mut view = page_shown(saved("Notes", "plain two\n", "plain\n", 1), now);
-        view.typed("plain typed\n", now);
+        write(&mut view, "plain typed\n", now);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         assert_eq!(sent(&save), ("plain two\n".into(), "plain typed\n".into()));
         view.took(save.token, Err("gone".into()), now);
@@ -1981,11 +1977,11 @@ mod tests {
             view.take_reload();
             let read = view.read_memory().token;
             view.took(read, memory(text, seen, 2), now);
-            assert!(view.typed_from(given, typed, now));
+            assert!(view.typed(given, typed, now));
             assert_eq!((view.tracked().kept.as_str(), view.tracked().written().as_str()), (here, all));
             assert!(view.take_reload());
             // (and again before it's drawn)
-            assert!(view.typed_from(typed, &typed.replace("b!", "b!!"), now));
+            assert!(view.typed(typed, &typed.replace("b!", "b!!"), now));
             assert_eq!(view.tracked().kept, here.replace("b!", "b!!"));
             assert_eq!(view.tracked().written(), all.replace("b!", "b!!"));
             assert!(view.take_toasts().is_empty());
@@ -2003,7 +1999,7 @@ mod tests {
         let mut view = page_shown(doc("a\n", "1"), now);
         let read = view.load_doc("Notes").token;
         view.took(read, whole("", "a\n", BotDocsReplyChange::Removed), now);
-        assert!(view.typed_from("a\n", "a!\n", now) && view.typed_from("a!\n", "a!!\n", now));
+        assert!(view.typed("a\n", "a!\n", now) && view.typed("a!\n", "a!!\n", now));
         assert_eq!(view.take_toasts().len(), 1);
         assert_eq!(view.tracked().kept, "a\n");
         let decision = a_save(view.decide(false, true, now));
@@ -2015,7 +2011,7 @@ mod tests {
         view.took(read, memory("a\n", "a\n", 1), now);
         let read = view.read_memory().token;
         view.took(read, Err("gone".into()), now);
-        assert!(!view.sensitive && view.typed_from("a\n", "a!\n", now));
+        assert!(!view.sensitive && view.typed("a\n", "a!\n", now));
         assert_eq!(view.unsaved()[0].text, "a!\n");
         assert_eq!(sent(&a_save(view.tick(later))).0, "a!\n");
     }
@@ -2036,7 +2032,7 @@ mod tests {
             let mut view = DocsView::new();
             let read = view.show(target()).remove(0).token;
             view.took(read, memory("a\nb\n", "a\nb\n", 1), now);
-            view.typed("mine\nb\n", now);
+            write(&mut view, "mine\nb\n", now);
             let save = a_save(view.tick(later));
             let save = a_save(view.took(save.token, refused("a\nb\ntheirs\n", 2), later));
             assert_eq!(sent(&save).0, "mine\nb\ntheirs\n");
@@ -2047,7 +2043,7 @@ mod tests {
                 view.resume(kept, now);
             } else {
                 view.took(save.token, Err("gone".into()), later);
-                view.typed("mine\nb more\n", later);
+                write(&mut view, "mine\nb more\n", later);
             }
             let save = a_save(view.tick(later + Duration::from_secs(5)));
             let save = a_save(view.took(save.token, refused("mine\nb\ntheirs\n", 3), later));
@@ -2111,7 +2107,7 @@ mod tests {
         let now = Instant::now();
         let missing = || Ok(DocsReply::Error(Box::new(said("No such file or directory"))));
         let mut view = page_shown(missing(), now);
-        view.typed("new\n", now);
+        write(&mut view, "new\n", now);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         view.took(save.token, Err("gone".into()), now);
         let read = view.load_doc("Notes").token;
@@ -2128,10 +2124,10 @@ mod tests {
     fn an_undo_after_a_reply_lost_is_saved() {
         let now = Instant::now();
         let mut view = page_shown(doc("a\n", "1"), now);
-        view.typed("a first\n", now);
+        write(&mut view, "a first\n", now);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         view.took(save.token, Err("gone".into()), now);
-        view.typed("a\n", now);
+        write(&mut view, "a\n", now);
         assert_eq!(view.unsaved().len(), 1);
         let save = a_save(view.tick(now + Duration::from_secs(5)));
         let read = view.took(save.token, changed(), now).pop().unwrap().token;
@@ -2278,7 +2274,7 @@ mod tests {
                             continue;
                         }
                         let text = sim.write(&given.1, "p");
-                        if view.typed_from(&given.1, &text, now) {
+                        if view.typed(&given.1, &text, now) {
                             given.1 = text;
                         } else {
                             sim.words.pop(); // (not to be written in now)

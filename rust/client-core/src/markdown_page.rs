@@ -99,6 +99,38 @@ fn hunks(a: &[&str], b: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
     out
 }
 
+/// What makes now next: ranges of now and what's put there, in order, each no more of a line than differs, so a caret,
+/// or what's typed, elsewhere in the page isn't in one.
+pub fn edits(now: &str, next: &str) -> Vec<(Range<usize>, String)> {
+    let (a, b) = (lines(now), lines(next));
+    let bytes = |lines: &[&str]| lines.iter().map(|l| l.len()).sum::<usize>();
+    let mut out = Vec::new();
+    let mut add = |old: Range<usize>, new: Range<usize>| {
+        let (was, put) = (a[old.clone()].concat(), b[new].concat());
+        if was != put {
+            let from = bytes(&a[..old.start]);
+            let (range, put) = difference(&was, &put);
+            out.push((from + range.start..from + range.end, put.to_owned()));
+        }
+    };
+    for (old, new) in hunks(&a, &b) {
+        if old.len() == new.len() {
+            old.zip(new).for_each(|(o, n)| add(o..o + 1, n..n + 1));
+        } else {
+            add(old, new);
+        }
+    }
+    out
+}
+
+/// The stretch of now that isn't in next, and what next has there.
+fn difference<'a>(now: &str, next: &'a str) -> (Range<usize>, &'a str) {
+    let head = now.chars().zip(next.chars()).take_while(|(a, b)| a == b).map(|(c, _)| c.len_utf8()).sum::<usize>();
+    let tail = now[head..].chars().rev().zip(next[head..].chars().rev()).take_while(|(a, b)| a == b);
+    let tail = tail.map(|(c, _)| c.len_utf8()).sum::<usize>();
+    (head..now.len() - tail, &next[head..next.len() - tail])
+}
+
 /// The agent's changes to a page, seen -> now, as Record's proposals: lines put in go with the line
 /// before them, as it is (the line after, at the top), so they're shown where they go; lines changed one for one are a
 /// change each, each with its own Accept and Reject.
@@ -169,6 +201,15 @@ pub fn merge_over(base: &str, first: &str, second: &str) -> String {
 }
 
 fn both(base: &str, first: &str, second: &str, over: bool) -> Option<String> {
+    // (a last line with no break is the same line with one, once there are others after it)
+    if !base.is_empty() && !base.ends_with('\n') {
+        let whole = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_owned() } else { format!("{t}\n") };
+        let mut out = both(&whole(base), &whole(first), &whole(second), over)?;
+        if !first.ends_with('\n') && !second.ends_with('\n') && out.ends_with('\n') {
+            out.pop();
+        }
+        return Some(out);
+    }
     type Hunk = (usize, usize, Vec<String>);
     let a = lines(base);
     let of = |other: &str| -> Vec<Hunk> {
@@ -1195,6 +1236,28 @@ mod tests {
     }
 
     #[test]
+    fn edits_are_no_more_than_differs() {
+        let put = |now: &str, next: &str| {
+            let edits = edits(now, next);
+            let mut out = now.to_owned();
+            for (range, put) in edits.iter().rev() {
+                out.replace_range(range.clone(), put);
+            }
+            assert_eq!(out, next);
+            assert!(edits.windows(2).all(|w| w[0].0.end <= w[1].0.start), "{edits:?}");
+            edits.into_iter().map(|(range, put)| (range.start, range.end, put)).collect::<Vec<_>>()
+        };
+        assert_eq!(put("a map\n\nTuesday\n\neight", "a map, a torch\n\nTuesday\n\nnine"),
+            [(5, 5, ", a torch".to_owned()), (16, 21, "nine".to_owned())]);
+        assert_eq!(put("one\ntwo", "one\n1½\ntwo"), [(4, 4, "1½\n".to_owned())]);
+        assert_eq!(put("abc", "abc\nnew"), [(3, 3, "\nnew".to_owned())]);
+        assert_eq!(put("é\nè", "è"), [(0, 3, String::new())]);
+        assert_eq!(put("gone", ""), [(0, 4, String::new())]);
+        assert!(put("same", "same").is_empty());
+        put("a\nb\nc\n", "c\nB\na\nd");
+    }
+
+    #[test]
     fn decide_and_edit() {
         let mut t = Tracked::new("a\nb\nc\n", "a\nB\nc\nd\n");
         t.replace(0..1, "AA");
@@ -1217,6 +1280,11 @@ mod tests {
         // (its last line left with no break, and one put after it by the other)
         assert_eq!(merge(base, "a\nb\nc more", "a\nb\nc\nd\n").as_deref(), Some("a\nb\nc more\nd\n"));
         assert_eq!(merge_over(base, "A\nb\nc\n", "X\nb\nC\n"), "A\nb\nC\n");
+        // (its last line has no break: still the same line under others)
+        assert_eq!(merge_over("a\n\nb\n\nc", "A\n\nB\n\nc", "a\n\nX\n\nc\n\nd"), "A\n\nB\n\nc\n\nd");
+        assert_eq!(merge("a\nb", "a\nb\n", "a\nb").as_deref(), Some("a\nb\n"));
+        assert_eq!(merge("a\nb", "a\nB", "a\nb").as_deref(), Some("a\nB"));
+        assert_eq!(merge("a\nb", "a\nb", "").as_deref(), Some(""));
         assert_eq!(
             merge(base, "A\nb\nc\n", "A\nb\nc\n").as_deref(),
             Some("A\nb\nc\n")

@@ -332,10 +332,10 @@ mod tests {
         );
         let l = line(&c, None, &app).unwrap();
         assert_eq!((l.mark, l.sub.as_str(), l.answer), (Mark::Asleep, "studio · waiting for its subscription", None));
-        let mut host = crate::hosts::Remote::new(0, "test".into(), Default::default(), crate::hosts::FoundBy::Local);
         let mut listed = |chat: &str| {
+            let mut host = crate::hosts::Remote::new(0, "test".into(), Default::default(), crate::hosts::FoundBy::Local);
             host.chats = serde_json::from_str(chat).unwrap();
-            app.hosts.remotes.insert("test".into(), host.clone());
+            app.hosts.remotes.insert("test".into(), host);
             line(&c, None, &app).unwrap()
         };
         assert_eq!(listed(r#"[{"id":"s","state":"idle","account_disabled":true}]"#).mark, Mark::Asleep);

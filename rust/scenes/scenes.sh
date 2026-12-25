@@ -178,8 +178,8 @@ if [ "${SCENES:-}" = restart-toast ]; then
     for mode in ${MODES:-light dark}; do
         BAUDE_POINTER=${POINTER_BAUDE:-} shot restart-toast default "$mode" --session "$(id login)" --scene split-main:terminal:right --open restart-daemon
         look=(--scene light); [ "$mode" = dark ] && look=(--dark)
-        BAUDE_POINTER=${POINTER_RECORD:-} RECORD_DATA="$sandbox/record" ${run[@]+"${run[@]}"} "${BAUDE_RECORD_BIN:-$target/record-gpui}" "${look[@]}" --notebook Kitchen \
-            --scene terminal --scene restart-daemon --snapshot "$out/record-restart-toast-$mode-gpui.png" --size "$size" \
+        RECORD_ACT=restart-daemon BAUDE_POINTER=${POINTER_RECORD:-} RECORD_DATA="$sandbox/record" ${run[@]+"${run[@]}"} "${BAUDE_RECORD_BIN:-$target/record-gpui}" "${look[@]}" --notebook Kitchen \
+            --scene terminal --snapshot "$out/record-restart-toast-$mode-gpui.png" --size "$size" \
             >"$out/record-restart-toast-$mode-gpui.log" 2>&1 </dev/null && echo "drew record-restart-toast $mode" || echo "record-restart-toast $mode failed"
     done
     exit 0

@@ -525,7 +525,7 @@ pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>, close: B
 
 /// A toast's ✕, white on it in light and dark.
 pub fn toast_close(id: impl Into<ElementId>) -> Button {
-    round_button(id, "✕").text_color(gpui::white()).tooltip(say("common.close", &[]))
+    round_button(id, "✕").text_color(gpui::white()).tooltip(client_core::copy::say("common.close", &[]))
 }
 
 /// A host's name in a faint rounded box.

@@ -960,7 +960,7 @@ impl Record {
                     // (as ☰ → Restart Daemon asks it, its toast up; the host reached and its terminal open first)
                     "restart-daemon" => {
                         cx.spawn_in(window, async move |this, cx| {
-                            cx.background_executor().timer(Duration::from_secs(5)).await;
+                            cx.background_executor().timer(Duration::from_secs(3)).await;
                             let _ = this.update(cx, |this, cx| frontend_gpui::app_dialogs_ui::restart_daemon(this, cx));
                         })
                         .detach();
@@ -5088,7 +5088,7 @@ fn with_button(note: Notification, label: String, act: impl Fn(&mut App) + 'stat
     let act = std::rc::Rc::new(act);
     note.action(move |_, _, cx| {
         let act = act.clone();
-        Button::new("toast-button").label(label.clone()).on_click(cx.listener(move |note, _, window, cx| {
+        Button::new("toast-button").outline().label(label.clone()).on_click(cx.listener(move |note, _, window, cx| {
             note.dismiss(window, cx);
             act(cx);
         }))

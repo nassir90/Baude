@@ -25,7 +25,7 @@ use client_core::{
 };
 use futures::future::BoxFuture;
 use gpui::{
-    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, InteractiveText, IntoElement,
+    AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ListState, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
     Styled, StyledText, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
 };
@@ -446,20 +446,7 @@ impl Look {
             styles.push((span.clone(), style));
             links.extend(t.link.clone().map(|url| (span, url)));
         }
-        let (spans, urls): (Vec<_>, Vec<_>) = links.into_iter().unzip();
-        let text = StyledText::new(said).with_highlights(styles);
-        let (layout, asked) = (text.layout().clone(), spans.iter().cloned().zip(urls.clone()).collect::<Vec<_>>());
-        div()
-            .on_mouse_down(gpui::MouseButton::Right, move |e, window, cx| {
-                let Ok(at) = layout.index_for_position(e.position) else { return };
-                if let Some((_, url)) = asked.iter().find(|(span, _)| span.contains(&at))
-                    && gpui_kit::text::link_menu(url, e.position, window, cx)
-                {
-                    cx.stop_propagation();
-                }
-            })
-            .child(InteractiveText::new(id, text).on_click(spans, move |n, _, cx| cx.open_url(&urls[n])))
-            .into_any_element()
+        crate::link_menu::words(id, StyledText::new(said).with_highlights(styles), links).into_any_element()
     }
 
     /// Lines added and removed, each in its colour.

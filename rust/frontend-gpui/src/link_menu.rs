@@ -3,10 +3,10 @@
 //! has these items (gpui_kit::text::set_link_menu); a link drawn any other way asks for that menu too (LinkMenu); a
 //! page's box and a web picture have them in their menus.
 
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use client_core::{copy::say, links::Copied};
-use gpui::{App, AppContext as _, InteractiveElement, MouseButton, Window};
+use gpui::{App, AppContext as _, ElementId, InteractiveElement, InteractiveText, IntoElement, MouseButton, ParentElement as _, StyledText, Window, div};
 use gpui_kit::menu::PopupMenuItem;
 
 type Told = Rc<dyn Fn(String, &mut Window, &mut App)>;
@@ -69,3 +69,81 @@ pub trait LinkMenu: InteractiveElement + Sized {
 }
 
 impl<E: InteractiveElement> LinkMenu for E {}
+
+/// text with links in it (their bytes, their addresses): a click opens one, a right-click has its menu.
+pub fn words(id: impl Into<ElementId>, text: StyledText, links: Vec<(Range<usize>, String)>) -> impl IntoElement {
+    let layout = text.layout().clone();
+    let (spans, urls): (Vec<_>, Vec<_>) = links.iter().cloned().unzip();
+    div()
+        .on_mouse_down(MouseButton::Right, move |e, window, cx| {
+            let Ok(at) = layout.index_for_position(e.position) else { return };
+            if let Some((_, url)) = links.iter().find(|(span, _)| span.contains(&at))
+                && gpui_kit::text::link_menu(url, e.position, window, cx)
+            {
+                cx.stop_propagation();
+            }
+        })
+        .child(InteractiveText::new(id, text).on_click(spans, move |n, _, cx| cx.open_url(&urls[n])))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Modifiers, TestAppContext, point, px};
+
+    fn labels(copied: Copied) -> Vec<String> {
+        items(copied)
+            .into_iter()
+            .map(|item| if let PopupMenuItem::Item { label, .. } = item { label.to_string() } else { panic!("not an item") })
+            .collect()
+    }
+
+    #[test]
+    fn a_web_address_opens_in_either_browser_and_anything_else_is_only_copied() {
+        let web = ["Open in Your Browser", "Open in Internal Browser", "Copy Link"];
+        assert_eq!(labels(Copied::Link("https://example.com/a".into())), web);
+        assert_eq!(labels(Copied::Link("HTTP://example.com".into())), web);
+        assert_eq!(labels(Copied::Link("mailto:ann@example.com".into())), ["Copy Link"]);
+        assert_eq!(labels(Copied::Link("https://".into())), ["Copy Link"]);
+        assert_eq!(labels(Copied::Name("https://example.com".into())), ["Copy Name"]);
+        assert_eq!(labels(Copied::Path("/a/b.rs:3".into())).len(), 1);
+    }
+
+    #[gpui::test]
+    fn a_link_outside_markdown_asks_for_the_same_menu(cx: &mut TestAppContext) {
+        struct Page;
+        impl gpui::Render for Page {
+            fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+                use gpui::Styled as _;
+                let words = words("words", StyledText::new("see the map here"), vec![(4..11, "https://example.com/map".into())]);
+                div()
+                    .size_full()
+                    // (what's around them has a menu of its own: not asked for over a link)
+                    .on_mouse_down(MouseButton::Right, |_, _, _| ASKED.with_borrow_mut(|a| a.push("around".into())))
+                    .child(div().h(px(40.)).w(px(200.)).link_menu("https://example.com/button"))
+                    .child(div().debug_selector(|| "words".into()).flex().child(words))
+            }
+        }
+        thread_local!(static ASKED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+        cx.update(gpui_kit::init);
+        gpui_kit::text::set_link_menu(|url, _, _, _| {
+            ASKED.with_borrow_mut(|a| a.push(url.to_owned()));
+            true
+        });
+        let (_, cx) = cx.add_window_view(|_, _| Page);
+        cx.run_until_parked();
+        let right = |at, cx: &mut gpui::VisualTestContext| {
+            cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::default());
+            ASKED.take()
+        };
+        assert_eq!(right(point(px(20.), px(20.)), cx), ["https://example.com/button"]);
+        let words = cx.debug_bounds("words").expect("the words");
+        assert_eq!(right(words.center(), cx), ["around"], "past the words, which are short");
+        let mut found = Vec::new();
+        for x in 0..40 {
+            found.extend(right(point(words.left() + px(4. * x as f32), words.center().y), cx));
+        }
+        found.dedup();
+        assert_eq!(found, ["around", "https://example.com/map", "around"]);
+    }
+}

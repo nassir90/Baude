@@ -1,12 +1,14 @@
 # Pull requests' links in a chat as their pills, in each app that draws replies. Run from rust/ with the snapshot-enabled
 # apps, the daemon and baude-testkit built (on Linux under xvfb-run): bash frontend-gpui/tests/pull-links.sh TARGET/debug PICTURES [case…]
+# A web address's right-click menu (link*: in a reply; link-picked: its Open in Internal Browser picked, which a picture run
+# refuses and says; record-link*: in Record's chat; note-link*: in a note): AT=X:Y where it is, PICK=X:Y the item.
 # Everything runs in a sandbox of its own, with a stand-in for gh that lists made-up pull requests.
 set -eu
 bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${PULLS_CASE:-}"; then
-    test $# -gt 0 || set -- light dark signal signal-dark menu narrow record record-dark
+    test $# -gt 0 || set -- light dark signal signal-dark menu narrow record record-dark link link-dark link-picked record-link record-link-dark note-link note-link-dark note-link-picked
     printf '%s\n' "$@" | xargs -P3 -I{} env PULLS_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -72,6 +74,9 @@ The totals are in {page % ("acme/trail", 12)}, and the map tiles in [PR #14]({pa
 | --- | --- |
 | Weekly totals | {page % ("acme/trail", 12)} |
 | Rain gauge reader | [#9]({page % ("acme/trail", 9)}) |{signal}"""
+if "link" in case:
+    reply = "The map is at https://example.com/trail/map, and [the station list](https://example.com/stations) has each gauge's place."
+    signal = ""
 if signal:
     (project / "stations.py").write_text("north = 12\n")
     schema = Path("client-core/src/side_panel/signal/glossary.rs").read_text().split('pub const SCHEMA: &str = "')[1].split('";')[0]
@@ -91,7 +96,7 @@ def said(role, text, n):
     content = text if role == "user" else [{"type": "text", "text": text}]
     return json.dumps(dict(type=role, uuid=f"m{n}", cwd=str(project), message=dict(role=role, id=f"m{n}", content=content))) + "\n"
 (project / "chat.jsonl").write_text(said("user", asked, 1) + said("assistant", reply, 2))
-record = dict(id="log", name="Field notes", pages=dict(Home="# Notes\n"), page="Home", open=["Home"])
+record = dict(id="log", name="Field notes", pages=dict(Home="# Notes\n\nThe map is at https://example.com/trail/map, and [the station list](https://example.com/stations) has each gauge's place.\n" if case.startswith("note") else "# Notes\n"), page="Home", open=["Home"])
 Path(os.environ["RECORD_DATA"], "records.json").write_text(json.dumps(dict(records=[record], notes="markdown", open="log")))
 Path(fixture).write_text(json.dumps(dict(folders=dict(trail="projects/trail"), chats=[chat], answers={asked: reply})))
 PY
@@ -110,7 +115,15 @@ draw() {
 }
 # (Record too: a host reads GitHub only for folders its chats are in)
 id=$("$seed" "$socket" "$sandbox/fixture.json" | sed -E 's/.*"totals":"([^"]+)".*/\1/')
+case $case in note-link*) at=350:223 ;; record-link*) at=450:156 ;; *) at=460:113 ;; esac
+case $case in *link*) export BAUDE_POINTER="right@${AT:-$at} up wait=500${PICK:+ left@$PICK up wait=1500}" ;; esac
 case $case in
+    note*)
+        theme=light
+        case $case in *dark) theme=dark ;; esac
+        draw "$bin/record-gpui" --snapshot "$sandbox/check.png" --size 1000x500 --scene "$theme" --scene right-shut --scene wait:3000
+        exit
+        ;;
     record*)
         theme=light
         case $case in *dark) theme=dark ;; esac

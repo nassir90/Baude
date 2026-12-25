@@ -2066,7 +2066,10 @@ mod picture_tests {
         crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
         let asked = Rc::new(RefCell::new(Vec::new()));
         let heard = asked.clone();
-        crate::text::set_picture_menu(move |url, _, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
+        crate::text::set_picture_menu(move |url, link, _, _, _| { heard.borrow_mut().push(link.unwrap_or(url).to_owned()); true });
+        let linked = Rc::new(RefCell::new(Vec::new()));
+        let heard = linked.clone();
+        crate::text::set_link_menu(move |url, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("wide.ppm");
         std::fs::write(&path, [b"P6 960 480 255\n".as_slice(), &[90; 960 * 480 * 3]].concat()).unwrap();
@@ -2099,6 +2102,15 @@ mod picture_tests {
         }
         assert_eq!(CLICKS.take(), [url, other.to_str().unwrap()]);
         crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
+        // (one that's a link: its picture's menu is told where it goes; in a view with no such menu, the link's own)
+        let where_to = "https://example.com/where";
+        show(format!("[![wide]({url})]({where_to})"), true, cx);
+        let line = cx.debug_bounds("from").expect("a line over it");
+        cx.simulate_mouse_down(gpui::point(line.left() + px(100.), line.bottom() + px(60.)), gpui::MouseButton::Right, gpui::Modifiers::default());
+        assert_eq!((asked.take(), linked.take()), (vec![where_to.to_owned()], vec![]));
+        show(format!("[![wide]({url})]({where_to})"), false, cx);
+        cx.simulate_mouse_down(gpui::point(px(100.), px(60.)), gpui::MouseButton::Right, gpui::Modifiers::default());
+        assert_eq!((asked.take(), linked.take()), (vec![], vec![where_to.to_owned()]));
         // (among words, or in a view that isn't a chat: none)
         for (text, lines) in [(format!("See ![wide]({url}) there"), true), (format!("![wide]({url})"), false)] {
             show(text, lines, cx);

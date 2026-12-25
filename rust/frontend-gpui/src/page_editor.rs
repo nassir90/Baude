@@ -446,4 +446,13 @@ mod tests {
         assert!(matches!(link_at(text, at), Some(LinkTo::Page(p)) if p == "Checkout"));
         assert!(link_at(text, 1).is_none());
     }
+
+    #[test]
+    fn a_page_offers_a_browser_only_for_a_web_address() {
+        assert_eq!(web_items("https://example.com".into()).len(), 3);
+        assert_eq!(web_items("mailto:ann@example.com".into()).len(), 1);
+        for other in ["Maps.md", "cite:1/2", "tel:+15550100"] {
+            assert!(web_items(other.into()).is_empty(), "{other}");
+        }
+    }
 }

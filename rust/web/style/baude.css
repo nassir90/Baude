@@ -367,6 +367,8 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .attachment-tray { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 12px 6px; }
 .attachment-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 2px 4px 2px 8px;
     border-radius: 8px; background: var(--baude-raised); }
+.attachment-chip.going { position: relative; overflow: hidden; max-width: 86%; margin-top: 4px; padding: 4px 10px 6px 8px; }
+.going-part { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--libadwaita-accent_bg_color); }
 .attachment-chip .image-button { min-width: 22px; min-height: 22px; padding: 3px; }
 .composer .attach { min-width: 34px; min-height: 34px; }
 .ask-from { display: flex; align-items: center; gap: 6px; }

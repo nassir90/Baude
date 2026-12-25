@@ -157,6 +157,10 @@ pub trait DockerOps: ResCore {
         if let Some(dep) = &r.missing {
             return d.frame.show_missing(dep);
         }
+        // (there now, whatever else is said below)
+        if matches!(d.frame.body, super::Body::Missing(_)) {
+            d.frame.body = super::Body::Empty;
+        }
         d.fill_side(r.sections.as_deref().unwrap_or_default());
         let contexts = r.contexts.unwrap_or_default();
         let names: Vec<String> = contexts.iter().map(|c| c.name.clone()).collect();

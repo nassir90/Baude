@@ -158,7 +158,7 @@ impl Shell {
 }
 
 /// The app kept from being slowed as one nobody's looking at, for as long as it runs: its window's never shown.
-fn stay_awake() {
+pub(super) fn stay_awake() {
     #[cfg(target_os = "macos")]
     {
         use objc2_foundation::{NSActivityOptions, NSProcessInfo, ns_string};

@@ -70,6 +70,8 @@ fi
 # (SCENES=subagent-panes: its subagents at work till the shots are taken)
 [ "${SCENES:-}" = subagent-panes ] && export FAKE_AGENTS_S=600
 [ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S="${FAKE_STEP_S:-40}"
+# (SCENES=missing: the host as if it had no Docker, kubectl or git)
+[ "${SCENES:-}" = missing ] && export BAUDE_HIDE_DEPS=docker,kubectl,git
 "$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)
@@ -173,6 +175,19 @@ if [ "${SCENES:-}" = settings ]; then
                     --session "$(id login)" --open "$scene"
             done
         done
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = missing ]; then
+    # (what Databases, Docker, Kubernetes and the Git page show without the program each needs)
+    for mode in ${MODES:-light dark}; do
+        for view in ${ONLY:-databases docker kube git}; do
+            opened=(--open "$view"); [ "$view" = git ] && opened=(--page git)
+            shot "missing-$view" default "$mode" --session "$(id login)" "${opened[@]}" &
+            drawing+=($!)
+        done
+        wait "${drawing[@]}"
+        drawing=()
     done
     exit 0
 fi

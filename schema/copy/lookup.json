@@ -41,6 +41,8 @@
     "more": " · {$n} more",
     "catalogue_places": "{$n} places the catalogue has",
     "looking_it_up": "Looking it up…",
+    "databases_unread": "databases that couldn't be read: {$unread}",
+    "database_no_list": "its databases couldn't be listed",
     "stale": "The code changed and this couldn't be found again",
     "plain": "Not a name here: plain English (Haiku), or none of the matches",
     "matches": "{$n} matches: {$why}",

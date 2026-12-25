@@ -186,3 +186,100 @@ pub(crate) fn part(path: &Path, name: &str, offset: u64, limit: Option<u64>) -> 
     };
     read().map_err(|e| crate::state::os_text(&e, None))?.ok_or_else(|| say_with("inbox.update_to_see", &[("name", name.into())]))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A video's file: what's in it (junk of n bytes), then its index at its end, as a phone writes one.
+    fn clip(n: usize) -> Vec<u8> {
+        let mut tkhd = vec![0; 84];
+        tkhd[41] = 1; // (its matrix: not turned)
+        tkhd[76..80].copy_from_slice(&(1280u32 << 16).to_be_bytes());
+        tkhd[80..84].copy_from_slice(&(720u32 << 16).to_be_bytes());
+        let framed = |kind: &[u8; 4], inside: Vec<u8>| [&(inside.len() as u32 + 8).to_be_bytes()[..], kind, &inside].concat();
+        let index = framed(b"moov", framed(b"trak", framed(b"tkhd", tkhd)));
+        [framed(b"ftyp", b"mp42\0\0\0\0".to_vec()), framed(b"mdat", vec![7; n]), index].concat()
+    }
+
+    fn roomy(_: &Path) -> Option<u64> {
+        Some(u64::MAX / 2)
+    }
+
+    fn given(path: Option<&str>, data: Option<&[u8]>) -> wire::InboxPictureData {
+        wire::InboxPictureData { name: "room.mp4".into(), path: path.map(str::to_owned), data: data.map(|d| STANDARD.encode(d)), ..Default::default() }
+    }
+
+    #[test]
+    fn a_files_the_same_picture_as_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let clip = clip(3 << 20);
+        let file = dir.path().join("room.mp4");
+        fs::write(&file, &clip).unwrap();
+        let path = file.to_str().unwrap();
+        let copied = Copied::from([(path.to_owned(), copy(&file, "room.mp4", &folder(dir.path()), "desk", roomy))]);
+        let (file, bytes) = (given(Some(path), None), given(None, Some(&clip)));
+        let (file, bytes) = (Given::of(&file, Some(&copied)).unwrap(), Given::of(&bytes, None).unwrap());
+        assert_eq!(file.about(), bytes.about());
+        assert_eq!((file.about().mime, file.about().size, file.about().shape), ("video/mp4", clip.len() as u64, Some((1280, 720))));
+        for (picture, name) in [(&file, "a"), (&bytes, "b")] {
+            picture.put(&dir.path().join(name)).unwrap();
+            assert!(fs::read(dir.path().join(name)).unwrap() == clip);
+        }
+        // (its copy gone once it's done with, what was kept of it not)
+        drop(copied);
+        assert_eq!(fs::read_dir(folder(dir.path())).unwrap().count(), 0);
+        assert!(dir.path().join("a").is_file());
+    }
+
+    #[test]
+    fn one_named_by_another_host_isnt_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("room.mp4");
+        fs::write(&file, clip(9)).unwrap();
+        let why = Given::of(&given(file.to_str(), None), None).err().unwrap();
+        assert!(why.contains("room.mp4"), "{why}");
+    }
+
+    #[test]
+    fn whats_no_picture_or_has_no_room_isnt_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (into, file) = (folder(dir.path()), dir.path().join("room.mp4"));
+        let copy = |path: &Path, free: fn(&Path) -> Option<u64>| copy(path, "room.mp4", &into, "desk", free).err().unwrap();
+        assert!(copy(&file, roomy).contains("room.mp4"));
+        assert!(copy(dir.path(), roomy).contains("room.mp4"));
+        fs::write(&file, "words").unwrap();
+        assert!(copy(&file, roomy).contains("room.mp4"));
+        fs::write(&file, clip(9)).unwrap();
+        assert!(copy(&file, |_| Some(crate::attached::FLOOR)).contains("desk"));
+        assert_eq!(fs::read_dir(&into).unwrap().count(), 0);
+        #[cfg(unix)]
+        {
+            let pipe = dir.path().join("pipe");
+            let name = std::ffi::CString::new(pipe.to_str().unwrap()).unwrap();
+            // SAFETY: name is NUL-terminated.
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            // (nobody writes to it: not waited on)
+            assert!(copy(&pipe, roomy).contains("room.mp4"));
+        }
+    }
+
+    #[test]
+    fn its_sent_in_parts_and_whole_only_if_small() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a");
+        let clip = clip(5 << 20);
+        fs::write(&file, &clip).unwrap();
+        let mut got = Vec::new();
+        while got.len() < clip.len() {
+            let (data, size) = part(&file, "room.mp4", got.len() as u64, Some(u64::MAX)).unwrap();
+            assert!(data.len() as u64 <= PART && size == clip.len() as u64);
+            got.extend(data);
+        }
+        assert!(got == clip);
+        assert_eq!(part(&file, "room.mp4", u64::MAX, Some(9)).unwrap().0, b"");
+        assert!(part(&file, "room.mp4", 0, None).unwrap().0 == clip);
+        File::options().write(true).open(&file).unwrap().set_len(WHOLE + 1).unwrap();
+        assert!(part(&file, "room.mp4", 0, None).unwrap_err().contains("room.mp4"));
+    }
+}

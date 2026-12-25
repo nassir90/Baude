@@ -599,8 +599,10 @@ impl Fake {
         self.keep("system", &Value::Null, &[("subtype", json!("compact_boundary")), ("uuid", id),
             ("compactMetadata", json!({"trigger": "auto", "preTokens": 167_000, "postTokens": 18_000, "durationMs": 41_000}))]);
         let steps: Vec<String> = (1..=12).map(|i| format!("{i}. Went over part {i} of the notes, and wrote down what it settled.")).collect();
-        let summary = format!("The notes were read from the start.\n\n## What was done\n\n{}\n\n## What's left\n\n- The open questions at the end\n<system-reminder><tools-used-before-summary>Read, Grep</tools-used-before-summary></system-reminder>", steps.join("\n"));
-        self.out(json!({"type": "user", "isSynthetic": true, "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s, "message": {"role": "user", "content": summary}}));
+        let summary = format!("This session is being continued from a previous conversation that ran out of context. The notes were read from the start.\n\n## What was done\n\n{}\n\n## What's left\n\n- The open questions at the end\n<system-reminder><tools-used-before-summary>Read, Grep</tools-used-before-summary></system-reminder>", steps.join("\n"));
+        // (as blocks: how claude streams the summary of a compaction it did itself. /compact's is a string)
+        let content = json!([{"type": "text", "text": summary}]);
+        self.out(json!({"type": "user", "isSynthetic": true, "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s, "message": {"role": "user", "content": content}}));
         self.say("Carrying on from the notes.", &format!("compact{n}"));
         self.result("compacted");
     }

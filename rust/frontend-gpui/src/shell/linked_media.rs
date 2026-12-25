@@ -91,7 +91,7 @@ impl File {
     pub fn shown(&self) -> Shown {
         let preview = known(self);
         Shown {
-            data: preview.and_then(|p| p.picture.clone()).unwrap_or_else(|| Arc::from(Vec::new())),
+            data: preview.and_then(|p| p.picture.clone()).unwrap_or_else(|| Arc::default()),
             name: self.name(),
             path: self.from.is_none().then(|| self.path.to_string_lossy().into_owned()),
             media: Some(self.clone()),

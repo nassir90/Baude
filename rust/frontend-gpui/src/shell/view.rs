@@ -171,22 +171,9 @@ impl Shell {
         {
             return;
         }
-        let focused = window.focused(cx);
-        let lost = match &focused {
-            None => true,
-            Some(_) => !self.root_focus.contains_focused(window, cx),
-        };
-        // (read against the frame last drawn: something focused just now (⌘K's field, a menu) isn't in it yet. Lost only
-        // if it's still not drawn a draw later)
-        let was = std::mem::replace(&mut self.focus_unseen, lost.then(|| focused.clone()));
-        if !lost {
+        if !self.drawn_focus.lost(&self.root_focus, window, cx) {
             return;
         }
-        if was.as_ref() != Some(&focused) {
-            window.refresh();
-            return;
-        }
-        self.focus_unseen = None;
         let meta_here = self.voice.drawer && self.voice.drawer_frame.is_none();
         let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
@@ -240,7 +227,7 @@ impl Shell {
             return true;
         }
         // (what has the keys first: a find bar, a side question's thread)
-        if self.escape_find(window, cx) || super::side_panel::lists::escape(self, window, cx) {
+        if self.escape_find(window, cx) || super::side_panel::lists::escape(self, window, cx) || self.agent_pane_escape(window, cx) {
             return true;
         }
         let meta_shown = self.aside == Some(super::Aside::Meta);
@@ -337,8 +324,12 @@ impl Render for Shell {
             window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
+        let had = self.area.overlays.is_empty().then(|| self.dialog_took.take()).flatten();
         if std::mem::take(&mut self.focus_box) && self.area.overlays.is_empty() {
-            if let Some(focus) = self.lightbox_focus(window) {
+            // (what an update's dialog took the keys from, if it's still here)
+            if let Some(had) = had.filter(|had| self.root_focus.contains(had, window)) {
+                window.focus(&had, cx);
+            } else if let Some(focus) = self.lightbox_focus(window) {
                 window.focus(focus, cx);
             } else if !self.view.inbox_open && self.aside.is_none() {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));
@@ -3438,17 +3429,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .when_some(
                 client_core::side_panel::running_line(&self.running_tasks()),
                 |el, (said, tip)| {
+                    // (cut short as the chat narrows, well before the cost and the context meter are, its cog and count
+                    // kept: they and the button's 9 px at each side and its border)
+                    let size = metrics.caption * 0.9;
+                    let least = client_core::side_panel::running_least(&said);
+                    let least = super::prefs_kit::text_width(&least, size, gpui::FontWeight::BOLD, window).ceil() + 20.;
                     el.child(
-                        // (cut short as the chat narrows, well before the cost and the context meter are, its cog and
-                        // count kept)
                         flat("tasks-indicator")
                             .flex_shrink(50.)
-                            .min_w(px(48.))
+                            .min_w(px(least))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(metrics.caption * 0.9))
+                                    .text_size(px(size))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .child(said),
                             )
@@ -3633,7 +3627,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
 
 /// Adw.Clamp's size for its child given `width`: all of it up to `tighten`, then eased (cubic, out) up to `max`,
 /// reached at four times the gap between them past `tighten`.
-fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
+pub(super) fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
     let lower = tighten.min(max);
     let amplitude = max.max(lower) - lower;
     if width <= lower || amplitude <= 0. {

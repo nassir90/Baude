@@ -1,6 +1,6 @@
 //! Find in a conversation (⌘F/Ctrl+F): which of the window's it's for, and what each says for it (the bar itself, its
 //! matching and its scrolling: frontend_gpui::chat_find, one for them all). It's the one with the keys: a side
-//! question's thread or a subagent's page in the side panel; Meta's while its page is shown; else the chat's.
+//! question's thread or a subagent's page in the side panel, or a subagent's pane; Meta's while its page is shown; else the chat's.
 
 use std::borrow::Cow;
 
@@ -12,7 +12,7 @@ use super::{Shell, chat_select::SelPane, main_menu::OpenFind, side_panel};
 
 impl Shell {
     pub(super) fn on_open_find(&mut self, _: &OpenFind, window: &mut Window, cx: &mut Context<Self>) {
-        if !side_panel::lists::open_find(self, window, cx) {
+        if !side_panel::lists::open_find(self, window, cx) && !self.agent_pane_find(window, cx) {
             self.open_find(window, cx);
         }
     }

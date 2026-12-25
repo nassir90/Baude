@@ -198,6 +198,7 @@ pub fn scan(path: &Path) -> Option<Session> {
         subagents: None,
         commands: None,
         running_tasks: None,
+        running_subagents: None,
         cut: None,
         bot: None,
         rotated: None,

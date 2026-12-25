@@ -4,11 +4,13 @@ set -euo pipefail
 dir=${BAUDE_VOICE_DIR:-"$HOME/.cache/baude-voice"}
 mkdir -p "$dir"
 cd "$dir"
+# (Linux often has no shasum on its path, macOS no sha256sum before 15)
+sums() { if command -v shasum >/dev/null; then shasum -a 256 -c -; else sha256sum -c -; fi; }
 fetch() {
   local asset=$1 hash=$2 url=$3
-  if ! echo "$hash  $asset" | shasum -a 256 -c - >/dev/null 2>&1; then
+  if ! echo "$hash  $asset" | sums >/dev/null 2>&1; then
     curl -fsSL --retry 3 "$url" -o "$asset.part"
-    echo "$hash  $asset.part" | shasum -a 256 -c -
+    echo "$hash  $asset.part" | sums
     mv "$asset.part" "$asset"
   fi
 }

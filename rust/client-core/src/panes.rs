@@ -1,4 +1,4 @@
-//! A window's main area in panes: chats, terminals and browsers in rows and columns of any depth, and what a split, a
+//! A window's main area in panes: chats, terminals, browsers and subagents in rows and columns of any depth, and what a split, a
 //! close, a swap, a snap, a dragged gap and Meta's set_layout each make of them. Which panes there are and where they
 //! go is here; every head opens and draws them.
 
@@ -17,6 +17,8 @@ pub enum PaneId {
     Chat(WellId),
     Browser(u32),
     Terminal(u32),
+    /// A subagent's transcript.
+    Subagent(u32),
 }
 
 impl PaneId {
@@ -27,6 +29,7 @@ impl PaneId {
             PaneId::Chat(_) => Kind::Chat,
             PaneId::Browser(_) => Kind::Browser,
             PaneId::Terminal(_) => Kind::Terminal,
+            PaneId::Subagent(_) => Kind::Subagent,
         }
     }
 }
@@ -38,6 +41,7 @@ impl fmt::Display for PaneId {
             PaneId::Chat(n) => write!(f, "chat-{n}"),
             PaneId::Browser(n) => write!(f, "browser-{n}"),
             PaneId::Terminal(n) => write!(f, "terminal-{n}"),
+            PaneId::Subagent(n) => write!(f, "subagent-{n}"),
         }
     }
 }
@@ -56,6 +60,7 @@ impl FromStr for PaneId {
             "chat" => Ok(PaneId::Chat(n)),
             "browser" => Ok(PaneId::Browser(n)),
             "terminal" => Ok(PaneId::Terminal(n)),
+            "subagent" => Ok(PaneId::Subagent(n)),
             _ => Err(bad()),
         }
     }
@@ -68,6 +73,7 @@ pub enum Kind {
     Chat,
     Terminal,
     Browser,
+    Subagent,
 }
 
 /// left, right, above or below.
@@ -403,10 +409,12 @@ pub enum LayoutSpec {
 pub struct PaneSpec {
     pub pane: Option<PaneId>,
     pub kind: Option<Kind>,
-    /// A terminal's or browser's host, by name (none: this machine).
+    /// A terminal's, browser's or subagent's host, by name (none: this machine).
     pub host: Option<String>,
-    /// A chat's id.
+    /// A chat's id (a subagent's: the chat it's in).
     pub chat: Option<String>,
+    /// A subagent's id: its Agent call's.
+    pub subagent: Option<String>,
     /// To read only.
     pub title: Option<String>,
     /// The one with the keys (a restart's).
@@ -433,6 +441,8 @@ struct Said {
     host: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     chat: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subagent: Option<String>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     focused: bool,
 }
@@ -448,13 +458,14 @@ impl TryFrom<Said> for LayoutSpec {
             (None, None) => {
                 let pane = named(said.pane).map(|p| p.parse()).transpose()?;
                 if pane.is_none() && said.kind.is_none() {
-                    return Err(r#"A layout's node is {"row": […]}, {"column": […]}, {"pane": id} or {"kind": chat, terminal or browser}."#.into());
+                    return Err(r#"A layout's node is {"row": […]}, {"column": […]}, {"pane": id} or {"kind": chat, terminal, browser or subagent}."#.into());
                 }
                 return Ok(LayoutSpec::Pane(PaneSpec {
                     pane,
                     kind: said.kind,
                     host: named(said.host),
                     chat: named(said.chat),
+                    subagent: named(said.subagent),
                     title: said.title,
                     focused: said.focused,
                 }));
@@ -481,6 +492,7 @@ impl From<LayoutSpec> for Said {
                 title: p.title,
                 host: p.host,
                 chat: p.chat,
+                subagent: p.subagent,
                 focused: p.focused,
                 ..Default::default()
             },
@@ -564,6 +576,9 @@ impl LayoutSpec {
         }
         if named.iter().enumerate().any(|(i, p)| named[..i].contains(p)) {
             return Err("A pane can be in the layout only once.".into());
+        }
+        if panes.iter().any(|p| p.kind == Some(Kind::Subagent) && p.pane.is_none_or(|id| !open.contains(&id)) && (p.chat.is_none() || p.subagent.is_none())) {
+            return Err("Say which subagent the pane shows: {\"kind\": \"subagent\", \"subagent\": its id}.".into());
         }
         if panes.len() > MOST {
             return Err(format!("A window holds {MOST} panes at most."));
@@ -795,5 +810,20 @@ mod tests {
         assert!(check(r#"{"row": [{"pane": "chat"}, {"pane": "chat"}]}"#).unwrap_err().contains("only once"));
         assert_eq!(check(r#"{"row": [{"pane": "chat"}, {"pane": "browser-1", "kind": "browser"}, {"kind": "terminal"}]}"#), Ok(()));
         assert_eq!(free([1, 3]), 2);
+    }
+
+    /// BaudeInternal#760: a subagent's pane is said by its chat and its own id, and kept so over a restart.
+    #[test]
+    fn a_subagents_pane_says_whose_it_is() {
+        let said = r#"{"row": [{"pane": "chat"}, {"kind": "subagent", "chat": "c1", "subagent": "toolu_1"}]}"#;
+        let layout = spec(said).unwrap();
+        assert_eq!(layout.check(&[Chat(0)]), Ok(()));
+        let pane = layout.panes()[1].clone();
+        assert_eq!((pane.kind, pane.chat.as_deref(), pane.subagent.as_deref()), (Some(Kind::Subagent), Some("c1"), Some("toolu_1")));
+        assert_eq!(spec(&serde_json::to_string(&layout).unwrap()), Ok(layout));
+        assert_eq!("subagent-2".parse(), Ok(PaneId::Subagent(2)));
+        assert_eq!(PaneId::Subagent(2).to_string(), "subagent-2");
+        let none = spec(r#"{"row": [{"pane": "chat"}, {"kind": "subagent", "chat": "c1"}]}"#).unwrap();
+        assert!(none.check(&[Chat(0)]).unwrap_err().contains("which subagent"));
     }
 }

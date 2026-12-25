@@ -73,6 +73,22 @@ pub fn detail_header(
     theme: &Theme,
     on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Div {
+    detail_header_with(id, to, status, title, info, None, metrics, theme, on_back)
+}
+
+/// detail_header with a button of the page's own just before its back.
+#[allow(clippy::too_many_arguments)]
+pub fn detail_header_with(
+    id: &'static str,
+    to: BackTo,
+    status: Option<AnyElement>,
+    title: String,
+    info: Option<String>,
+    button: Option<AnyElement>,
+    metrics: Metrics,
+    theme: &Theme,
+    on_back: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Div {
     let back = flat(id)
         .tooltip(to.tip())
         .child(icon("adwaita/go-previous-symbolic.svg").text_color(theme.foreground))
@@ -112,5 +128,5 @@ pub fn detail_header(
                     )
                 }),
         )
-        .child(back)
+        .child(row().flex_none().gap(px(2.)).children(button).child(back))
 }

@@ -167,10 +167,6 @@ fn restart_candidate(app: App, name: &str, running: u64, enabled: bool, build: i
     let Found::Ready(mut ready) = installed_offer(app, &build(), &installed(app)?) else {
         return None;
     };
-    // Only Baude can show the unverified-package warning.
-    if name != "baude" && ready.sha256.is_none() {
-        return None;
-    }
     ready.program = suite_program(&ready.program, name)?;
     Some(ready)
 }
@@ -293,6 +289,12 @@ impl BuildInfo {
 /// A release's name (0.1.N) from its version code (1000 + N).
 pub(crate) fn release_name(code: u64) -> String {
     format!("0.1.{}", code.saturating_sub(1000))
+}
+
+/// This app's build (build_info): fixed till it restarts, so asked once, off the window's thread where one can.
+pub fn running_build() -> &'static BuildInfo {
+    static BUILD: std::sync::OnceLock<BuildInfo> = std::sync::OnceLock::new();
+    BUILD.get_or_init(|| build_info(this_app()))
 }
 
 /// The build this process runs (as it was embedded in it): the apps folder's version it runs, else the release it was
@@ -938,6 +940,14 @@ mod tests {
         }
         install(1056, "fedcba", None);
         assert!(pick("baude").unwrap().sha256.is_none());
+        // (Record offers what Baude does, its own program beside it: one that couldn't be checked too, to say so)
+        assert!(pick("record").is_none());
+        let record = version_folder(app, 1056).join(app.exe()).with_file_name(format!("record-gpui{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(version_folder(app, 1056).join(app.exe()), &record).unwrap();
+        let offer = pick("record").unwrap();
+        assert!(offer.sha256.is_none());
+        assert_eq!(offer.program, record);
+        std::fs::remove_file(record).unwrap();
         assert!(restart_candidate(app, "baude", 0, true, build).is_none());
         assert!(restart_candidate(app, "baude", 1055, false, build).is_none());
         install(1056, "fedcba", Some("a".repeat(64)));

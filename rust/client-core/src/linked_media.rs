@@ -440,7 +440,7 @@ mod tests {
             Arc::new(ChatBlock::Tool(ToolCall {
                 id: id.into(), name: "Read".into(), input: serde_json::json!({"file_path": path}), description: String::new(),
                 body: String::new(), output: None, failed, ended: true, interrupted: false, background: None,
-                images: vec![ToolImage { media_type: "image/png".into(), data: Arc::from(vec![1u8]) }; images],
+                images: vec![ToolImage { media_type: "image/png".into(), data: Arc::new(vec![1u8].into()) }; images],
             }))
         };
         let run = ToolRun(vec![call("a", "a.png", 1, false), call("b", "b.mp4", 0, false), call("c", "c.rs", 0, false),

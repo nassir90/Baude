@@ -193,7 +193,7 @@ fn sent(pictures: &[client_core::history::ToolImage]) -> Vec<impl IntoView + use
     pictures
         .iter()
         .map(|p| {
-            let src = format!("data:{};base64,{}", p.media_type, STANDARD.encode(&p.data));
+            let src = format!("data:{};base64,{}", p.media_type, STANDARD.encode(&p.data[..]));
             view! { <img src=src alt=""/> }
         })
         .collect()

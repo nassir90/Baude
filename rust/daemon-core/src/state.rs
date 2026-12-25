@@ -713,11 +713,8 @@ impl ListingSnapshot {
                 Some(said) => said.max(meta.said.unwrap_or(0.0)),
                 None => meta.created,
             }))),
-            updated: Some(Some(number(
-                info.signature
-                    .map_or(meta.created, |(_, _, _, time)| time as f64 / 1e9),
-            ))),
-            size: Some(info.signature.map_or(0, |(_, _, size, _)| size as i64).into()),
+            updated: Some(Some(number(info.stat().map_or(meta.created, |(_, time)| time as f64 / 1e9)))),
+            size: Some(info.stat().map_or(0, |(size, _)| size as i64).into()),
             state: Some(self.state),
             prompts: Some((info.prompts as i64).into()),
             cli_id: Some(meta.cli_id.clone()),
@@ -884,6 +881,13 @@ pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
                     .map(|st| mtime(&st));
             }
             let mut session = Session { meta: meta.into(), scan, ..Session::default() };
+            // (where it was when last read: looked for anywhere else by its scan)
+            session.scan.unread = match session.transcript_finder(dir) {
+                TranscriptFinder::Kept(path) => Some(path),
+                TranscriptFinder::Agent { path, .. } => path,
+            }
+            .and_then(|path| fs::metadata(path).ok())
+            .map(|st| (st.len(), mtime_ns(&st)));
             // Only the old on-disk format lacks attribution. Stamp it once
             // before startup can resume a turn, leaving newer writers intact.
             let mut migrated = false;
@@ -1017,6 +1021,9 @@ impl ToScan {
 #[derive(Clone, Default)]
 pub(crate) struct TranscriptInfo {
     signature: Option<(u64, u64, u64, i128)>,
+    /// Its size and mtime as its host started, listed till it's first been read. (Listed as empty till then, a chat
+    /// opened meanwhile was read whole, and an app's own copy of it let go of as another's.)
+    unread: Option<(u64, i128)>,
     offset: u64,
     /// What its records name it: a custom title (a rename), an agent name, a terminal claude's summary.
     title: Option<String>,
@@ -1035,6 +1042,11 @@ pub(crate) struct TranscriptInfo {
 }
 
 impl TranscriptInfo {
+    /// Its transcript's size and mtime, as last read, or as it was found.
+    fn stat(&self) -> Option<(u64, i128)> {
+        self.signature.map(|(_, _, size, time)| (size, time)).or(self.unread)
+    }
+
     /// Its title: a rename, else an agent name, else a summary, else
     /// its first (or last) prompt's words.
     pub(crate) fn title(&self) -> Option<String> {
@@ -1593,3 +1605,34 @@ mod subagent_files {
     }
 }
 
+
+#[cfg(test)]
+mod listed_size {
+    use super::*;
+
+    #[test]
+    fn a_chat_is_listed_at_its_size_before_its_transcripts_read() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path();
+        let transcript = dir.join("long.jsonl");
+        fs::write(&transcript, "{\"type\":\"summary\",\"summary\":\"Long\"}\n").unwrap();
+        fs::create_dir(dir.join("sessions")).unwrap();
+        for (id, path) in [("long", Some(&transcript)), ("new", None)] {
+            let meta = serde_json::json!({"id": id, "cwd": "/", "cli_id": id, "created": 1.0, "path": path});
+            fs::write(session_file(dir, id), meta.to_string()).unwrap();
+        }
+        let mut sessions = load_sessions(dir);
+        let stat = |session: &Session| session.scan.stat().map(|(size, _)| size);
+        let size = fs::metadata(&transcript).unwrap().len();
+        assert_eq!((stat(&sessions["long"]), stat(&sessions["new"])), (Some(size), None));
+        // (grown, then read: as it is now)
+        fs::write(&transcript, "{\"type\":\"summary\",\"summary\":\"Longer than it was\"}\n").unwrap();
+        let long = sessions.get_mut("long").unwrap();
+        long.rescan(dir).unwrap();
+        assert_eq!(stat(long), Some(fs::metadata(&transcript).unwrap().len()));
+        // (its transcript gone: nothing)
+        fs::remove_file(&transcript).unwrap();
+        long.rescan(dir).unwrap();
+        assert_eq!(stat(long), None);
+    }
+}

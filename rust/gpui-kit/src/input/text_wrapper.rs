@@ -54,6 +54,17 @@ impl LineItem {
         words + self.room()
     }
 
+    /// A row of its words.
+    pub(super) fn row_height(&self, line_height: Pixels) -> Pixels {
+        self.page.as_ref().map_or(line_height, |p| line_height * p.scale)
+    }
+
+    /// The top of the row a byte of it is in, from its own.
+    pub(super) fn top_of(&self, at: usize, line_height: Pixels) -> Pixels {
+        let row = self.wrapped_lines.iter().rposition(|r| r.start <= at).unwrap_or(0);
+        self.page.as_ref().map_or(px(0.), |p| p.above) + row as f32 * self.row_height(line_height)
+    }
+
     /// The space under its words kept clear (PageLine::room).
     pub(super) fn room(&self) -> Pixels {
         self.page.as_ref().map_or(px(0.), |p| p.room)
@@ -77,23 +88,27 @@ pub(super) struct LongestRow {
 struct Face {
     family: Option<SharedString>,
     weight: Option<FontWeight>,
-    /// Stretches in another family of what's being wrapped now.
-    code: Option<(SharedString, Vec<Range<usize>>)>,
+    /// Stretches of what's being wrapped now that are in a font of their own.
+    other: Vec<Stretch>,
 }
+
+/// Bytes of a line, and the family or weight they're in where it isn't the line's.
+type Stretch = (Range<usize>, Option<SharedString>, Option<FontWeight>);
 
 /// Letters' widths in a font, at the box's size, once measured.
 type Widths = std::collections::HashMap<(gpui::FontId, char), Pixels>;
 
-/// What a line with code in it is wrapped as: its text as it is, so it breaks where text does, and before each of
-/// code's letters what its own font has it wider by than the line's (`more`), with no length of its own.
-fn code_fragments<'a>(line: &'a str, code: &[Range<usize>], mut more: impl FnMut(char) -> Pixels) -> Vec<LineFragment<'a>> {
+/// What a line with code or bold words in it is wrapped as: its text as it is, so it breaks where text does, and before
+/// each of their letters what its own font has it wider by than the line's (`more`, of which of other it's in), with no
+/// length of its own.
+fn mixed_fragments<'a>(line: &'a str, other: &[Stretch], mut more: impl FnMut(usize, char) -> Pixels) -> Vec<LineFragment<'a>> {
     let mut out = Vec::new();
     let mut at = 0;
-    for range in code {
+    for (n, (range, ..)) in other.iter().enumerate() {
         out.push(LineFragment::text(&line[at..range.start]));
         for (ix, c) in line[range.clone()].char_indices() {
             let from = range.start + ix;
-            out.push(LineFragment::element(more(c), 0));
+            out.push(LineFragment::element(more(n, c), 0));
             out.push(LineFragment::text(&line[from..from + c.len_utf8()]));
         }
         at = range.end;
@@ -130,6 +145,8 @@ pub(super) struct TextWrapper {
     pub(super) footer: bool,
     /// The font of the line being wrapped (update_wrapped's wrapper reads it).
     face: Rc<RefCell<Face>>,
+    /// Its tables are left as they're written (a message box's).
+    pub(super) plain_tables: bool,
     widths: Rc<RefCell<Widths>>,
     /// hiding's, and the text it's of.
     unshown: Option<(Rope, Vec<PageLine>)>,
@@ -155,6 +172,7 @@ impl TextWrapper {
             split_tail: false,
             footer: false,
             face: Rc::default(),
+            plain_tables: false,
             widths: Rc::default(),
             unshown: None,
             _initialized: false,
@@ -198,19 +216,38 @@ impl TextWrapper {
         }
     }
 
-    pub(super) fn page_height(&self, line: Pixels) -> Pixels {
-        self.lines.iter().fold(px(0.), |h, row| h + row.height(line))
+    /// How tall its first rows are, `most` at most, each as tall as it's drawn.
+    pub(super) fn page_height(&self, line: Pixels, most: usize) -> Pixels {
+        let (mut height, mut left) = (px(0.), most);
+        for item in &self.lines {
+            let rows = item.lines_len();
+            if rows > left {
+                let shown = item.page.as_ref().filter(|_| left > 0);
+                return height + shown.map_or(px(0.), |p| p.above) + left as f32 * item.row_height(line);
+            }
+            height += item.height(line);
+            left -= rows;
+        }
+        height
     }
 
     fn restore_tail(&mut self) {
-        if std::mem::take(&mut self.split_tail)
-            && let Some(ranges) = self.lines.last_mut().map(|item| &mut item.wrapped_lines)
-            && let Some(split) = ranges.pop()
-            && let Some(tail) = ranges.last_mut()
-        {
-            tail.end = split.end;
-            self.soft_lines -= 1;
+        if !std::mem::take(&mut self.split_tail) {
+            return;
         }
+        let Some(item) = self.lines.last_mut() else { return };
+        let join = |ranges: &mut Vec<Range<usize>>| {
+            if let Some(split) = ranges.pop()
+                && let Some(tail) = ranges.last_mut()
+            {
+                tail.end = split.end;
+            }
+        };
+        join(&mut item.wrapped_lines);
+        if let Some((_, rows)) = item.page.as_mut().and_then(|p| p.map.as_mut()) {
+            join(rows);
+        }
+        self.soft_lines -= 1;
     }
 
     /// Wrap the last visual line round the controls in the corner. Every line above it has the full width: what doesn't
@@ -228,27 +265,55 @@ impl TextWrapper {
         let (Some((width, max)), Some(full)) = (self.corner, self.wrap_width) else {
             return;
         };
-        let narrow = full - width;
-        if self.soft_lines >= max || narrow < self.font_size * 3. {
+        // (a page's last line: between its insets, in its own font and size, by what it draws)
+        let style = self.blocks.get(self.lines.len().saturating_sub(1)).cloned().unwrap_or_default();
+        let across = |width: Pixels| (width - style.inset - style.right) / style.scale;
+        let (narrow, full) = (across(full - width), across(full));
+        if self.rows_tall() >= max as f32 || narrow < self.font_size * 3. {
             self.footer = true;
             return;
         }
+        let face = self.face.clone();
         let Some(item) = self.lines.last_mut() else { return };
-        let Some(tail) = item.wrapped_lines.last_mut() else { return };
-        let text = item.line.slice(tail.clone()).to_string();
+        let map = item.map().map(|(map, _)| map.clone());
+        let first = item.wrapped_lines.len() == 1;
+        let tail = match item.map() {
+            Some((_, rows)) => rows.last().cloned(),
+            None => item.wrapped_lines.last().cloned(),
+        };
+        let Some(mut tail) = tail else { return };
+        let whole = tail.clone();
+        if first {
+            // (what hangs before the words takes none of their width)
+            let hang = style.hang.min(item.line.len());
+            tail.start = map.as_ref().map_or(hang, |m| m.to_drawn(hang, Side::Before)).min(tail.end);
+        }
+        let text = match &map {
+            Some(map) => map.text()[tail.clone()].to_owned(),
+            None => item.line.slice(tail.clone()).to_string(),
+        };
+        // (each measure of what's from a byte of it on, its code told by where that starts)
+        let mut wrap = |from: usize, words: &str, width: Pixels| {
+            let part = tail.start + from..tail.start + from + words.len();
+            *face.borrow_mut() =
+                Face { family: style.family.clone(), weight: style.weight, other: stretches_in(&style, map.as_deref(), part) };
+            let breaks = wrap(words, width);
+            *face.borrow_mut() = Face::default();
+            breaks
+        };
         // (a space just typed at its end takes no room: it would send its word down before the next one's begun)
         let words = text.strip_suffix(' ').unwrap_or(&text);
-        let last_break = |wrap: &mut F, width| wrap(words, width).last().map(|b| b.ix);
-        let Some(mut at) = last_break(wrap, narrow) else { return };
+        let mut last_break = |width| wrap(0, words, width).last().map(|b| b.ix);
+        let Some(mut at) = last_break(narrow) else { return };
         // The last place it can break is where it does in the widest box it doesn't fit, by the wrapper's own rules (a
         // script without spaces too). What's after a break has to fit beside the controls: else the last that does.
         let (mut breaks, mut fits) = (narrow, full);
         while fits - breaks > px(0.5) {
             let width = (breaks + fits) / 2.;
-            match last_break(wrap, width) {
+            match wrap(0, words, width).last().map(|b| b.ix) {
                 Some(ix) => {
                     breaks = width;
-                    if wrap(&words[ix..], narrow).is_empty() {
+                    if wrap(ix, &words[ix..], narrow).is_empty() {
                         at = at.max(ix);
                     }
                 }
@@ -259,10 +324,34 @@ impl TextWrapper {
             return;
         }
         let split = tail.start + at;
-        let end = std::mem::replace(&mut tail.end, split);
-        item.wrapped_lines.push(split..end);
+        let cut = |ranges: &mut Vec<Range<usize>>, at: usize| {
+            if let Some(tail) = ranges.last_mut() {
+                let end = std::mem::replace(&mut tail.end, at);
+                ranges.push(at..end);
+            }
+        };
+        debug_assert!(whole.start <= split && split <= whole.end);
+        cut(&mut item.wrapped_lines, map.as_ref().map_or(split, |m| m.to_source(split)));
+        if let Some((_, rows)) = item.page.as_mut().and_then(|p| p.map.as_mut()) {
+            cut(rows, split);
+        }
         self.split_tail = true;
         self.soft_lines += 1;
+        // (no room for one more row: the buttons are under it all, as where the box is full)
+        if self.rows_tall() > max as f32 {
+            self.restore_tail();
+            self.footer = true;
+        }
+    }
+
+    /// How many of the box's rows its text is as tall as.
+    fn rows_tall(&self) -> f32 {
+        let line = self.font_size * 1.35;
+        let tall = |l: &LineItem| match &l.page {
+            Some(p) => l.lines_len() as f32 * p.scale + (p.above + p.below + p.room) / line,
+            None => l.lines_len() as f32,
+        };
+        self.lines.iter().map(tall).sum()
     }
 
     pub(super) fn set_wrap_width(&mut self, wrap_width: Option<Pixels>, cx: &mut App) {
@@ -313,7 +402,7 @@ impl TextWrapper {
             let raw = changed_text.to_string();
             self.restore_tail();
             // Reflowing an unchanged page does not need another Markdown parse.
-            if self.blocks.is_empty() || &self.text != changed_text {
+            if !self.plain_tables && (self.blocks.is_empty() || &self.text != changed_text) {
                 self.tables = super::page_tables::reparse(&raw, &self.tables);
             }
             let blocks = layout(&raw, &self.revealed, cx);
@@ -391,16 +480,22 @@ impl TextWrapper {
                     }
                     &mut other.as_mut().unwrap().1
                 };
-                let fragments = match &face.code {
-                    Some((family, code)) if !code.is_empty() => {
-                        let text = text_system.resolve_font(&line_font);
-                        let mono = text_system.resolve_font(&Font { family: family.clone(), ..line_font });
-                        let mut widths = widths.borrow_mut();
-                        let mut wide =
-                            |font, c| *widths.entry((font, c)).or_insert_with(|| text_system.layout_width(font, font_size, c));
-                        code_fragments(line_str, code, |c| wide(mono, c) - wide(text, c))
-                    }
-                    _ => vec![LineFragment::text(line_str)],
+                let fragments = if face.other.is_empty() {
+                    vec![LineFragment::text(line_str)]
+                } else {
+                    let text = text_system.resolve_font(&line_font);
+                    let fonts = face.other.iter().map(|(_, family, weight)| {
+                        text_system.resolve_font(&Font {
+                            family: family.clone().unwrap_or_else(|| line_font.family.clone()),
+                            weight: weight.unwrap_or(line_font.weight),
+                            ..line_font.clone()
+                        })
+                    });
+                    let fonts: Vec<_> = fonts.collect();
+                    let mut widths = widths.borrow_mut();
+                    let mut wide =
+                        |font, c| *widths.entry((font, c)).or_insert_with(|| text_system.layout_width(font, font_size, c));
+                    mixed_fragments(line_str, &face.other, |n, c| wide(fonts[n], c) - wide(text, c))
                 };
                 line_wrapper
                     .wrap_line(&fragments, wrap_width, gpui::IndentAdjustment::NoIndent)
@@ -461,7 +556,7 @@ impl TextWrapper {
 
             let style = self.blocks.get(new_start_row + ix).filter(|b| **b != PageLine::default()).cloned();
             if let Some(style) = style {
-                *self.face.borrow_mut() = Face { family: style.family.clone(), weight: style.weight, code: None };
+                *self.face.borrow_mut() = Face { family: style.family.clone(), weight: style.weight, other: Vec::new() };
                 new_lines.push(page_item(Rope::from(line), &line_str, &style, self.font_size, wrap_width, &self.face, wrap_line));
                 *self.face.borrow_mut() = Face::default();
                 continue;
@@ -643,6 +738,39 @@ fn row_of(rows: &[Range<usize>], drawn: usize) -> usize {
     rows.iter().rposition(|r| r.start <= drawn).unwrap_or(0)
 }
 
+/// The code and the bold words in part of what a page's line draws, in that part's bytes, in order.
+fn stretches_in(style: &PageLine, map: Option<&DisplayMap>, part: Range<usize>) -> Vec<Stretch> {
+    let drawn = |r: &Range<usize>| {
+        let r = map.map_or(r.clone(), |m| m.to_drawn(r.start, Side::After)..m.to_drawn(r.end, Side::Before));
+        let r = r.start.max(part.start)..r.end.min(part.end);
+        (r.start < r.end).then(|| r.start - part.start..r.end - part.start)
+    };
+    let mut out: Vec<Stretch> = Vec::new();
+    if let Some((family, code)) = &style.code {
+        out.extend(code.iter().filter_map(|r| Some((drawn(r)?, Some(family.clone()), None))));
+    }
+    // (code in bold words is as wide as code is: what's left of them either side)
+    for (range, weight) in &style.bold {
+        let Some(mut range) = drawn(range) else { continue };
+        let mut taken: Vec<Range<usize>> = out.iter().map(|(r, ..)| r.clone()).collect();
+        taken.sort_by_key(|r| r.start);
+        for r in taken {
+            if r.end <= range.start || r.start >= range.end {
+                continue;
+            }
+            if r.start > range.start {
+                out.push((range.start..r.start, None, Some(*weight)));
+            }
+            range.start = r.end.min(range.end);
+        }
+        if !range.is_empty() {
+            out.push((range, None, Some(*weight)));
+        }
+    }
+    out.sort_by_key(|(r, ..)| r.start);
+    out
+}
+
 /// A page's line wrapped: by what it draws, in its own font, between its insets.
 fn page_item<F>(
     line: Rope,
@@ -668,16 +796,7 @@ where
         let mut from = hang;
         // (a line break in an insert ends its row)
         for part in drawn[hang..].split_inclusive('\n') {
-            if let Some((family, code)) = &style.code {
-                // (its code, in this part's bytes)
-                let part = from..from + part.trim_end_matches('\n').len();
-                let code = code.iter().filter_map(|r| {
-                    let r = map.as_ref().map_or(r.clone(), |m| m.to_drawn(r.start, Side::After)..m.to_drawn(r.end, Side::Before));
-                    let r = r.start.max(part.start)..r.end.min(part.end);
-                    (r.start < r.end).then(|| r.start - part.start..r.end - part.start)
-                });
-                face.borrow_mut().code = Some((family.clone(), code.collect()));
-            }
+            face.borrow_mut().other = stretches_in(style, map.as_deref(), from..from + part.trim_end_matches('\n').len());
             for boundary in wrap(part.trim_end_matches('\n'), width) {
                 rows.push(start..from + boundary.ix);
                 start = from + boundary.ix;
@@ -1120,7 +1239,8 @@ mod tests {
         cx.update(|cx| {
             let mut wrapper = cx.text_system().line_wrapper(gpui::font("Arial"), px(10.));
             let mut wrap = |line: &str, code: &[Range<usize>], more: f32, width: f32| -> Vec<usize> {
-                let fragments = code_fragments(line, code, |_| px(more));
+                let code: Vec<Stretch> = code.iter().map(|r| (r.clone(), None, None)).collect();
+                let fragments = mixed_fragments(line, &code, |_, _| px(more));
                 wrapper.wrap_line(&fragments, px(width), gpui::IndentAdjustment::NoIndent).map(|b| b.ix).collect()
             };
             let line = "see rust/gpui-kit/src now";
@@ -1134,6 +1254,29 @@ mod tests {
             let one = "👨‍👩‍👧‍👦".len();
             assert!(wrap(family, &[2..2 + 2 * one], 4., 30.).iter().all(|ix| *ix <= 2 || (ix - 2) % one == 0 || *ix > 2 + 2 * one));
         });
+    }
+
+    /// Bold words with code in them: each stretch once, in order, the code's its own; hidden markup counted out.
+    #[test]
+    fn bold_words_are_measured_round_the_code_in_them() {
+        let text = "**ab `cd` ef** @g";
+        let mut style = PageLine { code: Some(("Mono".into(), vec![6..8])), ..Default::default() };
+        style.bold = vec![(2..12, FontWeight::BOLD), (15..17, FontWeight::SEMIBOLD)];
+        for hidden in [0..2, 5..6, 8..9, 12..14] {
+            style.spans.hide(hidden);
+        }
+        let map = DisplayMap::new(text, &style.spans).unwrap();
+        let drawn = map.text().to_owned();
+        assert_eq!(drawn, "ab cd ef @g");
+        let of = |part: Range<usize>| -> Vec<(String, bool, Option<FontWeight>)> {
+            let from = part.start;
+            let all = stretches_in(&style, Some(&map), part);
+            all.into_iter().map(|(r, family, weight)| (drawn[from + r.start..from + r.end].to_owned(), family.is_some(), weight)).collect()
+        };
+        let bold = |s: &str| (s.to_owned(), false, Some(FontWeight::BOLD));
+        let semibold = ("@g".to_owned(), false, Some(FontWeight::SEMIBOLD));
+        assert_eq!(of(0..11), [bold("ab "), ("cd".into(), true, None), bold(" ef"), semibold.clone()]);
+        assert_eq!(of(4..11), [("d".into(), true, None), bold(" ef"), semibold]);
     }
 
     #[test]

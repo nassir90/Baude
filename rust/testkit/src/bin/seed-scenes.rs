@@ -267,6 +267,9 @@ import os
 if os.environ.get("SCENE_VIDEO"):  # (VIDEO=<an .mp4>: an ask that plays it)
     baudetask.inbox("The intro animation, as cut:\n\n![Intro](intro.mp4)", ["Keep it", "Recut"], title="Intro animation",
                     pictures={"intro.mp4": os.environ["SCENE_VIDEO"]})
+if os.environ.get("SCENE_STILLS"):  # (STILLS=<a folder of .png>: an ask with them all, for what drawing them takes)
+    stills = {n: os.path.join(os.environ["SCENE_STILLS"], n) for n in sorted(os.listdir(os.environ["SCENE_STILLS"]))}
+    baudetask.inbox("Every page, as drawn", ["Good", "Redo"], title="Every page", pictures=stills)
 first.wait()
 "#;
     ask_with(socket, session, "posters", "Launch posters", script);

@@ -35,9 +35,9 @@ use crate::{
 
 /// Settings' dialog's width where the window has it, and its pages' sides.
 const SETTINGS_W: f32 = 820.;
+const PAGE_SIDE: f32 = 32.;
 /// How wide an account's form is: a sign-in's box, its hint whole, with Continue and Cancel beside it.
 const FORM_W: f32 = 500.;
-const PAGE_SIDE: f32 = 32.;
 
 /// Settings' pages, in order.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

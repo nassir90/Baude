@@ -17,9 +17,10 @@ use std::{
 use client_core::{
     copy::say,
     host_files,
+    host_stream::{OnHost, Stream, Trouble},
     linked_media::{self as core, Kind, Place, clock, token},
 };
-use frontend_gpui::media::{self, Preview, play::{self, Playing}};
+use frontend_gpui::media::{self, Media, Preview, play::{self, Playing}};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled,
     Task, WeakEntity, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
@@ -334,7 +335,7 @@ pub(super) fn sound(file: &File, shell: &WeakEntity<Shell>, cx: &mut App) -> Ent
     }) {
         return found;
     }
-    let made = playing(file, shell, cx);
+    let made = playing(file, None, shell, cx);
     HELD.with_borrow_mut(|h| {
         h.sounds.insert(key, (made.clone(), asked));
         // (one playing isn't the least lately asked for while it's drawn; let go of, it stops)
@@ -349,15 +350,19 @@ pub(super) fn sounds() -> Vec<Entity<Playing>> {
     HELD.with_borrow(|h| h.sounds.values().map(|(p, _)| p.clone()).collect())
 }
 
-/// A video or a sound to be played: a host's brought here as it's first told to.
-pub(super) fn playing(file: &File, shell: &WeakEntity<Shell>, cx: &mut App) -> Entity<Playing> {
+/// A video or a sound to be played: had (Shell::media) as it's first told to; opened, it's had already.
+pub(super) fn playing(file: &File, opened: Option<Media>, shell: &WeakEntity<Shell>, cx: &mut App) -> Entity<Playing> {
     let (file, shell) = (file.clone(), shell.clone());
     let (kind, told) = (file.kind, known(&file).map_or(Duration::ZERO, |p| p.length));
+    let opened = std::cell::Cell::new(opened);
     cx.new(|_| {
         Playing::new(kind, told, move |cx: &mut App| {
+            if let Some(opened) = opened.take() {
+                return Task::ready(Ok(opened));
+            }
             // (asked for a moment later: it's told to play from within the window's own update, as the large view opens)
             let (file, shell) = (file.clone(), shell.clone());
-            cx.spawn(async move |cx| match shell.update(cx, |this, cx| this.bring(&file, Arc::default(), cx)) {
+            cx.spawn(async move |cx| match shell.update(cx, |this, cx| this.media(&file, Arc::default(), cx)) {
                 Ok(brought) => brought.await,
                 Err(e) => Err(e.to_string()),
             })
@@ -373,6 +378,29 @@ impl Shell {
             (None, Some(from)) => self.bring_from(from, &file.path, &file.stamp, got, cx),
             (None, None) => Task::ready(Ok(file.path.clone())),
         }
+    }
+
+    /// A file to be played: itself, a host's video as it comes, any other of a host's fetched (got: how much of it has
+    /// come), as a video is whose host can't send part of one.
+    pub(super) fn media(&self, file: &File, got: Arc<AtomicU64>, cx: &mut Context<Self>) -> Task<Result<Media, String>> {
+        let Some((host, session)) = file.from.clone().filter(|_| file.kind == Kind::Video && file.local().is_none()) else {
+            let brought = self.bring(file, got, cx);
+            return cx.background_spawn(async move { brought.await.map(Media::Here) });
+        };
+        let name = self.host_label(&host);
+        let (network, path) = (self.network.clone(), file.path.clone());
+        let source = OnHost { client: move || network.client(&host), session, path: path.clone() };
+        let opened = self.runtime.spawn(async move { Stream::open(source, &path, &name).await });
+        let file = file.clone();
+        cx.spawn(async move |weak, cx| match opened.await.map_err(|e| e.to_string())? {
+            Ok(stream) => Ok(Media::There(stream)),
+            Err(Trouble::Refused(why)) => Err(why),
+            Err(Trouble::Away) => Err(say("linked_media.host_gone", &[])),
+            Err(Trouble::Whole) => {
+                let brought = weak.update(cx, |this, cx| this.bring(&file, got, cx)).map_err(|e| e.to_string())?;
+                brought.await.map(Media::Here)
+            }
+        })
     }
 
     /// Any file on a host (its chat) fetched: where it is here.

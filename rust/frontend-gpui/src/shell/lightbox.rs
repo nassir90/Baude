@@ -21,7 +21,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
-use frontend_gpui::{media::{self, pdf::PdfView, play::{self, Playing}}, picture::is_svg};
+use frontend_gpui::{media::{self, Media, pdf::PdfView, play::{self, Playing}}, picture::is_svg};
 use super::{
     Shell,
     linked_media::{self, File},
@@ -78,7 +78,7 @@ impl Shown {
 }
 
 /// What a linked file is in the view.
-enum Stage {
+pub(super) enum Stage {
     /// Being brought here (how much of it has come) and read.
     Coming(Arc<AtomicU64>, Task<()>),
     /// A picture: drawn as any other.
@@ -169,7 +169,7 @@ pub struct Lightbox {
     press: Option<(Point<Pixels>, Point<f32>, bool)>,
     focus: FocusHandle,
     /// The linked file shown, as far as it's opened; None: a picture that isn't one.
-    stage: Option<Stage>,
+    pub(super) stage: Option<Stage>,
     /// The file the picture shown was read from, where that's a better copy of it than the chat has (Shell::original):
     /// drawn in its place, copied for it.
     full: Option<Arc<[u8]>>,
@@ -612,13 +612,13 @@ impl Shell {
         };
         let (generation, at) = (l.generation, l.at);
         let got = Arc::new(AtomicU64::new(0));
-        let brought = self.bring(&file, Arc::clone(&got), cx);
+        let brought = self.media(&file, Arc::clone(&got), cx);
         let kind = file.kind;
         let task = cx.spawn(async move |weak, cx| {
             let read = |path: PathBuf| async move { std::fs::read(path).map(Arc::<[u8]>::from).map_err(|e| e.to_string()) };
             let ready = match brought.await {
-                Ok(path) if kind == Kind::Image => cx.background_spawn(read(path.clone())).await.map(|data| (path, Some(data))),
-                Ok(path) => Ok((path, None)),
+                Ok(Media::Here(path)) if kind == Kind::Image => cx.background_spawn(read(path.clone())).await.map(|data| (Media::Here(path), Some(data))),
+                Ok(media) => Ok((media, None)),
                 Err(why) => Err(why),
             };
             let _ = weak.update(cx, |this, cx| {
@@ -631,10 +631,10 @@ impl Shell {
                         l.items[at].data = data;
                         Stage::Picture
                     }
-                    Ok((path, None)) if kind == Kind::Pdf => Stage::Pages(cx.new(|cx| PdfView::new(&path, cx))),
-                    Ok(_) => {
+                    Ok((Media::Here(path), None)) if kind == Kind::Pdf => Stage::Pages(cx.new(|cx| PdfView::new(&path, cx))),
+                    Ok((media, None)) => {
                         // (a sound's the same one its card plays: it goes on from there)
-                        let playing = if kind == Kind::Audio { linked_media::sound(&file, &shell, cx) } else { linked_media::playing(&file, &shell, cx) };
+                        let playing = if kind == Kind::Audio { linked_media::sound(&file, &shell, cx) } else { linked_media::playing(&file, Some(media), &shell, cx) };
                         playing.update(cx, |p, cx| p.play(cx));
                         cx.observe(&playing, |_, _, cx| cx.notify()).detach();
                         Stage::Playing(playing)
@@ -1200,8 +1200,11 @@ impl Shell {
                 let total = shown.media.as_ref().map_or(0, |f| f.size as usize);
                 let done = got.load(Ordering::Relaxed) as usize;
                 let mut els = vec![poster(to, 1.)];
-                if slow && total > 0 && shown.media.as_ref().is_some_and(|f| f.from.is_some()) {
-                    els.push(note(say("linked_media.fetching", &[
+                let video = shown.kind() == Kind::Video;
+                if slow && video && done == 0 {
+                    els.push(waiting(at(to)));
+                } else if slow && total > 0 && shown.media.as_ref().is_some_and(|f| f.from.is_some()) {
+                    els.push(note(say(if video { "linked_media.fetching_whole" } else { "linked_media.fetching" }, &[
                         ("name", name.into()),
                         ("done", size_said(done).as_str().into()),
                         ("total", size_said(total).as_str().into()),
@@ -1216,14 +1219,21 @@ impl Shell {
                 Some((at(pages_box(window)).child(pages.clone()).into_any_element(), None))
             }
             Stage::Playing(playing) => {
-                if playing.read(cx).failed() {
+                let why = playing.read(cx).why().map(|why| say("linked_media.stopped", &[("name", name.into()), ("why", why.into())]));
+                if playing.read(cx).failed() && why.is_none() {
                     return Some((layer(vec![poster(to, 0.35), note(say("linked_media.not_played", &[("name", name.into())]))]), None));
                 }
                 let peaks = linked_media::peaks(shown.media.as_ref()?);
                 let body = match playing.read(cx).drawn() {
                     Some(frame) => at(to).child(frame),
-                    None => poster(to, 1.),
+                    None => poster(to, if why.is_some() { 0.35 } else { 1. }),
                 };
+                let mut els = vec![body];
+                if playing.read(cx).waits() {
+                    els.push(waiting(at(to)));
+                }
+                // (stopped, its bar still under it: ▶ goes on from where it was)
+                els.extend(why.map(note));
                 let wide = (f32::from(window.viewport_size().width) - 32.).min(if peaks.is_empty() { 820. } else { 560. });
                 let accent = gpui_kit::ActiveTheme::theme(&**cx).primary;
                 let bar = div()
@@ -1234,10 +1244,24 @@ impl Shell {
                     .flex()
                     .justify_center()
                     .child(div().w(px(wide)).child(play::bar(playing, name, &peaks, gpui::white(), accent, cx)));
-                Some((layer(vec![body]), Some(bar.into_any_element())))
+                Some((layer(els), Some(bar.into_any_element())))
             }
         }
     }
+}
+
+/// Over a video that waits for more of it to come: a spinner in its middle.
+fn waiting(over: gpui::Div) -> gpui::Div {
+    use gpui_kit::Sizable as _;
+    over.flex().items_center().justify_center().child(
+        div()
+            .id("video-waits")
+            .p(px(10.))
+            .rounded_full()
+            .bg(gpui::black().opacity(0.45))
+            .child(gpui_kit::spinner::Spinner::new().with_size(px(26.)).color(gpui::white()))
+            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("linked_media.buffering", &[])).build(window, cx)),
+    )
 }
 
 /// A picture the person sent, as it's shown (it came with no file's name).

@@ -77,6 +77,8 @@ mod frames;
 mod model_palette;
 #[cfg(feature = "snapshot")]
 mod new_host_scene;
+#[cfg(feature = "snapshot")]
+mod stream_scene;
 mod permission_mode;
 mod markdown_input;
 mod md_links;
@@ -1525,6 +1527,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("stream:")) {
+            shell.scene_stream(spec.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {

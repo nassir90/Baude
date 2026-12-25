@@ -17,6 +17,11 @@
     "not_fetched": "Couldn't fetch {$name}: {$why}",
     "not_played": "{$name} can't be played here: Open opens it in its app",
     "not_a_pdf": "{$name} can't be read here: Open opens it in its app",
+    "fetching_whole": "This host's Baude is too old to stream. Fetching all of {$name}… {$done} of {$total}",
+    "stopped": "{$name} stopped: {$why}",
+    "lost": "lost the connection to {$host}",
+    "changed": "it was changed on {$host}",
+    "buffering": "Buffering",
     "host_gone": "its host isn't connected",
     "more_actions": "More actions",
     "no_app": "No app here opens {$name}"

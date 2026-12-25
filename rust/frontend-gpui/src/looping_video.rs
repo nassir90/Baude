@@ -17,6 +17,9 @@ use std::{
 
 use gpui::{App, EntityId, RenderImage, Window};
 
+#[cfg(not(target_os = "macos"))]
+use crate::media::Media;
+
 /// The looping GIF drawn for a video: at most this wide, this many frames a second, this long.
 const WIDE: u32 = 480;
 const FPS: f64 = 12.;
@@ -224,7 +227,7 @@ pub fn first(video: &Path, tall: u32) -> Result<First, String> {
 #[cfg(not(target_os = "macos"))]
 pub fn first(video: &Path, tall: u32) -> Result<First, String> {
     let mut got = None;
-    let length = h264(video, Duration::ZERO, &mut |_, yuv| {
+    let length = h264(&Media::Here(video.to_owned()), Duration::ZERO, &mut |_, yuv| {
         got = picture(yuv);
         got.is_none()
     })?;
@@ -300,7 +303,7 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
 #[cfg(not(target_os = "macos"))]
 fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     let mut next = 0.0;
-    h264(video, Duration::ZERO, &mut |at, yuv| {
+    h264(&Media::Here(video.to_owned()), Duration::ZERO, &mut |at, yuv| {
         let at = at.as_secs_f64();
         if at > SECONDS {
             return false;
@@ -333,22 +336,24 @@ pub(crate) fn picture(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<image::
 /// time till frame says to stop; the video's length. (A frame it can't read is skipped, as a player does; said only if
 /// none could be.)
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn h264(video: &Path, from: Duration, frame: &mut dyn FnMut(Duration, &openh264::decoder::DecodedYUV<'_>) -> bool) -> Result<Duration, String> {
-    let file = File::open(video).map_err(|e| format!("{}: {e}", video.display()))?;
-    let size = file.metadata().map_err(|e| e.to_string())?.len();
-    let mut mp4 = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).map_err(|e| format!("{}: {e}", video.display()))?;
+pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration, &openh264::decoder::DecodedYUV<'_>) -> bool) -> Result<Duration, String> {
+    let video = media.path();
+    let (bytes, size) = media.bytes()?;
+    let mut mp4 = mp4::Mp4Reader::read_header(bytes, size).map_err(|e| format!("{}: {e}", video.display()))?;
     let length = mp4.duration();
-    let track = mp4
-        .tracks()
-        .values()
-        .find(|t| matches!(t.media_type(), Ok(mp4::MediaType::H264)))
-        .ok_or_else(|| format!("{}: no H.264 video in it", video.display()))?;
+    let track = h264_track(&mp4).ok_or_else(|| format!("{}: no H.264 video in it", video.display()))?;
     let (id, samples, timescale) = (track.track_id(), track.sample_count(), f64::from(track.timescale().max(1)));
     let start = annex_b(&[track.sequence_parameter_set().map_err(|e| e.to_string())?, track.picture_parameter_set().map_err(|e| e.to_string())?]);
     let mut decoder = openh264::decoder::Decoder::new().map_err(|e| e.to_string())?;
-    // (where to start: the last whole frame that isn't past from)
+    // (where to start: the last whole frame that isn't past from. By its tables, nothing of the video read for it; one
+    // written in fragments has none: looked through)
     let mut begin = 1;
-    if !from.is_zero() {
+    let tables = &track.trak.mdia.minf.stbl;
+    if !from.is_zero() && track.trafs.is_empty() {
+        let runs = tables.stts.entries.iter().map(|e| (e.sample_count, e.sample_delta));
+        let at = crate::media::index::sample_at(runs, (from.as_secs_f64() * timescale) as u64);
+        begin = tables.stss.as_ref().map_or(at, |s| s.entries.iter().copied().take_while(|n| *n <= at).last().unwrap_or(1));
+    } else if !from.is_zero() {
         for i in 1..=samples {
             let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
             if sample.start_time as f64 / timescale > from.as_secs_f64() {
@@ -384,6 +389,31 @@ pub(crate) fn h264(video: &Path, from: Duration, frame: &mut dyn FnMut(Duration,
         Some(why) if !any => Err(format!("{}: {why}", video.display())),
         _ => Ok(length),
     }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn h264_track<R>(mp4: &mp4::Mp4Reader<R>) -> Option<&mp4::Mp4Track>
+where
+    R: std::io::Read + std::io::Seek,
+{
+    mp4.tracks().values().find(|t| matches!(t.media_type(), Ok(mp4::MediaType::H264)))
+}
+
+/// Where in the file each stretch of the video's frames starts, and when it's played.
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn places(media: &Media) -> Option<Vec<(u64, Duration)>> {
+    let (bytes, size) = media.bytes().ok()?;
+    let mp4 = mp4::Mp4Reader::read_header(bytes, size).ok()?;
+    let track = h264_track(&mp4)?;
+    let tables = &track.trak.mdia.minf.stbl;
+    let chunks: Vec<u64> = match (&tables.stco, &tables.co64) {
+        (Some(near), _) => near.entries.iter().map(|o| u64::from(*o)).collect(),
+        (None, Some(far)) => far.entries.clone(),
+        (None, None) => return None,
+    };
+    let runs: Vec<(u32, u32)> = tables.stsc.entries.iter().map(|e| (e.first_chunk, e.samples_per_chunk)).collect();
+    let times = tables.stts.entries.iter().map(|e| (e.sample_count, e.sample_delta));
+    Some(crate::media::index::places(&chunks, &runs, times, track.timescale()))
 }
 
 /// NAL units, each after a start code (OpenH264 reads Annex B).

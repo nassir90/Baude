@@ -1,7 +1,12 @@
 //! Videos, sounds and PDFs shown and played in the app: what's shown of one before it's opened (preview), it being
 //! played (play), its pages (pdf). Files on this machine; one on another host is brought here first
-//! (client_core::host_files).
+//! (client_core::host_files), but for a video played, which comes as it's played (client_core::host_stream).
 
+#[cfg(target_os = "macos")]
+#[path = "loader_mac.rs"]
+mod loader;
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) mod index;
 pub mod pdf;
 pub mod play;
 mod sound;
@@ -12,12 +17,19 @@ mod video;
 mod video;
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
-use client_core::linked_media::Kind;
+use client_core::{host_stream::Stream, linked_media::Kind};
+
+/// What's played: a file here, or one on another host, read as it comes.
+#[derive(Clone)]
+pub enum Media {
+    Here(PathBuf),
+    There(Stream),
+}
 
 /// Its icon where there's no picture of it.
 pub fn icon(kind: Kind) -> &'static str {

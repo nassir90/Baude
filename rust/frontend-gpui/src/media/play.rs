@@ -3,18 +3,17 @@
 
 use std::{
     cell::RefCell,
-    path::PathBuf,
     rc::Rc,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
-use client_core::{copy::say, linked_media::{Kind, clock}};
+use client_core::{copy::say, host_stream::Stream, linked_media::{Kind, clock}};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, Hsla, InteractiveElement, IntoElement, MouseButton, ParentElement, Pixels,
     Point, StatefulInteractiveElement, Styled, Task, WeakEntity, canvas, div, prelude::FluentBuilder, px, relative,
 };
 
-use super::{sound, video};
+use super::{Media, sound, video};
 
 /// What plays one: the system's player, or this app's.
 pub(super) trait Plays {
@@ -31,6 +30,14 @@ pub(super) trait Plays {
     fn failed(&self) -> Option<String> {
         None
     }
+    /// What of it is here, from when to when, if it comes as it's played: none, all of it is.
+    fn loaded(&self) -> Vec<(Duration, Duration)> {
+        Vec::new()
+    }
+    /// Playing, but for what isn't here yet.
+    fn waits(&self) -> bool {
+        false
+    }
     /// A video's next frame taken, if it's time for it: whether there was one.
     fn step(&mut self) -> bool {
         false
@@ -46,11 +53,12 @@ enum State {
     Idle,
     Opening,
     Open(Box<dyn Plays>),
-    Failed,
+    /// Why, where it's not that the file can't be played.
+    Failed(Option<String>),
 }
 
-/// Gives the file to be played, brought here if it's a host's.
-type Bring = dyn Fn(&mut App) -> Task<Result<PathBuf, String>>;
+/// Gives what's to be played: a file here, or a host's.
+type Bring = dyn Fn(&mut App) -> Task<Result<Media, String>>;
 
 /// A file played.
 pub struct Playing {
@@ -61,6 +69,12 @@ pub struct Playing {
     on: bool,
     /// How long it is, as its preview said, till it's opened.
     told: Duration,
+    /// The host's file it's read from as it comes, if it is.
+    stream: Option<Stream>,
+    /// Where it had got to as it failed: gone on from there, tried again.
+    left: Duration,
+    /// Since when it's been opening, or waiting for what isn't here yet.
+    since: Option<Instant>,
     /// Where along its bar the pointer's dragged it, not let go yet.
     dragged: Option<f32>,
     /// Where its bar was last drawn.
@@ -68,6 +82,11 @@ pub struct Playing {
     /// Counts its starts: an earlier one's loop ends.
     turn: usize,
 }
+
+/// What's waited for is said once it's taken this long.
+const SOON: Duration = Duration::from_millis(300);
+/// Waited for this long, and not coming (Stream::lost), it's given up on.
+const LONG: Duration = Duration::from_secs(5);
 
 thread_local! {
     /// The one playing: another started stops it.
@@ -84,15 +103,27 @@ pub fn hush(cx: &mut App) -> bool {
     })
 }
 
+impl Drop for Playing {
+    fn drop(&mut self) {
+        // (one still opening it, on a thread of its own, waits no more)
+        if let Some(stream) = &self.stream {
+            stream.close();
+        }
+    }
+}
+
 impl Playing {
     /// bring: gives the file, as it's first played. told: how long it is, if that's known.
-    pub fn new(kind: Kind, told: Duration, bring: impl Fn(&mut App) -> Task<Result<PathBuf, String>> + 'static) -> Self {
+    pub fn new(kind: Kind, told: Duration, bring: impl Fn(&mut App) -> Task<Result<Media, String>> + 'static) -> Self {
         Self {
             bring: Rc::new(bring),
             kind,
             state: State::Idle,
             on: false,
             told,
+            stream: None,
+            left: Duration::ZERO,
+            since: None,
             dragged: None,
             track: Bounds::default(),
             turn: 0,
@@ -105,13 +136,37 @@ impl Playing {
     }
 
     pub fn failed(&self) -> bool {
-        matches!(self.state, State::Failed)
+        matches!(self.state, State::Failed(_))
+    }
+
+    /// Why it stopped, where that's not that it can't be played: ▶ tries it again.
+    pub fn why(&self) -> Option<&str> {
+        match &self.state {
+            State::Failed(why) => why.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Waiting a moment now for what isn't here yet.
+    pub fn waits(&self) -> bool {
+        self.on && self.since.is_some_and(|s| s.elapsed() >= SOON)
+    }
+
+    /// What of it is here, each stretch as shares (0 to 1) of its length: none, all of it.
+    fn here(&self) -> Vec<(f32, f32)> {
+        let (State::Open(p), length) = (&self.state, self.length().as_secs_f32()) else { return Vec::new() };
+        if length <= 0. {
+            return Vec::new();
+        }
+        let share = |t: Duration| (t.as_secs_f32() / length).clamp(0., 1.);
+        p.loaded().into_iter().map(|(from, to)| (share(from), share(to))).filter(|(from, to)| to > from).collect()
     }
 
     pub fn at(&self) -> Duration {
         match &self.state {
             State::Open(p) => p.at().min(self.length()),
-            _ => Duration::ZERO,
+            State::Opening | State::Failed(_) => self.left,
+            State::Idle => Duration::ZERO,
         }
     }
 
@@ -140,9 +195,10 @@ impl Playing {
         let said = match &self.state {
             State::Idle => "idle",
             State::Opening => "opening",
+            State::Open(_) if self.on && self.since.is_some() => "waiting",
             State::Open(_) if self.on => "playing",
             State::Open(_) => "paused",
-            State::Failed => "failed",
+            State::Failed(_) => "failed",
         };
         (said, self.track)
     }
@@ -180,7 +236,7 @@ impl Playing {
             }
             State::Idle => self.open(cx),
             // (one that couldn't be opened: tried again, its file may be whole now)
-            State::Failed => self.open(cx),
+            State::Failed(_) => self.open(cx),
             State::Opening => {}
         }
         cx.notify();
@@ -192,12 +248,39 @@ impl Playing {
             Video(video::Opened),
         }
         self.state = State::Opening;
+        self.since = Some(Instant::now());
+        self.turn += 1;
+        let turn = self.turn;
+        // (drawn again as it takes a moment, what's waited for said; given up on if its host's lost)
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(SOON).await;
+                let opening = weak.update(cx, |this, cx| {
+                    let opening = this.turn == turn && matches!(this.state, State::Opening);
+                    if opening {
+                        this.give_up();
+                        cx.notify();
+                    }
+                    opening
+                });
+                if !opening.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
         let kind = self.kind;
         let brought = (Rc::clone(&self.bring))(cx);
         cx.spawn(async move |weak, cx| {
             let opened = match brought.await {
-                Ok(path) => {
-                    let read = path.clone();
+                Ok(media) => {
+                    let read = media.clone();
+                    let _ = weak.update(cx, |this, _| {
+                        this.stream = match &media {
+                            Media::There(stream) => Some(stream.clone()),
+                            Media::Here(_) => None,
+                        }
+                    });
                     let opened = cx.background_spawn(async move {
                         if kind == Kind::Video {
                             video::open(&read).map(Opened::Video)
@@ -205,24 +288,41 @@ impl Playing {
                             sound::open(&read).map(Opened::Sound)
                         }
                     });
-                    opened.await.map(|o| (path, o))
+                    opened.await.map(|o| (media, o))
                 }
-                Err(why) => Err(why),
+                Err(why) => {
+                    let _ = weak.update(cx, |this, cx| {
+                        if this.turn == turn {
+                            this.fail(&why, Some(why.clone()));
+                            cx.notify();
+                        }
+                    });
+                    return;
+                }
             };
             let _ = weak.update(cx, |this, cx| {
-                let ready = opened.and_then(|(path, o)| match o {
-                    Opened::Sound(s) => Ok(Box::new(sound::Sound::new(&path, s)) as Box<dyn Plays>),
-                    Opened::Video(v) => Ok(Box::new(video::Video::new(&path, v)?) as Box<dyn Plays>),
+                // (given up on meanwhile)
+                if this.turn != turn {
+                    return;
+                }
+                this.since = None;
+                let ready = opened.and_then(|(media, o)| match o {
+                    Opened::Sound(s) => Ok(Box::new(sound::Sound::new(&media, s)) as Box<dyn Plays>),
+                    Opened::Video(v) => Ok(Box::new(video::Video::new(&media, v)?) as Box<dyn Plays>),
                 });
                 match ready {
                     Ok(mut ready) => {
+                        let left = std::mem::take(&mut this.left);
+                        if !left.is_zero() {
+                            ready.seek(left);
+                        }
                         if this.on {
                             ready.play();
                         }
                         this.state = State::Open(ready);
                         this.follow(cx);
                     }
-                    Err(why) => this.fail(&why),
+                    Err(why) => this.fail(&why, None),
                 }
                 cx.notify();
             });
@@ -230,10 +330,27 @@ impl Playing {
         .detach();
     }
 
-    fn fail(&mut self, why: &str) {
+    /// Failed if it's waited long for what isn't coming: whether it was.
+    fn give_up(&mut self) -> bool {
+        let long = self.since.is_some_and(|s| s.elapsed() > LONG);
+        let Some(why) = self.stream.as_ref().filter(|_| long).and_then(|s| s.failure().or_else(|| s.lost())) else { return false };
+        self.fail(&why, Some(why.clone()));
+        true
+    }
+
+    /// said: why, if it's not that it can't be played (or its host's file stopped coming).
+    fn fail(&mut self, why: &str, said: Option<String>) {
         eprintln!("a linked file not played: {why}");
+        self.left = self.at();
         self.on = false;
-        self.state = State::Failed;
+        self.since = None;
+        self.turn += 1;
+        let stopped = self.stream.take().and_then(|s| {
+            let why = s.failure();
+            s.close();
+            why
+        });
+        self.state = State::Failed(said.or(stopped));
     }
 
     /// Drawn again as it moves on, while it plays (a video's frames as they come; a sound's place a few times a second);
@@ -243,7 +360,7 @@ impl Playing {
         let turn = self.turn;
         let each = Duration::from_millis(if self.kind == Kind::Video { 8 } else { 150 });
         cx.spawn(async move |weak, cx| {
-            let mut still = 0;
+            let (mut still, mut here, mut looked) = (0, Vec::new(), Instant::now());
             loop {
                 cx.background_executor().timer(each).await;
                 let go = weak.update(cx, |this, cx| {
@@ -252,7 +369,7 @@ impl Playing {
                         return false;
                     }
                     if let Some(why) = p.failed() {
-                        this.fail(&why);
+                        this.fail(&why, None);
                         cx.notify();
                         return false;
                     }
@@ -264,10 +381,28 @@ impl Playing {
                         cx.notify();
                         return false;
                     }
-                    if moved || this.kind == Kind::Audio && this.on {
+                    let waits = p.waits();
+                    if waits != this.since.is_some() {
+                        this.since = waits.then(Instant::now);
+                    }
+                    // (what stopped it coming known, or its host lost: no more's to come)
+                    if this.give_up() {
+                        cx.notify();
+                        return false;
+                    }
+                    let State::Open(p) = &mut this.state else { return false };
+                    // (how much of it is here, drawn a few times a second as more comes, playing or not)
+                    let mut more = false;
+                    if this.stream.is_some() && looked.elapsed() >= Duration::from_millis(250) {
+                        looked = Instant::now();
+                        let now = p.loaded();
+                        more = now != here;
+                        here = now;
+                    }
+                    if moved || more || waits || this.kind == Kind::Audio && this.on {
                         cx.notify();
                     }
-                    still = if this.on { 0 } else { still + 1 };
+                    still = if this.on || more { 0 } else { still + 1 };
                     still < 250
                 });
                 if !go.unwrap_or(false) {
@@ -341,9 +476,14 @@ pub fn bar(playing: &Entity<Playing>, name: &str, peaks: &[f32], ink: Hsla, acce
         div()
             .w_full()
             .h(px(tall))
+            .relative()
+            .overflow_hidden()
             .rounded_full()
             .bg(ink.opacity(0.22))
-            .child(div().h_full().rounded_full().bg(accent).w(relative(share)))
+            .children(p.here().into_iter().map(|(from, to)| {
+                div().absolute().top_0().h_full().rounded_full().bg(ink.opacity(0.5)).left(relative(from)).w(relative(to - from))
+            }))
+            .child(div().absolute().top_0().left_0().h_full().rounded_full().bg(accent).w(relative(share)))
             .into_any_element()
     } else {
         let n = peaks.len() as f32;

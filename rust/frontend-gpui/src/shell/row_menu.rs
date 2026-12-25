@@ -195,7 +195,7 @@ impl Shell {
         .detach();
     }
 
-    fn host_label(&self, key: &str) -> String {
+    pub(super) fn host_label(&self, key: &str) -> String {
         self.network
             .read(|app| app.hosts.remotes.get(key).and_then(|r| r.label().map(str::to_owned)))
             .unwrap_or_else(|| key.to_owned())

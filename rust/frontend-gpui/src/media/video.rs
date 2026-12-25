@@ -2,15 +2,18 @@
 //! (OpenH264, as an ask's looping one is), its sound played by rodio, which the frames keep time with.
 
 use std::{
-    path::{Path, PathBuf},
     sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
 use gpui::{AnyElement, IntoElement as _, RenderImage, Styled as _, StyledImage as _};
 
-use super::{play::Plays, sound};
+use super::{Media, index, play::Plays, sound};
 use crate::looping_video;
+
+/// One that comes as it's played is held where there's less than this of it to go on with, till there's this much.
+const FEW: u64 = 96 * 1024;
+const ENOUGH: u64 = 1024 * 1024;
 
 type Frame = (Duration, Arc<RenderImage>);
 
@@ -18,17 +21,29 @@ type Frame = (Duration, Arc<RenderImage>);
 pub struct Opened {
     length: Duration,
     sound: Option<sound::Opened>,
+    /// Where its frames are in the file, and when: of one that comes as it's played.
+    places: Vec<(u64, Duration)>,
 }
 
 /// Slow: call it off the window's thread.
-pub fn open(path: &Path) -> Result<Opened, String> {
-    let length = looping_video::h264(path, Duration::ZERO, &mut |_, _| false)?;
+pub fn open(media: &Media) -> Result<Opened, String> {
+    let length = looping_video::h264(media, Duration::ZERO, &mut |_, _| false)?;
     // (no speakers, or no sound in it: played all the same)
-    Ok(Opened { length, sound: sound::open(path).ok() })
+    let places = match media {
+        Media::Here(_) => None,
+        Media::There(_) => looping_video::places(media),
+    };
+    Ok(Opened { length, sound: sound::open(media).ok(), places: places.unwrap_or_default() })
 }
 
 pub struct Video {
-    path: PathBuf,
+    media: Media,
+    places: Vec<(u64, Duration)>,
+    /// Told to play, and whether it's held for what isn't here yet.
+    on: bool,
+    waits: bool,
+    /// Its frames have all been given.
+    last: bool,
     length: Duration,
     sound: Option<sound::Sound>,
     frames: mpsc::Receiver<Frame>,
@@ -40,11 +55,11 @@ pub struct Video {
 }
 
 /// path's frames from there on, two ahead of what's taken, till no one takes them.
-fn frames(path: &Path, from: Duration) -> mpsc::Receiver<Frame> {
+fn frames(media: &Media, from: Duration) -> mpsc::Receiver<Frame> {
     let (send, frames) = mpsc::sync_channel(2);
-    let path = path.to_owned();
+    let media = media.clone();
     std::thread::spawn(move || {
-        let done = looping_video::h264(&path, from, &mut |at, yuv| {
+        let done = looping_video::h264(&media, from, &mut |at, yuv| {
             // (those before it only decoded: the ones after need them)
             if at + Duration::from_millis(50) < from {
                 return true;
@@ -52,17 +67,61 @@ fn frames(path: &Path, from: Duration) -> mpsc::Receiver<Frame> {
             looping_video::picture(yuv).is_none_or(|p| send.send((at, crate::scene::render_image(p))).is_ok())
         });
         if let Err(why) = done {
-            eprintln!("{}: not played on: {why}", path.display());
+            eprintln!("{}: not played on: {why}", media.path().display());
         }
     });
     frames
 }
 
 impl Video {
-    pub fn new(path: &Path, opened: Opened) -> Result<Self, String> {
-        let sound = opened.sound.map(|sound| sound::Sound::new(path, sound));
-        let frames = frames(path, Duration::ZERO);
-        Ok(Self { path: path.to_owned(), length: opened.length, sound, frames, now: None, next: None, from: Duration::ZERO, since: None })
+    pub fn new(media: &Media, opened: Opened) -> Result<Self, String> {
+        let sound = opened.sound.map(|sound| sound::Sound::new(media, sound));
+        let frames = frames(media, Duration::ZERO);
+        Ok(Self {
+            media: media.clone(),
+            places: opened.places,
+            on: false,
+            waits: false,
+            last: false,
+            length: opened.length,
+            sound,
+            frames,
+            now: None,
+            next: None,
+            from: Duration::ZERO,
+            since: None,
+        })
+    }
+
+    /// Its clock and its sound going, or stopped where they are.
+    fn run(&mut self, on: bool) {
+        if on {
+            self.since.get_or_insert_with(Instant::now);
+        } else {
+            self.from = self.at();
+            self.since = None;
+        }
+        match &mut self.sound {
+            Some(sound) if on => sound.play(),
+            Some(sound) => sound.pause(),
+            None => {}
+        }
+    }
+
+    /// Held where what's here is about to run out (its sound's read by the speakers' own thread, never to wait there),
+    /// and let go on once there's enough and its next frame's ready.
+    fn hold(&mut self) {
+        let Media::There(stream) = &self.media else { return };
+        if !self.on || self.ended() {
+            return;
+        }
+        if self.waits && stream.ahead(ENOUGH) && (self.next.is_some() || self.last) {
+            self.waits = false;
+            self.run(true);
+        } else if !self.waits && !stream.ahead(FEW) {
+            self.waits = true;
+            self.run(false);
+        }
     }
 }
 
@@ -71,18 +130,29 @@ impl Plays for Video {
         if self.ended() {
             self.seek(Duration::ZERO);
         }
-        if let Some(sound) = &mut self.sound {
-            sound.play();
+        self.on = true;
+        // (one that comes as it's played: let go by hold)
+        self.waits = matches!(self.media, Media::There(_));
+        if !self.waits {
+            self.run(true);
         }
-        self.since.get_or_insert_with(Instant::now);
     }
 
     fn pause(&mut self) {
-        self.from = self.at();
-        self.since = None;
-        if let Some(sound) = &mut self.sound {
-            sound.pause();
+        self.on = false;
+        self.waits = false;
+        self.run(false);
+    }
+
+    fn loaded(&self) -> Vec<(Duration, Duration)> {
+        match &self.media {
+            Media::Here(_) => Vec::new(),
+            Media::There(stream) => index::played(&self.places, &stream.here(), self.length, stream.size()),
         }
+    }
+
+    fn waits(&self) -> bool {
+        self.waits
     }
 
     fn at(&self) -> Duration {
@@ -98,10 +168,15 @@ impl Plays for Video {
     }
 
     fn seek(&mut self, to: Duration) {
+        if self.on && !self.waits && matches!(self.media, Media::There(_)) {
+            self.waits = true;
+            self.run(false);
+        }
+        self.last = false;
         self.from = to;
         self.since = self.since.map(|_| Instant::now());
         self.next = None;
-        self.frames = frames(&self.path, to);
+        self.frames = frames(&self.media, to);
         if let Some(sound) = &mut self.sound {
             sound.seek(to);
         }
@@ -122,11 +197,15 @@ impl Plays for Video {
     }
 
     fn step(&mut self) -> bool {
+        self.hold();
         let at = self.at();
         let mut any = false;
         loop {
             if self.next.is_none() {
-                self.next = self.frames.try_recv().ok();
+                match self.frames.try_recv() {
+                    Ok(next) => self.next = Some(next),
+                    Err(e) => self.last = e == mpsc::TryRecvError::Disconnected,
+                }
             }
             // (its first shown before it's played; one that's late passed over)
             match self.next.take() {

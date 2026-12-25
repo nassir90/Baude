@@ -3,7 +3,7 @@
 use std::{
     fs::File,
     io::BufReader,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
@@ -14,9 +14,35 @@ use std::{
 
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source, mixer::Mixer};
 
-use super::{PEAKS, play::Plays};
+use super::{Media, PEAKS, play::Plays};
 
-type Read = Decoder<BufReader<File>>;
+type Read = Decoder<Box<dyn Bytes>>;
+
+/// A file's bytes, here or coming.
+pub(crate) trait Bytes: std::io::Read + std::io::Seek + Send + Sync {}
+impl<T: std::io::Read + std::io::Seek + Send + Sync> Bytes for T {}
+
+impl Media {
+    /// Its bytes from its start, and how many there are.
+    pub(crate) fn bytes(&self) -> Result<(Box<dyn Bytes>, u64), String> {
+        Ok(match self {
+            Self::Here(path) => {
+                let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+                let size = file.metadata().map_err(|e| e.to_string())?.len();
+                (Box::new(BufReader::new(file)), size)
+            }
+            Self::There(stream) => (Box::new(BufReader::new(stream.reader())), stream.size()),
+        })
+    }
+
+    /// Where it is, on its own host.
+    pub(crate) fn path(&self) -> &Path {
+        match self {
+            Self::Here(path) => path,
+            Self::There(stream) => stream.path(),
+        }
+    }
+}
 
 /// A sound ready to be played, and what it's played through.
 pub struct Opened {
@@ -25,15 +51,14 @@ pub struct Opened {
 }
 
 /// The file's sound, ready to be played. Slow: call it off the window's thread.
-pub fn open(path: &Path) -> Result<Opened, String> {
-    Ok(Opened { read: read(path)?, out: speakers()? })
+pub fn open(media: &Media) -> Result<Opened, String> {
+    Ok(Opened { read: read(media)?, out: speakers()? })
 }
 
-fn read(path: &Path) -> Result<Read, String> {
-    let file = File::open(path).map_err(|e| e.to_string())?;
-    let size = file.metadata().map_err(|e| e.to_string())?.len();
-    let mut read = Decoder::builder().with_data(BufReader::new(file)).with_byte_len(size).with_seekable(true).with_coarse_seek(true);
-    if let Some(ending) = path.extension().and_then(|e| e.to_str()) {
+fn read(media: &Media) -> Result<Read, String> {
+    let (bytes, size) = media.bytes()?;
+    let mut read = Decoder::builder().with_data(bytes).with_byte_len(size).with_seekable(true).with_coarse_seek(true);
+    if let Some(ending) = media.path().extension().and_then(|e| e.to_str()) {
         read = read.with_hint(&ending.to_lowercase());
     }
     read.build().map_err(|e| e.to_string())
@@ -43,7 +68,7 @@ fn read(path: &Path) -> Result<Read, String> {
 pub fn shape(path: &Path) -> Result<(Duration, Vec<f32>), String> {
     /// (a moment's samples)
     const EACH: usize = 1024;
-    let read = read(path)?;
+    let read = read(&Media::Here(path.to_owned()))?;
     let told = read.total_duration();
     let (rate, channels) = (f64::from(read.sample_rate()), f64::from(read.channels()));
     let mut loud: Vec<f32> = Vec::new();
@@ -110,7 +135,7 @@ fn speakers() -> Result<Arc<Speakers>, String> {
 
 /// A sound being played.
 pub struct Sound {
-    path: PathBuf,
+    media: Media,
     player: Arc<Sink>,
     length: Duration,
     muted: bool,
@@ -121,21 +146,21 @@ pub struct Sound {
 
 impl Sound {
     /// opened (open's), not yet playing.
-    pub fn new(path: &Path, Opened { read, out }: Opened) -> Self {
+    pub fn new(media: &Media, Opened { read, out }: Opened) -> Self {
         let player = Sink::connect_new(&out.mixer);
         player.pause();
         let length = read.total_duration().unwrap_or_default();
         player.append(read);
         let muted = super::silent();
         player.set_volume(if muted { 0. } else { 1. });
-        Self { path: path.to_owned(), player: Arc::new(player), length, muted, moving: None, _out: out }
+        Self { media: media.clone(), player: Arc::new(player), length, muted, moving: None, _out: out }
     }
 }
 
 impl Plays for Sound {
     fn play(&mut self) {
         // (ended: played again from its start)
-        if self.player.empty() && let Ok(read) = read(&self.path) {
+        if self.player.empty() && let Ok(read) = read(&self.media) {
             self.moving = None;
             self.player.append(read);
         }
@@ -160,16 +185,16 @@ impl Plays for Sound {
 
     fn seek(&mut self, to: Duration) {
         if self.player.empty() {
-            let Ok(read) = read(&self.path) else { return };
+            let Ok(read) = read(&self.media) else { return };
             self.player.append(read);
         }
         let there = Arc::new(AtomicBool::new(false));
         self.moving = Some((to, Arc::clone(&there)));
         // (moved on a thread of its own: it waits for the speakers to have taken it, which unplugged ones never do)
-        let (player, path) = (Arc::clone(&self.player), self.path.clone());
+        let (player, media) = (Arc::clone(&self.player), self.media.clone());
         std::thread::spawn(move || {
             if let Err(e) = player.try_seek(to) {
-                eprintln!("{}: not moved to {to:?}: {e}", path.display());
+                eprintln!("{}: not moved to {to:?}: {e}", media.path().display());
             }
             there.store(true, Ordering::Release);
         });

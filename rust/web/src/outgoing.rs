@@ -9,11 +9,13 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use client_core::{
     connection::Error,
     copy::say,
+    queue::Taken,
     filesend::{GivenFile, Progress, progress_said},
     inboxask::Attachment,
     resend::{Attached, KeptFile, Sent, SentTo, Unanswered},
     rt,
-    state::HostItem,
+    state::{AppState, HostItem},
+    wire::types::QueuedMessage,
 };
 use futures_channel::oneshot;
 use leptos::prelude::*;
@@ -33,10 +35,17 @@ pub struct Going {
     asked_by: Option<String>,
     /// Sent before the page was loaded.
     again: bool,
+    /// Written while another was on its way to the same chat: queued behind the turn that one begins.
+    behind: bool,
+    /// Given to its host (or its files are); till then it's here to change.
+    out: bool,
+    /// Sent now once it's queued: its ↑ pressed before its host had it.
+    now: bool,
     done: Option<Done>,
 }
 
-/// One come back: its words and files, for its box, and why (none: cancelled).
+/// One come back: its words and files, for its box, and why (none: cancelled, or to be edited). id: as it's kept in
+/// the browser still ("": it isn't).
 #[derive(Clone)]
 pub struct Back {
     id: String,
@@ -44,6 +53,8 @@ pub struct Back {
     pub words: String,
     pub files: Vec<Attached>,
     pub why: Option<String>,
+    /// Put after what's written in the box since (a queued message's Edit), not before it.
+    pub after: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -88,6 +99,19 @@ fn label(app: &client_core::state::AppState, host: &str) -> Option<String> {
     app.hosts.remotes.get(host).and_then(|r| r.label()).map(str::to_owned)
 }
 
+impl Going {
+    /// Whether it's queued by its chat's host, not sent at once: what's attached can't wait there.
+    fn queues(&self, app: &AppState) -> bool {
+        let SentTo::Chat(chat) = &self.message.to else { return false };
+        self.message.files.is_empty()
+            && (self.behind || app.session(chat).is_some_and(|c| client_core::queue::waits(c, None)))
+    }
+
+    fn turn(&self) -> QueuedMessage {
+        client_core::queue::message_as(self.message.id.clone(), self.message.text.trim())
+    }
+}
+
 impl Outgoing {
     /// The page's, with what was on its way as it was last left.
     pub fn new(account: String, shell: &Shell) -> Self {
@@ -101,12 +125,17 @@ impl Outgoing {
             account: StoredValue::new(account),
         };
         for (message, asked_by) in this.kept() {
+            // (deleted, its host not heard to agree by the time the page was left)
+            if message.cancelled {
+                if let SentTo::Chat(chat) = &message.to { this.unqueue(shell, chat.clone(), message.id.clone()); }
+                continue;
+            }
             let from = match (&message.to, &message.chat) {
-                (SentTo::Chat(chat), _) | (SentTo::Ask(_), Some(chat)) => Whose { host: chat.host.clone(), field: "session", key: chat.id.clone() },
+                (SentTo::Chat(chat), _) | (SentTo::Ask(_), Some(chat)) => Whose::chat(chat),
                 (SentTo::Ask(ask), None) => Whose { host: ask.host.clone(), field: "ask", key: ask.id.clone() },
             };
             let to = message.to.clone();
-            this.going.update(|g| g.push(Going { message, from, asked_by, again: true, done: None }));
+            this.going.update(|g| g.push(Going { message, from, asked_by, again: true, behind: false, out: false, now: false, done: None }));
             this.pump(shell, &to);
         }
         let shell = shell.clone();
@@ -163,7 +192,8 @@ impl Outgoing {
         });
         drop(self.claim(&message.id));
         self.keep(&message, asked_by.as_deref());
-        self.going.update(|g| g.push(Going { message, from, asked_by, again: false, done }));
+        let behind = self.going.with_untracked(|g| g.iter().any(|g| g.message.to == to));
+        self.going.update(|g| g.push(Going { message, from, asked_by, again: false, behind, out: false, now: false, done }));
         self.pump(shell, &to);
     }
 
@@ -182,8 +212,27 @@ impl Outgoing {
         if self.sending.with_value(|s| s.iter().any(|(line, _)| line == to)) {
             return;
         }
-        let Some(next) = self.going.with_untracked(|g| g.iter().find(|g| g.message.to == *to).cloned()) else { return };
+        let Some(mut next) = self.going.with_untracked(|g| g.iter().find(|g| g.message.to == *to).cloned()) else { return };
+        // (one sent again: the way it went the first time)
+        let queued = if next.again { next.message.queued } else { shell.network.read(|app| next.queues(app)) };
+        (next.message.queued, next.out) = (queued, true);
+        if queued { self.keep(&next.message, None); }
+        self.change(&next.message.id, |g| (g.message.queued, g.out) = (queued, true));
         let (this, shell, line) = (*self, shell.clone(), to.clone());
+        if let (true, SentTo::Chat(chat)) = (queued, to) {
+            let (chat, turn) = (chat.clone(), next.turn());
+            shell.network.queue_adding(&chat.host, &chat.id, &turn);
+            let task = rt::spawn(async move {
+                let there = shell.network.client(&chat.host).is_some();
+                let answer = if there || next.again { shell.network.queue_message(&chat, &turn, next.again).await } else {
+                    shell.network.queue_added(&chat.host, &chat.id, &turn.id);
+                    Err(Error::Closed)
+                };
+                this.queued(&shell, next, chat, answer, there);
+            });
+            self.sending.update_value(|s| s.push((line, task)));
+            return;
+        }
         let task = rt::spawn(async move {
             let attached: Vec<_> = next.message.files.iter().cloned().filter_map(KeptFile::attached).collect();
             let sent = Sent {
@@ -247,6 +296,94 @@ impl Outgoing {
         }).await
     }
 
+    /// Its host's answer to one queued.
+    fn queued(&self, shell: &Shell, sent: Going, chat: HostItem, answer: Result<Taken, Error>, there: bool) {
+        let id = sent.message.id.clone();
+        let now = self.going.with_untracked(|g| g.iter().any(|g| g.message.id == id && g.now));
+        match answer {
+            Ok(Taken { kept, resent }) => {
+                // (its host's queue has it from here, or its agent at once: shown as said till its chat has it)
+                if !kept && !resent {
+                    let after = sent.message.after.unwrap_or_else(|| shell.network.length(&chat.host, &chat.id));
+                    shell.network.said_with(&chat.host, &chat.id, &id, &sent.message.text, &[], after);
+                }
+                shell.catch_up();
+                self.gone(&id);
+                if now && kept { self.send_now(shell, &chat, &id, Vec::new()); }
+                self.next(shell, &sent.message.to);
+            }
+            Err(why) => self.answered(shell, sent, Vec::new(), "", Err(why), there),
+        }
+    }
+
+    fn change(&self, id: &str, change: impl FnOnce(&mut Going)) {
+        self.going.update(|g| if let Some(g) = g.iter_mut().find(|g| g.message.id == id) { change(g) });
+    }
+
+    /// Of those on their way to a chat (to_chat), what the chat shows: those said, and those that wait for its queue.
+    pub fn shown_in(&self, app: &AppState, chat: &HostItem) -> (Vec<Going>, Vec<QueuedMessage>) {
+        let queue = client_core::queue::queued(app, chat);
+        let (waiting, said): (Vec<_>, Vec<_>) = self.to_chat(chat).into_iter()
+            .filter(|g| !queue.iter().any(|t| t.id == g.message.id))
+            .partition(|g| if g.out { g.message.queued } else { g.queues(app) });
+        (said, waiting.iter().map(Going::turn).collect())
+    }
+
+    /// A queued message taken out: one its host's still being given is no longer sent, its host told to drop it.
+    /// false: its host's to do.
+    fn withdraw(&self, shell: &Shell, chat: &HostItem, id: &str) -> bool {
+        let Some(sent) = self.going.with_untracked(|g| g.iter().find(|g| g.message.id == id).cloned()) else { return false };
+        self.gone(id);
+        if sent.out {
+            self.keep(&Unanswered { cancelled: true, ..sent.message.clone() }, None);
+            self.unqueue(shell, chat.clone(), id.to_owned());
+            self.next(shell, &sent.message.to);
+        }
+        true
+    }
+
+    /// One stopped on its way to a chat's queue taken out of it, however long its host takes to hear so: kept till it
+    /// has, for the page as it's next loaded.
+    fn unqueue(&self, shell: &Shell, chat: HostItem, id: String) {
+        let (this, network) = (*self, shell.network.clone());
+        network.queue_added(&chat.host, &chat.id, &id);
+        rt::detach(async move {
+            if network.queue_dropped(&chat, &id, true).await.is_ok() { this.gone(&id); }
+        });
+    }
+
+    /// A queued message's ✕.
+    pub fn delete(&self, shell: &Shell, chat: &HostItem, id: &str) {
+        if self.withdraw(shell, chat, id) { return; }
+        let (this, shell, chat, id) = (*self, shell.clone(), chat.clone(), id.to_owned());
+        rt::detach(async move {
+            if let Err(why) = shell.network.queue_dropped(&chat, &id, false).await { this.said_why(&chat, why.to_string()); }
+        });
+    }
+
+    /// A queued message's ⟳: back in the box, after what's written there, and out of the queue.
+    pub fn edit(&self, shell: &Shell, chat: &HostItem, id: &str, words: String) {
+        self.back.update(|b| b.push(Back { id: String::new(), to: Whose::chat(chat), words, files: Vec::new(), why: None, after: true }));
+        self.delete(shell, chat, id);
+    }
+
+    /// A queued message's ↑: it and those before it, now. moving: what's running in the chat, moved to the background
+    /// first.
+    pub fn send_now(&self, shell: &Shell, chat: &HostItem, id: &str, moving: Vec<String>) {
+        if self.going.with_untracked(|g| g.iter().any(|g| g.message.id == id)) {
+            return self.change(id, |g| g.now = true);
+        }
+        let (this, shell, chat, id) = (*self, shell.clone(), chat.clone(), id.to_owned());
+        rt::detach(async move {
+            if let Err(why) = shell.network.queue_send(&chat, &id, moving).await { this.said_why(&chat, why.to_string()); }
+        });
+    }
+
+    /// What went wrong with a chat's queue, said over its box.
+    pub fn said_why(&self, chat: &HostItem, why: String) {
+        self.back.update(|b| b.push(Back { id: String::new(), to: Whose::chat(chat), words: String::new(), files: Vec::new(), why: Some(why), after: false }));
+    }
+
     fn answered(&self, shell: &Shell, sent: Going, mut files: Vec<Attached>, text: &str, answer: Result<(), Error>, there: bool) {
         let m = &sent.message;
         match answer {
@@ -276,7 +413,7 @@ impl Outgoing {
                 // (one this page no longer has isn't put back as if it could be sent)
                 files.retain(crate::picked::here);
                 let why = if there || sent.again { why.to_string() } else { say("server.host_offline", &[]) };
-                self.back.update(|b| b.push(Back { id: m.id.clone(), to, words: m.text.clone(), files, why: Some(why) }));
+                self.back.update(|b| b.push(Back { id: m.id.clone(), to, words: m.text.clone(), files, why: Some(why), after: false }));
             }
         }
         self.next(shell, &m.to);
@@ -352,14 +489,21 @@ impl Outgoing {
         let away = shell.network.client(host(&to)).is_none();
         let mut line: Vec<_> = self.going.with_untracked(|g| g.iter().filter(|g| g.message.to == to).skip_while(|g| g.message.id != id).cloned().collect());
         if !away { line.truncate(1); }
-        for m in &line { self.gone(&m.message.id); }
+        for m in &line {
+            self.gone(&m.message.id);
+            if let (true, true, SentTo::Chat(chat)) = (m.out, m.message.queued, &to) {
+                self.keep(&Unanswered { cancelled: true, ..m.message.clone() }, None);
+                self.unqueue(shell, chat.clone(), m.message.id.clone());
+            }
+        }
         self.files.update(|f| f.retain(|(id, ..)| !line.iter().any(|m| m.message.id == *id)));
         self.back.update(|b| b.extend(line.into_iter().map(|sent| Back {
-            id: sent.message.id,
+            id: String::new(),
             to: sent.from,
             words: sent.message.text,
             files: sent.message.files.into_iter().filter_map(KeptFile::attached).filter(crate::picked::here).collect(),
             why: None,
+            after: false,
         })));
         self.next(shell, &to);
     }
@@ -377,7 +521,7 @@ impl Outgoing {
     pub fn taken(&self, whose: &Whose) -> Vec<Back> {
         if !self.back.with(|b| b.iter().any(|b| b.to == *whose)) { return Vec::new(); }
         let taken: Vec<_> = self.back.try_update(|b| b.extract_if(.., |b| b.to == *whose).collect()).unwrap_or_default();
-        taken.iter().for_each(|b| self.gone(&b.id));
+        taken.iter().filter(|b| !b.id.is_empty()).for_each(|b| self.gone(&b.id));
         taken
     }
 
@@ -418,6 +562,35 @@ pub fn forget(storage: &web_sys::Storage) {
     }
 }
 
+/// What's said under a message its host hasn't confirmed it has, and whether it can be cancelled: going, its files are
+/// still on their way.
+pub fn unconfirmed(shell: &Shell, on: String, id: String, named: String, going: Signal<bool>) -> Memo<Option<(String, bool)>> {
+    let shell = shell.clone();
+    Memo::new(move |_| shell.read(|app| {
+        // (its files still going: it's not been given to its host at all)
+        let going = going.get();
+        client_core::resend::unconfirmed(app, &on, &id, &named).map(|(why, there)| (why, !there || going))
+            .or(going.then(|| (String::new(), true)))
+    }))
+}
+
+/// unconfirmed, drawn, with Cancel.
+#[component]
+pub fn Under(id: String, said: Memo<Option<(String, bool)>>) -> impl IntoView {
+    let (shell, outgoing) = (crate::app::shell(), outgoing());
+    move || said.get().map(|(why, cancels)| {
+        let (shell, id) = (shell.clone(), id.clone());
+        view! {
+            <div class="unconfirmed dim-label caption" role="status">{why}
+                {cancels.then(|| view! {
+                    <button type="button" class="link-button" title=say("unanswered.cancel_tip", &[])
+                        on:click=move |_| outgoing.cancel(&shell, &id)>{say("common.cancel", &[])}</button>
+                })}
+            </div>
+        }
+    })
+}
+
 /// Messages on their way, each as the chat shows what you say, and under one its host hasn't confirmed it has, that and
 /// Cancel.
 #[component]
@@ -431,20 +604,11 @@ pub fn Unsent(#[prop(into)] messages: Signal<Vec<Going>>) -> impl IntoView {
                 let id = id.clone();
                 Memo::new(move |_| outgoing.files.with(|f| f.iter().filter(|(m, ..)| *m == id).map(|(_, f, done)| (f.clone(), *done)).collect::<Vec<_>>()))
             };
-            let under = {
-                let (shell, id, kept) = (shell.clone(), id.clone(), g.message.named.clone());
-                Memo::new(move |_| shell.read(|app| {
-                    // (its files still going: it's not been given to its host at all)
-                    let going = files.with(|f| !f.is_empty());
-                    client_core::resend::unconfirmed(app, &on, &id, &kept).map(|(why, there)| (why, !there || going))
-                        .or(going.then(|| (String::new(), true)))
-                }))
-            };
+            let under = unconfirmed(&shell, on, id.clone(), g.message.named.clone(), Signal::derive(move || files.with(|f| !f.is_empty())));
             let pictures = g.message.files.iter().cloned().filter_map(KeptFile::attached).filter_map(|a| inline(&a))
                 .filter(|a| a.media_type.starts_with("image/"))
                 .map(|a| view! { <img src=format!("data:{};base64,{}", a.media_type, STANDARD.encode(&a.data)) alt=""/> }).collect::<Vec<_>>();
             let words = g.message.text.clone();
-            let shell = shell.clone();
             view! {
                 <div class="message unsent">
                     {(!pictures.is_empty()).then(|| view! { <div class="message user sent-pictures">{pictures}</div> })}
@@ -461,17 +625,7 @@ pub fn Unsent(#[prop(into)] messages: Signal<Vec<Going>>) -> impl IntoView {
                             </div></div>
                         }
                     }).collect::<Vec<_>>()}
-                    {move || under.get().map(|(why, cancels)| {
-                        let (shell, id) = (shell.clone(), id.clone());
-                        view! {
-                            <div class="unconfirmed dim-label caption" role="status">{why}
-                                {cancels.then(|| view! {
-                                    <button type="button" class="link-button" title=say("unanswered.cancel_tip", &[])
-                                        on:click=move |_| outgoing.cancel(&shell, &id)>{say("common.cancel", &[])}</button>
-                                })}
-                            </div>
-                        }
-                    })}
+                    <Under id=id said=under/>
                 </div>
             }
         }/>

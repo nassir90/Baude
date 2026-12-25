@@ -23,6 +23,7 @@ mod markdownview;
 mod outgoing;
 mod overlay;
 mod picked;
+mod queue;
 mod rowmenu;
 mod server;
 mod settings;

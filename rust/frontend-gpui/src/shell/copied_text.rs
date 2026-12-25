@@ -182,6 +182,7 @@ mod scene {
                 failed: false,
                 ended: true,
                 interrupted: false,
+                background: None,
             })
         };
         let run = |id: &str, said: &str| {

@@ -41,7 +41,7 @@ pub(super) struct Held {
 #[derive(Clone)]
 enum What {
     /// In the message itself, its bytes shared with the large view.
-    Inline { name: String, media_type: String, data: Arc<[u8]> },
+    Inline { name: String, media_type: String, data: Arc<client_core::encoded::Encoded> },
     /// Sent to the chat's host as a file, read from where it is as it goes.
     File(GivenFile, Progress),
 }
@@ -51,7 +51,7 @@ impl Held {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let what = match attached {
-            Attached::Inline(a) => What::Inline { name: a.name, media_type: a.media_type, data: a.data.into() },
+            Attached::Inline(a) => What::Inline { name: a.name, media_type: a.media_type, data: Arc::new(a.data.into()) },
             Attached::File(file) => What::File(file, Progress::default()),
         };
         Held { id, what }

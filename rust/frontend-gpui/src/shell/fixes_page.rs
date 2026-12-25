@@ -75,7 +75,7 @@ impl FixesHost for Shell {
         cx.notify();
     }
 
-    fn fixes_open_picture(&mut self, data: Arc<[u8]>, name: String, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn fixes_open_picture(&mut self, data: Arc<client_core::encoded::Encoded>, name: String, path: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let shown = Shown { data, name, path, ..Default::default() };
         self.open_picture_among(&shown, Some(vec![shown.clone()]), None, window, cx);
     }

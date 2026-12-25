@@ -2,6 +2,7 @@
 //! panel, in the desktop's layout
 //! and sizes (schema/tokens), dressed by the theme's skin where it has one.
 
+use frontend_gpui::composer_corner::{self, Corner, HOLD_WORDS};
 #[allow(unused_imports)]
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{collections::BTreeSet, rc::Rc};
@@ -30,7 +31,6 @@ use gpui_kit::{
 };
 
 use super::{
-    composer_corner::{self, Corner, HOLD_WORDS},
     Menu, Shell, sidebar_tree as tree,
     skin::{Skin, hsla},
 };
@@ -337,7 +337,8 @@ impl Render for Shell {
                     composer.update(cx, |input, cx| input.focus(window, cx));
                     window.dispatch_action(Box::new(gpui_kit::input::IndentInline), cx);
                 } else {
-                    composer.update(cx, |input, cx| input.insert(ch.to_string(), window, cx));
+                    // (as a key pressed: the / list opens only on one)
+                    composer.update(cx, |input, cx| gpui::EntityInputHandler::replace_text_in_range(input, None, &ch.to_string(), window, cx));
                 }
                 window.request_animation_frame();
             } else {
@@ -458,7 +459,7 @@ impl Render for Shell {
             let paths = std::mem::take(&mut self.scene_attach);
             self.attach_paths(paths, cx);
         }
-        // (the type:TEXT scene: once the chat's box is its host's, filled as typing would fill it)
+        // (the type:TEXT scene: once the chat's box is its host's, filled as typing would fill it; say:TEXT, then sent)
         if self.host_draft_open()
             && self.scene_type.is_some()
             && self.scene_type_since.get_or_insert_with(std::time::Instant::now).elapsed() > std::time::Duration::from_secs(3)
@@ -466,6 +467,9 @@ impl Render for Shell {
         {
             let composer = self.composer.clone();
             composer.update(cx, |input, cx| input.set_value(text, window, cx));
+            if self.scene_say {
+                self.send(window, cx);
+            }
         } else if self.scene_type.is_some() {
             window.request_animation_frame();
         }
@@ -600,18 +604,12 @@ impl Render for Shell {
             None => chat.into_any_element(),
         };
         let workspace = div().flex().flex_row().flex_1().min_h_0().min_w_0().children(sidebar).child(main).children(panel);
-        Self::panel_frame_listeners(div(), cx)
+        // (someone using the window: an automatic update's restart waits a minute after)
+        super::app_update::counting_use(Self::panel_frame_listeners(div(), cx))
             // (the root tracked: what has the focus is under it, or it's given back (focus_drawn))
             .track_focus(&self.root_focus)
-            // (someone using the window: an automatic update's restart waits a minute after)
-            .capture_any_mouse_down(|_, window, _| {
-                super::app_update::used();
-                // (a click on GPUI's own: its keys back from a native page that had them)
-                frontend_gpui::keys_to_gpui(window);
-            })
-            .capture_key_down(|_, _, _| super::app_update::used())
-            .on_scroll_wheel(|_, _, _| super::app_update::used())
-            .on_mouse_move(|_, _, _| super::app_update::used())
+            // (a click on GPUI's own: its keys back from a native page that had them)
+            .capture_any_mouse_down(|_, window, _| frontend_gpui::keys_to_gpui(window))
             .relative()
             .size_full()
             .overflow_hidden()
@@ -1355,9 +1353,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         };
         // (on a Mac clear of the window's own close, minimise and zoom buttons, at the bar's left (TitleBar's
         // traffic_light_position): under them, the sidebar's toggle sat on them; full screen, they're hidden)
-        // (the health light 12 from the sidebar's button (BaudeInternal#561))
+        // (the health light close to the sidebar's button: P951)
         let left = row()
-            .gap(px(12.))
+            .gap(px(2.))
             .pl(px(frontend_gpui::header::start_inset(fullscreen)))
             .child(wear(
                 "sidebar-toggle",
@@ -1402,30 +1400,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let right = row()
             .gap(px(4.))
             .pr(px(4.))
-            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
-                el.child(wear(
-                    "fast",
-                    &fast_look,
-                    false,
-                    icon_button("fast-button")
-                        .tooltip(say(if model_value.as_deref().is_some_and(|m| m.starts_with("codex/")) {
-                            "chat_header.codex_fast_tip"
-                        } else {
-                            "chat_header.fast_tip"
-                        }, &[]))
-                        .child(tinted(
-                            "baude/baude-fast-symbolic.svg",
-                            if fast {
-                                theme.warning
-                            } else {
-                                ink_of(&fast_look)
-                            },
-                        ))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.setting(ChatSetting::Fast(!fast), cx)
-                        })),
-                ))
-            })
             .when_some(provider, |el, picker| {
                 let enabled = picker.choices.len() > 1;
                 let tip = if enabled { "chat_header.provider_tip" } else { "chat_header.provider_tip_only" };
@@ -1453,6 +1427,31 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     ),
                     menu_for(Menu::Account),
                 ))
+            })
+            // (close to the model it's for, after where that runs: P951)
+            .when(selected.is_some_and(|m| m.fast) || fast, |el| {
+                el.child(div().mr(px(-2.)).child(wear(
+                    "fast",
+                    &fast_look,
+                    false,
+                    icon_button("fast-button")
+                        .tooltip(say(if model_value.as_deref().is_some_and(|m| m.starts_with("codex/")) {
+                            "chat_header.codex_fast_tip"
+                        } else {
+                            "chat_header.fast_tip"
+                        }, &[]))
+                        .child(tinted(
+                            "baude/baude-fast-symbolic.svg",
+                            if fast {
+                                theme.warning
+                            } else {
+                                ink_of(&fast_look)
+                            },
+                        ))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.setting(ChatSetting::Fast(!fast), cx)
+                        })),
+                )))
             })
             .child(hang(
                 wear(
@@ -3203,7 +3202,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                 .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx)))
         });
-        let corner = Corner::default().button(Some(attach)).chip(hold).button(work_mic)
+        let corner = Corner::default().line(window.rem_size() * 1.25).button(Some(attach)).chip(hold).button(work_mic)
             .button((!holding || working || voice).then_some(send));
         // (over the buttons, on no one of them: whichever is there while it's open)
         let picker = (self.voice.menu && !self.voice.pick_meta && !self.drawing_inactive).then(|| {

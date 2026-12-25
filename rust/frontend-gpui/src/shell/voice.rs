@@ -1,7 +1,7 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
 use super::*;
-use super::composer_corner::Corner;
+use frontend_gpui::composer_corner::Corner;
 use baude_voice::picker::{Account, Choice, Settings};
 use baude_voice::provider::Provider;
 use baude_voice::{SpaceAction, Call, Controls, Engine, Event, decision};
@@ -193,7 +193,7 @@ impl Voice {
         }
     }
 }
-/// A dictated message's last words on their way, and the floating card its dictation was over with, if it was shown.
+/// A dictated message's last words on their way, and the card it was sent under, if it was shown.
 pub(super) struct Leaves {
     pub words: baude_voice::Leaving,
     pub card: Option<super::voice_widget::Look>,
@@ -201,7 +201,7 @@ pub(super) struct Leaves {
 
 impl Shell {
     /// The box dictated into sent, holding `current`: its words leave with it, dictation going on for the next message
-    /// unless this ends it (`end`, the card's ↵, one stopped already).
+    /// unless this ends it (`end`, one stopped already).
     pub(super) fn dictation_leaves(&mut self, current: &str, end: bool, cx: &mut Context<Self>) -> Option<Leaves> {
         let card = (self.voice.floating || self.viewer_card().is_some()).then(|| self.widget_look()).flatten();
         let words = baude_voice::Dictation::leave(&mut self.voice.dictation, current, end)?;
@@ -210,15 +210,28 @@ impl Shell {
             self.float_voice(false, cx);
             self.voice.clear_dictation();
         }
-        Some(Leaves { words, card: card.filter(|_| over) })
+        Some(Leaves { words, card })
     }
 
     /// A message's last words never came: said, on a card too if that's where it was sent from (the main window
     /// covered). `nothing`: none of it was heard, so none was sent.
     pub(super) fn words_missed(&mut self, card: Option<super::voice_widget::Look>, nothing: bool, why: String, cx: &mut Context<Self>) {
-        use super::voice_widget::Status;
         self.toast(why, cx);
-        let Some(mut look) = card.filter(|_| self.voice.dictation.is_none() && self.voice.call.is_none()) else { return };
+        let Some(look) = card else { return };
+        if self.voice.dictation.is_none() {
+            return self.failed_card(look, nothing, cx);
+        }
+        // (a recogniser that's failed ends the dictation going on too, at its own next look: said once it has)
+        cx.spawn(async move |owner, cx| {
+            cx.background_executor().timer(Duration::from_millis(200)).await;
+            let _ = owner.update(cx, |s, cx| s.failed_card(look, nothing, cx));
+        })
+        .detach();
+    }
+
+    fn failed_card(&mut self, mut look: super::voice_widget::Look, nothing: bool, cx: &mut Context<Self>) {
+        use super::voice_widget::Status;
+        if self.voice.dictation.is_some() || self.voice.call.is_some() { return; }
         look.status = Some(if nothing { Status::NotSent } else { Status::Short });
         self.voice.epoch += 1;
         self.voice.failed_card = Some(look);
@@ -678,7 +691,7 @@ impl Shell {
         let media = match path {
             Some(path) => super::linked_media::File::here(path.as_ref()).expect("local media fixture").shown(),
             None => super::lightbox::Shown {
-                data: include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").as_slice().into(),
+                data: std::sync::Arc::new(include_bytes!("../../../../tests/parity/fixtures/gallery/docs/flow.png").to_vec().into()),
                 name: "flow.png".into(), ..Default::default()
             },
         };
@@ -1193,11 +1206,8 @@ impl Shell {
                             } else {
                                 this.send_box(super::outgoing::How { now, dictated: true }, window, cx);
                             }
-                            // (dictation goes on, into the emptied box, unless this send was its end; one that
-                            // couldn't go left its words where they are)
-                            let Some(d) = this.voice.dictation.as_mut().filter(|d| d.started() == started) else { return false };
-                            d.stayed();
-                            return true;
+                            // (dictation goes on, into the emptied box; one that couldn't go left its words where they are)
+                            return this.voice.dictation.as_ref().is_some_and(|d| d.started() == started);
                         }
                         if result.is_err() && d.recording() {
                             let draft = d.recovery_draft();
@@ -2178,7 +2188,7 @@ impl super::voice_widget::Act for WidgetActs {
                 && s.voice.widget_target() == self.target.as_ref()
                 && let Some(d) = &mut s.voice.dictation
             {
-                d.finish_and_send();
+                d.send_from_card();
                 cx.notify();
             }
         });
@@ -2203,6 +2213,12 @@ impl super::voice_widget::Act for WidgetActs {
 }
 
 impl Shell {
+    /// The floating card's buttons, as it has them, with no card up (a hidden run's would show).
+    #[cfg(feature = "snapshot")]
+    pub(super) fn scene_card(&self, cx: &mut Context<Self>) -> Rc<dyn super::voice_widget::Act> {
+        Rc::new(WidgetActs { floating: true, owner: cx.weak_entity(), epoch: self.voice.epoch, target: self.voice.widget_target().cloned() })
+    }
+
     pub(super) fn voice_destination(&self, item: &HostItem, session: &Session) -> bool {
         session.archived != Some(true)
             && session.draft != Some(true)

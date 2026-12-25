@@ -212,8 +212,7 @@ fn counts(f: &FileChange, look: &Look) -> AnyElement {
 
 /// How wide words are at a size.
 pub fn wide(said: &str, size: f32, window: &Window) -> f32 {
-    let run = window.text_style().to_run(said.len());
-    f32::from(window.text_system().layout_line(said, px(size), &[run], None).width)
+    crate::prefs_kit::text_width(said, size, gpui::FontWeight::NORMAL, window)
 }
 
 /// How wide the dock and the log are.

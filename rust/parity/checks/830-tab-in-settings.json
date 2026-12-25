@@ -1,0 +1,7 @@
+{
+ "id": "830-tab-in-settings",
+ "rows": [],
+ "feature": "Settings can be walked and changed by keyboard (BaudeInternal#830)",
+ "check": "Given Settings open (in Baude, or in Record), when Tab is pressed again and again, then each page's name, the close button, and every switch, drop-down and button of the page takes the keys in turn, a ring round the one that has them, and the page scrolls so that one's in sight; what's greyed is passed over; Shift+Tab goes back the same way. When Space or Enter is pressed on a switch, then it's turned; on a page's name, then that page opens, from its top. When Up or Down is pressed on a drop-down, then the value before or after is picked, its list open or not; Enter opens the list, and Escape then closes only the list, not Settings. Given the page scrolled away with the wheel, when nothing else is reached, then it stays where it was put. A click draws no ring.",
+ "gpui": "cargo test -p gpui-kit --lib -- in_sight::"
+}

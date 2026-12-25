@@ -198,6 +198,27 @@ mod tests {
     }
 
     #[test]
+    fn what_was_said_since_a_revert_stays_when_its_record_is_read_late() {
+        let (mut talk, mut transcript) = (Conversation::default(), Transcript::default());
+        let was = page(&[asked("u1", "one"), answered("a1", "1"), asked("u2", "two"), answered("a2", "2")]);
+        let end = was.len() as u64;
+        transcript.seed_bytes(0, end, was);
+        read(&mut talk, &transcript);
+        let shown = talk.shown(&mut None, &mut None, &[], true);
+        assert_eq!(words(&shown.blocks), ["one", "1", "two", "2"]);
+        let mut gone = Some(Gone::of("u2".into(), &shown.blocks, 2));
+        transcript.push_live(said_frame("u3", "instead", &[]));
+        transcript.push_live(answered("a3", "3"));
+        read(&mut talk, &transcript);
+        assert_eq!(words(&talk.shown(&mut None, &mut gone, &shown.blocks, true).blocks), ["one", "1", "instead", "3"]);
+        let since = page(&[json!({"type": "last-prompt", "rewound": true, "leafUuid": "a1"})]);
+        transcript.seed_bytes(end, end + since.len() as u64, since);
+        read(&mut talk, &transcript);
+        assert_eq!(words(&talk.shown(&mut None, &mut gone, &shown.blocks, true).blocks), ["one", "1", "instead", "3"]);
+        assert!(gone.is_none());
+    }
+
+    #[test]
     fn what_a_reply_and_a_late_result_change_is_as_reading_it_all_again() {
         let (mut talk, mut transcript) = (Conversation::default(), Transcript::default());
         let mut whole = Transcript::default();

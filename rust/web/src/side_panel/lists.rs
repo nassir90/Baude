@@ -1,15 +1,20 @@
 //! What the panel's lists keep of each chat (client_core::side_panel::kept), read from what its host relays as it
 //! comes, and what they ask its host for: its subagents' files, its processes' output.
 
-use std::{collections::HashMap, sync::Weak, time::Duration};
+use std::{
+    collections::HashMap,
+    sync::Arc,
+    time::Duration,
+};
 
 use client_core::{
     connection::Error,
+    history::ChatBlock,
     rt,
     side_panel::{
-        kept::ChatLists,
+        kept::{AgentHead, ChatLists},
         rows::{Folded, fold},
-        work::{self, Subagents},
+        work::{self, AgentPage, Subagents},
     },
     state::HostItem,
     wire::types::Session,
@@ -23,6 +28,8 @@ use crate::app::Shell;
 pub struct Chat {
     lists: ChatLists,
     files: Subagents,
+    /// Gone once the subagent's transcript that's being read isn't shown any more.
+    shows: Arc<()>,
     /// Its files are being asked for; how many times running that failed.
     fetching: bool,
     failed: u32,
@@ -34,6 +41,8 @@ pub struct Lists {
     chats: StoredValue<HashMap<HostItem, Chat>>,
     /// Counts up as what's kept changes.
     stamp: RwSignal<u64>,
+    /// The transcript of the subagent whose page is open.
+    talk: RwSignal<Vec<Arc<ChatBlock>>>,
     shell: StoredValue<Shell>,
     /// The next row's fold into Finished, waited for.
     refold: StoredValue<Option<rt::Task>>,
@@ -45,6 +54,7 @@ impl Lists {
             chat,
             chats: StoredValue::default(),
             stamp: RwSignal::new(0),
+            talk: RwSignal::new(Vec::new()),
             shell: StoredValue::new(shell.clone()),
             refold: StoredValue::new(None),
         };
@@ -98,9 +108,19 @@ impl Lists {
                         chat.files = Subagents::default();
                     }
                 }
-                let Chat { lists: chat, files, .. } = all.entry(item.clone()).or_default();
+                let Chat { lists: chat, files, shows, .. } = all.entry(item.clone()).or_default();
                 if let Some(transcript) = transcript(&item) {
                     chat.read(transcript, files);
+                }
+                let task = chat.agent_shown.as_deref().and_then(|id| chat.work.agent(id));
+                let was = files.shown().map(str::to_owned);
+                files.show(chat.agent_shown.as_deref().map(|call| AgentPage {
+                    call,
+                    task: task.map(|t| t.task_id.as_str()),
+                    counted: task.is_none_or(|t| !t.told_usage),
+                }));
+                if was != chat.agent_shown {
+                    *shows = Arc::default();
                 }
                 let (agents, procs) = (chat.work.agent_rows(listing), chat.work.process_rows(listing));
                 chat.agents_clock.see(&agents, now);
@@ -115,6 +135,7 @@ impl Lists {
                 spawn_local(async move { self.refresh() });
             })
         }));
+        self.talked(&item);
         self.stamp.update(|n| *n += 1);
         let Some(client) = network.client(&item.host) else { return };
         let ask = network.read(|app| {
@@ -124,12 +145,12 @@ impl Lists {
                 let chat = all.get_mut(&item).filter(|chat| !chat.fetching)?;
                 let ask = chat.files.ask(&item, stamp.as_deref())?;
                 chat.fetching = true;
-                Some(ask)
+                Some((ask, Arc::downgrade(&chat.shows)))
             }).flatten()
         });
-        let Some(ask) = ask else { return };
+        let Some((ask, shows)) = ask else { return };
         spawn_local(async move {
-            let got = work::fetch_subagents(&network, &client, &item, ask, &Weak::new()).await;
+            let got = work::fetch_subagents(&network, &client, &item, ask, &shows).await;
             let wait = self.chats.try_update_value(|all| {
                 let chat = all.get_mut(&item)?;
                 chat.fetching = false;
@@ -159,6 +180,68 @@ impl Lists {
                 self.refresh();
             }
         });
+    }
+
+    /// What's come of the transcript of the subagent shown, taken in and drawn.
+    fn talked(self, item: &HostItem) {
+        let network = self.shell.get_value().network;
+        let blocks = self.chats.try_update_value(|all| {
+            let files = &mut all.get_mut(item)?.files;
+            // (what's long to read is read here too: a page has no other thread)
+            while let Some(reading) = files.read(&network) {
+                files.come(reading.run());
+            }
+            let changed = files.changed().is_some() || files.blocks().is_empty();
+            changed.then(|| files.blocks().to_vec())
+        });
+        if let Some(blocks) = blocks.flatten()
+            && !(blocks.is_empty() && self.talk.with_untracked(Vec::is_empty))
+        {
+            self.talk.set(blocks);
+        }
+    }
+
+    pub fn talk(self) -> Signal<Vec<Arc<ChatBlock>>> {
+        self.talk.into()
+    }
+
+    /// The page before what's held of that transcript asked for, it being scrolled up to: once per place, and one that
+    /// fails again as it's next scrolled there.
+    pub fn earlier(self) {
+        let Some(item) = self.chat.get_untracked() else { return };
+        let Some(client) = self.shell.get_value().network.client(&item.host) else { return };
+        let ask = self.chats.try_update_value(|all| all.get_mut(&item)?.files.earlier()).flatten();
+        let Some((of, before)) = ask else { return };
+        spawn_local(async move {
+            if client.read_chat_before(&of.id, before).await.is_err() {
+                self.chats.try_update_value(|all| {
+                    if let Some(chat) = all.get_mut(&item).filter(|chat| chat.files.item() == Some(&of)) {
+                        chat.files.earlier_failed();
+                    }
+                });
+            }
+        });
+    }
+
+    /// The header of the subagent's page that's open.
+    pub fn agent_head(self) -> Memo<Option<AgentHead>> {
+        Memo::new(move |_| {
+            self.stamp.track();
+            let item = self.chat.get()?;
+            self.shell.get_value().read(|app| {
+                let listing = app.session(&item);
+                self.chats.with_value(|all| all.get(&item).and_then(|chat| chat.lists.agent_head(listing, &chat.files)))
+            })
+        })
+    }
+
+    /// The Subagents page's rows, those long finished apart.
+    pub fn subagents(self) -> Memo<Folded> {
+        Memo::new(move |_| {
+            self.read(|chat, listing| {
+                chat.map(|c| fold(c.work.agent_rows(listing), &c.agents_clock, rt::Instant::now())).unwrap_or_default()
+            })
+        })
     }
 
     /// The open chat's processes' output read: those running and those never read.

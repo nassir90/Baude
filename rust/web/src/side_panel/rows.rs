@@ -3,11 +3,11 @@
 
 use client_core::{
     copy::say,
-    side_panel::rows::{Folded, Mark, Row},
+    side_panel::{BackTo, rows::{Folded, Mark, Row}},
 };
 use leptos::prelude::*;
 
-use crate::widgets::Icon;
+use crate::widgets::{Icon, IconButton};
 
 /// A row's status: a spinner while it runs, ✓ once done, a grey stop once interrupted, a red ✕ failed or killed.
 #[component]
@@ -57,6 +57,29 @@ pub fn FoldedList(
             </button>
             <Show when=move || finished_open.get()>{card(done)}</Show>
         </Show>
+    }
+}
+
+/// A row's page's header: its mark, its title over its line, its buttons, Back.
+#[component]
+pub fn PageHead(
+    #[prop(into)] mark: Signal<Mark>,
+    title: impl IntoView + 'static,
+    #[prop(into)] line: Signal<String>,
+    back: BackTo,
+    on_back: impl Fn() + Copy + Send + Sync + 'static,
+    #[prop(optional)] children: Option<Children>,
+) -> impl IntoView {
+    view! {
+        <header class="page-head">
+            <StatusMark mark=mark/>
+            <div class="panel-words">
+                <h2 class="page-title">{title}</h2>
+                <Show when=move || !line.with(String::is_empty)><span class="panel-sub">{move || line.get()}</span></Show>
+            </div>
+            {children.map(|children| children())}
+            <span class="page-back"><IconButton icon="go-previous-symbolic" tip=back.tip() on_click=on_back/></span>
+        </header>
     }
 }
 

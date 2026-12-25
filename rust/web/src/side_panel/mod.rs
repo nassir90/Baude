@@ -8,6 +8,7 @@ mod lists;
 mod processes;
 mod rows;
 mod stack;
+mod subagents;
 
 use std::time::Duration;
 
@@ -21,13 +22,14 @@ use web_sys::HtmlElement;
 
 use crate::{
     app::Shell,
+    settings::Saved,
     split::{Side, Split},
     widgets::{Icon, IconButton},
 };
 use lists::Lists;
 
 /// The pages the web has so far, of those a chat has (core::pages).
-const MADE: [Page; 2] = [Page::Processes, Page::Artifacts];
+const MADE: [Page; 3] = [Page::Subagents, Page::Processes, Page::Artifacts];
 
 /// The panel's state, for the window: whether it's open, on which page, how wide, and what its pages keep of each chat.
 #[derive(Clone, Copy)]
@@ -38,9 +40,9 @@ pub struct Panel {
     /// The pages the open chat has, and which of them shows.
     pages: Memo<Vec<Page>>,
     shown: Memo<Page>,
-    /// Its width while open, and the one a drag left it.
+    /// Its width while open. (What a drag left it is the account's: Settings' panel_width.)
     width: RwSignal<i32>,
-    remembered: RwSignal<Option<i32>>,
+    saved: Saved,
     /// What it shares with the chat, as last measured.
     split: RwSignal<i32>,
     /// Dragged shut, the drag not over.
@@ -65,7 +67,7 @@ fn still() -> bool {
 }
 
 impl Panel {
-    pub fn new(shell: &Shell) -> Self {
+    pub fn new(shell: &Shell, saved: Saved) -> Self {
         let view = shell.view;
         let chat = Memo::new(move |_| view.with(|v| v.selected_chat.clone()).filter(|c| !c.host.is_empty()));
         let page = RwSignal::new(Page::default());
@@ -90,7 +92,7 @@ impl Panel {
             pages,
             shown,
             width: RwSignal::new(width::OPEN_LEAST),
-            remembered: RwSignal::new(None),
+            saved,
             split: RwSignal::new(0),
             held_shut: RwSignal::new(false),
             dragging: RwSignal::new(false),
@@ -102,7 +104,7 @@ impl Panel {
         Effect::new(move |was: Option<bool>| {
             let open = this.open.get();
             if open && was != Some(true) {
-                this.place();
+                untrack(|| this.place());
             }
             if was.is_some_and(|was| was != open) {
                 this.slide();
@@ -171,7 +173,8 @@ impl Panel {
     fn place(self) {
         self.fit();
         let most = untrack(|| self.most());
-        let opens = width::open(self.split.get_untracked(), self.remembered.get_untracked(), width::CHAT_LEAST);
+        let remembered = self.saved.with_untracked(|s| s.panel_width).map(|w| w as i32);
+        let opens = width::open(self.split.get_untracked(), remembered, width::CHAT_LEAST);
         self.width.set(opens.min(most.max(width::OPEN_LEAST)));
     }
 
@@ -222,7 +225,8 @@ impl Panel {
             self.held_shut.set(false);
             self.set_open(false);
         } else {
-            self.remembered.set(Some(self.width.get_untracked()));
+            let width = self.width.get_untracked();
+            self.saved.change(|s| s.panel_width = Some(width.into()));
         }
     }
 }
@@ -282,6 +286,7 @@ pub fn SidePanel() -> impl IntoView {
                     <div class="side-panel-page" id="side-panel-page" role="tabpanel"
                         aria-labelledby=move || format!("panel-tab-{}", panel.shown.get().key())>
                         {move || match panel.shown.get() {
+                            Page::Subagents => view! { <subagents::Subagents/> }.into_any(),
                             Page::Artifacts => view! { <artifacts::Artifacts/> }.into_any(),
                             _ => view! { <processes::Processes/> }.into_any(),
                         }}

@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{Walk, click_text, rig};
 
@@ -127,8 +127,6 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
         walk.check("process-open").await;
         // Filling the page: its row goes up to be the page's header, and Back puts it where it was.
         walk.press("open a process", &button(&site, "Open this process in the whole panel")).await;
-        tokio::time::sleep(Duration::from_millis(90)).await;
-        walk.shot("process-moving").await;
         walk.sees("a process's page", "document.querySelector('.panel-detail .page-title')?.textContent == 'Build the site' && !document.querySelector('.panel-stack.opening')").await;
         walk.sees("Back has the focus", "!!document.activeElement.closest('.page-back')").await;
         walk.shot("process-page").await;
@@ -152,6 +150,8 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
             walk.press("a press", &format!("({site})?.querySelector('.row-press')")).await;
         }
     }
+
+    agents(walk, rig).await;
 
     // The artifacts: newest first, one published twice in its place with its version. (Not opened: they'd leave here.)
     walk.press("Artifacts", "document.querySelector('#panel-tab-artifacts')").await;
@@ -183,7 +183,18 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
     walk.drag(-2000, true).await;
     let (wide, chat) = (walk.number(WIDTH).await, walk.number("document.querySelector('.baude-main').getBoundingClientRect().width").await);
     walk.shot("panel-wide").await;
-    walk.drag(wide - 260, true).await;
+    // (its last width is the account's: there on every page signed in to it)
+    walk.drag(wide - 420, true).await;
+    let kept = walk.number(WIDTH).await;
+    walk.press("shut at that width", "document.querySelector('.panel-toggle button')").await;
+    walk.sees("shut", &format!("!document.querySelector('.side-panel.open') && {RESTED}")).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let _ = chrome.navigate(&rig.url).await;
+    walk.sees("the chat after a reload", "!!document.querySelector('.panel-toggle button')").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    walk.press("open after a reload", "document.querySelector('.panel-toggle button')").await;
+    walk.sees("as wide as it was", &format!("{RESTED} && !!document.querySelector('.side-panel.open') && {WIDTH} == {kept}")).await;
+    walk.drag(kept - 260, true).await;
     let narrow = walk.number(WIDTH).await;
     walk.shot("panel-narrow").await;
     let _ = chrome.eval("document.querySelector('.split-edge').focus()").await;
@@ -193,12 +204,37 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) {
     if wide <= before || !(270..=290).contains(&chat) || narrow >= wide || keyed != narrow + 16 {
         walk.failures.push(format!("panel's edge {}: {before}, then {wide} (the chat {chat}), {narrow}, {keyed}", walk.name));
     }
-    // Dragged on past its least it slides shut, held or let go of; opened again it's as wide as it was.
+    // Dragged on past its least it slides shut.
     walk.drag(2000, true).await;
     walk.sees("dragged shut", &format!("!document.querySelector('.side-panel.open') && {RESTED}")).await;
-    walk.press("the header's button again", "document.querySelector('.panel-toggle button')").await;
-    walk.sees("as wide as it was", &format!("{RESTED} && {WIDTH} == {keyed}")).await;
-    walk.press("shut", "document.querySelector('.panel-toggle button')").await;
-    walk.sees("shut again", &format!("!document.querySelector('.side-panel.open') && {RESTED}")).await;
-    let _: Value = chrome.eval("window.getSelection()?.removeAllRanges()").await.unwrap_or_default();
+}
+
+/// Its subagents: a row each under the one that started it, one opened into its page, its transcript kept at its end.
+async fn agents(walk: &mut Walk<'_>, rig: &rig::Rig) {
+    let chrome = walk.chrome;
+    if let Err(error) = rig.ask(CHAT, "SUBAGENTS").await {
+        walk.failures.push(format!("subagents {}: {error}", walk.name));
+    }
+    walk.press("Subagents", "document.querySelector('#panel-tab-agents')").await;
+    let (login, token, notes) = (row("Trace the login redirect"), row("Find where the token is refreshed"), row("Read the deploy notes"));
+    if !walk.sees("subagents", &format!("!!({login}) && ({login}).nextElementSibling == ({token}) && !!({token}).querySelector('.tree-lines') && !!({notes})?.querySelector('.row-mark.done')")).await {
+        return;
+    }
+    walk.shot("subagents").await;
+    walk.check("subagents").await;
+    // The move into its page, held half way for its picture. (Its end is a timer's: that's held off too.)
+    let _ = chrome.eval(&format!("(() => {{ const later = window.setTimeout.bind(window); window.setTimeout = (f, ms, ...a) => later(f, ms == 260 ? 1500 : ms, ...a);
+        ({login}).querySelector('.row-press').click(); later(() => {{ window.setTimeout = later; }}, 1000); }})()")).await;
+    let _ = chrome.wait_for("!!document.querySelector('.panel-stack.opening')", "the move").await;
+    let _ = chrome.eval("document.querySelector('.panel-stack').getAnimations({subtree: true}).filter(a => a.animationName?.startsWith('panel-')).forEach(a => { a.pause(); a.currentTime = 90; })").await;
+    walk.shot("subagent-moving").await;
+    let read = "document.querySelector('.agent-talk')?.textContent.includes('and say what you find') && document.querySelectorAll('.agent-talk .tool-card').length > 0 && !document.querySelector('.panel-stack.opening')";
+    if walk.sees("a subagent's page", read).await {
+        walk.sees("its numbers", "/tool use/.test(document.querySelector('.page-head .panel-sub')?.textContent)").await;
+        walk.sees("its end in view", "Math.abs(document.querySelector('.agent-talk .chat-scroll').scrollTop) < 4").await;
+        walk.shot("subagent-page").await;
+        walk.check("subagent-page").await;
+    }
+    walk.press("back to the subagents", "document.querySelector('.page-back button')").await;
+    walk.sees("the subagents again", "!document.querySelector('.panel-detail') && document.querySelectorAll('.panel-row').length >= 4").await;
 }

@@ -226,6 +226,9 @@ impl Rig {
             ("FAKE_CLAUDE_TRANSCRIPTS".into(), "1".into()),
             ("FAKE_STEPS".into(), STEPS.to_string()),
             ("FAKE_STEP_S".into(), "0.01".into()),
+            // (its subagents over in a moment: an agent takes nothing else up till they are)
+            ("FAKE_AGENTS_S".into(), "0.5".into()),
+            ("FAKE_AGENT_DID".into(), "60".into()),
             (
                 "KUBECONFIG".into(),
                 root.join("no-kubeconfig").display().to_string(),

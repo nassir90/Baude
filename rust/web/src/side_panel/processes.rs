@@ -13,7 +13,7 @@ use leptos::{prelude::*, task::spawn_local};
 
 use super::{
     panel,
-    rows::{FoldedList, StatusMark, row_of},
+    rows::{FoldedList, PageHead, StatusMark, row_of},
     stack::Stack,
 };
 use crate::{
@@ -134,16 +134,11 @@ fn Wrote(id: String) -> impl IntoView {
 fn ProcessPage(id: String, row: Memo<Option<Row>>) -> impl IntoView {
     let lists = panel().lists;
     let (line, mark) = (line(row), mark(row));
+    let kept = StoredValue::new(id.clone());
     view! {
-        <header class="page-head">
-            <StatusMark mark=mark/>
-            <div class="panel-words">
-                <h2 class="page-title">{title(row)}</h2>
-                <Show when=move || !line.with(String::is_empty)><span class="panel-sub">{move || line.get()}</span></Show>
-            </div>
-            <Stop id=id.clone() mark=mark/>
-            <span class="page-back"><IconButton icon="go-previous-symbolic" tip=BackTo::Processes.tip() on_click=move || lists.change(|chat, _| chat.proc_shown = None)/></span>
-        </header>
+        <PageHead mark=mark title=title(row) line=line back=BackTo::Processes on_back=move || lists.change(|chat, _| chat.proc_shown = None)>
+            <Stop id=kept.get_value() mark=mark/>
+        </PageHead>
         <div class="page-body"><Wrote id=id/></div>
     }
 }

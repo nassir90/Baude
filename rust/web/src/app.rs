@@ -134,7 +134,7 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'sta
     provide_context(over);
     provide_context(saved);
     provide_context(crate::bar::Bar::new(&shell, over, saved));
-    provide_context(crate::side_panel::Panel::new(&shell));
+    provide_context(crate::side_panel::Panel::new(&shell, saved));
     provide_context(shell);
     provide_context(crate::mainmenu::AddHost::new());
     let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);

@@ -1016,6 +1016,11 @@ impl Subagents {
         }
     }
 
+    /// The subagent whose page is open, by its Agent call.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_ref().map(|shown| shown.tool_use_id.as_str())
+    }
+
     /// What the transcript shown is held as, once its file's known: whoever shows it holds on to it (Network::chat_opened)
     /// and lets it go after (chat_left).
     pub fn item(&self) -> Option<&HostItem> {

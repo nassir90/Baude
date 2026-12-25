@@ -22,7 +22,7 @@ gloo-net = { version = "0.6", default-features = false, features = ["http", "jso
 futures-util = "0.3"
 futures-channel = "0.3"
 pulldown-cmark = { version = "0.13", default-features = false }
-web-sys = { version = "0.3", features = ["Window", "Location", "Document", "HtmlElement", "HtmlHeadElement", "Element", "Navigator", "Node", "Clipboard", "Blob", "BlobPropertyBag", "Url", "File", "FileList", "DataTransfer", "ClipboardEvent", "HtmlTextAreaElement", "HtmlInputElement", "IntersectionObserver", "IntersectionObserverEntry", "IntersectionObserverInit", "MediaQueryList", "KeyboardEvent", "MouseEvent", "Storage", "PointerEvent", "DragEvent", "DomRect", "CssStyleDeclaration", "HtmlDialogElement", "NodeList", "EventTarget", "SubmitEvent", "DomTokenList", "DomStringMap", "ImageBitmap", "HtmlCanvasElement", "ScrollIntoViewOptions", "ScrollLogicalPosition", "HtmlCollection"] }
+web-sys = { version = "0.3", features = ["Window", "Location", "Document", "HtmlElement", "HtmlHeadElement", "Element", "Navigator", "Node", "Clipboard", "Blob", "BlobPropertyBag", "Url", "File", "FileList", "DataTransfer", "ClipboardEvent", "HtmlTextAreaElement", "HtmlInputElement", "IntersectionObserver", "IntersectionObserverEntry", "IntersectionObserverInit", "MediaQueryList", "KeyboardEvent", "MouseEvent", "Storage", "PointerEvent", "DragEvent", "DomRect", "CssStyleDeclaration", "HtmlDialogElement", "NodeList", "EventTarget", "SubmitEvent", "DomTokenList", "DomStringMap", "ImageBitmap", "HtmlCanvasElement", "CanvasRenderingContext2d", "ScrollIntoViewOptions", "ScrollLogicalPosition", "HtmlCollection"] }
 console_error_panic_hook = "0.1"
 js-sys = "0.3"
 base64 = "0.22"

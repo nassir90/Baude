@@ -721,8 +721,7 @@ fn send(server: &mut Server, sid: &str) {
     if af.waiting.is_empty() || server.sessions.get(sid).is_some_and(|s| crate::sessions::queue_paused(&server.dir, s)) {
         return;
     }
-    let message = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),
-                         "message": {"role": "user", "content": told(&af, &af.waiting)}});
+    let message = crate::agentmsg::input::ToAgent::user(crate::state::new_id(), told(&af, &af.waiting)).line();
     let from = sender(server);
     let Some(destination) = server.sessions.get(sid) else { return };
     let sent = af.writer.as_ref().unwrap_or(&crate::agent_access::Writer::Unknown)

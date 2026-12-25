@@ -66,9 +66,9 @@ struct Manifest {
     format: Option<i64>,
     #[serde(deserialize_with = "crate::given::lenient")]
     baude: Compat,
-    /// Its options, as given (checked as it's listed: options; not a list, none: the rest still read).
-    #[serde(default, deserialize_with = "crate::given::lenient")]
-    options: Vec<Value>,
+    /// Its options, those that are ones (checked as it's listed: options; not a list, none: the rest still read).
+    #[serde(deserialize_with = "crate::given::each")]
+    options: Vec<wire::ThemeOption>,
 }
 
 /// Which of the wire's versions a package works with.
@@ -282,7 +282,7 @@ fn package(name: &str) -> Option<wire::ThemePackage> {
 /// A package's options as its host lists them (ThemeOption.json), checked: each with an id of the pattern, at least
 /// one choice (at most 8), each choice's id of the pattern and its css a file the package has; at most 8 options. One
 /// that isn't so left out, as a choice that isn't.
-fn options(given: &[Value], files: &std::collections::BTreeSet<String>) -> Vec<wire::ThemeOption> {
+fn options(given: &[wire::ThemeOption], files: &std::collections::BTreeSet<String>) -> Vec<wire::ThemeOption> {
     fn is_id(id: &str) -> bool {
         let mut chars = id.chars();
         chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -291,8 +291,8 @@ fn options(given: &[Value], files: &std::collections::BTreeSet<String>) -> Vec<w
     }
     given
         .iter()
-        .filter_map(|v| serde_json::from_value::<wire::ThemeOption>(v.clone()).ok())
         .filter(|o| is_id(&o.id))
+        .cloned()
         .filter_map(|mut o| {
             o.choices.retain(|c| is_id(&c.id) && c.css.as_deref().is_none_or(|css| files.contains(css)));
             o.choices.truncate(8);
@@ -1417,7 +1417,7 @@ mod option_tests {
     #[test]
     fn options_listed_checked() {
         let files: std::collections::BTreeSet<String> = ["options/sidebar-pane.css".to_owned()].into();
-        let given: Vec<Value> = serde_json::from_str(r#"[
+        let crate::given::Each(given) = serde_json::from_str(r#"[
             {"id": "sidebar", "title": "Sidebar", "default": "pane", "choices": [
                 {"id": "pane", "title": "Task pane", "css": "options/sidebar-pane.css"},
                 {"id": "tree", "title": "Folder list", "css": "options/missing.css"},

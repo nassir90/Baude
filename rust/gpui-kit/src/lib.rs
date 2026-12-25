@@ -33,6 +33,7 @@ pub mod kbd;
 pub mod label;
 pub mod list;
 pub mod menu;
+pub mod motion;
 pub mod notification;
 pub mod popover;
 pub mod press;

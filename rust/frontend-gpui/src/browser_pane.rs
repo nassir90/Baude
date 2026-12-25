@@ -822,6 +822,7 @@ impl Render for BrowserPane {
 
         // ---- the page
         let look = if self.pane.presence_wanted() {
+            self.pane.pointer.still = cx.reduce_motion();
             let look = self.pane.pointer.look();
             if self.pane.pointer.busy() {
                 window.request_animation_frame();

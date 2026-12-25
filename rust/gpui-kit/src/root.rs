@@ -266,6 +266,7 @@ impl Root {
     /// Create a new Root view.
     pub fn new(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::spare_surfaces::drop_when_hidden(window, cx);
+        crate::motion::watch(window, cx);
         Self {
             previous_focus_handle: None,
             active_sheet: None,

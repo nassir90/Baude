@@ -109,6 +109,20 @@ pub fn with_bare(text: &str, mut links: Vec<(Range<usize>, String)>) -> Vec<(Ran
     links
 }
 
+/// Markdown out of sight as it's copied, in a chat that's there (place): its pull requests' links as what their pills
+/// stand for. named: those Signal found in it, and theirs.
+pub fn copied(text: &str, place: Option<Place>, named: Vec<(Range<usize>, String)>, cx: &App) -> String {
+    if named.is_empty() && !pull_links::may_be_bare(text) && !text.contains("/pull/") {
+        return text.to_owned();
+    }
+    let was = PLACE.replace(place);
+    // (its files' links aren't looked for: they're copied as written)
+    let web = |text: &str| client_core::links::find_web(text).into_iter().map(|f| (f.start..f.end, f.target.href())).collect();
+    let copied = gpui_kit::text::copied_markdown(text, |text| with_bare(text, web(text)), named, cx);
+    set_place(was);
+    copied
+}
+
 fn shown(pill: pull_links::Pill, cx: &App) -> Pill {
     let theme = cx.theme();
     let state = pill.state.as_deref();

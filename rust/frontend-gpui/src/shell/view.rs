@@ -423,7 +423,7 @@ impl Render for Shell {
                     }
                 }
                 Some(at) if self.chat_sel.is_some() && (!gpui_kit::text::shared_pieces(window.window_handle().window_id()).is_empty() || at.elapsed() > std::time::Duration::from_secs(12)) => {
-                    eprintln!("baude: selected {:?}", self.chat_sel_text().unwrap_or_default());
+                    eprintln!("baude: selected {:?}", self.chat_sel_text(cx).unwrap_or_default());
                     self.scene_drag = None;
                 }
                 Some(_) => {}
@@ -444,7 +444,7 @@ impl Render for Shell {
                     if (at.elapsed() > std::time::Duration::from_secs(2) && !gpui_kit::text::shared_pieces(window.window_handle().window_id()).is_empty())
                         || at.elapsed() > std::time::Duration::from_secs(10) =>
                 {
-                    eprintln!("baude: selected {:?}", self.chat_sel_text().unwrap_or_default());
+                    eprintln!("baude: selected {:?}", self.chat_sel_text(cx).unwrap_or_default());
                     self.scene_select_all = None;
                 }
                 Some(_) => window.request_animation_frame(),

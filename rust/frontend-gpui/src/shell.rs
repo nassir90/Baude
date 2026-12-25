@@ -267,7 +267,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || cycle_probe::rest(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
-            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame");
+            let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame" || s == "copy-tags:frame");
             let browser_window = launch.scene.iter().any(|s| s == "browser-window");
             // (resize:WxH: the window made that size just before the shot's last frame, for what has to follow a
             // resize (P543's glow); not settled first, so what lags a frame behind shows)
@@ -1202,10 +1202,12 @@ impl Shell {
                 return disclosure_probe::scene_blocks(&launch.scene).map(Rc::new);
                 #[cfg(not(feature = "snapshot"))]
                 None
-            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh" || s.starts_with("copy-tools")).map(|which| {
+            }).or_else(|| launch.scene.iter().find(|s| *s == "tools" || *s == "quiet" || *s == "mesh" || s.starts_with("copy-tools") || s.starts_with("copy-tags")).map(|which| {
                 let (blocks, open) = match which.as_str() {
                     #[cfg(feature = "snapshot")]
-                    "copy-tools" | "copy-tools:frame" => copied_text::scene_blocks(),
+                    s if s.starts_with("copy-tools") => copied_text::scene_blocks(),
+                    #[cfg(feature = "snapshot")]
+                    s if s.starts_with("copy-tags") => copied_text::scene_tags(),
                     "quiet" => tool_cards::quiet_blocks(),
                     "mesh" => tool_cards::mesh_blocks(),
                     _ => tool_cards::scene_blocks(),
@@ -1522,6 +1524,14 @@ impl Shell {
                 shell.scene_copy_tools(window, cx);
             } else if scene == "copy-tools:frame" {
                 shell.scene_in_frame(Self::scene_copy_tools, window, cx);
+            } else if scene == "copy-tools:meta" {
+                shell.scene_copy_meta(Self::scene_copy_tools, window, cx);
+            } else if scene == "copy-tags" {
+                shell.scene_copy_tags(window, cx);
+            } else if scene == "copy-tags:frame" {
+                shell.scene_in_frame(Self::scene_copy_tags, window, cx);
+            } else if scene == "copy-tags:meta" {
+                shell.scene_copy_meta(Self::scene_copy_tags, window, cx);
             } else if scene == "voice:files-picture" {
                 shell.scene_files_picture(window, cx);
             } else if scene == "voice:send-on" {

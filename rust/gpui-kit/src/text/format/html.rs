@@ -254,14 +254,14 @@ fn look(name: &LocalName, attrs: &RefCell<Vec<html5ever::Attribute>>) -> Option<
 
 /// A tag on its own, as Markdown finds one in a line: one that gives a look, or ends one.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum HtmlTag {
+pub(in crate::text) enum HtmlTag {
     /// Its name, and the look.
     Open(String, TextMark),
     Close(String),
 }
 
 /// What tag raw is ("<b>", "</b>", "<a href=…>"): None for one with no look of its own, or that ends itself (<b/>).
-pub(super) fn tag(raw: &str) -> Option<HtmlTag> {
+pub(in crate::text) fn tag(raw: &str) -> Option<HtmlTag> {
     let inside = raw.trim().strip_prefix('<')?.strip_suffix('>')?;
     if let Some(name) = inside.strip_prefix('/') {
         let name = name.trim().to_ascii_lowercase();
@@ -286,7 +286,7 @@ pub(super) fn tag(raw: &str) -> Option<HtmlTag> {
 
 /// The looks tags give what's between them, outermost first. tags: those found side by side, each with its place among its
 /// neighbours. One is ended by the next end of its name that isn't another's; one never ended, or never begun, gives none.
-pub(super) fn looks_between(tags: impl IntoIterator<Item = (usize, HtmlTag)>) -> Vec<(Range<usize>, TextMark)> {
+pub(in crate::text) fn looks_between(tags: impl IntoIterator<Item = (usize, HtmlTag)>) -> Vec<(Range<usize>, TextMark)> {
     let mut open: Vec<(usize, String, TextMark)> = Vec::new();
     let mut looks = Vec::new();
     for (at, tag) in tags {

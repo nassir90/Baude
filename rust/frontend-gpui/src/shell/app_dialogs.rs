@@ -1138,8 +1138,8 @@ impl Shell {
         .into_iter()
         .filter(|m| !m.value.is_empty())
         .map(|m| {
-            let label = m.display_name.clone().unwrap_or_else(|| m.value.clone());
-            super::model_palette::Entry { value: m.value, label, not_here: None }
+            let label = client_core::models::RawModel::from(&m).name();
+            super::model_palette::Entry { slug: m.resolved_model.unwrap_or_else(|| client_core::models::slug(&m.value).to_owned()), value: m.value, label, not_here: None }
         })
         .collect();
         let ink = super::model_palette::Ink { fg: look.fg, dim: look.dim };
@@ -1721,9 +1721,13 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     (first, others)
 }
 
-/// The messages it was still to be answered for: the first window's to send again.
+/// The messages it was still to be answered for, and those left as the app last quit: the first window's to send again.
 pub(super) fn take_unanswered() -> Vec<restart::Unanswered> {
-    RESTORED.with_borrow_mut(|state| state.as_mut().map(|s| std::mem::take(&mut s.unanswered)).unwrap_or_default())
+    static TAKEN: std::sync::Once = std::sync::Once::new();
+    let mut sent = Vec::new();
+    TAKEN.call_once(|| sent = client_core::unsent::take());
+    RESTORED.with_borrow_mut(|state| sent.extend(state.as_mut().map(|s| std::mem::take(&mut s.unanswered)).unwrap_or_default()));
+    sent
 }
 
 /// Only one window should replay a pending edit to the host.

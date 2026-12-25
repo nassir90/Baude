@@ -9,15 +9,8 @@ use wasm_bindgen::JsCast;
 
 use crate::widgets::{Icon, IconButton};
 
-/// What a box sends: its words and what's attached; an Err puts them back in the box and says why.
-pub type OnSend = std::sync::Arc<
-    dyn Fn(
-            String,
-            Vec<Attachment>,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>>>>
-        + Send
-        + Sync,
->;
+/// What a box sends: its words and what's attached, its own to see through (outgoing).
+pub type OnSend = std::sync::Arc<dyn Fn(String, Vec<Attachment>) + Send + Sync>;
 
 fn mac() -> bool {
     web_sys::window()
@@ -52,7 +45,7 @@ pub fn Composer(
     draft: Option<crate::boxdraft::Whose>,
 ) -> impl IntoView {
     let text = RwSignal::new(String::new());
-    let kept = StoredValue::new_local(crate::boxdraft::HostDraft::open(draft, text));
+    let kept = StoredValue::new_local(crate::boxdraft::HostDraft::open(draft.clone(), text));
     let attached = RwSignal::new(Vec::<Attachment>::new());
     let note = RwSignal::new(None::<String>);
     let area = NodeRef::<html::Textarea>::new();
@@ -70,20 +63,28 @@ pub fn Composer(
             kept.with_value(|k| k.typed(Some(&words)));
             attached.set(Vec::new());
             note.set(None);
-            let fut = send(words.clone(), files.clone());
-            spawn_local(async move {
-                if let Err(why) = fut.await {
-                    if text.get_untracked().is_empty() {
-                        text.set(words);
-                    }
-                    if attached.with_untracked(Vec::is_empty) {
-                        attached.set(files);
-                    }
-                    note.set(Some(why));
-                }
-            });
+            send(words, files);
         }
     };
+    // (refused, or cancelled: back here, before what's written since)
+    if let Some(whose) = draft {
+        let outgoing = crate::outgoing::outgoing();
+        outgoing.shown(&whose, true);
+        let left = whose.clone();
+        on_cleanup(move || outgoing.shown(&left, false));
+        Effect::new(move |_| {
+            let back = outgoing.taken(&whose);
+            if back.is_empty() { return; }
+            let why = back.iter().rev().find_map(|b| b.why.clone());
+            let (mut words, files): (Vec<_>, Vec<_>) = back.into_iter().map(|b| (b.words, b.files)).unzip();
+            words.push(text.get_untracked());
+            words.retain(|t| !t.trim().is_empty());
+            text.set(words.join("\n\n"));
+            kept.with_value(|k| k.typed(None));
+            attached.update(|a| { a.splice(0..0, files.into_iter().flatten()); });
+            note.set(why);
+        });
+    }
     // (a box edit put in: the text, and the caret where it goes)
     let put = move |new: String, caret: usize| {
         text.set(new.clone());

@@ -493,7 +493,10 @@ impl Record {
         if self.project.defer(&text, &self.meta.passages) { return; }
         self.meta.note = None;
         self.meta.lit.clear();
-        let chat = self.meta.chat();
+        // (another model picked since that this conversation can't go on with: a new one)
+        let chat = self.meta.chat().filter(|c| {
+            self.network.read(|app| client_core::meta_settings::goes_on(&self.res_settings, app.session(c)))
+        });
         let Some(host) = chat.as_ref().map(|c| c.host.clone()).or_else(|| self.own_host()) else {
             self.meta.note = Some(say("meta_prompt.host_away", &[("host", say("senders.local", &[]).as_str().into())]));
             return cx.notify();
@@ -520,7 +523,8 @@ impl Record {
             let pages = client_core::record::data_dir().join("pages");
             let _ = std::fs::create_dir_all(&pages);
             let cwd = pages.to_string_lossy().into_owned();
-            match record_meta::start(settings, &cwd, record_meta::first_message(settings, &text, &told, &brief)) {
+            let first = self.network.read(|app| record_meta::first_message(settings, app, &text, &told, &brief));
+            match record_meta::start(settings, &cwd, first) {
                 Ok(start) => Some(start),
                 Err(e) => {
                     self.meta.note = Some(e);
@@ -556,7 +560,7 @@ impl Record {
             self.meta.notebook.sent(self.current.clone());
         } else if same_host && self.meta.notebook.changed(self.current.as_deref()) {
             let (full, brief) = self.meta_told();
-            let prompt = record_meta::first_message(&self.res_settings, &outgoing, &full, &brief);
+            let prompt = self.network.read(|app| record_meta::first_message(&self.res_settings, app, &outgoing, &full, &brief));
             // If even the brief context did not fit, retry on the next message.
             if prompt != outgoing {
                 self.meta.notebook.sent(self.current.clone());

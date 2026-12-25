@@ -1545,7 +1545,7 @@ fn a_changed_picture_is_made_again_while_what_was_shown_stays(cx: &mut gpui::Tes
     write(200);
     // (the picture's stamp there, whether the host's there, how often it was fetched)
     let there = Rc::new(std::cell::RefCell::new(("one", true, 0)));
-    let (listed, fetched) = (there.clone(), there.clone());
+    let (listed, fetched, brought) = (there.clone(), there.clone(), here.clone());
     let (page, cx) = files_window(cx, {
         let mut page = FilesPage::new(false);
         page.width = 528.;
@@ -1562,7 +1562,7 @@ fn a_changed_picture_is_made_again_while_what_was_shown_stays(cx: &mut gpui::Tes
             fetch: Rc::new(move |_, _, _| {
                 let mut there = fetched.borrow_mut();
                 there.2 += 1;
-                Task::ready(if there.1 { Ok(here.clone()) } else { Err("offline".into()) })
+                Task::ready(if there.1 { Ok(brought.clone()) } else { Err("offline".into()) })
             }),
             film: Rc::new(|_, _, _, _| Task::ready(None)),
         }));

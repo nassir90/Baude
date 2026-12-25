@@ -239,6 +239,11 @@ pub mod slide {
             }
         }
 
+        /// One from there to there, or none where nothing's to move (the system set to reduce motion): there at once.
+        pub fn if_moving(from: f64, to: f64, still: bool) -> Option<Self> {
+            (!still).then(|| Self::new(from, to))
+        }
+
         /// Where it is at now.
         pub fn at(&self, now: Instant) -> f64 {
             let t = now.saturating_duration_since(self.start).as_secs_f64()

@@ -266,7 +266,7 @@ pub fn set_open<T: PanelHost>(this: &mut T, show: bool, cx: &mut Context<T>) {
     } else {
         0.
     };
-    frame.slide = Some(Slide::new(from as f64, to as f64));
+    frame.slide = Slide::if_moving(from as f64, to as f64, still);
     cx.notify();
 }
 
@@ -289,6 +289,7 @@ pub fn is_toggle_key(event: &KeyDownEvent) -> bool {
 /// The rule dragged (PaneSlide._drag_update): the panel follows, stopping at its least and the chat's; dragged on
 /// till it'd be SHUT wide it slides shut, and out again it slides back.
 fn rule_dragged<T: PanelHost>(this: &mut T, event: &DragMoveEvent<RuleDrag>, cx: &mut Context<T>) {
+    let still = cx.reduce_motion();
     let (frame, _) = this.panel();
     let Some((x, from)) = frame.drag else {
         return;
@@ -303,14 +304,14 @@ fn rule_dragged<T: PanelHost>(this: &mut T, event: &DragMoveEvent<RuleDrag>, cx:
     ) {
         None if !frame.held_shut => {
             frame.held_shut = true;
-            frame.slide = Some(Slide::new(drawn as f64, 0.));
+            frame.slide = Slide::if_moving(drawn as f64, 0., still);
         }
         None => {}
         Some(to) => {
             let to = to as f32;
             if frame.held_shut {
                 frame.held_shut = false;
-                frame.slide = Some(Slide::new(drawn as f64, to as f64));
+                frame.slide = Slide::if_moving(drawn as f64, to as f64, still);
             }
             frame.width = Some(to);
             if frame.slide.is_none() {

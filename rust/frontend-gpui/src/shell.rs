@@ -240,6 +240,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 desktop_toast::identify(cx);
             }
             gpui_kit::init(cx);
+            gpui_kit::motion::follow(cx);
             frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(frontend_gpui::http::Client::new());

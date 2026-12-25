@@ -87,6 +87,7 @@ pub fn run(launch: Launch) -> ExitCode {
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             gpui_kit::init(cx);
+            gpui_kit::motion::follow(cx);
             frontend_gpui::chat_find::bind_keys(cx);
             frontend_gpui::picture::init(cx);
             // (a chat's pictures from the web fetched, as Baude fetches them: only the web's own addresses)

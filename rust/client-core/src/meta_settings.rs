@@ -26,6 +26,8 @@ const OFFERED: [(&str, &str); 4] = [
 pub struct MetaModel {
     pub value: String,
     pub label: String,
+    /// What claude or its server calls it (claude-opus-5-5 for opus), where that's said.
+    pub slug: Option<String>,
     pub efforts: Vec<String>,
     /// (provider id, its host's name, the provider's name).
     pub provider: Option<(String, String, String)>,
@@ -72,6 +74,7 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
                     MetaModel {
                         value: m.value,
                         label,
+                        slug: m.resolved_model,
                         efforts,
                         provider: None,
                     }
@@ -85,6 +88,7 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
             .map(|(value, label)| MetaModel {
                 value: (*value).into(),
                 label: (*label).into(),
+                slug: None,
                 efforts: vec![],
                 provider: None,
             })
@@ -105,6 +109,7 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
                     out.push(MetaModel {
                         label: m.display_name.unwrap_or_else(|| m.value.clone()),
                         value: m.value,
+                        slug: m.resolved_model,
                         efforts: m.supported_effort_levels.unwrap_or_default(),
                         provider: None,
                     });
@@ -125,6 +130,7 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
                         .display_name
                         .clone()
                         .unwrap_or_else(|| value.to_owned()),
+                    slug: model.resolved_model.clone().or_else(|| model.id.clone()),
                     efforts: vec![],
                     provider: Some((pid.to_owned(), name.clone(), pname.to_owned())),
                 });
@@ -136,6 +142,7 @@ pub fn models(settings: &Settings, app: &AppState) -> Vec<MetaModel> {
         out.push(MetaModel {
             label: picked.clone(),
             value: picked,
+            slug: None,
             efforts: vec![],
             provider: None,
         });

@@ -3,7 +3,7 @@
 
 use client_core::copy::say;
 use client_core::state::HostItem;
-use gpui::{AnyElement, AppContext, Context, Window};
+use gpui::{AppContext, Context, Window};
 
 use super::Shell;
 
@@ -22,7 +22,7 @@ impl Shell {
         ink: Ink,
         pick: Pick,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> frontend_gpui::pick_list::PickList {
         frontend_gpui::model_palette::palette(&self.model_search, prefix, entries, picked, ink, pick, cx)
     }
 
@@ -47,6 +47,7 @@ impl Shell {
             .map(|m| Entry {
                 value: m.key.clone(),
                 label: m.label.clone(),
+                slug: Some(m.resolved.clone().unwrap_or_else(|| m.value.clone())),
                 not_here: (going && client_core::models::runs_on(&m.value) != own)
                     .then(|| say("host_errors.other_model", &[])),
             })

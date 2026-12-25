@@ -7,17 +7,22 @@ use std::rc::Rc;
 
 use client_core::{copy::say, meta_settings};
 use gpui::{
-    Entity, div, prelude::FluentBuilder, px, AnyElement, Context, FontWeight, Hsla, InteractiveElement, IntoElement,
+    Entity, div, prelude::FluentBuilder, px, AnyElement, Context, Hsla, InteractiveElement, IntoElement,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use gpui_kit::{input::{Input, InputState}, v_flex as column};
 
-use crate::prefs_kit as kit;
+use crate::{pick_list::{self, PickList, PickRow}, prefs_kit as kit};
+
+/// A name's letters at most, before it's cut.
+const LONG: usize = 40;
 
 /// A model as the palette lists it.
 pub struct Entry {
     pub value: String,
     pub label: String,
+    /// What its server or program calls it, shown under the pointer; None: its value.
+    pub slug: Option<String>,
     /// Why it can't be picked here; None: it can.
     pub not_here: Option<String>,
 }
@@ -42,7 +47,7 @@ pub fn palette<T: 'static>(
     ink: Ink,
     pick: Pick<T>,
     cx: &mut Context<T>,
-) -> AnyElement {
+) -> PickList {
     // (each family once, in the order its first model comes)
     let mut families: Vec<(String, Vec<&Entry>)> = vec![];
     for e in entries {
@@ -52,66 +57,36 @@ pub fn palette<T: 'static>(
             None => families.push((fam, vec![e])),
         }
     }
-    let words: Vec<String> =
-        search.read(cx).value().to_lowercase().split_whitespace().map(str::to_owned).collect();
-    let mut list = column().gap(px(2.));
-    let mut any = false;
-    for (fam, members) in &families {
-        let shown: Vec<&&Entry> = members
-            .iter()
-            .filter(|e| {
-                let text = format!("{} {} {}", e.label, e.value, fam).to_lowercase();
-                words.iter().all(|w| text.contains(w.as_str()))
-            })
-            .collect();
-        if shown.is_empty() {
-            continue;
-        }
-        any = true;
-        // (headings only over the whole list: a search shows just what it found)
-        if words.is_empty() {
-            list = list.child(
-                div()
-                    .px(px(8.))
-                    .pt(px(8.))
-                    .pb(px(2.))
-                    .text_xs()
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(ink.dim)
-                    .child(fam.clone()),
-            );
-        }
-        for e in shown {
-            let i = entries.iter().position(|x| std::ptr::eq(x, *e)).unwrap_or(0);
-            let mark = client_core::models::icon(&e.value, &e.label)
-                .map(|i| kit::icon(kit::icon_path(&i), 16.).text_color(ink.fg).into_any_element())
-                .unwrap_or_else(|| div().w(px(16.)).into_any_element());
-            let long = e.label.chars().count() > 40;
-            let tip = match (&e.not_here, long) {
-                (Some(why), true) => Some(format!("{}\n{why}", e.label)),
-                (Some(why), false) => Some(why.clone()),
-                (None, true) => Some(e.label.clone()),
-                (None, false) => None,
-            };
-            let on = picked == Some(e.value.as_str());
-            let row = model_row(SharedString::from(format!("{prefix}-model-{i}")), mark, &e.label, on, ink.fg)
-                .when_some(tip, |d, tip| {
-                    let tip = SharedString::from(tip);
-                    d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                });
-            list = list.child(if e.not_here.is_some() {
-                // (greyed but still there to hover: its tooltip says why)
-                row.opacity(0.5).into_any_element()
+    let rows = families
+        .into_iter()
+        .flat_map(|(fam, members)| members.into_iter().map(move |e| (fam.clone(), e)))
+        .map(|(fam, e)| {
+            let slug = e.slug.as_deref().unwrap_or(&e.value);
+            // (its slug; its name whole where that's cut and is its slug)
+            let named = if slug != e.label {
+                Some(slug)
             } else {
-                let (value, pick) = (e.value.clone(), Rc::clone(&pick));
-                row.cursor_pointer()
-                    .hover(|s| s.bg(ink.fg.opacity(0.08)))
-                    .on_click(cx.listener(move |this, _, window, cx| pick(this, value.clone(), window, cx)))
-                    .into_any_element()
-            });
-        }
-    }
-    search_list(search, prefix, list, (!any).then(|| say("model_picker.none", &[])), ink.dim, cx)
+                (e.label.chars().count() > LONG).then_some(e.label.as_str())
+            };
+            let tip: Vec<&str> = named.into_iter().chain(e.not_here.as_deref()).collect();
+            PickRow {
+                words: format!("{} {} {fam}", e.label, e.value),
+                mark: Some(client_core::models::icon(&e.value, &e.label).map_or_else(
+                    || div().w(px(16.)).into_any_element(),
+                    |i| pick_list::mark(&i, ink),
+                )),
+                tip: (!tip.is_empty()).then(|| tip.join("\n").into()),
+                ticked: picked == Some(e.value.as_str()),
+                barred: e.not_here.is_some(),
+                group: Some(fam),
+                ..PickRow::new(e.value.clone(), meta_settings::ellipsize(&e.label, LONG))
+            }
+        })
+        .collect();
+    let host = cx.entity().downgrade();
+    PickList::new(format!("{prefix}-model"), search, rows, ink, say("model_picker.none", &[]), move |key, window, cx| {
+        let _ = host.update(cx, |this, cx| pick(this, key.to_owned(), window, cx));
+    })
 }
 
 /// A model-style palette with a caller-provided list (e.g. a session tree).
@@ -140,23 +115,23 @@ pub fn search_list(
 }
 
 pub fn model_row(id:SharedString,mark:AnyElement,label:&str,on:bool,fg:Hsla)->gpui::Stateful<gpui::Div>{
-    palette_row(id, mark, meta_settings::ellipsize(label, 40), on, fg)
+    palette_row(id, Some(mark), meta_settings::ellipsize(label, LONG), on, fg)
 }
 
 /// The label can carry search highlighting while keeping the palette's tick and spacing.
 pub fn palette_row(
-    id: SharedString, mark: AnyElement, label: impl IntoElement, on: bool, fg: Hsla,
+    id: SharedString, mark: Option<AnyElement>, label: impl IntoElement, on: bool, fg: Hsla,
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
         .items_center()
         .gap(px(8.))
-        .h(px(30.))
+        .h(px(pick_list::ROW))
         .px(px(8.))
         .rounded(px(6.))
         .text_color(fg)
-        .child(mark)
+        .children(mark)
         .child(div().flex_1().overflow_hidden().child(label))
         .child(kit::icon("adwaita/object-select-symbolic.svg", 16.)
             .text_color(fg)

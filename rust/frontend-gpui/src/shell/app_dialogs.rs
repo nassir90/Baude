@@ -1139,7 +1139,7 @@ impl Shell {
         .filter(|m| !m.value.is_empty())
         .map(|m| {
             let label = m.display_name.clone().unwrap_or_else(|| m.value.clone());
-            super::model_palette::Entry { value: m.value, label, not_here: None }
+            super::model_palette::Entry { value: m.value, label, slug: m.resolved_model, not_here: None }
         })
         .collect();
         let ink = super::model_palette::Ink { fg: look.fg, dim: look.dim };
@@ -1148,7 +1148,7 @@ impl Shell {
             this.circumvent(chat.clone(), request.clone(), value, cx);
         });
         // (the chat's own model ticked: where it is now, for the eye; any can be picked)
-        let palette = self.model_palette("circumvent", &entries, own.as_deref(), ink, pick, cx);
+        let palette = self.model_palette("circumvent", &entries, own.as_deref(), ink, pick, cx).max(320.);
         let responses = vec![
             kit::response("circumvent-cancel", say("common.cancel", &[]), Response::Plain)
                 .cursor_pointer()
@@ -1159,7 +1159,7 @@ impl Shell {
             "circumvent-pick",
             say("circumvent.button", &[]),
             Some(say("circumvent.pick", &[]).into()),
-            Some(div().id("circumvent-models").max_h(px(360.)).overflow_y_scroll().child(palette).into_any_element()),
+            Some(palette.into_any_element()),
             responses,
             420.,
             look,

@@ -58,8 +58,13 @@ fn name(model: &ProviderModel) -> &str {
         .unwrap_or(&model.value)
 }
 
+/// Whether the model has hosts to pick among: a served one, and Apple's own (each Mac's).
+pub fn has_hosts(value: &str) -> bool {
+    matches!(crate::models::runs_on(value), "pi" | "apple")
+}
+
 pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> Option<Picker> {
-    if crate::models::runs_on(value) != "pi" {
+    if !has_hosts(value) {
         return None;
     }
     let own = info.providers.iter().flatten().map(|p| (None, host, p));

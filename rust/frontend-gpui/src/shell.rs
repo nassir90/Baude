@@ -4215,7 +4215,7 @@ impl Shell {
         let chat = self.view.selected_chat.as_ref();
         let host = chat.map(|c| c.host.clone()).or_else(|| self.host_for_new())?;
         let value = chat.and_then(|c| self.provider_moves.get(c)).map(|(_, v)| v.clone()).or_else(|| self.model_value())?;
-        if client_core::models::runs_on(&value) != "pi" { return None; }
+        if !client_core::provider_picker::has_hosts(&value) { return None; }
         self.network.read(|app| {
             let remote = app.hosts.remotes.get(&host)?;
             let info = remote.info.as_ref()?;

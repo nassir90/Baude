@@ -274,7 +274,7 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
     let list = open.then(|| {
         let entries: Vec<model_palette::Entry> = listed
             .iter()
-            .map(|m| model_palette::Entry { value: m.value.clone(), label: m.label.clone(), not_here: None })
+            .map(|m| model_palette::Entry { value: m.value.clone(), label: m.label.clone(), slug: m.slug.clone(), not_here: None })
             .collect();
         let ink = model_palette::Ink { fg: look.fg, dim: look.dim };
         let pick: model_palette::Pick<H> = std::rc::Rc::new(|this: &mut H, value, _, cx| {
@@ -282,8 +282,16 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
             this.save_settings(|s| s.meta_model = Some(value));
             cx.notify();
         });
-        let body = model_palette::palette(host.model_search(), "meta", &entries, picked.as_ref().map(|p| p.value.as_str()), ink, pick, cx);
-        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(vec![body], look, 300.)))
+        let body = model_palette::palette(host.model_search(), "meta", &entries, picked.as_ref().map(|p| p.value.as_str()), ink, pick, cx).on_close({
+            let host = cx.entity().downgrade();
+            move |_, cx| {
+                let _ = host.update(cx, |this, cx| {
+                    *this.settings_drop() = None;
+                    cx.notify();
+                });
+            }
+        });
+        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(vec![body.into_any_element()], look, 300.)))
             .with_priority(2)
     });
     rows.push(

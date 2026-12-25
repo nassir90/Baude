@@ -135,14 +135,17 @@ impl ModelChoice {
         })
     }
 
-    /// Whether another listing of its name is the same model: an Ollama digest each, the same (a missing one, from an
-    /// older host or an endpoint, counts as unknown, not different).
+    /// Whether another listing of its name is the same model: its version and digest the same where both say one (one
+    /// only one says isn't a difference). Their windows count where neither has a digest: a digest says what it is,
+    /// and an Ollama model's window is only the one it's loaded with now.
     fn same_as(&self, other: &ModelChoice) -> bool {
+        fn differ<T: PartialEq>(a: &Option<T>, b: &Option<T>) -> bool {
+            matches!((a, b), (Some(a), Some(b)) if a != b)
+        }
         self.value.eq_ignore_ascii_case(&other.value)
-            && match (&self.digest, &other.digest) {
-                (Some(a), Some(b)) => a == b,
-                _ => true,
-            }
+            && !differ(&self.version, &other.version)
+            && !differ(&self.digest, &other.digest)
+            && !(self.digest.is_none() && other.digest.is_none() && differ(&self.window, &other.window))
     }
 
     /// One the list doesn't have, named by its value.
@@ -726,32 +729,31 @@ fn short_digest(digest: &str) -> String {
     digest.trim_start_matches("sha256:").chars().take(7).collect()
 }
 
-/// Models of one name that aren't the same (their digests differ) named by what differs among them (providers'
-/// labels, P194-1): their window, else their version, else their digest's start; a tag all share isn't shown. Each
-/// one's key then carries its digest's start.
+/// Models of one name that aren't the same named by what tells them apart (P187-1, P194-1): their windows and versions
+/// where those differ, else their digest's start; a tag all share isn't shown. Each one's key then carries its
+/// digest's start, else those tags.
 fn told_apart(models: &mut [ModelChoice], at: &[usize]) {
     let differ = |f: &dyn Fn(&ModelChoice) -> Option<String>| {
         at.iter().map(|&i| f(&models[i])).collect::<BTreeSet<_>>().len() > 1
     };
-    let window = |m: &ModelChoice| m.window.map(|w| if w >= 1000 { format!("{}k", w / 1000) } else { w.to_string() });
-    let version = |m: &ModelChoice| m.version.clone();
+    let window = |m: &ModelChoice| m.window.map(|w| if w >= 1024 { format!("{}k", w / 1024) } else { w.to_string() });
+    let version = |m: &ModelChoice| m.version.as_ref().map(|v| format!("v{v}"));
     let (by_window, by_version) = (differ(&window), differ(&version));
     for &i in at {
         let m = &models[i];
-        let tag = if by_window {
-            window(m)
-        } else if by_version {
-            version(m)
-        } else {
-            m.digest.as_deref().map(short_digest)
-        };
         let short = m.digest.as_deref().map(short_digest);
+        let tags: Vec<String> = if by_window || by_version {
+            [window(m).filter(|_| by_window), version(m).filter(|_| by_version)].into_iter().flatten().collect()
+        } else {
+            short.clone().into_iter().collect()
+        };
+        let tag = tags.join(", ");
         let (label, value) = (m.label.clone(), m.value.clone());
-        if let Some(tag) = tag {
-            models[i].label = format!("{label} ({tag})");
+        if let Some(by) = short.or_else(|| (!tag.is_empty()).then(|| tag.replace(", ", "-"))) {
+            models[i].key = format!("{value}@{by}");
         }
-        if let Some(short) = short {
-            models[i].key = format!("{value}@{short}");
+        if !tag.is_empty() {
+            models[i].label = format!("{label} ({tag})");
         }
     }
 }

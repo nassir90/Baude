@@ -501,32 +501,36 @@ impl Compaction {
             CompactState::Failed(None) => say("compaction.failed", &[]),
             CompactState::Unfinished => say("compaction.unfinished", &[]),
             CompactState::Unmarked => String::new(),
-            CompactState::Done => {
-                let meta = &self.meta;
-                let mut parts = vec![say(
-                    match meta.trigger.as_deref() {
-                        Some("auto") => "compaction.compacted_auto",
-                        Some("manual") => "compaction.compacted_manual",
-                        _ => "compaction.compacted",
-                    },
-                    &[],
-                )];
-                if let Some(pre) = meta.pre_tokens.filter(|n| *n > 0) {
-                    let pre = crate::chat::fmt_tokens(pre);
-                    parts.push(match meta.post_tokens.filter(|n| *n > 0) {
-                        Some(post) => say(
-                            "compaction.tokens_before_after",
-                            &[("pre", pre.as_str().into()), ("post", crate::chat::fmt_tokens(post).as_str().into())],
-                        ),
-                        None => say("compaction.tokens_before", &[("pre", pre.as_str().into())]),
-                    });
-                }
-                if let Some(ms) = meta.duration_ms.filter(|ms| *ms >= 1000.0) {
-                    parts.push(crate::when::span(ms / 1000.0));
-                }
-                parts.join(" · ")
-            }
+            CompactState::Done => self.meta.line(),
         }
+    }
+}
+
+impl CompactMeta {
+    /// What it did: "Conversation compacted automatically · 167k tokens of context → 18k · 41s".
+    pub fn line(&self) -> String {
+        let mut parts = vec![say(
+            match self.trigger.as_deref() {
+                Some("auto") => "compaction.compacted_auto",
+                Some("manual") => "compaction.compacted_manual",
+                _ => "compaction.compacted",
+            },
+            &[],
+        )];
+        if let Some(pre) = self.pre_tokens.filter(|n| *n > 0) {
+            let pre = crate::chat::fmt_tokens(pre);
+            parts.push(match self.post_tokens.filter(|n| *n > 0) {
+                Some(post) => say(
+                    "compaction.tokens_before_after",
+                    &[("pre", pre.as_str().into()), ("post", crate::chat::fmt_tokens(post).as_str().into())],
+                ),
+                None => say("compaction.tokens_before", &[("pre", pre.as_str().into())]),
+            });
+        }
+        if let Some(ms) = self.duration_ms.filter(|ms| *ms >= 1000.0) {
+            parts.push(crate::when::span(ms / 1000.0));
+        }
+        parts.join(" · ")
     }
 }
 

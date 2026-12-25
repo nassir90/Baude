@@ -16,7 +16,7 @@ use client_core::{
     wire::types::SessionState,
 };
 use frontend_gpui::chat_find::{ChatFind, Scroller};
-use frontend_gpui::{composer_corner::{self, Corner}, message_box, ui};
+use frontend_gpui::{chat_marks, composer_corner::{self, Corner}, message_box, ui};
 use frontend_gpui::meta_forms::{MetaForm, MetaFormsHost, MetaFormsOps as _};
 use gpui::{Context, Entity, Window, div, prelude::*, px};
 use gpui_kit::{
@@ -84,6 +84,8 @@ pub(super) struct MetaPanel {
     undone: bool,
     /// The pages Meta pointed at (highlight_pages), till the next message.
     pub(super) lit: Vec<String>,
+    /// The compactions' summaries opened (chat_marks::compaction_key).
+    summaries: std::collections::BTreeSet<String>,
     scroll: gpui::ScrollHandle,
     /// The panel's keys, and its find bar while it's open.
     pub(super) focus: gpui::FocusHandle,
@@ -150,6 +152,7 @@ impl MetaPanel {
             turn: Vec::new(),
             undone: false,
             lit: Vec::new(),
+            summaries: Default::default(),
             scroll: gpui::ScrollHandle::new(),
             focus: cx.focus_handle(),
             find: None,
@@ -534,6 +537,7 @@ impl Record {
             self.meta.gone = None;
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
+            self.meta.summaries.clear();
             self.meta.drawn = u64::MAX;
             self.meta.turn.clear();
             self.meta.undone = false;
@@ -985,6 +989,10 @@ impl Record {
             // (what's drawn of each: your messages and its replies as text, an error; its calls' lines aren't looked in)
             let said = shown.iter().map(|block| match block {
                 ChatBlock::User(t) | ChatBlock::Reply(t) | ChatBlock::ApiError(t) => t.as_str().into(),
+                // (a compaction's summary, while it's open)
+                ChatBlock::Compaction(c) if self.meta.summaries.contains(&chat_marks::compaction_key(c)) => {
+                    c.summary.as_deref().unwrap_or_default().into()
+                }
                 _ => "".into(),
             });
             find.update(cx, |find, cx| find.read(Scroller::Page(self.meta.scroll.clone()), said, false, window, cx));
@@ -1037,6 +1045,27 @@ impl Record {
                     group.into_any_element()
                 }
                 ChatBlock::ApiError(text) => div().text_sm().text_color(theme.danger).child(gpui_kit::text::findable(id, text.clone())).into_any_element(),
+                ChatBlock::Compaction(compaction) => {
+                    let key = chat_marks::compaction_key(compaction);
+                    let open = self.meta.summaries.contains(&key);
+                    let body = f32::from(reading_size);
+                    let summary = compaction.summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
+                        let said = open.then(|| TextView::markdown(id, summary.clone(), window, cx).selectable(true).into_any_element());
+                        let (me, toggled) = (cx.entity().downgrade(), key.clone());
+                        let toggle = move |_: &mut Window, cx: &mut gpui::App| {
+                            let _ = me.update(cx, |this, cx| {
+                                if !this.meta.summaries.remove(&toggled) {
+                                    this.meta.summaries.insert(toggled.clone());
+                                }
+                                cx.notify();
+                            });
+                        };
+                        chat_marks::folded_summary(format!("meta-summary:{key}"), compaction, said, body, toggle, cx)
+                    });
+                    let open = (open && summary.is_some()).then_some(key);
+                    // (where it is among what's drawn, for its pinned heading to go back to)
+                    chat_marks::compact_mark(items.len(), compaction, summary, open, body, cx).into_any_element()
+                }
                 _ => continue,
             };
             items.push(match &find {
@@ -1060,6 +1089,18 @@ impl Record {
             .flex_col()
             .gap(px(8.))
             .children(items);
+        // (an open summary's heading kept in view while it's read; folded from there: its mark at the top)
+        let weak = cx.entity().downgrade();
+        let conversation = chat_marks::pinned(conversation.into_any_element(), theme.background, f32::from(reading_size), move |open, _, cx| {
+            let _ = weak.update(cx, |this, cx| {
+                this.meta.summaries.remove(&open.key);
+                this.meta.scroll.scroll_to_top_of_item(open.index);
+                cx.notify();
+            });
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full();
         // (one Keep and Undo for the whole turn, including changes to several pages)
         let changes = (!self.meta.turn.is_empty() || self.meta.undone).then(|| {
             let said = if self.meta.undone {

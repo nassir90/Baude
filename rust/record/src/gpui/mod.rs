@@ -4028,7 +4028,7 @@ impl Record {
                         Said::User { text, .. } | Said::Assistant { text, .. } | Said::Start { text, .. }
                         | Said::Note { text, .. } => text.as_str().into(),
                         // (its summary's, while it's open)
-                        Said::Compact { summary: Some(summary), .. } if c.summaries.contains(&summary_key(it, i)) => summary.as_str().into(),
+                        Said::Compact { .. } if c.summaries.contains(&summary_key(it, i)) => it.passages().into(),
                         Said::Compact { .. } => "".into(),
                     });
                     let scroller = frontend_gpui::chat_find::Scroller::Page(self.chat_scroll.clone());
@@ -4083,39 +4083,27 @@ impl Record {
                             })
                             .child(gpui_kit::text::findable(said_id(c, i), text.clone()))
                             .into_any_element(),
-                        Said::Compact { text, summary, tools, .. } => {
+                        Said::Compact { compaction, .. } => {
                             let key = summary_key(it, i);
                             let open = c.summaries.contains(&key);
-                            let tools = client_core::history::tools_said(tools);
-                            let summary = summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
-                                let toggled = key.clone();
-                                let head = chat_marks::summary_heading(SharedString::from(format!("summary:{key}")), open, tools.clone(), metrics.body, cx)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                            let summary = compaction.summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
+                                let said = open.then(|| {
+                                    TextView::markdown(said_id(c, i), summary.clone(), window, cx)
+                                        .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()).into_any_element()
+                                });
+                                let (me, toggled) = (weak.clone(), key.clone());
+                                let toggle = move |_: &mut Window, cx: &mut gpui::App| {
+                                    let _ = me.update(cx, |this, cx| {
                                         if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) && !c.summaries.remove(&toggled) {
                                             c.summaries.insert(toggled.clone());
                                         }
                                         cx.notify();
-                                    }));
-                                div().relative().w_full().flex().flex_col().child(head).when(open, |el| {
-                                    let said = TextView::markdown(said_id(c, i), summary.clone(), window, cx)
-                                        .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone());
-                                    el.child(div().pl(px(18.)).pb(px(6.)).child(said)).child(chat_marks::note_open(key.clone(), i, tools.clone()))
-                                })
+                                    });
+                                };
+                                chat_marks::folded_summary(format!("summary:{key}"), compaction, said, metrics.body, toggle, cx)
                             });
-                            div()
-                                .id(("compact", i))
-                                .w_full()
-                                .px(px(2.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .py(px(6.))
-                                .when(!text.is_empty(), |el| {
-                                    el.child(chat_marks::compact_line(text.clone(), false, false, metrics.body, cx).id(("compact-line", i))
-                                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx)))
-                                })
-                                .children(summary)
-                                .into_any_element()
+                            let open = (open && summary.is_some()).then_some(key);
+                            chat_marks::compact_mark(i, compaction, summary, open, metrics.body, cx).px(px(2.)).into_any_element()
                         }
                     })
                     .collect();
@@ -4146,7 +4134,7 @@ impl Record {
                     c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
                 });
                 let folded = cited.flatten().map(|ix| (&c.records.items[ix], ix))
-                    .filter(|(it, _)| matches!(it, Said::Compact { summary: Some(_), .. }))
+                    .filter(|(it, _)| matches!(it, Said::Compact { compaction, .. } if compaction.summary.is_some()))
                     .map(|(it, ix)| summary_key(it, ix))
                     .filter(|key| !c.summaries.contains(key));
                 if let Some(key) = folded {

@@ -4,7 +4,7 @@
 
 use std::{cell::RefCell, rc::Rc};
 
-use client_core::copy::say;
+use client_core::{copy::say, history::{CompactState, Compaction}};
 use gpui::{
     AnyElement, App, AvailableSpace, Bounds, ElementId, FontWeight, InteractiveElement, IntoElement, ParentElement, Pixels,
     SharedString, StatefulInteractiveElement, Styled, Window, canvas, div, point, prelude::FluentBuilder, px, size,
@@ -44,8 +44,47 @@ pub fn start_prompt(
         .into_any_element()
 }
 
+/// Where a chat was compacted, how it went said on a quiet line, its summary (as the caller folds it) under that. open:
+/// the key its summary's kept open by, while it is: its heading's pinned as it's read (pinned).
+pub fn compact_mark(
+    index: usize, compaction: &Compaction, summary: Option<AnyElement>, open: Option<String>, body: f32, cx: &App,
+) -> gpui::Stateful<gpui::Div> {
+    let line = compact_line(
+        compaction.line(),
+        matches!(compaction.state, CompactState::Failed(_) | CompactState::Unfinished),
+        matches!(compaction.state, CompactState::Running(_)),
+        body,
+        cx,
+    );
+    let noted = open.map(|key| note_open(key, index, client_core::history::tools_said(&compaction.tools)));
+    column()
+        .id(("compact", index))
+        .w_full()
+        .gap(px(2.))
+        .py(px(6.))
+        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))
+        // (one whose place isn't read: its summary alone)
+        .when(compaction.state != CompactState::Unmarked, |el| el.child(line))
+        .children(summary.map(|summary| div().relative().w_full().child(summary).children(noted)))
+}
+
+/// A summary folded under its heading, a click on that opening or folding it; open: its text (said) under it, 18px in.
+pub fn folded_summary(
+    id: String, compaction: &Compaction, said: Option<AnyElement>, body: f32,
+    toggle: impl Fn(&mut Window, &mut App) + 'static, cx: &App,
+) -> AnyElement {
+    let head = summary_heading(SharedString::from(id), said.is_some(), client_core::history::tools_said(&compaction.tools), body, cx)
+        .on_click(move |_, window, cx| toggle(window, cx));
+    column().w_full().child(head).children(said.map(|said| div().pl(px(18.)).pb(px(6.)).child(said))).into_any_element()
+}
+
+/// What a compaction's summary is kept open by, where it has no id of its own.
+pub fn compaction_key(compaction: &Compaction) -> String {
+    format!("compaction:{:x}", crate::ui::hash(compaction.summary.as_deref().unwrap_or("")))
+}
+
 /// Where a chat was compacted: a quiet line between two rules. failed: in the theme's red; running: a spinner after it.
-pub fn compact_line(line: String, failed: bool, running: bool, body: f32, cx: &App) -> gpui::Div {
+fn compact_line(line: String, failed: bool, running: bool, body: f32, cx: &App) -> gpui::Div {
     use gpui_kit::Sizable as _;
     let theme = cx.theme();
     let rule = || div().flex_1().h(px(1.)).bg(theme.border);
@@ -107,7 +146,7 @@ thread_local! {
 }
 
 /// In an open summary's box (its heading and its text): where that is, for its heading to be pinned.
-pub fn note_open(key: String, index: usize, tools: String) -> impl IntoElement {
+fn note_open(key: String, index: usize, tools: String) -> impl IntoElement {
     canvas(
         move |bounds, _, _| {
             OPEN.with_borrow_mut(|open| {

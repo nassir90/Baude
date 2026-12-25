@@ -4,17 +4,15 @@
 
 use std::collections::BTreeSet;
 
-use client_core::history::{ChatBlock, Compaction, ToolCall};
+use client_core::history::{ChatBlock, ToolCall};
 use client_core::tool_view::{self, InputView, KvRow, OutputView};
 use frontend_gpui::ui::hash;
 
 use super::tool_cards::{self, Asks};
 
-/// A folded summary's, event's or ask's key in the window's opened ones.
-pub(super) fn compaction_key(compaction: &Compaction) -> String {
-    format!("compaction:{:x}", hash(compaction.summary.as_deref().unwrap_or("")))
-}
+pub(super) use frontend_gpui::chat_marks::compaction_key;
 
+/// A folded event's or ask's key in the window's opened ones.
 pub(super) fn fold_key(title: &str, text: &str) -> String {
     format!("fold:{:x}", hash(&format!("{title}\n{text}")))
 }

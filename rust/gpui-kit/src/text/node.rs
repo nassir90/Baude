@@ -35,6 +35,13 @@ pub struct LinkMark {
     pub title: Option<SharedString>,
 }
 
+impl LinkMark {
+    /// Where it goes: one named ([words][name]) as the reply says further on.
+    pub(crate) fn found<'a>(&'a self, node_cx: &'a NodeContext) -> &'a LinkMark {
+        self.identifier.as_ref().and_then(|name| node_cx.link_refs.get(name)).unwrap_or(self)
+    }
+}
+
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct TextMark {
     pub bold: bool,
@@ -285,6 +292,22 @@ impl Paragraph {
         self.children.push(text);
     }
 
+    /// mark added to the looks each part has (what's inside bold, or a link), so a link, code or bold in italic stays one. A
+    /// link's picture opens it, and an address written inside it opens it too, not itself.
+    pub(crate) fn mark(&mut self, mark: &TextMark) {
+        for child in &mut self.children {
+            if mark.link.is_some() {
+                if let Some(image) = child.image.as_mut() {
+                    image.link = mark.link.clone();
+                }
+                child.marks.iter_mut().for_each(|(_, inner)| inner.link = None);
+            }
+            if !child.text.is_empty() {
+                child.marks.push((0..child.text.len(), mark.clone()));
+            }
+        }
+    }
+
     pub(crate) fn push_image(&mut self, image: ImageNode) {
         self.children.push(InlineNode::image(image));
     }
@@ -312,7 +335,7 @@ impl Paragraph {
         let shorter = |node: &InlineNode| {
             let written = node.marks.iter().filter_map(|(range, style)| {
                 let link = style.link.as_ref()?;
-                let link = link.identifier.as_ref().and_then(|id| node_cx.link_refs.get(id)).unwrap_or(link);
+                let link = link.found(node_cx);
                 Some((range.clone(), link.url.to_string(), false))
             });
             let mut links: Vec<_> = written.collect();
@@ -722,6 +745,7 @@ impl Paragraph {
                 // (Baude: a source fetched only if it's the web's; a local file read from disk; anything else, a
                 // relative path or a name, drawn as its alt text, not asked of the web as an address)
                 let url = image.url.to_string();
+                let link = image.link.as_ref().map(|link| link.found(node_cx).clone());
                 let mut pending = None;
                 let mut local = None;
                 let source: Option<gpui::ImageSource> = if url.starts_with("https://") || url.starts_with("http://") {
@@ -771,7 +795,7 @@ impl Paragraph {
                             HighlightStyle { font_style: Some(gpui::FontStyle::Italic), ..Default::default() },
                         ));
                         // (an image that's a link: its alt text the link, as a link's text is)
-                        if let Some(link) = image.link.clone() {
+                        if let Some(link) = link {
                             links.push((start..text.len(), link));
                         }
                     }
@@ -801,8 +825,8 @@ impl Paragraph {
                 flush_empty_probes(&mut child_nodes, &mut probes);
                 let src = url.clone();
                 let known = remembered_size(&src);
-                let line = (lines && image.link.is_none()).then(|| super::hooks::picture_line(&url, cx)).flatten();
-                let menu = node_cx.picture_lines && image.link.is_none();
+                let line = (lines && link.is_none()).then(|| super::hooks::picture_line(&url, cx)).flatten();
+                let menu = node_cx.picture_lines && link.is_none();
                 let corner = if node_cx.picture_lines { 6. } else { 0. };
                 // (such a view's pictures are at most this on their longer side)
                 const LONGEST: f32 = 480.;
@@ -840,7 +864,7 @@ impl Paragraph {
                             }).size_full(),
                         )
                         // (not a link: one the app opens itself, large (set_picture_opener), clickable)
-                        .when(image.link.is_none() && super::hooks::picture_wanted(&url), |this| {
+                        .when(link.is_none() && super::hooks::picture_wanted(&url), |this| {
                             let url = url.clone();
                             this.cursor(super::hooks::PICTURE_CURSOR).on_click(move |_, window, cx| {
                                 if super::hooks::open_picture(&url, window, cx) {
@@ -848,7 +872,7 @@ impl Paragraph {
                                 }
                             })
                         })
-                        .when_some(image.link.clone(), |this, link| {
+                        .when_some(link, |this, link| {
                             let title = image.title();
                             this.cursor_pointer()
                                 .tooltip(move |window, cx| {
@@ -902,21 +926,14 @@ impl Paragraph {
                         monos.push(inner_range.clone());
                     }
 
-                    if let Some(mut link_mark) = style.link.clone() {
+                    if let Some(link) = &style.link {
                         highlight.color = Some(cx.theme().link);
                         highlight.underline = Some(gpui::UnderlineStyle {
                             thickness: gpui::px(1.),
                             ..Default::default()
                         });
 
-                        // convert link references, replace link
-                        if let Some(identifier) = link_mark.identifier.as_ref() {
-                            if let Some(mark) = node_cx.link_refs.get(identifier) {
-                                link_mark = mark.clone();
-                            }
-                        }
-
-                        links.push((inner_range.clone(), link_mark));
+                        links.push((inner_range.clone(), link.found(node_cx).clone()));
                     }
 
                     node_highlights.push((inner_range, highlight));

@@ -142,7 +142,7 @@ pub(crate) fn handle(
         }
         Request::UpdateNow(_) => {
             // (☰ → Mesh's Update: on a thread of its own, as it fetches and builds)
-            crate::selfupdate::update(host, server, tx, req);
+            crate::selfupdate::update(host, server, conn, tx, req);
             None
         }
         Request::Agent(asked) => {

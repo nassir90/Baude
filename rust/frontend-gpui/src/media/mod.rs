@@ -1,7 +1,12 @@
 //! Videos, sounds and PDFs shown and played in the app: what's shown of one before it's opened (preview), it being
 //! played (play), its pages (pdf). Files on this machine; one on another host is brought here first
-//! (client_core::host_files).
+//! (client_core::host_files), but for a video played, which comes as it's played (client_core::host_stream).
 
+#[cfg(target_os = "macos")]
+#[path = "loader_mac.rs"]
+mod loader;
+#[cfg(any(test, not(target_os = "macos")))]
+pub(crate) mod index;
 pub mod pdf;
 pub mod play;
 mod sound;
@@ -10,14 +15,26 @@ mod sound;
 mod video;
 #[cfg(not(target_os = "macos"))]
 mod video;
+// (the player where the system has none, checked on a Mac too)
+#[cfg(all(test, target_os = "macos"))]
+#[path = "video.rs"]
+#[allow(dead_code)]
+mod own_video;
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
 };
 
-use client_core::linked_media::Kind;
+use client_core::{host_stream::Stream, linked_media::Kind};
+
+/// What's played: a file here, or one on another host, read as it comes.
+#[derive(Clone)]
+pub enum Media {
+    Here(PathBuf),
+    There(Stream),
+}
 
 /// Its icon where there's no picture of it.
 pub fn icon(kind: Kind) -> &'static str {
@@ -152,5 +169,95 @@ pub(crate) mod tests {
         assert_eq!(got.length.as_millis(), 500);
         assert_eq!(got.peaks.len(), PEAKS);
         assert!(got.peaks[5] < 0.4 && got.peaks[40] > 0.9, "{:?}", got.peaks);
+    }
+
+    /// A made film's bytes, as another host gives them, which parts it's asked for kept.
+    pub(crate) struct Far {
+        bytes: Arc<[u8]>,
+        pub(crate) asked: Arc<std::sync::Mutex<Vec<u64>>>,
+        /// None given, once it's set, past the first quarter of it.
+        pub(crate) held: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl client_core::host_stream::Source for Far {
+        fn part(&self, offset: u64, most: u64) -> std::pin::Pin<Box<dyn Future<Output = Result<client_core::host_stream::Part, client_core::host_stream::Trouble>> + Send>> {
+            self.asked.lock().unwrap().push(offset);
+            let (bytes, held) = (Arc::clone(&self.bytes), Arc::clone(&self.held));
+            Box::pin(async move {
+                while held.load(std::sync::atomic::Ordering::Relaxed) && offset > bytes.len() as u64 / 4 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                let (from, to) = (offset as usize, bytes.len().min((offset + most) as usize));
+                Ok(client_core::host_stream::Part { bytes: bytes[from..to].to_vec(), size: bytes.len() as u64 })
+            })
+        }
+    }
+
+    /// Ten seconds of film, ten frames each, a whole one every second, its index at its end; about 80 MB (each frame
+    /// padded with a NAL unit a player passes over): more than's fetched ahead.
+    pub(crate) fn film() -> Far {
+        use openh264::{OpenH264API, encoder::{Encoder, EncoderConfig, IntraFramePeriod, Profile}, formats::YUVBuffer};
+        let config = EncoderConfig::new().profile(Profile::Baseline).intra_frame_period(IntraFramePeriod::from_num_frames(10)).skip_frames(false);
+        let mut encoder = Encoder::with_api_config(OpenH264API::from_source(), config).unwrap();
+        let brand = |b: &str| b.parse().unwrap();
+        let about = mp4::Mp4Config { major_brand: brand("isom"), minor_version: 512, compatible_brands: vec![brand("isom"), brand("avc1")], timescale: 1000 };
+        let mut out = mp4::Mp4Writer::write_start(std::io::Cursor::new(Vec::new()), &about).unwrap();
+        for n in 0..100u32 {
+            let mut yuv = vec![128u8; 160 * 96 * 3 / 2];
+            yuv[..160 * 96].fill(40 + n as u8);
+            let coded = encoder.encode(&YUVBuffer::from_vec(yuv, 160, 96)).unwrap().to_vec();
+            // (its NAL units, each after a start code)
+            let starts: Vec<usize> = coded.windows(3).enumerate().filter(|(_, w)| *w == [0, 0, 1]).map(|(i, _)| i).collect();
+            let units: Vec<&[u8]> = starts.iter().enumerate().map(|(i, from)| {
+                let mut end = starts.get(i + 1).copied().unwrap_or(coded.len());
+                while i + 1 < starts.len() && coded[end - 1] == 0 {
+                    end -= 1;
+                }
+                &coded[from + 3..end]
+            }).collect();
+            let of = |kind: u8| units.iter().find(|u| u[0] & 31 == kind).map(|u| u.to_vec());
+            if n == 0 {
+                let media_conf = mp4::MediaConfig::AvcConfig(mp4::AvcConfig { width: 160, height: 96, seq_param_set: of(7).unwrap(), pic_param_set: of(8).unwrap() });
+                out.add_track(&mp4::TrackConfig { track_type: mp4::TrackType::Video, timescale: 1000, language: "und".into(), media_conf }).unwrap();
+            }
+            let mut sample = Vec::new();
+            let mut padding = vec![0xffu8; 800_000];
+            padding[0] = 12;
+            for unit in units.iter().copied().filter(|u| !matches!(u[0] & 31, 7 | 8)).chain([padding.as_slice()]) {
+                sample.extend((unit.len() as u32).to_be_bytes());
+                sample.extend(unit);
+            }
+            let is_sync = of(5).is_some();
+            out.write_sample(1, &mp4::Mp4Sample { start_time: u64::from(n) * 100, duration: 100, rendering_offset: 0, is_sync, bytes: sample.into() }).unwrap();
+        }
+        out.write_end().unwrap();
+        Far { bytes: out.into_writer().into_inner().into(), asked: Arc::default(), held: Arc::default() }
+    }
+
+    /// It opened, on a runtime of its own (held for as long as it's used).
+    pub(crate) fn far(film: Far) -> (tokio::runtime::Runtime, Stream) {
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let stream = runtime.block_on(Stream::open(film, Path::new("/there/film.mp4"), "Desk")).unwrap();
+        (runtime, stream)
+    }
+
+    /// Nothing in the middle was asked for: past what's fetched ahead of its first second, before to (a share of it).
+    pub(crate) fn untouched(asked: &[u64], size: u64, to: f64) -> bool {
+        const AHEAD: u64 = 46 << 20;
+        !asked.iter().any(|at| *at > AHEAD && (*at as f64) < size as f64 * to)
+    }
+
+    /// The system's own player opens a host's film by its start and its index, wherever that is.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_far_film_is_opened_by_its_ends() {
+        let film = film();
+        let asked = Arc::clone(&film.asked);
+        let (_runtime, stream) = far(film);
+        let size = stream.size();
+        if let Err(why) = video::open(&Media::There(stream)) {
+            panic!("{why}");
+        }
+        assert!(untouched(&asked.lock().unwrap(), size, 0.99), "{:?} of {size}", asked.lock().unwrap());
     }
 }

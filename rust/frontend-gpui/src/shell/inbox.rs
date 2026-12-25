@@ -1121,12 +1121,13 @@ impl Shell {
             } else {
                 let (host, id6) = (ask.host.clone(), id.clone());
                 said = said.items_start()
-                    .child(div().flex_1().flex().flex_col().gap(px(2.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                         .child(div().when(status == Some(InboxProposalStatus::Ready), |d| d.font_weight(FontWeight::BOLD)).child(head))
                         .children(why))
                     // (put away: the ask sent to nobody, answered by the person as it was)
-                    .child(div().id(gpui::SharedString::from(format!("proposal-off-{id}"))).cursor_pointer()
-                        .px(px(10.)).py(px(4.)).rounded(px(6.)).font_weight(FontWeight::BOLD)
+                    .child(div().id(gpui::SharedString::from(format!("proposal-off-{id}"))).flex_shrink_0().cursor_pointer()
+                        // (the size of the ask's own Dismiss, below)
+                        .px(px(14.)).py(px(6.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
                         .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                         .child(say("code_apart.dismiss", &[]))
                         .on_click(cx.listener(move |this, _, _, cx| {

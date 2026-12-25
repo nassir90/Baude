@@ -647,18 +647,6 @@ impl Shell {
             },
         };
         let composer = self.composer.clone();
-        // (words are typed out as they're heard, at the display's pace: 10 seconds at most)
-        let typed = {
-            let composer = composer.clone();
-            async move |words: &str, cx: &mut gpui::AsyncWindowContext| {
-                for _ in 0..200 {
-                    cx.background_executor().timer(Duration::from_millis(50)).await;
-                    if matches!(composer.read_with(cx, |i, _| i.value().as_ref() == words), true) {
-                        break;
-                    }
-                }
-            }
-        };
         cx.spawn_in(window, async move |owner, cx| {
             // (the chat's box first: dictation begun before it's open is handed over as it opens)
             for _ in 0..200 {
@@ -678,7 +666,13 @@ impl Shell {
                 shell.open_picture(&media, None, window, cx);
                 shell.voice.dictation.as_mut().unwrap().preview.partial("Still".into());
             });
-            typed("Still", cx).await;
+            // (words are typed out as they're heard, at the display's pace: 10 seconds at most)
+            for _ in 0..200 {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                if composer.read_with(cx, |i, _| i.value().as_ref() == "Still") {
+                    break;
+                }
+            }
             let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             let _ = owner.update_in(cx, |shell, window, cx| {
                 assert_eq!(composer.read(cx).value().as_ref(), "Still");
@@ -704,7 +698,14 @@ impl Shell {
                 assert!(recording.listening());
                 recording.preview.partial("Still recording".into());
             });
-            typed("Still recording", cx).await;
+            for _ in 0..200 {
+                cx.background_executor().timer(Duration::from_millis(50)).await;
+                let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                let home = owner.update(cx, |shell, _| shell.lightbox.is_none()).unwrap_or(true);
+                if home && composer.read_with(cx, |i, _| i.value().as_ref() == "Still recording") {
+                    break;
+                }
+            }
             let _ = owner.update_in(cx, |shell, window, cx| {
                 assert!(shell.lightbox.is_none());
                 assert!(shell.dictation_focused(window, cx));

@@ -62,26 +62,3 @@ jobs:
           find target -name "$name.pdb" -exec rm {} + && ls -l packed
           "packed/$name.exe" a_busy_function --ignored --nocapture | tee out.txt
           grep -q '^:' out.txt # (by its name: no file or line)
-
-  # TEMPORARY (BaudeInternal#821): how many functions a stripped .pdb names, in a release build
-  measure:
-    runs-on: windows-2025
-    timeout-minutes: 60
-    defaults:
-      run:
-        shell: bash
-        working-directory: rust
-    env:
-      CARGO_INCREMENTAL: "0"
-      RUSTFLAGS: -C link-arg=/PDBSTRIPPED:names.pdb
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dtolnay/rust-toolchain@stable
-      - run: |
-          test=$(cargo test --release --locked -p daemon-core --lib --no-run --message-format json | jq -r 'select(.profile.test and .target.name == "daemon_core") | .executable' | tr -d '\r' | tr '\\' /)
-          name=$(basename "$test" .exe)
-          "$test" names_there_are --ignored --nocapture
-          mkdir packed && mv "$test" packed/ && mv names.pdb "packed/$name.pdb"
-          find target -name "$name.pdb" -exec rm {} + && ls -l packed
-          "packed/$name.exe" names_there_are --ignored --nocapture
-          "packed/$name.exe" a_busy_function --ignored --nocapture

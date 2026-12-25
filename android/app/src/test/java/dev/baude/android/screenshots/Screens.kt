@@ -968,7 +968,9 @@ abstract class Screens(private val theme: String) {
                 .put("rate", org.json.JSONArray(rate)))
         }
         show { SettingsScreen({}, {}, page = 6) }
-        repeat(3) { laidOut() }
+        laidOut()
+        assert(nodes().any { n -> n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == "Mina" } }) {
+            "the figures aren't drawn" } // (an error while it's composed isn't the test's: only its picture would show it)
         screen("60g-usage")
     }
 

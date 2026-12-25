@@ -138,8 +138,7 @@ private fun Figures(usage: Usage, now: Long, period: Usage.Period, pick: (Usage.
             Text(Wording.Operators.burnRate, style = Type.folder, color = c.dim)
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val at = held
-                Text(fmtTokens(if (at != null) minutes[at].sum() else minutes.sumOf { it.sum() } / Usage.MINUTES), style = Type.title.copy(fontSize = Type.title.fontSize * 1.7f,
-                    lineHeight = Type.title.lineHeight * 1.7f), color = c.fg)
+                Text(fmtTokens(if (at != null) minutes[at].sum() else minutes.sumOf { it.sum() } / Usage.MINUTES), style = Type.title.copy(fontSize = Type.title.fontSize * 1.7f), color = c.fg)
                 Text(if (at != null) formatOomTime((now / 60 - Usage.MINUTES + 1 + at) * 60) else Wording.Operators.lastHour, style = Type.caption, color = c.dim,
                     modifier = Modifier.padding(bottom = 5.dp))
             }

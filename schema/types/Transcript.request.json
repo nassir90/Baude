@@ -19,9 +19,13 @@
       "type": "string",
       "description": "The session's id."
     },
+    "agent": {
+      "type": "string",
+      "description": "One of its subagents' transcripts instead of its own (a SubagentFile's name: agent-….jsonl). Sent only to a host whose hello says it takes it (Info's agent_pages)."
+    },
     "offset": {
       "type": "integer",
-      "description": "From here."
+      "description": "From here. Negative: that much of its end (sent only to a host with Info's agent_pages)."
     },
     "limit": {
       "type": "integer",

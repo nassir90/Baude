@@ -40,6 +40,7 @@ use client_core::outbox::To;
 
 mod account_menu;
 mod agent_pane;
+mod agent_talk;
 mod app_dialogs;
 mod app_update;
 mod area;
@@ -95,13 +96,17 @@ mod md_links;
 mod prefs_kit;
 #[cfg(feature = "snapshot")]
 mod lost_answer_scene;
+#[cfg(feature = "snapshot")]
+mod theme_scene;
 mod outgoing;
 mod palette;
 use frontend_gpui::app_window;
 use frontend_gpui::resources;
 mod row_menu;
 mod scene;
+mod session_list;
 mod cycle_probe;
+mod bar_probe;
 mod switch_probe;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
@@ -311,6 +316,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
                 || cycle_probe::rest(&launch.scene).is_some()
+                || bar_probe::step(&launch.scene).is_some()
                 || switch_probe::rounds(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
@@ -930,6 +936,8 @@ struct Shell {
     picks: client_core::row_menu::Picks,
     sidebar_dirs: row_menu::FolderChecks,
     chat_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The left bar's list of chats: where it is, and what it holds.
+    sessions: session_list::SessionList,
     /// A right-click's menu, open where it was asked for: a chat's row's, a group's, a file link's, the selection's
     /// (show_popup).
     row_menu_open: Option<gpui_kit::menu::MenuAt>,
@@ -1505,6 +1513,7 @@ impl Shell {
             picks: Default::default(),
             sidebar_dirs: Default::default(),
             chat_drag: Default::default(),
+            sessions: Default::default(),
             row_menu_open: None,
             host_press: None,
             host_button_bounds: Default::default(),
@@ -1671,6 +1680,10 @@ impl Shell {
             shell.scene_send_edge(case.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if let Some(themes) = launch.scene.iter().find_map(|s| s.strip_prefix("theme-live:")) {
+            shell.scene_theme_live(themes.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:lost-answer:")) {
             shell.scene_lost_answer(case.to_owned(), window, cx);
         }
@@ -1690,6 +1703,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:wrap-")) {
             shell.wrap_scene(state, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:state-")) {
+            shell.state_scene(state, window, cx);
         }
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "voice:long-draft") {
@@ -1835,6 +1852,12 @@ impl Shell {
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
+        if let Some(step) = bar_probe::step(&launch.scene) {
+            Self::bar_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
+        if let Some(by) = bar_probe::scrolled(&launch.scene) {
+            Self::bar_scrolled(by, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
         Self::panels_scene(&launch.scene, window.window_handle(), cx);
         shell.side.scene_running = panels_scene::running(&launch.scene);
@@ -2543,19 +2566,8 @@ impl Shell {
             // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
             // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
             // 50-70 ms on each older page)
-            // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
-            // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
-            // joined across the page's edge)
-            let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
-            let following = self.list.is_following_tail();
-            self.reshape_rebuilt();
-            if !following && old > 0 {
-                let from_end = old.saturating_sub(top.item_ix);
-                self.list.scroll_to(gpui::ListOffset {
-                    item_ix: self.shown.len().saturating_sub(from_end),
-                    offset_in_item: top.offset_in_item,
-                });
-            }
+            let list = self.list.clone();
+            wells::keep_in_sight(&list, || self.reshape_rebuilt());
         } else if grew {
             // (the blocks streaming in again too: a reply grows in place)
             self.reshape(Some(settled.min(before).min(now)));
@@ -2877,19 +2889,10 @@ impl Shell {
         }
     }
 
-    /// What each block drawn keeps its views by (view::block_key), a block saying what another nearer the end says
-    /// told apart by how many do, counted from the end (an older page in front doesn't move it); made as the blocks
-    /// are, not hashed every frame.
+    /// What each block drawn keeps its views by, and which turns can be reverted: made as the blocks are, not hashed
+    /// every frame.
     fn rekey(&mut self) {
-        let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-        let mut keys = vec![0usize; self.shown.len()];
-        for (i, block) in self.shown.iter().enumerate().rev() {
-            let base = view::block_key(block);
-            let n = seen.entry(base).or_default();
-            keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            *n += 1;
-        }
-        self.shown_keys = Rc::new(keys);
+        self.shown_keys = Rc::new(view::block_keys(&self.shown));
         self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
     }
 
@@ -2898,23 +2901,11 @@ impl Shell {
     fn reshape_rebuilt(&mut self) {
         use client_core::history;
         use std::sync::Arc;
-        let blocks = &self.history.blocks;
-        let (n_new, n_old) = (blocks.len(), self.arcs.len());
-        let mut arcs: Vec<Arc<history::ChatBlock>> = Vec::with_capacity(n_new);
-        for (i, block) in blocks.iter().enumerate() {
-            // (its place counted from the end, in the blocks held before)
-            let from_end = n_new - i;
-            let kept = n_old.checked_sub(from_end).map(|j| &self.arcs[j]).filter(|a| a.as_ref() == block);
-            arcs.push(kept.cloned().unwrap_or_else(|| Arc::new(block.clone())));
-        }
-        self.arcs = arcs;
+        self.arcs = history::kept_blocks(&self.history.blocks, &self.arcs, true);
         let old = Rc::clone(&self.shown);
         let new = history::grouped(&self.arcs, &old);
         self.open_picture_runs(&new);
-        // (what's the same at the start, then at the end, by identity: the rest spliced)
-        let head = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-        wells::splice_rows(&self.list, old.len(), new.len(), head, tail);
+        wells::reshape_rows(&self.list, &old, &new);
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
             self.list.reset(blocks.len());
@@ -3084,13 +3075,9 @@ impl Shell {
                 self.scene_to_top = None;
             }
         }
-        // (and while the chat doesn't fill its view, its newest page short: the list's still following its end then)
-        let unfilled = self.list.viewport_bounds().size.height > px(1.)
-            && f32::from(self.list.max_offset_for_scrollbar().y) <= 1.;
-        let near_top = !self.list.is_following_tail() && self.list.logical_scroll_top().item_ix <= 2;
         // (or its find's looking in it)
         let wanted = self.find.clone().filter(|find| find.read(cx).wants_earlier());
-        if !self.shown.is_empty() && (unfilled || near_top || wanted.is_some()) {
+        if !self.shown.is_empty() && (wells::near_top(&self.list) || wanted.is_some()) {
             self.fetch_older(cx);
         }
         if let Some(find) = wanted {

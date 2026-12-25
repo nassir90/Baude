@@ -1253,8 +1253,18 @@ fn session_request(
         Request::Transcript(asked) => {
             let finder = session.transcript_finder(&server.dir);
             let (offset, limit, exact) = (int(&asked.offset), int(&asked.limit), asked.exact == Some(true));
+            let agent = asked.agent.clone();
             return Ok(off_lock_reply(server, conn, move || {
-                let mut out = read_lines(finder.find().as_deref(), offset, limit, exact);
+                let mut path = finder.find();
+                if let Some(agent) = &agent {
+                    path = path.and_then(|path| crate::state::subagent_file(&path, agent));
+                    // (not as an empty one: what its page has would be let go of, its chat in another conversation since)
+                    if path.is_none() {
+                        return fail_out(req, format!("No subagent's transcript {agent}"));
+                    }
+                }
+                let mut out = read_lines(path.as_deref(), offset, limit, exact);
+                out.agent = agent;
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)
@@ -1263,10 +1273,13 @@ fn session_request(
         Request::Subagents(asked) => {
             let finder = (!session.keeps_transcript()).then(|| session.transcript_finder(&server.dir));
             let (have, limit) = (asked.have.clone().unwrap_or_default(), int(&asked.limit));
-            let (name, metas) = (asked.name.clone(), asked.metas == Some(true));
+            let (name, metas, before) = (asked.name.clone(), asked.metas == Some(true), int(&asked.before));
             return Ok(off_lock_reply(server, conn, move || {
                 let path = finder.and_then(crate::state::TranscriptFinder::find);
-                let mut out = read_subagents(path.as_deref(), name.as_deref(), metas, &have, limit);
+                let mut out = match (&name, before) {
+                    (Some(name), Some(before)) => crate::state::count_subagent(path.as_deref(), name, before.max(0) as u64),
+                    _ => read_subagents(path.as_deref(), name.as_deref(), metas, &have, limit),
+                };
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)

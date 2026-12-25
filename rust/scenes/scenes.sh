@@ -73,8 +73,8 @@ if [ "$(uname)" = Linux ]; then
     run=(dbus-run-session --)
 fi
 # (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)
-# (SCENES=subagent-panes: its subagents at work till the shots are taken)
-[ "${SCENES:-}" = subagent-panes ] && export FAKE_AGENTS_S=600
+# (SCENES=subagent-panes: its subagents at work till the shots are taken, the first with 2 MB done before)
+[ "${SCENES:-}" = subagent-panes ] && export FAKE_AGENTS_S=600 FAKE_AGENT_DID=${FAKE_AGENT_DID:-460}
 [ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S="${FAKE_STEP_S:-40}"
 # (SCENES=missing: the host as if it had no Docker, kubectl or git)
 [ "${SCENES:-}" = missing ] && export BAUDE_HIDE_DEPS=docker,kubectl,git
@@ -238,6 +238,9 @@ if [ "${SCENES:-}" = subagent-panes ]; then
         shot subagent-panes default "$mode" --session "$(id login)" --scene 'meta-tool:app_index:{"section": "subagents"}' \
             --scene "meta-tool:set_layout:$grid" --scene "wait:${WAIT:-6000}"
         shot subagent-page default "$mode" --session "$tidy" --page agents --scene open:agent1_0
+        # (its prompt looked for, the first thing in a transcript opened at its newest)
+        shot subagent-page-found default "$mode" --session "$tidy" --page agents --scene open:agent1_0 \
+            --scene "find:say what you find" --scene find-earlier --scene "wait:${WAIT:-6000}"
     done
     exit 0
 fi

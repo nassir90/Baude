@@ -56,9 +56,8 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> 
     val reach = Mesh.reach(at)
     val title: AnnotatedString? = when {
         stopping != null -> AnnotatedString(stopping)
-        reach == "away" -> return Away()
-        conn == null || conn.state != "up" -> AnnotatedString(if (conn?.state == "connecting") Wording.Hosts.looking(host = name)
-            else conn?.why?.let { Wording.Hosts.downBecause(host = name, why = it) } ?: Wording.Hosts.down(host = name))
+        reach == "away" && !off(at) -> return Away()
+        off(at) || conn?.state != "up" -> AnnotatedString(hostState(at) ?: Wording.Hosts.down(host = name)) // (as over its chats, Home)
         chat.chrome.missing.value -> {
             button = Wording.ChatBanner.newChat to { newChatOn(chat, open, carry = true) }
             AnnotatedString(Wording.ChatBanner.missing(name = name))

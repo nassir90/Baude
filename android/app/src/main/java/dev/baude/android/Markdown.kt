@@ -276,9 +276,9 @@ private fun linkMarkup(place: ChatPlace?, url: String, text: String?, markup: St
         val dir = PathCheck.find(place, path)?.dir == true || path.endsWith("/")
         return "<a kind=\"${if (dir) "dir" else "file"}\" href=\"${escAttr(path)}\" line=\"${line ?: ""}\">$inner</a>"
     }
-    if (ARTIFACT_URL.matches(url)) {
-        val label = if (text != null && text != url) inner else esc(place?.artifacts?.firstOrNull { it.url == url }?.title
-            ?.takeIf { it != Wording.References.claudeArtifact } ?: Wording.References.claudeArtifact)
+    artifactAddress(url)?.let { address ->
+        val label = if (text != null && text != url) inner
+            else esc(place?.artifacts?.firstOrNull { it.url == address }?.title ?: unnamedArtifact(address))
         return "<a kind=\"url\" href=\"${escAttr(url)}\">$label ↗</a>"
     }
     return "<a kind=\"url\" href=\"${escAttr(url)}\">$inner</a>"

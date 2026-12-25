@@ -24,7 +24,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::{
-    artifacts::{Artifact, Artifacts},
+    artifacts::{Artifact, Artifacts, publishes},
     rows::{Mark, Row, tree_order},
     told::{runs, started, task_notification},
 };
@@ -262,14 +262,15 @@ impl Task {
 struct Call {
     name: String,
     fields: CallFields,
-    /// An Artifact call's whole input, any JSON (Artifacts::published reads it); null for the rest.
+    /// The whole input of a call that can publish an artifact, any JSON (Artifacts::published reads it); null for the
+    /// rest.
     artifact: Value,
 }
 
 impl Call {
     fn new(name: String, input: Value) -> Self {
         let mut call = Self { name, ..Self::default() };
-        if call.base() == "Artifact" {
+        if publishes(&call.name) {
             call.artifact = input;
         } else {
             call.fields = CallFields::deserialize(input).unwrap_or_default();
@@ -398,9 +399,11 @@ impl Work {
                                         let Some(id) = block.id else {
                                             continue;
                                         };
+                                        let name = block.name.unwrap_or_default();
+                                        self.artifacts.called(&name, &block.input);
                                         self.calls.insert(
                                             id.clone(),
-                                            Call::new(block.name.unwrap_or_default(), block.input),
+                                            Call::new(name, block.input),
                                         );
                                         if let Some(parent) = parent {
                                             self.parents.insert(id, parent.to_owned());
@@ -433,9 +436,7 @@ impl Work {
                                         };
                                         let text = result_text(block.content.as_deref());
                                         self.from_result(&id, &call, &text, from_file);
-                                        if call.base() == "Artifact" {
-                                            self.artifacts.published(&call.artifact, &text);
-                                        }
+                                        self.artifacts.published(&call.name, &call.artifact, &text);
                                     }
                                     Some("text") => {
                                         self.note(block.text.as_deref().unwrap_or(""))

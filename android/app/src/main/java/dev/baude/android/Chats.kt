@@ -37,11 +37,48 @@ private val AGENT_ID = Regex("""agentId:\s*([A-Za-z0-9_-]+)""")
 /** An agent's id as Claude Code writes it in an Agent call's result ("agentId: <id>"), or null. */
 fun findAgentId(text: String): String? = AGENT_ID.find(text)?.groupValues?.get(1)
 
-val ARTIFACT_URL = Regex("""https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+""")
+/** A Claude artifact's address, or a ChatGPT Site's: its host's alone, whichever of its pages is linked (a Site is one
+ * artifact), and no other site's that only starts as one (client-core's artifacts.rs has the same). */
+val ARTIFACT_URL = Regex("""https://(?:claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+|""" +
+    """(?:[a-z0-9-]+\.)+chatgpt(?:-team)?\.site(?![A-Za-z0-9]|[._@:-][A-Za-z0-9]))""")
+
+private fun isSite(url: String) = !url.startsWith("https://claude.ai/")
+
+/** The artifact url is the address of, whole: null for a page within a Site. */
+fun artifactAddress(url: String): String? = (if (isSite(url)) url.removeSuffix("/") else url).takeIf(ARTIFACT_URL::matches)
+
+/** What a link to an artifact whose title isn't known reads as. */
+fun unnamedArtifact(url: String): String = if (isSite(url)) Wording.References.chatgptSite else Wording.References.claudeArtifact
+
+/** What a call to Codex's Sites app does (create_site, get_deployment_status…); null for any other tool. */
+private fun siteAction(tool: String): String? = tool.removePrefix("mcp__codex_apps__sites.").takeIf { it != tool }
+
+/** Whether a call's noted for the Artifacts page: Claude's Artifact, or one of Sites' that makes a Site (its title) or
+ * deploys it, or tells how that stands. */
+fun publishes(tool: String): Boolean = siteAction(tool)?.let { it == "create_site" || "deploy" in it }
+    ?: (tool.substringAfterLast("__") == "Artifact")
+
+/** The slug (the first part of its address) and title of the Site a call makes, if it makes one. */
+fun siteMade(use: JSONObject): Pair<String, String>? {
+    if (siteAction(use.optString("name")) != "create_site") return null
+    val input = use.optJSONObject("input") ?: return null
+    return input.optString("slug").ifBlank { return null } to input.optString("title").ifBlank { return null }
+}
+
+fun siteSlug(url: String): String = url.removePrefix("https://").substringBefore('.')
+
+/** The Site a Sites call says is up ("Site URL: <address>", its title under it where its host passed it on). */
+private fun site(text: String): Artifact? {
+    fun says(what: String) = text.lineSequence().firstOrNull { it.startsWith(what) }?.removePrefix(what)?.trim()
+    val url = says("Site URL: ")?.let(::artifactAddress) ?: return null
+    return Artifact(url, says("Site title: ")?.ifBlank { null } ?: unnamedArtifact(url))
+}
+
 private val PUBLISHED = Regex("""Published (\S+) at (https://claude\.ai/(?:code/)?artifact/[A-Za-z0-9_-]+)""")
 
-/** What an Artifact call published, from its result, as Baude reads it (artifact_from_call): nothing if it didn't. */
+/** What an Artifact call, or a Sites one, published, from its result, as Baude reads it (artifact_from_call): nothing if it didn't. */
 fun artifact(use: JSONObject, text: String): Artifact? {
+    if (siteAction(use.optString("name")) != null) return site(text)
     val input = use.optJSONObject("input") ?: JSONObject()
     val m = PUBLISHED.find(text)
     val url = if (input.optString("type_url").isNotBlank()) ARTIFACT_URL.find(text)?.value else m?.groupValues?.get(2)

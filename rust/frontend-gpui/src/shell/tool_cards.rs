@@ -325,7 +325,7 @@ pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
 
 /// What a call published, shown in place of its card.
 pub(super) fn publication<'a>(tool: &ToolCall, asks: &'a Asks) -> Option<&'a client_core::side_panel::artifacts::Artifact> {
-    if tool.failed || tool.name.rsplit("__").next() != Some("Artifact") {
+    if tool.failed || !client_core::side_panel::artifacts::publishes(&tool.name) {
         return None;
     }
     asks.publications.values().rev().find(|(id, _)| id.as_ref() == Some(&tool.id)).map(|(_, info)| info)

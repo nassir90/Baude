@@ -464,6 +464,7 @@ impl Shell {
             active: super::wells::MAIN,
             inbox: self.inbox_state(),
             dictation: None,
+            unfinished: self.kept_unfinished(cx),
             new_session: (self.view.selected_chat.is_none() && self.active_well() == super::wells::MAIN && !typed.trim().is_empty())
                 .then_some(typed),
         };

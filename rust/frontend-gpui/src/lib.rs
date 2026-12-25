@@ -76,6 +76,9 @@ pub mod fixes_ui;
 /// The @ list over a box, and the row every list of names draws: Baude's chat box and Record's pages.
 #[cfg(feature = "gpui")]
 pub mod ref_list;
+/// Where a chat's being read, kept as its width changes: Record's reader.
+#[cfg(feature = "gpui")]
+pub mod reading_place;
 #[cfg(feature = "gpui")]
 pub mod menu_ui;
 #[cfg(feature = "gpui")]

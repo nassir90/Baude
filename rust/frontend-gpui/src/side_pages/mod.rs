@@ -225,25 +225,25 @@ impl Frame {
         if self.in_view == Some(key) {
             return;
         }
-        let handle = &self.switcher;
-        let (Some(item), view) = (handle.bounds_for_item(shown), handle.bounds()) else {
-            return; // (not laid out yet: next frame)
-        };
-        let at = -f32::from(handle.offset().x);
-        let start = f32::from(item.left() - view.left());
-        let stop = f32::from(item.right() - view.left());
-        let end = f32::from(handle.max_offset().x);
-        if let Some(to) = core::page_in_view(
-            at as f64,
-            f32::from(view.size.width) as f64,
-            end as f64,
-            start as f64,
-            stop as f64,
-        ) {
-            handle.set_offset(gpui::point(px(-(to as f32)), px(0.)));
+        // (not laid out yet: next frame)
+        if bring_in_view(&self.switcher, shown) {
+            self.in_view = Some(key);
         }
-        self.in_view = Some(key);
     }
+}
+
+/// A row that scrolls sideways scrolled only as far as its item takes to be in view; false: it isn't laid out yet.
+pub(crate) fn bring_in_view(row: &ScrollHandle, item: usize) -> bool {
+    let Some(item) = row.bounds_for_item(item) else { return false };
+    let view = row.bounds();
+    let at = -f32::from(row.offset().x);
+    let start = f32::from(item.left() - view.left());
+    let stop = f32::from(item.right() - view.left());
+    let end = f32::from(row.max_offset().x);
+    if let Some(to) = core::page_in_view(at as f64, f32::from(view.size.width) as f64, end as f64, start as f64, stop as f64) {
+        row.set_offset(gpui::point(px(-(to as f32)), px(0.)));
+    }
+    true
 }
 
 /// The panel slid open (at the width it opens at) or shut (SideSlide.set_shown), from wherever it's got to.

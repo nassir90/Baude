@@ -558,7 +558,7 @@ pub enum LiveKind {
 
 /// A live message as it's held: its JSON text, shared, read when it's wanted. Held read (as a Value), a chat's took
 /// up to 4 times as much.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct LiveMessage {
     pub kind: LiveKind,
     json: std::sync::Arc<str>,
@@ -594,6 +594,15 @@ impl LiveMessage {
             uuid: String,
         }
         (self.kind == LiveKind::Said).then(|| self.read::<Said>())?.map(|said| said.uuid).filter(|id| !id.is_empty())
+    }
+
+    /// Its JSON text, as it's kept across a restart (from_json).
+    pub(crate) fn json(&self) -> &str {
+        &self.json
+    }
+
+    pub(crate) fn from_json(text: &str) -> Option<Self> {
+        Some(Self::from(&serde_json::from_str::<Value>(text).ok()?))
     }
 
     pub(crate) fn starts_new(&self) -> bool {

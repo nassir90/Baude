@@ -12,6 +12,7 @@ use client_core::{
     deps_page::{self, DepEnd},
     host_filter::{self, HostChoice, HostsKey, Picked},
     models,
+    prefs::{GeneralSettings as _, Scale},
     subscriptions::{self as subs, AddWords, Card, CardAction, Heading, HostSubs, Lines, SignIn, SignInCard, SignInEvent, Source, View},
     telemetry_page::{self as tp, Row, Telemetry, TelemetryRequest},
     wire::types::{
@@ -377,19 +378,11 @@ pub trait HostPagesOps: HostPagesHost {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let offered = self.hp_offered();
-        let style = window.text_style();
-        let size = style.font_size.to_pixels(window.rem_size());
-        let mut run = style.to_run(0);
-        run.font.weight = gpui::FontWeight::BOLD;
-        let tabs: f32 = offered
-            .iter()
-            .map(|page| {
-                let title = page.title();
-                run.len = title.len();
-                // (its icon, the gap after it and its sides: switcher_button)
-                f32::from(window.text_system().layout_line(&title, size, std::slice::from_ref(&run), None).width) + 48.
-            })
-            .sum();
+        // (at the text's size as it's set: this is measured before the window's own is on it)
+        let size = f32::from(window.rem_size()) * self.settings_now().scale(Scale::Text) as f32;
+        // (each its name, its icon, the gap between them and its sides: switcher_button)
+        let icon = f32::from(gpui_kit::icon_pixels(16.));
+        let tabs: f32 = offered.iter().map(|page| kit::text_width(&page.title(), size, gpui::FontWeight::BOLD, window) + icon + 32.).sum();
         // (centred, so as much room at its start as its close takes at its end)
         let across = tabs + 2. * 44. <= kit::dialog_width(SETTINGS_W, window);
         let switcher = kit::row().gap(px(2.)).children(offered.iter().map(|&page| {
@@ -410,7 +403,7 @@ pub trait HostPagesOps: HostPagesHost {
             (kit::window_title(say("window.settings_title", &[]), None, look).into_any_element(), kit::column().size_full().child(page).child(foot).into_any_element())
         };
         // (as tall as the window lets it, as libadwaita's dialog is over a window this size)
-        let height = f32::from(window.viewport_size().height) - 48.;
+        let height = f32::from(window.viewport_size().height) - 2. * kit::DIALOG_ROUND;
         kit::dialog(id, SETTINGS_W, Some(height.max(300.)), kit::header(vec![], title, vec![close.into_any_element()]), body, look)
             .into_any_element()
     }
@@ -1734,7 +1727,7 @@ pub trait HostPagesOps: HostPagesHost {
         let groups = subs::arrange(&self.hp_mut().subs, view, subs::sort(&settings));
         let shown = self.hp_mut().subs.len();
         // (its limits under its name where there's no room for both beside each other)
-        let narrow = kit::dialog_width(SETTINGS_W, window) - 2. * PAGE_SIDE < subs::LEDGER_W as f32 + 230.;
+        let narrow = kit::dialog_width(SETTINGS_W, window) - 2. * PAGE_SIDE < subs::LEDGER_W as f32 + 230. * settings.scale(Scale::Text) as f32;
         let mut body = kit::column().gap(px(24.));
         for group in groups {
             let mut col = kit::column().gap(px(8.));

@@ -193,8 +193,10 @@ fn mark(mark: &Mark, id: usize, look: &Look, cx: &mut Context<GitPage>) -> AnyEl
             let small = look.metrics.caption;
             let branch = (look.roomy && *kind == RefKind::Head).then(|| icon("links/branch.svg").size(px(small)).text_color(look.accent));
             // (in a narrow panel, room left for the title)
+            let whole = name.clone();
             let name = if look.roomy { name.clone() } else { text::middle_cut(name, 12) };
-            let chip = look.chip().children(branch).child(name);
+            // (cut short where its line hasn't the room for it: whole in its tip)
+            let chip = look.chip().id(("git-row-ref", id)).max_w_full().tooltip(tip_of(whole)).children(branch).child(div().min_w_0().truncate().child(name));
             let tag = look.ink(lanes::tag());
             match kind {
                 RefKind::Head => chip.bg(look.accent.opacity(0.16)).text_color(look.accent).font_weight(FontWeight::BOLD),

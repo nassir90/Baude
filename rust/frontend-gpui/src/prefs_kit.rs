@@ -19,7 +19,7 @@ use crate::words::words;
 
 pub const DIALOG_RADIUS: f32 = 14.;
 /// The window left seen round a dialog.
-const DIALOG_ROUND: f32 = 24.;
+pub const DIALOG_ROUND: f32 = 24.;
 pub const CARD_RADIUS: f32 = 12.;
 pub const ROW_MIN_H: f32 = 50.;
 
@@ -379,6 +379,13 @@ pub fn foot_switcher_button(
         .hover(|s| s.bg(look.fg.opacity(0.07)))
         .child(icon(icon_path, 16.).text_color(look.fg))
         .child(div().max_w_full().truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).child(label.into()))
+}
+
+/// How wide words are at a size and weight.
+pub fn text_width(said: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
+    let mut run = window.text_style().to_run(said.len());
+    run.font.weight = weight;
+    f32::from(window.text_system().layout_line(said, px(size), &[run], None).width)
 }
 
 /// How wide a dialog that's wide at most is in this window.

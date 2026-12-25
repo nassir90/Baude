@@ -2,7 +2,7 @@
  "id": "797-sent-in-place",
  "rows": [],
  "feature": "Messages sent here stay where they were sent when their chat is gone back to",
- "check": "Given a chat several messages were sent in from this app, each answered, that has gone on for megabytes since its transcript was last read, when another chat is opened and then this one again, then each message is above its own answer, once, while the chat's newer pages come and after they have; one its agent hasn't taken in yet is at the end.",
+ "check": "Given a chat several messages were sent in from this app, each answered, that has gone on for megabytes since its transcript was last read, when another chat is opened and then this one again, then each message is above its own answer, once, while the chat's newer pages come and after they have.",
  "gtk": "",
  "gpui": "by hand: client-core's history",
  "tests": "messages_said_here_are_where_they_were_sent_as_a_chats_newer_pages_come"

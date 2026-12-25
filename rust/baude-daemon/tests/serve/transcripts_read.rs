@@ -72,7 +72,8 @@ fn an_app_reads_what_a_chats_own_tools_do() {
 fn an_app_reads_files_and_docs_as_a_chats_own_tools_do() {
     let home = tempfile::tempdir().unwrap();
     let socket = home.path().join("run/host.sock");
-    let (sessions, work) = (home.path().join("state/sessions"), home.path().join("work"));
+    let (state, work) = (home.path().join("state"), home.path().join("work"));
+    let sessions = state.join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
     std::fs::create_dir_all(work.join("inner")).unwrap();
     std::fs::write(work.join("tea.txt"), "Assam\n").unwrap();
@@ -131,4 +132,11 @@ fn an_app_reads_files_and_docs_as_a_chats_own_tools_do() {
         }
     }
     assert_eq!(same(json!({"op": "memory", "session": bot}))["text"], "# Leaves");
+    // (a Bot deleted: no request after it brings its docs' folder back)
+    let folders = || std::fs::read_dir(state.join("bots")).unwrap().filter(|entry| entry.as_ref().unwrap().path().is_dir()).count();
+    assert_eq!(folders(), 1);
+    assert_eq!(same(json!({"op": "bot_docs", "session": bot, "action": "list"}))["op"], "bot_docs");
+    assert_ne!(tools(json!({"op": "delete", "session": bot}))["op"], "error");
+    assert_eq!(app(json!({"op": "memory", "session": bot}))["op"], "error");
+    assert_eq!(folders(), 0);
 }

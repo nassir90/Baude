@@ -282,6 +282,25 @@ pub(crate) struct Connection {
     pub task: Option<crate::tasks::ScriptConn>,
 }
 
+/// The chats being deleted, by id, from before their files go (a deleted one's stays: no other has it).
+#[derive(Default)]
+pub(crate) struct Deleting(std::sync::Mutex<BTreeSet<String>>);
+
+impl Deleting {
+    pub(crate) fn begin(&self, sid: &str) {
+        self.0.lock().unwrap().insert(sid.to_owned());
+    }
+
+    /// It couldn't be: it stays.
+    pub(crate) fn failed(&self, sid: &str) {
+        self.0.lock().unwrap().remove(sid);
+    }
+
+    pub(crate) fn has(&self, sid: &str) -> bool {
+        self.0.lock().unwrap().contains(sid)
+    }
+}
+
 /// What's got ready for a connection's request off the host's lock, before it's taken for it: with a lock of its own,
 /// held only to put it there and take it.
 #[derive(Default)]
@@ -348,6 +367,8 @@ pub(crate) struct Server {
     pub inbox: crate::inbox::Inbox,
     pub shared: Arc<crate::shared::Shared>,
     pub notes: crate::notes::Notes,
+    /// The chats being deleted, or deleted: what reads them without the lock leaves them alone.
+    pub deleting: Arc<Deleting>,
     /// What's been got ready for a connection's request before the lock's taken for it.
     pub ahead: Arc<Ahead>,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
@@ -1917,6 +1938,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         inbox,
         shared: Arc::new(crate::shared::Shared::load(&options.state)),
         notes: crate::notes::Notes::new(),
+        deleting: Arc::default(),
         ahead: Arc::default(),
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         deciders: crate::deciders::Deciders::load(&options.state),

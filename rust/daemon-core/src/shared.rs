@@ -665,8 +665,8 @@ pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) 
         server,
         conn,
         move || shared.answer(&dir, &me, &request),
-        move |fixed, answer| {
-            if written && answer.op() != "error" {
+        move |fixed, _| {
+            if written {
                 fixed.shared.poke();
                 fixed.info_dirty.set();
             }

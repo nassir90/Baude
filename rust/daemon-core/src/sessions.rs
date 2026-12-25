@@ -1113,6 +1113,7 @@ fn session_request(
             }
         }
         Request::Delete(_) => {
+            server.deleting.begin(&sid);
             if let Some(proc) = &mut session.process {
                 proc.stop(true, false);
                 session.deleting = Some((conn, msg.clone()));
@@ -1142,6 +1143,7 @@ fn session_request(
                         for (path, there) in trashed.iter().rev() {
                             put_back(there, path);
                         }
+                        server.deleting.failed(&sid);
                         return Ok(Some(fail_out(
                             req_of(msg),
                             format!("{} couldn't be moved to the trash: {issue}", path.display()),
@@ -1360,7 +1362,7 @@ fn session_request(
                 conn,
                 move || docs_reply(&dir, &meta, &request),
                 // Its docs changed: info's notes key with them.
-                move |fixed, answer| if written && answer.op() != "error" { fixed.info_dirty.set() },
+                move |fixed, _| if written { fixed.info_dirty.set() },
             ));
         }
         Request::DraftSave(d) => return save_draft(server, conn, d, session).map(Some),

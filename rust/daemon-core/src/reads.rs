@@ -11,8 +11,9 @@ use crate::{outbox::Answerer, server::Host};
 /// isn't published.
 pub(crate) fn answered(host: &Host, to: &Answerer, conn: u64, request: &Request) -> bool {
     let fixed = &host.fixed;
-    // (the host going: it takes nothing more)
-    if fixed.stopped.is_set() {
+    // (the host going: it takes nothing more, and a transcript's still read)
+    let reads = matches!(request, Request::Transcript(_) | Request::ChatSize(_) | Request::Subagents(_));
+    if fixed.stopped.is_set() && !reads {
         return false;
     }
     let req = || Some(request.req().cloned());
@@ -48,9 +49,7 @@ pub(crate) fn answered(host: &Host, to: &Answerer, conn: u64, request: &Request)
             return docs(host, to, request);
         }
         _ => {
-            let Some(chat) = request.session().and_then(|sid| fixed.chats.get(sid)).filter(|chat| !chat.listed_only) else {
-                return false;
-            };
+            let Some(chat) = chat(host, request) else { return false };
             let Some(answer) = crate::chats::transcript_op(&chat, &fixed.dir, request) else { return false };
             made(to, answer);
         }
@@ -70,11 +69,24 @@ fn docs(host: &Host, to: &Answerer, request: &Request) -> bool {
         crate::sessions::docs_answered(host, to.clone(), move || shared.answer(&dir, &me, &request), |_, _| {});
         return true;
     }
-    let Some(chat) = request.session().and_then(|sid| fixed.chats.get(sid)).filter(|chat| !chat.listed_only) else {
-        return false;
+    let Some(chat) = chat(host, &request) else { return false };
+    let deleting = fixed.deleting.clone();
+    let work = move || {
+        // (its turn come after the chat's begun to go: its folder isn't to be made again)
+        if deleting.has(&chat.id) {
+            let why = format!("session {} is being deleted", chat.id);
+            return crate::server::failed(Some(request.req().cloned()), why).into();
+        }
+        crate::sessions::docs_reply(&dir, &chat, &request)
     };
-    crate::sessions::docs_answered(host, to.clone(), move || crate::sessions::docs_reply(&dir, &chat, &request), |_, _| {});
+    crate::sessions::docs_answered(host, to.clone(), work, |_, _| {});
     true
+}
+
+/// The chat a request's of, to be read as it's published: not one listed only, or being deleted (the host's to answer).
+fn chat(host: &Host, request: &Request) -> Option<std::sync::Arc<crate::meta::SessionMeta>> {
+    let chat = host.fixed.chats.get(request.session()?)?;
+    (!chat.listed_only && !host.fixed.deleting.has(&chat.id)).then_some(chat)
 }
 
 /// An answer that reads files, made on a blocking thread.

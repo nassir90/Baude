@@ -56,12 +56,12 @@ fn root() -> &'static Path {
 /// A frame's file as the Telemetry page shows it (relative to the checkout), if it's
 /// this code's.
 fn ours(file: &Path) -> Option<String> {
-    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    let root =
-        ROOT.get_or_init(|| std::fs::canonicalize(root()).unwrap_or_else(|_| lexical(root())));
+    // (as the build named it, and through its symlinks: on Windows only the first, the other starting with \\?\)
+    static ROOTS: std::sync::OnceLock<Vec<PathBuf>> = std::sync::OnceLock::new();
+    let roots = ROOTS.get_or_init(|| std::iter::once(lexical(root())).chain(std::fs::canonicalize(root())).collect());
     // (its . and .. taken as they read: a crate's ../vendor is the vendored code's, whether it's there or not)
     let file = &lexical(file);
-    let rel = file.strip_prefix(root).ok().or_else(|| {
+    let rel = roots.iter().find_map(|root| file.strip_prefix(root).ok()).or_else(|| {
         // (a path the compiler gave relative to the workspace: rust/'s own crates)
         file.is_relative().then_some(file)
     })?;
@@ -90,14 +90,36 @@ fn lexical(path: &Path) -> PathBuf {
     out
 }
 
-/// A function's name without its hash, as backtrace and pprof demangle it.
+/// A function's name without its hash (as backtrace and pprof demangle it) or what it was made with: `f::<A>` and
+/// `f::<B>` are one function.
 fn function(name: &str) -> String {
-    match name.rfind("::h") {
-        Some(i) if name[i + 3..].chars().all(|c| c.is_ascii_hexdigit()) && name.len() - i == 19 => {
-            name[..i].to_owned()
-        }
-        _ => name.to_owned(),
+    let name = match name.rfind("::h") {
+        Some(i) if name[i + 3..].chars().all(|c| c.is_ascii_hexdigit()) && name.len() - i == 19 => &name[..i],
+        _ => name,
+    };
+    let mut out = String::new();
+    let mut rest = name;
+    while let Some(i) = rest.find("::<") {
+        out.push_str(&rest[..i]);
+        rest = &rest[i + 2 + bracketed(&rest[i + 2..])..];
     }
+    out + rest
+}
+
+/// How long the <> that text starts with is, what's in it and all (all of the text, if it isn't closed).
+fn bracketed(text: &str) -> usize {
+    let mut depth = 0;
+    for (i, c) in text.char_indices() {
+        match c {
+            '<' => depth += 1,
+            '>' if !text[..i].ends_with('-') => depth -= 1, // (not a -> of a fn type)
+            _ => {}
+        }
+        if depth == 0 {
+            return i + c.len_utf8();
+        }
+    }
+    text.len()
 }
 
 /// Whether a function is this code's, by its name alone: its crate is one of rust/'s (its own, its type's or its
@@ -113,21 +135,13 @@ fn our_function(name: &str) -> bool {
 
 /// The trait of `<type as trait>::function`, its name on: the ` as ` that's in no type's own <>.
 fn of_trait(name: &str) -> Option<&str> {
-    let mut depth = 0;
-    for (i, c) in name.char_indices() {
-        match c {
-            '<' => depth += 1,
-            '>' if !name[..i].ends_with('-') => depth -= 1, // (not a -> of a fn type)
-            ' ' if depth == 1 => {
-                if let Some(of) = name[i..].strip_prefix(" as ") {
-                    return Some(of);
-                }
-            }
-            _ => {}
+    let whole = name.strip_prefix('<').map(|_| &name[1..bracketed(name)])?;
+    let mut at = 0;
+    while let Some(i) = whole[at..].find(['<', ' ']).map(|i| at + i) {
+        if let Some(of) = whole[i..].strip_prefix(" as ") {
+            return Some(of);
         }
-        if depth == 0 {
-            return None;
-        }
+        at = i + if whole[i..].starts_with('<') { bracketed(&whole[i..]) } else { 1 };
     }
     None
 }
@@ -559,8 +573,8 @@ pub(crate) fn profile(t: &Arc<Telemetry>) {
     }
 }
 
-/// The profiler stopped and, on Unix, its SIGPROF timer off, as the host stops: an interval timer outlives the exec a restart
-/// or update makes, and SIGPROF's default action would kill the new process.
+/// The profiler stopped and, on Unix, its SIGPROF timer off, as the host stops: an interval timer outlives the exec
+/// a restart or update makes, and SIGPROF's default action would kill the new process.
 pub(crate) fn stop_profiling() {
     let got = PROFILER
         .lock()
@@ -627,6 +641,19 @@ mod tests {
             function("daemon_core::server::dispatch"),
             "daemon_core::server::dispatch"
         );
+    }
+
+    #[test]
+    fn what_a_function_was_made_with_comes_off_its_name() {
+        for (made, name) in [
+            ("daemon_core::server::send::<tokio::io::WriteHalf<u8>>::{closure#0}", "daemon_core::server::send::{closure#0}"),
+            ("<daemon_core::telemetry::Telemetry>::rows::<baude_wire::Row>", "<daemon_core::telemetry::Telemetry>::rows"),
+            ("<alloc::vec::Vec<u8> as baude_wire::Told>::tell", "<alloc::vec::Vec<u8> as baude_wire::Told>::tell"),
+            ("daemon_core::each::<fn(u8) -> alloc::vec::Vec<u8>>", "daemon_core::each"),
+            ("daemon_core::cut::<unclosed", "daemon_core::cut"),
+        ] {
+            assert_eq!(function(made), name);
+        }
     }
 
     #[test]
@@ -722,18 +749,24 @@ mod tests {
         #[inline(never)]
         fn busy_for_the_profile(until: Instant) -> u64 {
             let mut n = 0u64;
+            // (few looks at the clock: that's the vdso's on Linux, where it isn't sampled)
             while Instant::now() < until {
-                n = std::hint::black_box(n.wrapping_mul(31).wrapping_add(7));
+                for _ in 0..100_000 {
+                    n = std::hint::black_box(n.wrapping_mul(31).wrapping_add(7));
+                }
             }
             n
         }
         let sampling = Sampling::start().unwrap();
         std::hint::black_box(busy_for_the_profile(Instant::now() + Duration::from_secs(2)));
         let row = profile_row(sampling.samples(), 1.0).expect("a row");
-        let line = row.lines.iter().find(|l| l.function.ends_with("busy_for_the_profile")).unwrap_or_else(|| panic!("{:?}", row.lines));
-        println!("{}:{:?} {} {:?} hits", line.file, line.line, line.function, line.hits);
-        assert!(line.hits.as_i64().unwrap() > 50, "{:?}", line.hits);
-        assert_eq!(line.file.is_empty(), line.line.as_i64() == Some(0));
+        let busy: Vec<_> = row.lines.iter().filter(|l| l.function.ends_with("busy_for_the_profile")).collect();
+        for l in &busy {
+            println!("{}:{} {} {} hits", l.file, l.line.as_i64().unwrap(), l.function, l.hits.as_i64().unwrap());
+        }
+        // (198 in the two seconds, if it had a processor to itself)
+        assert!(busy.iter().map(|l| l.hits.as_i64().unwrap()).sum::<i64>() > 60, "{:?}", row.lines);
+        assert!(busy.iter().all(|l| l.file.is_empty() == (l.line.as_i64() == Some(0))));
         assert!(row.lines.iter().all(|l| l.file.is_empty() || l.file.starts_with("rust/")));
     }
 

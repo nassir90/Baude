@@ -47,7 +47,7 @@ case $target in
     cp "target/release/$crate" "$stage/"
     for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
     [ "$app" = daemon ] && cp target/release/pi-claude "$stage/"
-    # Strip DWARF debug info on Linux so daemon tarballs stay under Cloudflare's 25 MiB asset limit.
+    # (no line tables in a package: the daemon profiles itself by function name, which --strip-debug keeps: ownwatch.rs)
     if [ "$app" = daemon ] && command -v strip >/dev/null 2>&1; then
       strip --strip-debug "$stage/$crate" "$stage/pi-claude"
     fi

@@ -139,7 +139,7 @@ fn it_goes_in_every_chat_on_a_subscription_thats_signed_in_to() {
 }
 
 #[test]
-fn a_new_token_given_from_a_chats_card_takes_it_away() {
+fn a_new_token_given_from_a_chats_card_is_said_in_it() {
     let lab = Lab::new();
     let work = another(&lab);
     let mut open = lab.head();
@@ -148,9 +148,26 @@ fn a_new_token_given_from_a_chats_card_takes_it_away() {
     lab.head().ask(message(&sid, FIRST, "signed out"));
     asks(&told(&mut open));
     let token = json!({"op":"accounts","what":"token","id":work,"session":sid,"token":"sk-ant-oat01-another"});
-    let done = open.ask(token);
+    let done = lab.head().ask(token);
     assert!(done["error"].is_null(), "{done}");
-    assert_eq!(opened(&lab, &sid), Value::Null);
+    assert_eq!(told(&mut open)["state"], "signed_in");
+    assert_eq!(opened(&lab, &sid), Value::Null, "no news to one opened later");
+}
+
+#[test]
+fn a_new_token_is_used_by_a_chat_that_wasnt_refused() {
+    let lab = Lab::new();
+    let work = another(&lab);
+    let mut open = lab.head();
+    let sid = open.start();
+    put_on(&lab, &sid, &work);
+    lab.head().ask(message(&sid, FIRST, "two sugars"));
+    open.until(|e| e["msg"]["type"] == "result");
+    let done = lab.head().ask(json!({"op":"accounts","what":"token","id":work,"token":"sk-ant-oat01-another"}));
+    assert!(done["error"].is_null(), "{done}");
+    lab.head().ask(message(&sid, "aaaaaaaa-0000-4000-8000-000000000009", "and now"));
+    let agent = |words: &str| ran(&lab, words).split(' ').nth(1).unwrap().to_owned();
+    assert_ne!(agent("and now"), agent("two sugars"), "its agent started again, on the new token");
 }
 
 #[test]

@@ -166,7 +166,9 @@ pub fn card_of(login: &ChatLogin, host: Option<&str>, account: Option<&Account>)
             card.dim = true;
         }
         ChatLoginState::SignedIn => {
-            card.title = say("sign_in.signed_in", &[]);
+            // (a token isn't tried till the next message: it's said to be replaced, no more)
+            let token = account.is_some_and(|a| a.kind == AccountKind::Token);
+            card.title = say(if token { "subscriptions.token_saved" } else { "sign_in.signed_in" }, &[]);
             let who = login.who.clone().flatten().map(|w| say("sign_in.as_who", &[("who", w.as_str().into())]));
             card.body = Some((who.unwrap_or_default(), None, String::new()));
             card.done = true;
@@ -208,7 +210,8 @@ mod tests {
         let title = |state, kind| card_of(&login(state), Some("Studio"), Some(&account(kind))).title;
         assert_eq!(title(ChatLoginState::Needed, "token"), say("subscriptions.replace_heading", &[("name", "Work".into())]));
         assert_eq!(title(ChatLoginState::Needed, "folder"), say("subscriptions.sign_in_heading", &[("name", "Work".into())]));
-        assert_eq!(title(ChatLoginState::SignedIn, "token"), say("sign_in.signed_in", &[]));
+        assert_eq!(title(ChatLoginState::SignedIn, "token"), say("subscriptions.token_saved", &[]));
+        assert_eq!(title(ChatLoginState::SignedIn, "folder"), say("sign_in.signed_in", &[]));
     }
 
     #[test]

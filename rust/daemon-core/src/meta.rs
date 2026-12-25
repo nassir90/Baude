@@ -83,10 +83,10 @@ pub(crate) struct SessionMeta {
     pub profiles: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub account_picked: bool,
-    /// The account picked for it while a turn was going: the one it's on from then, carried out as its agent's next
-    /// started (accounts::settle).
-    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "Option::is_none")]
-    pub account_next: Option<AccountNext>,
+    /// The accounts picked for it while a turn was going (by program, as profiles): the ones it's on from then, carried
+    /// out as its agent's next started (accounts::settle).
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "BTreeMap::is_empty")]
+    pub profiles_next: BTreeMap<String, String>,
     #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
     pub fast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,13 +283,6 @@ pub(crate) struct StartedBy {
     pub id: String,
     #[serde(default, deserialize_with = "or_default")]
     pub verified: bool,
-}
-
-/// An account picked for a chat on a program's models ("": the CLI's own sign-in).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct AccountNext {
-    pub program: String,
-    pub id: String,
 }
 
 /// The task's run that started a chat, and what it's still to tell its Bot.

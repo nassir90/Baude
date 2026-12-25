@@ -211,7 +211,10 @@ pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>
     if auto_off(&key) == Some(None) {
         let _ = store::mark_auto_off(&key, Some(after(reset)));
     }
-    keep(server, s, Some(reset));
+    if crate::accounts::subscription(&s.meta).as_ref() == Some(&key) {
+        // (else it's on another by now, which this limit doesn't stop)
+        keep(server, s, Some(reset));
+    }
 }
 
 fn spent(dir: &std::path::Path, key: &str, model: Option<&str>) -> Option<Vec<store::Limit>> {

@@ -55,6 +55,44 @@ fn a_queued_message_goes_on_the_picked_account() {
 }
 
 #[test]
+fn one_sent_into_the_turn_is_answered_before_its_agent_goes() {
+    let lab = Lab::new();
+    let work = another(&lab);
+    let (mut open, sid) = at_work(&lab, "wait here");
+    lab.head().ask(message(&sid, SECOND, "and the lids"));
+    lab.head().ask(queued(&sid, "aaaaaaaa-0000-4000-8000-000000000003", "and the cups"));
+    put_on(&lab, &sid, &work);
+    over(&lab, &mut open);
+    assert!(!on_account(&lab, "and the lids"), "its agent had it already");
+    assert!(on_account(&lab, "and the cups"));
+}
+
+#[test]
+fn a_limit_that_turns_the_old_one_off_leaves_the_queue_to_the_new_one() {
+    let lab = Lab::new();
+    let work = another(&lab);
+    let done = lab.head().ask(json!({"op":"accounts","what":"auto_disable","provider":"claude","id":"","on":true}));
+    assert!(done["error"].is_null(), "{done}");
+    let (_open, sid) = at_work(&lab, "wait here, at the limit");
+    lab.head().ask(queued(&sid, SECOND, "and the lids"));
+    put_on(&lab, &sid, &work);
+    fs::write(lab.home.join("go"), "").unwrap();
+    assert!(on_account(&lab, "and the lids"));
+}
+
+#[test]
+fn turning_off_the_picked_one_leaves_the_turn_going() {
+    let lab = Lab::new();
+    let work = another(&lab);
+    let (mut open, sid) = at_work(&lab, "wait here");
+    put_on(&lab, &sid, &work);
+    let done = lab.head().ask(json!({"op":"accounts","what":"disable","provider":"claude","id":work,"on":true}));
+    assert!(done["error"].is_null(), "{done}");
+    over(&lab, &mut open);
+    assert_eq!(listed(&lab, &sid)["account_disabled"], true);
+}
+
+#[test]
 fn one_picked_back_changes_nothing() {
     let lab = Lab::new();
     let work = another(&lab);

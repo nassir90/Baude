@@ -953,6 +953,8 @@ pub trait HostPagesOps: HostPagesHost {
         let Some(host) = self.hosts_here().into_iter().find(|h| h.remote == remote) else { return };
         // (its own opening: nothing a dialog before it asked for is taken as its answer)
         self.hp_mut().visit = Default::default();
+        // (one left as Settings was closed over it isn't up any more)
+        self.hp_mut().sub_dialog = None;
         let kind = FormKind::again(&account);
         self.account_form_for(&host, kind, "claude", Some(account), Some(chat.to_owned()), window, cx);
     }

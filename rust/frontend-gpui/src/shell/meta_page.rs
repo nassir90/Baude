@@ -274,7 +274,7 @@ impl meta::Env for GpuiEnv {
         // (read first: one that can't be drawn is Meta's to hear of, not the window's)
         if let Some(name) = name {
             let path = client_core::themes::kept(name).ok_or_else(|| format!("There's no theme {name} here."))?;
-            frontend_gpui::theme::load(Some(&path)).map_err(|e| e.to_string())?;
+            frontend_gpui::theme::load_picked(Some(&path))?;
         }
         self.cx.update(|cx| {
             let shell = self.shell.upgrade().ok_or("Window closed")?;

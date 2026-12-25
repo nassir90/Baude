@@ -108,6 +108,17 @@ impl Theme {
         if light == dark { light } else { asked }
     }
 
+    /// Whether its windows' words can be told from what they're on, light and dark (1.5:1 at least).
+    pub fn legible(&self) -> bool {
+        [Mode::Light, Mode::Dark].into_iter().all(|mode| {
+            let light = |name| self.color(mode, name).map(|c| skin::luminance(skin::rgb_f(c)) + 0.05);
+            match (light("libadwaita.window_fg_color"), light("libadwaita.window_bg_color")) {
+                (Some(words), Some(ground)) => words.max(ground) / words.min(ground) >= 1.5,
+                _ => true,
+            }
+        })
+    }
+
     /// Available for package formats and wire ranges this desktop supports.
     /// A design token's number by its dotted path (`radius.card`, `font.body`, `gap.chat-max`): a dimension's value
     /// in px, or a plain number. The package's tokens over Baude's.

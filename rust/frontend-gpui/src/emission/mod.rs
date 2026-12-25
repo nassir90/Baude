@@ -1528,7 +1528,7 @@ impl EmissionView {
 
     fn take_theme(&mut self, path: Option<&std::path::Path>, window: &mut Window, cx: &mut Context<Self>) {
         let mode = gpui_theme::asked_mode(cx);
-        let taken = gpui_theme::load(path).map_err(|e| e.to_string()).and_then(|package| {
+        let taken = gpui_theme::load_picked(path).and_then(|package| {
             gpui_theme::apply(&package, mode, Some(window), cx).map_err(|e| e.to_string())?;
             Ok(package)
         });

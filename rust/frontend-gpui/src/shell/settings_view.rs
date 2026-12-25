@@ -121,12 +121,16 @@ impl Shell {
                 None => client_core::themes::picked_in(&self.area.settings),
             };
             self.applied_theme = theme;
-            match frontend_gpui::theme::load(path.as_deref()) {
+            match frontend_gpui::theme::load_picked(path.as_deref()) {
                 Ok(package) => {
                     self.pending_theme = Some(package);
                     self.pending_scene = Some(path);
                 }
-                Err(error) => self.failure = Some(error.to_string()),
+                Err(why) => {
+                    self.failure = Some(frontend_gpui::theme::refused(self.applied_theme.name.as_deref().unwrap_or_default(), &why));
+                    self.pending_theme = frontend_gpui::theme::load(None).ok();
+                    self.pending_scene = Some(None);
+                }
             }
             cx.notify();
         }

@@ -15,18 +15,31 @@ pub fn load(path: Option<&std::path::Path>) -> Result<baude_theme::Theme, baude_
     }
 }
 
-/// The theme an app starts in: the one at path; where that's Settings' and it can't be read, Default, and why said on
+/// load, for a theme picked to be drawn: one whose words can't be told from their background isn't.
+pub fn load_picked(path: Option<&std::path::Path>) -> Result<baude_theme::Theme, String> {
+    let package = load(path).map_err(|e| e.to_string())?;
+    if package.legible() { Ok(package) } else { Err(client_core::copy::say("shared_settings.theme_faint", &[])) }
+}
+
+/// What's said of a theme that can't be drawn.
+pub fn refused(name: &str, why: &str) -> String {
+    client_core::copy::say("shared_settings.theme_refused", &[("name", name.into()), ("why", why.into())])
+}
+
+/// The theme an app starts in: the one at path; where that's Settings' and it can't be drawn, Default, and why said on
 /// stderr (a theme gone bad never keeps an app from starting).
 pub fn load_at_start(path: Option<&std::path::Path>, app: &str) -> Result<baude_theme::Theme, baude_theme::Error> {
     or_default(path, client_core::themes::picked().as_deref(), app)
 }
 
 fn or_default(path: Option<&std::path::Path>, picked: Option<&std::path::Path>, app: &str) -> Result<baude_theme::Theme, baude_theme::Error> {
-    load(path).or_else(|error| {
-        if path != picked {
-            return Err(error);
-        }
-        eprintln!("{app}: the theme {}: {error}. Showing Default.", path.unwrap_or(std::path::Path::new("")).display());
+    if path.is_none() || path != picked {
+        return load(path);
+    }
+    load_picked(path).or_else(|why| {
+        // (its folder's name: a package's file is in one)
+        let named = path.and_then(|p| if p.extension().is_some() { p.parent() } else { Some(p) }).and_then(|p| p.file_name());
+        eprintln!("{app}: {}", refused(&named.unwrap_or_default().to_string_lossy(), &why));
         load(None)
     })
 }
@@ -530,6 +543,14 @@ mod tests {
         assert_eq!(super::or_default(Some(&bad), Some(&bad), "test").unwrap().name, "Default");
         // (one asked for on the command line isn't passed over)
         assert!(super::or_default(Some(&bad), None, "test").is_err());
+        // (nor is one whose words are all but its background's colour drawn)
+        let faint = root.path().join("Faint");
+        std::fs::create_dir(&faint).unwrap();
+        let tokens = |words: &str| format!(r##"{{"modifiers": {{"theme": {{"contexts": {{"light": [{{"libadwaita": {{"window_fg_color": {{"$value": {{"hex": "{words}"}}}}}}}}]}}}}}}}}"##);
+        std::fs::write(faint.join("tokens.json"), tokens("#f0f0f0")).unwrap();
+        assert_eq!(super::or_default(Some(&faint), Some(&faint), "test").unwrap().name, "Default");
+        std::fs::write(faint.join("tokens.json"), tokens("#303030")).unwrap();
+        assert_eq!(super::or_default(Some(&faint), Some(&faint), "test").unwrap().name, "Faint");
     }
 
     #[gpui::test]

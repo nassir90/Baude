@@ -118,9 +118,10 @@ fn shown(pill: pull_links::Pill, cx: &App) -> Pill {
     let room = |token: &str| px(token_px(token) as f32);
     Pill {
         edits: pill.edits,
-        logo: "links/merge.svg".into(),
+        after: gpui::SharedString::default(),
+        logo: Some("links/merge.svg".into()),
         ink,
-        patch: ink.opacity(token_number(if faint { "git.pill-patch-faint" } else { "git.pill-patch" }) as f32),
+        patch: Some(ink.opacity(token_number(if faint { "git.pill-patch-faint" } else { "git.pill-patch" }) as f32)),
         struck: state == Some("closed"),
         tip: pill.tip.into(),
         copied: pill.copied.into(),

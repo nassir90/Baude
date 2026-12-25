@@ -579,10 +579,6 @@ impl Render for BrowserPane {
         .selected(read_only)
         .disabled(self.pane.phoned)
         .on_click(cx.listener(move |this, _, _, cx| this.act(|p| p.set_read_only(!read_only), cx)));
-        let picker = || {
-            let open = self.picker_open.clone();
-            move |shown, _: &mut App| open.set(shown)
-        };
         let host_pick = (!out && self.pane.hosts.len() > 1).then(|| {
             let hosts = self.pane.hosts.clone();
             let selected = self.pane.remote.clone().unwrap_or_default();
@@ -606,7 +602,7 @@ impl Render for BrowserPane {
                             }
                         });
                     }
-                }, picker(), cx,
+                }, cx,
             )
         });
         let exit_pick = (self.window_mode && !self.pane.exit_nodes.is_empty()).then(|| {
@@ -622,7 +618,7 @@ impl Render for BrowserPane {
                 move || (items.clone(),selected.clone()),
                 move |key,_,cx| if let Some(owner)=owner.upgrade(){
                     owner.update(cx,|this,cx|this.act(|p|p.choose_exit(key),cx))
-                }, picker(),cx,
+                }, cx,
             )
         });
         let out_toggle = (!self.window_mode && has).then(|| {
@@ -657,7 +653,6 @@ impl Render for BrowserPane {
                 // (its menu, Emission's own window's: Save as PDF… of the page in front)
                 .child({
                     let me = cx.entity().downgrade();
-                    let open = self.picker_open.clone();
                     flat_icon("b-menu", "adwaita/open-menu-symbolic.svg", say("chat_header.menu", &[]))
                         .disabled(self.pane.phoned)
                         .dropdown_menu(move |menu, _, _| {
@@ -667,7 +662,7 @@ impl Render for BrowserPane {
                                     me.update(cx, |this, cx| this.ask_pdf(cx));
                                 }
                             }))
-                        }).on_visibility_change(move |shown| open.set(shown))
+                        })
                 })
         } else if !out && self.dock_width < core::ADDRESS_PX as f32
             + (5 + usize::from(host_pick.is_some()) + usize::from(out_toggle.is_some())) as f32 * (crate::ui::BROWSER_BUTTON + 2.)

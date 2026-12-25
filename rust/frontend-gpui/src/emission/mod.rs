@@ -1696,7 +1696,6 @@ impl Render for EmissionView {
                 (items,selected)
             },
             move |key,_,cx| if let Some(me)=pick.upgrade(){me.update(cx,|this,cx|this.change_route(key,cx))},
-            |_, _| {},
             cx,
         );
         let me_who = cx.entity().downgrade();

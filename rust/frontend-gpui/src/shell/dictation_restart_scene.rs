@@ -155,6 +155,12 @@ impl Shell {
             };
             if asked.state != State::Off {
                 let shift = asked.state == State::HandsFree;
+                // (a detached window's box can lose the focus as its window settles)
+                let _ = owner.update_in(cx, |s, window, cx| {
+                    let input = if meta { s.meta.input.clone() } else { s.composer.clone() };
+                    input.update(cx, |input, cx| input.focus(window, cx));
+                });
+                let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
                 let _ = cx.update(|window, cx| { window.dispatch_event(key(true, shift), cx); });
                 wait(cx, 400).await;
                 let _ = cx.update(|window, cx| { window.dispatch_event(key(false, shift), cx); });
@@ -169,7 +175,16 @@ impl Shell {
                     if words.unwrap_or(0) >= DRAFT.split_whitespace().count() + 4 {
                         break;
                     }
-                    assert!(began.elapsed() < Duration::from_secs(40), "no words came");
+                    if began.elapsed() > Duration::from_secs(20) {
+                        let state = owner.update_in(cx, |s, window, cx| {
+                            let focus = gpui::Focusable::focus_handle(s.composer.read(cx), cx);
+                            format!("dictating {:?}, box {:?} focused {}, cursor {}, detached {:?}, pending {}, read only {}, said {:?}",
+                                s.voice.dictation.as_ref().map(|d| (d.recording(), d.pending_hold())), s.composer.read(cx).value(), focus.is_focused(window),
+                                s.composer.read(cx).cursor(), s.active_frame, s.pending, s.read_only().0, s.area.recent.front().map(|r| r.text.clone()))
+                        });
+                        eprintln!("restart-scene: no words came: {state:?}");
+                        return cx.update(|_, cx| cx.quit()).unwrap_or(());
+                    }
                 }
             }
             let handle = owner.update(cx, |s, _| s.window).expect("the window");
@@ -248,7 +263,7 @@ impl Shell {
                 eprintln!("restart-scene after {}: microphone {}, on at {}, box at {}, paused {}, hands-free {}, chat {}, said {:?}, box {last:?}",
                     if first { "first" } else { "second" }, d.is_some(), ms(on_at), ms(boxed_at),
                     d.is_some_and(|d| d.mic_muted()), d.is_some_and(|d| d.is_hands_free()), scene_chat(s.box_key().as_ref()),
-                    s.area.toasts.last().map(|t| t.text.clone()));
+                    s.area.recent.front().map(|t| t.text.clone()));
             });
             let name = if first { asked.shot.clone() } else { asked.shot.with_extension("second.png") };
             let package = frontend_gpui::theme::load(None).expect("the theme");

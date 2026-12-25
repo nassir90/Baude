@@ -201,7 +201,7 @@ fn kept(file: &File) -> Option<Preview> {
     let (host, _) = file.from.as_ref()?;
     let (picture, length) = host_files::preview(host, &file.path, &file.kept_as())?;
     let size = client_core::pictures::size(&picture)?;
-    Some(Preview { picture: Some(Arc::from(picture)), size, length: Duration::from_millis(length), ..Preview::default() })
+    Some(Preview { picture: Some(Arc::new(picture.into())), size, length: Duration::from_millis(length), ..Preview::default() })
 }
 
 fn keep(file: &File, made: &Preview) {

@@ -1502,6 +1502,8 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_chat_access(&host, &id, &title, window, cx);
             }
+            // (toast:WORDS, a scene's: a toast that says them)
+            "toast" => self.toast_with(arg.unwrap_or_default(), None, 30, cx),
             "waiting-for" => {
                 // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →
                 // Restart Daemon does, then held (paused, as the dialog holds it), so the list is what it's waiting

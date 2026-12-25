@@ -507,18 +507,22 @@ pub enum Response {
     Destructive,
 }
 
-/// A toast at the window's foot: its words, a button where it has one, and its ✕ (toast_close).
+/// A toast at the window's foot: its words, a button where it has one, and its ✕ (toast_close). Long words
+/// wrap, the rest beside them still shown; a press on it is its own, not what's under it.
 pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>, close: Button) -> Div {
     row()
+        .occlude()
+        .max_w(px(640.))
+        .mx(px(16.))
         .gap(px(12.))
         .pl(px(16.))
         .pr(px(8.))
         .py(px(8.))
-        .rounded_full()
+        .rounded(px(22.))
         .bg(gpui::rgb(0x353535))
         .text_color(gpui::white())
         .shadow_lg()
-        .child(text.into())
+        .child(div().min_w_0().child(text.into()))
         .children(button)
         .child(close)
 }

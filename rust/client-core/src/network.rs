@@ -376,6 +376,7 @@ impl Network {
         let mut inner = self.shared.lock();
         let Inner { state, left, .. } = &mut *inner;
         left.leave(item, &mut state.hosts);
+        crate::freed::give_back();
     }
 
     /// The chat at item opened in a window: held on to again. One let go of since it was left is read as one never

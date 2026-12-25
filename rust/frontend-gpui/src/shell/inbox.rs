@@ -2439,7 +2439,7 @@ impl Shell {
     /// portrait), each PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_SHAPES), "+n" on the last where
     /// The listing itself is not a request for every attachment. A missing
     /// preview (including a remote one) is asked for only inside its clip.
-    fn ask_thumbnail(&self, ask: &AskRef, number: usize, name: String, path: Option<std::path::PathBuf>, label: PictureLabel, cx: &mut Context<Self>) -> AnyElement {
+    fn ask_thumbnail(&self, ask: &AskRef, number: usize, name: String, path: Option<std::path::PathBuf>, label: PictureLabel, tile: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let (host, id) = (ask.host.clone(), ask.ask.id.clone());
         let failed = self.picture_failed(&host, &id, number, &name);
         let weak = cx.entity().downgrade();
@@ -2452,7 +2452,7 @@ impl Shell {
                     PictureLabel::Button(text) => tile.child(text),
                 }).into_any_element();
             if let Some(path) = path {
-                return match gpui_kit::thumbnail::resolve(path.into(), window, cx) {
+                return match gpui_kit::thumbnail::resolve(frontend_gpui::picture::cover(path.into(), tile), window, cx) {
                     None => frontend_gpui::picture::loading(cx)(),
                     Some(Err(_)) => fallback(cx),
                     Some(Ok(image)) => gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element(),
@@ -2483,7 +2483,7 @@ impl Shell {
             let width = (PREVIEW_TALL * (w / h).clamp(PREVIEW_SHAPES.0, PREVIEW_SHAPES.1)).round();
             let path = self.register_picture(&ask.host, &ask.ask.id, number, &p.name);
             let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
-            let thumb = self.ask_thumbnail(ask, number, p.name.clone(), drawn.clone(), PictureLabel::Gallery(String::new()), cx);
+            let thumb = self.ask_thumbnail(ask, number, p.name.clone(), drawn.clone(), PictureLabel::Gallery(String::new()), gpui::size(px(width), px(PREVIEW_TALL)), cx);
             let here = drawn.is_some();
             let more = (k + 1 == shown.len() && previews.len() > shown.len()).then(|| previews.len() - shown.len());
             let opens = path.to_string_lossy().into_owned();
@@ -2541,7 +2541,7 @@ impl Shell {
         let tall = (width * (h.max(1.) / w.max(1.))).min(width * PICTURE_TALL);
         let path = self.register_picture(&ask.host, &ask.ask.id, number, name);
         let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
-        let thumb = self.ask_thumbnail(ask, number, name.to_owned(), drawn.clone(), PictureLabel::Button(label.to_owned()), cx);
+        let thumb = self.ask_thumbnail(ask, number, name.to_owned(), drawn.clone(), PictureLabel::Button(label.to_owned()), gpui::size(px(width), px(tall)), cx);
         let here = drawn.is_some();
         let opens = path.to_string_lossy().into_owned();
         div().flex().flex_col().gap(px(6.)).w(px(width))
@@ -2615,7 +2615,7 @@ impl Shell {
                     let number = ask.ask.versions.len().max(1);
                     let path = self.register_picture(&ask.host, &ask.ask.id, number, &preview.name);
                     let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
-                    let thumb = self.ask_thumbnail(ask, number, preview.name.clone(), drawn.clone(), PictureLabel::Gallery(preview.alt.to_string()), cx);
+                    let thumb = self.ask_thumbnail(ask, number, preview.name.clone(), drawn.clone(), PictureLabel::Gallery(preview.alt.to_string()), gpui::size(px(tile_w), px(tile_w * 10. / 16.)), cx);
                     let here = drawn.is_some();
                     kept_all.push(path.to_string_lossy().into_owned());
                     let id = format!("gallery-{d}-{r}-{i}");

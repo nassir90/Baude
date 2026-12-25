@@ -280,6 +280,12 @@ impl Icon {
         cx.new(|_| self)
     }
 
+    /// (Baude) Moved as the window's frames are shown, with nothing drawn again (Spinner).
+    pub fn turning(mut self, turn: gpui::TimedTransformation) -> Self {
+        self.base = self.base.with_timed_transformation(turn);
+        self
+    }
+
     pub fn transform(mut self, transformation: gpui::Transformation) -> Self {
         self.base = self.base.with_transformation(transformation);
         self

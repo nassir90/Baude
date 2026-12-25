@@ -20,6 +20,8 @@ pub mod wells;
 pub mod folder_browser;
 pub mod folders;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod freed;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod paste;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod bot_settings;

@@ -2,9 +2,12 @@ use std::time::Duration;
 
 use crate::{Icon, IconName, Sizable, Size};
 use gpui::{
-    div, ease_in_out, percentage, prelude::FluentBuilder as _, Animation, AnimationExt as _, App,
-    Hsla, IntoElement, ParentElement, RenderOnce, Styled as _, Transformation, Window,
+    div, prelude::FluentBuilder as _, App, Easing, Hsla, IntoElement, ParentElement, RenderOnce, Styled as _,
+    TimedTransformation, Transformation, Window,
 };
+
+/// The frames a second it's turned at, at most.
+const MOST_FPS: f32 = 60.;
 
 /// A cycling loading spinner.
 #[derive(IntoElement)]
@@ -57,10 +60,12 @@ impl RenderOnce for Spinner {
                 self.icon
                     .with_size(self.size)
                     .when_some(self.color, |this, color| this.text_color(color))
-                    .with_animation(
-                        "circle",
-                        Animation::new(self.speed).repeat().with_easing(ease_in_out),
-                        |this, delta| this.transform(Transformation::rotate(percentage(delta))),
+                    // (Baude) turned by the window as it shows its last frame again: animated as an element is, everything
+                    // in the window was laid out and painted anew each frame for as long as anything ran.
+                    .turning(
+                        TimedTransformation::rotation(self.speed, Transformation::default())
+                            .with_easing(Easing::EaseInOut)
+                            .with_max_fps(MOST_FPS),
                     ),
             )
             .into_element()

@@ -13,7 +13,7 @@ use std::{
 use crate::looping_video;
 use gpui::{
     AnyImageCache, App, AppContext as _, Asset, Entity, ImageCache, ImageCacheError, ImageCacheProvider, ImageSource,
-    ImgResourceLoader, Pixels, RenderImage, Resource, Window, WindowId,
+    ImgResourceLoader, Pixels, RenderImage, Resource, Size, Window, WindowId,
 };
 
 /// Whether the bytes are an SVG's (text, an <svg> in its first kilobyte).
@@ -106,9 +106,49 @@ impl Asset for Decode {
             };
             let image = gpui::Image::from_bytes(format_of(&bytes), bytes);
             let decoded = image.to_image_data(svg)?;
-            Ok(file.tall.and_then(|tall| shrunk(&decoded, tall)).unwrap_or(decoded))
+            Ok(match file.tall {
+                Some(tall) => made(decoded, tall),
+                None => decoded,
+            })
         }
     }
+}
+
+/// A picture in a file on this machine, decoded to cover this many pixels, wide and tall.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct Cover {
+    path: Arc<Path>,
+    wide: u32,
+    tall: u32,
+}
+
+impl Asset for Cover {
+    type Source = Self;
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(from: Self, cx: &mut App) -> impl Future<Output = Self::Output> + Send + 'static {
+        let svg = cx.svg_renderer();
+        async move {
+            let bytes = std::fs::read(&from.path).map_err(|e| ImageCacheError::Io(Arc::new(e)))?;
+            let decoded = gpui::Image::from_bytes(format_of(&bytes), bytes).to_image_data(svg)?;
+            let own = decoded.size(0);
+            let tall = covering((own.width.0 as f64, own.height.0 as f64), (from.wide.into(), from.tall.into()));
+            Ok(made(decoded, tall))
+        }
+    }
+}
+
+/// decoded, at most tall: its own pixels let go of if it's taller.
+fn made(decoded: Arc<RenderImage>, tall: u32) -> Arc<RenderImage> {
+    let Some(small) = shrunk(&decoded, tall) else { return decoded };
+    drop(decoded);
+    client_core::freed::give_back();
+    small
+}
+
+/// How tall a picture of own size is made to cover a tile, its shape kept (what's over is cropped off).
+fn covering(own: (f64, f64), tile: (f64, f64)) -> u32 {
+    (own.1 * (tile.0 / own.0.max(1.)).max(tile.1 / own.1.max(1.))).ceil() as u32
 }
 
 /// A still picture taller than tall made that tall, its shape kept. None: it's as it should be (one that moves too).
@@ -147,6 +187,8 @@ enum Of {
     File(File),
     /// A path or a web address, read by gpui.
     Resource(Resource),
+    /// A file's, no larger than its tile takes (cover).
+    Cover(Cover),
     /// A video's looping GIF, played a frame at a time (looping_video).
     Video(Arc<Path>),
 }
@@ -156,6 +198,7 @@ impl Of {
         match (self, other) {
             (Of::File(a), Of::File(b)) => (a.digest, a.tall) == (b.digest, b.tall),
             (Of::Resource(a), Of::Resource(b)) => a == b,
+            (Of::Cover(a), Of::Cover(b)) => a == b,
             (Of::Video(a), Of::Video(b)) => a == b,
             _ => false,
         }
@@ -167,6 +210,7 @@ impl Of {
         let decoded = match self {
             Of::File(file) => cx.fetch_asset::<Decode>(file),
             Of::Resource(resource) => cx.fetch_asset::<ImgResourceLoader>(resource),
+            Of::Cover(cover) => cx.fetch_asset::<Cover>(cover),
             Of::Video(_) => return Some(0),
         };
         decoded.map(|image| image.map_or(0, |image| pixels(&image)))
@@ -177,6 +221,7 @@ impl Of {
         match self {
             Of::File(file) => cx.remove_asset::<Decode>(&file),
             Of::Resource(resource) => cx.remove_asset::<ImgResourceLoader>(&resource),
+            Of::Cover(cover) => cx.remove_asset::<Cover>(&cover),
             Of::Video(gif) => looping_video::stop(&gif),
         }
     }
@@ -356,7 +401,21 @@ pub fn source_in(data: &Arc<[u8]>, most: Pixels) -> ImageSource {
     }))
 }
 
-/// What img asks for the pictures it reads itself (the Inbox's, a video's looping GIF, Markdown's), and each window's
+/// The picture in path (an ask's kept one), for a tile it covers, cropped: decoded no larger than the next size up that
+/// does on the window's screen (powers of two, so a window resized doesn't have it read again each step). A looping
+/// video as it plays.
+pub fn cover(path: Arc<Path>, tile: Size<Pixels>) -> ImageSource {
+    ImageSource::Custom(Arc::new(move |window: &mut Window, cx: &mut App| {
+        if looping_video::is_looping(&path) {
+            return Pictures.load(&Resource::Path(Arc::clone(&path)), window, cx);
+        }
+        let px = |side: Pixels| ((f32::from(side) * window.scale_factor()).ceil() as u32).next_power_of_two();
+        let cover = Cover { path: Arc::clone(&path), wide: px(tile.width), tall: px(tile.height) };
+        drawn::<Cover>(&Of::Cover(cover.clone()), &cover, window, cx)
+    }))
+}
+
+/// What img asks for the pictures it reads itself (an ask's body's, a video's looping GIF, Markdown's), and each window's
 /// root as it starts a frame.
 struct Pictures;
 
@@ -399,6 +458,9 @@ impl ImageCacheProvider for EachFrame {
             }
         }
         let gone = PICTURES.with_borrow_mut(|p| p.over(HELD));
+        if !gone.is_empty() {
+            client_core::freed::give_back();
+        }
         for of in gone {
             of.let_go(cx);
         }
@@ -406,8 +468,10 @@ impl ImageCacheProvider for EachFrame {
     }
 }
 
-/// Every window's pictures held as source's are: called once, as an app starts.
+/// Every window's pictures held as source's are, and what a closed window let go of given back: called once, as an app
+/// starts.
 pub fn init(cx: &mut App) {
+    cx.on_window_closed(|_, _| client_core::freed::give_back()).detach();
     gpui_kit::thumbnail::set_loader(|r, window, cx| Pictures.load(r, window, cx));
     let pictures = cx.new(|_| Pictures);
     gpui_kit::set_root_images(cx, move || Box::new(EachFrame { pictures: pictures.clone(), begun: false }));
@@ -559,6 +623,14 @@ mod tests {
         assert!(shrunk(&image, 980).is_none());
         let moving = RenderImage::new(vec![image::Frame::new(image::RgbaImage::new(4, 40)), image::Frame::new(image::RgbaImage::new(4, 40))]);
         assert!(shrunk(&moving, 20).is_none());
+    }
+
+    #[test]
+    fn a_tile_is_covered_whatever_the_pictures_shape() {
+        assert_eq!(covering((2000., 1000.), (512., 256.)), 256, "its own shape");
+        assert_eq!(covering((1000., 2000.), (512., 256.)), 1024, "a tall one, as wide as the tile");
+        assert_eq!(covering((4000., 1000.), (512., 256.)), 256, "a wide one, as tall as it");
+        assert!(covering((100., 50.), (512., 256.)) > 50, "a small one, left as it is (shrunk)");
     }
 
     #[test]

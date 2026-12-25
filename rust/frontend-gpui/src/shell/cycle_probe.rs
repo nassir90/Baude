@@ -4,8 +4,8 @@
 //! window opened with (--open inbox) is shown first, 2 s or cycle-after:SECS. The window's never shown (open_shell): its
 //! frames are drawn here.
 //!
-//! The rest:SECS scene, after it if both are asked: nothing done for SECS, and how many frames the window asked for
-//! meanwhile, of those it could have been given (rest_frames).
+//! The rest:SECS scene, after it if both are asked: nothing done for SECS, and how many frames were drawn
+//! meanwhile, of those there could have been (rest_frames).
 
 use std::time::{Duration, Instant};
 
@@ -42,7 +42,7 @@ pub fn rest(scene: &[String]) -> Option<Duration> {
     scene.iter().find_map(|s| s.strip_prefix("rest:")?.parse().ok()).map(Duration::from_secs)
 }
 
-/// How many frames a second the rest scene offers a window that asks for them.
+/// How many times a second the rest scene looks.
 const OFFERED: u32 = 20;
 
 /// How many frames each way of the scroll-cost scene.
@@ -148,8 +148,8 @@ impl Shell {
     }
 }
 
-/// The window drawn whenever it asks to be for a while, as its screen would, nothing done to it: how often it asked, and
-/// what drawing it took. (App::debug_state is the one place that says a window wants a frame.)
+/// The window drawn whenever something in it changed, as on its screen, nothing done to it for a while: how often that
+/// was, and what drawing it took. (App::debug_state is the one place that says a window's to be drawn.)
 async fn rest_frames(window: AnyWindowHandle, watched: Duration, cx: &mut AsyncApp) {
     #[cfg(feature = "snapshot")]
     {
@@ -158,27 +158,27 @@ async fn rest_frames(window: AnyWindowHandle, watched: Duration, cx: &mut AsyncA
             let (mut drawn, mut took) = (0, Duration::ZERO);
             for _ in 0..frames {
                 cx.background_executor().timer(Duration::from_secs(1) / OFFERED).await;
-                let wants = cx.update(|cx| {
+                // (as gpui does each frame: what was put off till it done, then drawn only if something changed)
+                if cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx)).is_err() {
+                    return;
+                }
+                let changed = cx.update(|cx| {
                     let state = cx.debug_state();
                     let id = window.window_id().as_u64();
                     let ours = state["windows"].as_array().and_then(|all| all.iter().find(|w| w["id"].as_u64() == Some(id)));
-                    ours.is_some_and(|w| w["frame"]["dirty"] == true || w["frame"]["next_frame_callbacks"].as_u64() > Some(0))
+                    ours.is_some_and(|w| w["frame"]["dirty"] == true)
                 });
-                if !wants {
+                if !changed {
                     continue;
                 }
                 let since = Instant::now();
-                let drew = cx.update_window(window, |_, window, cx| {
-                    window.simulate_next_frame(cx);
-                    window.draw(cx).clear(cx);
-                });
-                if drew.is_err() {
+                if cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).is_err() {
                     return;
                 }
                 drawn += 1;
                 took += since.elapsed();
             }
-            eprintln!("rest: {said}: {drawn} of {frames} frames asked for, {:.1} ms drawing", took.as_secs_f64() * 1000.);
+            eprintln!("rest: {said}: {drawn} of {frames} frames drawn, {:.1} ms drawing", took.as_secs_f64() * 1000.);
         }
     }
     #[cfg(not(feature = "snapshot"))]

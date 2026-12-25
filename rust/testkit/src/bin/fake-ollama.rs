@@ -4,7 +4,7 @@
 //!   fake-ollama PORT NAME[=DIGEST]... [--call WORDS TOOL ARGUMENTS] [--log FILE]
 //!
 //! --call: a message holding WORDS is answered with a call of the tool whose name ends with TOOL, then by what came of
-//! it; as many as are given. --log: every chat asked of it, a line of JSON each.
+//! it; as many as are given, and all that match are called at once. --log: every chat asked of it, a line of JSON each.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -98,19 +98,25 @@ fn chat(setup: &Setup, asked: &Value) -> String {
     {
         let _ = writeln!(file, "{asked}");
     }
-    let last = asked["messages"].as_array().and_then(|m| m.last()).cloned().unwrap_or_default();
+    let said_so_far = asked["messages"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let last = said_so_far.last().cloned().unwrap_or_default();
     let text = said(&last);
-    let tool = setup.calls.iter().find(|[words, ..]| last["role"] == "user" && text.contains(words.as_str())).and_then(|call| {
-        let named = asked["tools"].as_array()?.iter().filter_map(|t| t["function"]["name"].as_str());
-        Some((named.into_iter().find(|n| n.ends_with(call[1].as_str()))?, &call[2]))
-    });
-    let (delta, end) = match tool {
-        Some((name, arguments)) => (
-            json!({"tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": name, "arguments": arguments}}]}),
-            "tool_calls",
-        ),
-        None if last["role"] == "tool" => (json!({"content": text}), "stop"),
-        None => (json!({"content": format!("Answered by {}.", asked["model"].as_str().unwrap_or("a model"))}), "stop"),
+    let named: Vec<&str> = asked["tools"].as_array().into_iter().flatten().filter_map(|t| t["function"]["name"].as_str()).collect();
+    let tools: Vec<Value> = setup.calls.iter()
+        .filter(|[words, ..]| last["role"] == "user" && text.contains(words.as_str()))
+        .filter_map(|[_, tool, arguments]| Some((named.iter().find(|n| n.ends_with(tool.as_str()))?, arguments)))
+        .enumerate()
+        .map(|(i, (name, arguments))| {
+            json!({"index": i, "id": format!("call_{}", i + 1), "type": "function", "function": {"name": name, "arguments": arguments}})
+        })
+        .collect();
+    let (delta, end) = if !tools.is_empty() {
+        (json!({"tool_calls": tools}), "tool_calls")
+    } else if last["role"] == "tool" {
+        let results = said_so_far.iter().rev().take_while(|m| m["role"] == "tool").map(said).collect::<Vec<_>>();
+        (json!({"content": results.into_iter().rev().collect::<Vec<_>>().join("\n\n")}), "stop")
+    } else {
+        (json!({"content": format!("Answered by {}.", asked["model"].as_str().unwrap_or("a model"))}), "stop")
     };
     let chunk = |delta: Value, end: Value| {
         json!({"id": "chat_1", "object": "chat.completion.chunk", "created": 1, "model": asked["model"],

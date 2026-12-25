@@ -92,7 +92,7 @@ fn lexical(path: &Path) -> PathBuf {
 }
 
 /// A function's name without its hash (as backtrace and pprof demangle it) or what it was made with: `f::<A>` and
-/// `f::<B>` are one function.
+/// `f::<B>` are one function, and so are `f<A>` and `f<B>`, as Windows' debug information writes them.
 fn function(name: &str) -> String {
     let name = match name.rfind("::h") {
         Some(i) if name[i + 3..].chars().all(|c| c.is_ascii_hexdigit()) && name.len() - i == 19 => &name[..i],
@@ -104,7 +104,13 @@ fn function(name: &str) -> String {
         out.push_str(&rest[..i]);
         rest = &rest[i + 2 + bracketed(&rest[i + 2..])..];
     }
-    out + rest
+    out.push_str(rest);
+    // (a <> it starts with is what it's a function of: kept)
+    let own = if out.starts_with('<') { bracketed(&out) } else { 0 };
+    while let Some(i) = out[own..].find('<').map(|i| own + i) {
+        out.replace_range(i..i + bracketed(&out[i..]), "");
+    }
+    out
 }
 
 /// How long the <> that text starts with is, what's in it and all (all of the text, if it isn't closed).
@@ -669,6 +675,9 @@ mod tests {
             ("<alloc::vec::Vec<u8> as baude_wire::Told>::tell", "<alloc::vec::Vec<u8> as baude_wire::Told>::tell"),
             ("daemon_core::each::<fn(u8) -> alloc::vec::Vec<u8>>", "daemon_core::each"),
             ("daemon_core::cut::<unclosed", "daemon_core::cut"),
+            // (as Windows' debug information has them)
+            ("daemon_core::telemetry::Telemetry::rows<baude_wire::types::TelemetryEvent>", "daemon_core::telemetry::Telemetry::rows"),
+            ("daemon_core::server::send<tokio::io::WriteHalf<u8> >::closure$0", "daemon_core::server::send::closure$0"),
         ] {
             assert_eq!(function(made), name);
         }

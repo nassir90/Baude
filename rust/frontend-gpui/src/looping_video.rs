@@ -16,9 +16,14 @@ use std::{
 };
 
 use gpui::{App, EntityId, RenderImage, Window};
+#[cfg(any(test, not(target_os = "macos")))]
+use {
+    openh264::decoder::{Decoder, DecoderConfig, Flush},
+    std::{cmp::Reverse, collections::BinaryHeap},
+};
 
 #[cfg(any(test, not(target_os = "macos")))]
-use crate::media::Media;
+use crate::media::{Media, index};
 
 /// The looping GIF drawn for a video: at most this wide, this many frames a second, this long.
 const WIDE: u32 = 480;
@@ -259,7 +264,7 @@ fn generator(video: &Path, most: (f64, f64)) -> (objc2::rc::Retained<objc2_av_fo
 }
 
 /// The video's first SECONDS, FPS frames a second, each at most WIDE wide: on macOS by the system's own decoder
-/// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (baseline H.264).
+/// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (H.264 alone).
 #[cfg(target_os = "macos")]
 fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     use objc2_core_media::{CMTime, kCMTimeZero};
@@ -299,7 +304,7 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
     }
 }
 
-/// The video's first SECONDS, FPS frames a second, each at most WIDE wide (OpenH264: baseline H.264).
+/// The video's first SECONDS, FPS frames a second, each at most WIDE wide (OpenH264: H.264 alone).
 #[cfg(not(target_os = "macos"))]
 fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     let mut next = 0.0;
@@ -333,8 +338,9 @@ pub(crate) fn picture(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<image::
 }
 
 /// The H.264 video in the MP4 at path decoded from the last whole frame at or before from, each frame given with its
-/// time till frame says to stop; the video's length. (A frame it can't read is skipped, as a player does; said only if
-/// none could be.)
+/// time till frame says to stop, in the order they're shown (which isn't the file's with B-frames: those are kept after
+/// the later frames they're made from); the video's length. (A frame it can't read is skipped, as a player does; said
+/// only if none could be.)
 #[cfg(any(test, not(target_os = "macos")))]
 pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration, &openh264::decoder::DecodedYUV<'_>) -> bool) -> Result<Duration, String> {
     let video = media.path();
@@ -344,15 +350,34 @@ pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration
     let track = h264_track(&mp4).ok_or_else(|| format!("{}: no H.264 video in it", video.display()))?;
     let (id, samples, timescale) = (track.track_id(), track.sample_count(), f64::from(track.timescale().max(1)));
     let start = annex_b(&[track.sequence_parameter_set().map_err(|e| e.to_string())?, track.picture_parameter_set().map_err(|e| e.to_string())?]);
-    let mut decoder = openh264::decoder::Decoder::new().map_err(|e| e.to_string())?;
-    // (where to start: the last whole frame that isn't past from. By its tables, nothing of the video read for it; one
-    // written in fragments has none: looked through)
-    let mut begin = 1;
+    // (not emptied after each frame, as it is unless told: what's in it is what the next are made from)
+    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+    let mut decoder = Decoder::with_api_config(openh264::OpenH264API::from_source(), config).map_err(|e| e.to_string())?;
     let tables = &track.trak.mdia.minf.stbl;
+    let runs = || tables.stts.entries.iter().map(|e| (e.sample_count, e.sample_delta));
+    let after = |n| index::said_of(tables.ctts.iter().flat_map(|c| &c.entries).map(|e| (e.sample_count, e.sample_offset)), n).map_or(0, i64::from);
+    // (its time 0: with B-frames, a frame or two after its first is read, which its edit list takes off. No more than
+    // that: of what a cut film has before its start, its sound has as much)
+    let edits = track.trak.edts.as_ref().and_then(|e| e.elst.as_ref());
+    let edit = edits.and_then(|e| e.entries.iter().find_map(|e| i64::try_from(e.media_time).ok().filter(|at| *at != i64::from(u32::MAX))));
+    let zero = edit.unwrap_or(0).min(after(1)).max(0);
+    // (where to start: the last whole frame that isn't shown past from. By its tables, nothing of the video read for it;
+    // one written in fragments has none: looked through)
+    let mut begin = 1;
     if !from.is_zero() && track.trafs.is_empty() {
-        let runs = tables.stts.entries.iter().map(|e| (e.sample_count, e.sample_delta));
-        let at = crate::media::index::sample_at(runs, (from.as_secs_f64() * timescale) as u64);
-        begin = tables.stss.as_ref().map_or(at, |s| s.entries.iter().copied().take_while(|n| *n <= at).last().unwrap_or(1));
+        let from = (from.as_secs_f64() * timescale) as i64;
+        let at = index::sample_at(runs(), (from + zero) as u64);
+        let whole: Vec<u32> = match &tables.stss {
+            Some(s) => s.entries.iter().rev().copied().filter(|n| *n <= at && index::read_at(runs(), *n) as i64 + after(*n) - zero <= from).collect(),
+            None => vec![at],
+        };
+        // (and one the decoder starts from: with open GOPs, not each of them is)
+        for n in whole {
+            begin = n;
+            if mp4.read_sample(id, n).map_err(|e| e.to_string())?.is_some_and(|s| nal_units(&s.bytes).iter().any(|u| u.first().is_some_and(|b| b & 31 == 5))) {
+                break;
+            }
+        }
     } else if !from.is_zero() {
         for i in 1..=samples {
             let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
@@ -368,21 +393,37 @@ pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration
     let mut first = Some(start);
     let mut refused = None;
     let mut any = false;
+    // (when those in the decoder are shown: the next it gives is the soonest)
+    let mut times = BinaryHeap::new();
+    let next = |times: &mut BinaryHeap<Reverse<i64>>| Duration::from_secs_f64(times.pop().map_or(0, |Reverse(at)| at.max(0)) as f64 / timescale);
     for i in begin..=samples {
         let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
+        if sample.bytes.is_empty() {
+            continue;
+        }
+        let shown = sample.start_time as i64 + i64::from(sample.rendering_offset) - zero;
+        times.push(Reverse(shown));
         let mut nals = first.take().unwrap_or_default();
-        nals.extend(length_to_annex_b(&sample.bytes));
+        nals.extend(annex_b(&nal_units(&sample.bytes)));
         match decoder.decode(&nals) {
             Ok(Some(yuv)) => {
                 any = true;
-                if !frame(Duration::from_secs_f64(sample.start_time as f64 / timescale), &yuv) {
-                    break;
+                if !frame(next(&mut times), &yuv) {
+                    return Ok(length);
                 }
             }
             Ok(None) => {}
             Err(e) => {
+                times.retain(|Reverse(at)| *at != shown);
                 refused.get_or_insert_with(|| e.to_string());
             }
+        }
+    }
+    // (the last few, still in it)
+    for yuv in decoder.flush_remaining().map_err(|e| e.to_string())? {
+        any = true;
+        if !frame(next(&mut times), &yuv) {
+            break;
         }
     }
     match refused {
@@ -413,7 +454,7 @@ pub(crate) fn places(media: &Media) -> Option<Vec<(u64, Duration)>> {
     };
     let runs: Vec<(u32, u32)> = tables.stsc.entries.iter().map(|e| (e.first_chunk, e.samples_per_chunk)).collect();
     let times = tables.stts.entries.iter().map(|e| (e.sample_count, e.sample_delta));
-    Some(crate::media::index::places(&chunks, &runs, times, track.timescale()))
+    Some(index::places(&chunks, &runs, times, track.timescale()))
 }
 
 /// NAL units, each after a start code (OpenH264 reads Annex B).
@@ -422,20 +463,17 @@ fn annex_b(nals: &[&[u8]]) -> Vec<u8> {
     nals.iter().flat_map(|n| [0, 0, 0, 1].iter().chain(n.iter()).copied()).collect()
 }
 
-/// An MP4 sample's NAL units, each after its 4-byte length (avcC's usual), as Annex B.
-#[cfg_attr(target_os = "macos", allow(dead_code))]
-fn length_to_annex_b(sample: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(sample.len() + 16);
-    let mut at = 0;
-    while at + 4 <= sample.len() {
-        let len = u32::from_be_bytes([sample[at], sample[at + 1], sample[at + 2], sample[at + 3]]) as usize;
-        at += 4;
-        let end = (at + len).min(sample.len());
-        out.extend_from_slice(&[0, 0, 0, 1]);
-        out.extend_from_slice(&sample[at..end]);
-        at = end;
+/// An MP4 sample's NAL units, each after its 4-byte length in it (avcC's usual).
+#[cfg(any(test, not(target_os = "macos")))]
+fn nal_units(sample: &[u8]) -> Vec<&[u8]> {
+    let mut units = Vec::new();
+    let mut left = sample;
+    while let Some((len, rest)) = left.split_first_chunk::<4>() {
+        let (unit, after) = rest.split_at((u32::from_be_bytes(*len) as usize).min(rest.len()));
+        units.push(unit);
+        left = after;
     }
-    out
+    units
 }
 
 #[cfg(test)]
@@ -529,9 +567,68 @@ pub(crate) mod tests {
         assert!(play(&path).recv().is_err());
     }
 
+    /// Three seconds of film, ten frames each, a whole one every second and two in three B-frames; each frame's a grey
+    /// lighter than the one before it. usual; open: its whole frames but the first don't start anew; gap: its second
+    /// second's 4 s later; cut: from 1.5 s on, the half second before that still in it.
+    fn b_frames(which: &str) -> Media {
+        Media::Here(Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/b-frames/{which}.mp4")))
+    }
+
+    /// Its frames from at (ms) on: when each is, in tenths of a second, and its grey.
+    fn given(film: &Media, at: u64) -> Vec<(usize, u8)> {
+        let mut got = Vec::new();
+        h264(film, Duration::from_millis(at), &mut |at, yuv| {
+            got.push(((at.as_secs_f64() * 10.).round() as usize, picture(yuv).unwrap()[(80, 48)][0]));
+            true
+        })
+        .unwrap();
+        got
+    }
+
+    fn lighter(frames: &[(usize, u8)]) -> bool {
+        frames.windows(2).all(|w| w[0].1 < w[1].1)
+    }
+
+    #[test]
+    fn a_film_with_b_frames_gives_every_one_in_the_order_theyre_shown() {
+        let all = given(&b_frames("usual"), 0);
+        assert!(all.iter().map(|(n, _)| *n).eq(0..30) && lighter(&all), "{all:?}");
+        // (from the whole frame before where it's moved to)
+        assert_eq!(given(&b_frames("usual"), 1550), all[10..]);
+    }
+
+    #[test]
+    fn a_film_with_b_frames_moved_to_where_its_next_whole_frame_isnt_shown_yet_starts_before_it() {
+        let all = given(&b_frames("gap"), 0);
+        assert!(all.iter().map(|(n, _)| *n).eq((0..10).chain(50..70)) && lighter(&all), "{all:?}");
+        assert_eq!(given(&b_frames("gap"), 3000), all);
+        assert_eq!(given(&b_frames("gap"), 5000), all[10..]);
+    }
+
+    #[test]
+    fn a_film_with_b_frames_whose_whole_frames_dont_start_anew_starts_from_one_that_does() {
+        let all = given(&b_frames("open"), 0);
+        assert!(all.iter().map(|(n, _)| *n).eq(0..30) && lighter(&all), "{all:?}");
+        assert_eq!(given(&b_frames("open"), 2500), all);
+    }
+
+    #[test]
+    fn a_cut_film_with_b_frames_keeps_time_with_its_sound() {
+        // (its sound has the half second before the cut too, and starts with it)
+        let all = given(&b_frames("cut"), 0);
+        assert!(all.iter().map(|(n, _)| *n).eq(0..20) && lighter(&all), "{all:?}");
+    }
+
+    #[test]
+    fn a_looping_gif_of_a_film_with_b_frames_has_them_all() {
+        let mut greys = Vec::new();
+        decode(b_frames("usual").path(), &mut |frame| greys.push(frame[(80, 48)][0])).unwrap();
+        assert!(greys.len() >= 30 && greys.windows(2).all(|w| w[0] <= w[1]) && greys[29] > greys[0] + 150, "{greys:?}");
+    }
+
     #[test]
     fn length_prefixed_nals_become_annex_b() {
         let sample = [0, 0, 0, 2, 0x65, 0xAA, 0, 0, 0, 1, 0x41];
-        assert_eq!(length_to_annex_b(&sample), [0, 0, 0, 1, 0x65, 0xAA, 0, 0, 0, 1, 0x41]);
+        assert_eq!(annex_b(&nal_units(&sample)), [0, 0, 0, 1, 0x65, 0xAA, 0, 0, 0, 1, 0x41]);
     }
 }

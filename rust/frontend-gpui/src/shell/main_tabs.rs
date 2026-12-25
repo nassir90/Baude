@@ -6,6 +6,7 @@
 //! ⌥⌘↑ from a file's code shows its folder on the Files page, the file selected. Nothing but the chat comes back
 //! after a restart.
 
+use client_core::prefs::{Flag, GeneralSettings as _};
 use frontend_gpui::code_view::{CodeEvent, CodeView};
 use frontend_gpui::tab_strip::{TabActions, TabLook};
 use gpui::{
@@ -151,7 +152,7 @@ impl Shell {
             return true;
         }
         let Ok(text) = client_core::code_view::read(std::path::Path::new(&real)) else { return false };
-        let (wrap, zoom) = (self.area.settings.code_wrap.unwrap_or(false), self.area.settings.code_zoom.unwrap_or(1.));
+        let (wrap, zoom) = (self.area.settings.flag(Flag::CodeWrap), self.area.settings.code_zoom.unwrap_or(1.));
         let view = cx.new(|cx| {
             let mut v = CodeView::new(wrap, zoom, window, cx);
             v.load(&real, &text, line, None, cx);
@@ -175,7 +176,7 @@ impl Shell {
 
     /// Every code tab wrapping and sized as the settings say now.
     fn code_tabs_follow(&mut self, cx: &mut Context<Self>) {
-        let (wrap, zoom) = (self.area.settings.code_wrap.unwrap_or(false), self.area.settings.code_zoom.unwrap_or(1.));
+        let (wrap, zoom) = (self.area.settings.flag(Flag::CodeWrap), self.area.settings.code_zoom.unwrap_or(1.));
         for tab in &self.main_tabs.tabs {
             if let MainTab::Code(c) = tab {
                 c.view.update(cx, |v, cx| {

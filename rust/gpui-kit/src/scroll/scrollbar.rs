@@ -857,6 +857,8 @@ impl Element for Scrollbar {
                         }
                     });
 
+                    // (what's in sight of it: one in a strip thinner than it, or past its page's edge, takes no more)
+                    let seen = bounds.intersect(&window.content_mask().bounds);
                     let safe_range = (-scroll_area_size + container_size)..px(0.);
 
                     if is_hover_to_show || is_visible {
@@ -865,7 +867,7 @@ impl Element for Scrollbar {
                             let scroll_handle = self.scroll_handle.clone();
 
                             move |event: &MouseDownEvent, phase, _, cx| {
-                                if phase.bubble() && bounds.contains(&event.position) {
+                                if phase.bubble() && seen.contains(&event.position) {
                                     cx.stop_propagation();
 
                                     if thumb_bounds.contains(&event.position) {

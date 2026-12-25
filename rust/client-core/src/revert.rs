@@ -36,6 +36,16 @@ pub fn cancel(slot: &mut Option<Reverting>) -> Option<String> {
     slot.take_if(|r| !r.asked).map(|r| r.draft)
 }
 
+/// What's kept of a box across a restart, which lets go of a revert: its text, then what it held before the revert.
+pub fn kept(slot: &Option<Reverting>, text: &str) -> String {
+    joined([text, slot.as_ref().map_or("", |r| &r.draft)])
+}
+
+/// Texts for one box, those with something in them, a blank line between.
+pub fn joined<'a>(texts: impl IntoIterator<Item = &'a str>) -> String {
+    texts.into_iter().filter(|text| !text.trim().is_empty()).collect::<Vec<_>>().join("\n\n")
+}
+
 /// Whether one's been asked for, and not answered.
 pub fn asked(slot: &Option<Reverting>) -> bool {
     slot.as_ref().is_some_and(|r| r.asked)

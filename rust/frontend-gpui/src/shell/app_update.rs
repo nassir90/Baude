@@ -261,8 +261,8 @@ impl Shell {
     }
 
     /// Something open or half done in this window that a restart would take from under you: a dialog of any kind, a
-    /// menu, a picture opened large, a capture, a question of Meta's, a sign-in, a side question typed or being answered,
-    /// a call, words being dictated.
+    /// menu, a picture opened large, a capture, a question of Meta's, a message to it being
+    /// reverted, an ask being forwarded, a sign-in, a side question being answered, a call, words being dictated.
     fn holds_restart(&self, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
         !self.area.overlays.is_empty()
             || self.dialog_up(window, cx)
@@ -275,6 +275,8 @@ impl Shell {
             || self.dictation_holds()
             || self.side.tasks.dialog_open()
             || self.meta_asking()
+            || self.meta_reverting()
+            || self.forwarding_ask()
             || self.signing_in()
             || super::side_panel::side_questions::unfinished(self)
     }

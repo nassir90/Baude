@@ -348,6 +348,8 @@ pub struct InputState {
     pub(super) inline_completion: InlineCompletion,
     /// How a plain input's text is styled as it's typed (Self::styled), if it is.
     pub(super) menu_prefix: Option<MenuPrefix>,
+    /// What a right-click on a link in it has first (Self::link_items).
+    pub(super) link_items: Option<MenuPrefix>,
     pub(super) styler: Option<Styler>,
     page_inserts: Option<Rc<std::cell::RefCell<Vec<(usize, super::Insert)>>>>,
     page_rooms: Option<Rc<std::cell::RefCell<Vec<(usize, Pixels)>>>>,
@@ -511,6 +513,7 @@ impl InputState {
             _pending_update: false,
             inline_completion: InlineCompletion::default(),
             menu_prefix: None,
+            link_items: None,
             styler: None,
             page_delta: None,
             page_inserts: None,
@@ -536,6 +539,12 @@ impl InputState {
     /// editor's (its highlighter does).
     pub fn styled(mut self, styler: Styler) -> Self {
         self.styler = Some(styler);
+        self
+    }
+
+    /// Its right-click menu's first items where a link is (the byte clicked, the text): there though it's only read.
+    pub fn link_items(mut self, items: impl Fn(usize, &str, &gpui::App) -> Vec<crate::menu::PopupMenuItem> + 'static) -> Self {
+        self.link_items = Some(Rc::new(items));
         self
     }
 

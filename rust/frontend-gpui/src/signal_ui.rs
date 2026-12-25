@@ -1443,12 +1443,16 @@ fn lookup_popover<H: SignalHost>(
                 ),
         );
     if let Some((label, opens)) = state.action {
+        // (a pull request's or an issue's page: opened in either browser)
+        let page = current().filter(|_| opens).map(|sig| page::copied(&sig, &s, None));
+        let page = page.as_ref().and_then(|p| p.web()).map(str::to_owned);
         body = body.child(
             row().justify_end().child(
                 Button::new("lookup-action")
                     .primary()
                     .small()
                     .label(label)
+                    .when_some(page, crate::link_menu::LinkMenu::link_menu)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if opens {
                             let at = with(|w| {

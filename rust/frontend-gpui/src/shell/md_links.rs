@@ -159,7 +159,8 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
             open_file(&shell, url, Some(window), cx)
         })
     });
-    // (a link right-clicked: a file's Copy Path, Open in Your Browser, Open in Internal Browser; any other's Copy Link)
+    // (a link right-clicked: a file's Copy Path, Open in Your Browser, Open in Internal Browser; a web address's the same
+    // with Copy Link)
     gpui_kit::text::set_link_menu(|url, at, window: &mut Window, cx: &mut App| {
         let here = window.window_handle();
         shell_of(here.window_id()).is_some_and(|shell| {
@@ -167,6 +168,22 @@ pub(super) fn install(shell: gpui::WeakEntity<super::Shell>, window: gpui::Windo
             show_menu(&shell, Menu::of(url), at, window, cx)
         })
     });
+    // (a link anywhere else: its items alone, not a passage's selected in the chat; why one didn't open toasted, as it
+    // may be over a page with no chat on it)
+    frontend_gpui::link_menu::install(
+        |items, at, window: &mut Window, cx: &mut App| {
+            if let Some(shell) = shell_of(window.window_handle().window_id()) {
+                let _ = shell.update(cx, |this, cx| {
+                    this.show_popup(at, None, window, cx, |menu, _, _| items.into_iter().fold(menu, gpui_kit::menu::PopupMenu::item));
+                });
+            }
+        },
+        |why, window: &mut Window, cx: &mut App| {
+            if let Some(shell) = shell_of(window.window_handle().window_id()) {
+                let _ = shell.update(cx, |this, cx| this.toast_with(why, None, 8, cx));
+            }
+        },
+    );
     // (a picture a message shows from the web: where it's from over it, and its menu)
     gpui_kit::text::set_picture_line(frontend_gpui::picture_links::over);
     gpui_kit::text::set_picture_menu(|url, at, window: &mut Window, cx: &mut App| {
@@ -205,7 +222,7 @@ pub(super) fn picture_menu(shell: &gpui::WeakEntity<super::Shell>, url: &str, at
             .is_ok()
 }
 
-/// A link's right-click menu: a file's, or what any other copies.
+/// A link's right-click menu: a file's, or any other's (link_menu's items: a web address's opened in either browser).
 #[derive(Clone, Debug)]
 pub(super) enum Menu {
     File(Linked),
@@ -567,12 +584,12 @@ impl super::Shell {
         }
     }
 
-    /// A link's right-click menu: a file's, or what any other copies; with a passage selected, its own Copy (and
+    /// A link's right-click menu: a file's, or any other's; with a passage selected, its own Copy (and
     /// Bookmark…) after the link's.
     fn link_menu_items(&self, menu: Menu, from: gpui::AnyWindowHandle, cx: &mut gpui::Context<Self>) -> Vec<gpui_kit::menu::PopupMenuItem> {
         let mut items = match menu {
             Menu::File(linked) => self.file_items(linked, from, cx),
-            Menu::Copy(copied) => vec![frontend_gpui::link_pills::copy_item(copied)],
+            Menu::Copy(copied) => frontend_gpui::link_menu::items(copied),
         };
         if self.chat_sel_any(cx) {
             items.extend(self.selection_items(from, cx));

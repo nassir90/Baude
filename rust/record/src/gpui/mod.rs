@@ -4914,10 +4914,10 @@ impl Record {
         in_meta && (self.meta_cancel_revert(window, cx) || self.meta_escape())
     }
 
-    /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
+    /// A link in a chat right-clicked: its items, and Copy where a passage is selected.
     fn show_link_menu(&mut self, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::menu::PopupMenuItem;
-        let mut items = vec![frontend_gpui::link_pills::copy_item(copied)];
+        let mut items = frontend_gpui::link_menu::items(copied);
         if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
             items.push(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(picked.clone()));
@@ -6012,6 +6012,11 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
     );
     let opened = me.clone();
     gpui_kit::text::set_link_opener(move |url, _, cx| open_feedback_issue(&opened, url, cx));
+    let (shown, told) = (me.clone(), me.clone());
+    frontend_gpui::link_menu::install(
+        move |items, at, window, cx| drop(shown.update(cx, |this, cx| this.show_chat_menu(items, at, window, cx))),
+        move |why, window, cx| drop(told.update(cx, |this, cx| this.toast(why, window, cx))),
+    );
     gpui_kit::text::set_link_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
         in_window.window_handle().window_id() == window
             && me

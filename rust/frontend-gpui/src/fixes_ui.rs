@@ -23,6 +23,7 @@ use gpui_kit::{
     input::{Input, InputEvent, InputState},
 };
 
+use crate::link_menu::LinkMenu as _;
 use crate::ui::{column, icon, row};
 
 /// An image of a round's (read from the host) or a note's capture (read here), as it's come.
@@ -587,6 +588,7 @@ fn fixes_detail<H: FixesHost>(this: &mut H, item: &FixItem, window: &mut Window,
             .cursor_pointer()
             .hover(|s| s.bg(theme.foreground.opacity(0.08)))
             .child(word)
+            .link_menu(url.as_str())
             .on_click(move |_, _, cx| cx.open_url(&url))
     };
     let mut page = column()

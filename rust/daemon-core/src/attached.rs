@@ -13,7 +13,7 @@ use std::{
     fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, PoisonError},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::{Duration, SystemTime},
 };
 
@@ -34,6 +34,8 @@ const FLOOR: u64 = 1_000_000_000;
 const STALE: Duration = Duration::from_secs(3 * 24 * 3600);
 /// A name's longest, in bytes (a file system's own is 255, a number put in it and a temporary one's ends with it).
 const NAME_MAX: usize = 150;
+/// A chat's transfers going on at once (its messages have at most 10 files each).
+const TRANSFERS_MAX: usize = 100;
 
 /// The chats' folders of them.
 fn root(dir: &Path) -> PathBuf {
@@ -91,9 +93,10 @@ fn parts(name: &str) -> (&str, &str) {
     name.rfind('.').filter(|at| *at > 0).map_or((name, ""), |at| name.split_at(at))
 }
 
-/// A transfer going on: its temporary file, how much of it is here, and the sha256 of that.
+/// A transfer going on: how big its file is, how much of it is in its temporary file, and the sha256 of that. (Nothing's
+/// held open between two pieces: a chat deleted, or a transfer left, keeps nothing.)
 struct Going {
-    file: File,
+    size: u64,
     have: u64,
     hash: digest::Context,
 }
@@ -102,6 +105,10 @@ type Transfers = BTreeMap<PathBuf, Arc<Mutex<Option<Going>>>>;
 /// Those since the host started, by their temporary files: one's pieces are taken one at a time, whichever connection
 /// each is on.
 static GOING: Mutex<Transfers> = Mutex::new(Transfers::new());
+
+fn transfers() -> MutexGuard<'static, Transfers> {
+    GOING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// A piece of a file, or none (how much of it is here asked, or it's given up), as it's asked of the host.
 pub(crate) struct Piece {
@@ -162,8 +169,17 @@ pub(crate) fn asked(server: &Server, conn: u64, asked: &wire::AttachFile) -> Res
 }
 
 impl Piece {
+    /// Whether it's only asked how much of the file is here (or it's given up): nothing after it on its connection waits
+    /// for that, what's here of a big one being read again first if the host's started since.
+    pub(crate) fn asks(&self) -> bool {
+        self.data.is_empty() && self.sha256.is_none()
+    }
+
     /// Taken, and what's said back.
     pub(crate) fn answer(self, req: Req) -> Outgoing {
+        if self.asks() && !self.dropped {
+            sweep(&self.dir, SystemTime::now());
+        }
         match self.take() {
             Ok(took) => wire::FileAttached {
                 req,
@@ -180,42 +196,63 @@ impl Piece {
 
     fn take(&self) -> Result<Took, String> {
         let folder = made(&self.dir, &self.sid).map_err(|e| self.unkept(&e))?;
-        if let Some(path) = whole(&folder, &self.id) {
-            return Ok(Took { have: self.size, path: Some(path) });
-        }
         let part = folder.join(format!(".{}.part", self.id));
-        let going = GOING.lock().unwrap_or_else(PoisonError::into_inner).entry(part.clone()).or_default().clone();
-        let mut going = going.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            let held = {
+                let mut all = transfers();
+                if !all.contains_key(&part) && all.keys().filter(|p| p.starts_with(&folder)).count() >= TRANSFERS_MAX {
+                    return Err(format!("{TRANSFERS_MAX} files are on their way to this chat already"));
+                }
+                all.entry(part.clone()).or_default().clone()
+            };
+            let mut going = held.lock().unwrap_or_else(PoisonError::into_inner);
+            // (ended while it was waited for: what's come of it is looked at anew, not gone on with beside another)
+            if !transfers().get(&part).is_some_and(|now| Arc::ptr_eq(now, &held)) {
+                continue;
+            }
+            return self.taken(&folder, &part, &mut going);
+        }
+    }
+
+    /// (going: held, so one piece of a file's taken at a time, whichever connection each is on)
+    fn taken(&self, folder: &Path, part: &Path, going: &mut Option<Going>) -> Result<Took, String> {
         let end = |going: &mut Option<Going>| {
             *going = None;
-            let _ = fs::remove_file(&part);
-            GOING.lock().unwrap_or_else(PoisonError::into_inner).remove(&part);
+            let _ = fs::remove_file(part);
+            transfers().remove(part);
         };
+        let changed = || say_with("attachments.changed", &[("name", self.name.as_str().into())]);
+        if let Some((size, path)) = whole(folder, &self.id) {
+            end(going);
+            return if size == self.size { Ok(Took { have: size, path: Some(path) }) } else { Err(changed()) };
+        }
         if self.dropped {
-            end(&mut going);
+            end(going);
             return Ok(Took { have: 0, path: None });
         }
-        // (whole since, by another connection's last piece)
-        if let Some(path) = whole(&folder, &self.id) {
-            return Ok(Took { have: self.size, path: Some(path) });
+        if going.as_ref().is_some_and(|g| g.size != self.size) {
+            return Err(changed());
         }
-        // (its temporary file gone from under it: begun again)
-        if !fs::symlink_metadata(&part).is_ok_and(|m| m.is_file()) {
+        // (its temporary file isn't as it was left: what's in it is read again)
+        let there = fs::symlink_metadata(part).ok().filter(fs::Metadata::is_file).map(|m| m.len());
+        if going.as_ref().is_some_and(|g| there != Some(g.have)) {
             *going = None;
         }
         if going.is_none() {
-            sweep(&self.dir, SystemTime::now());
-            *going = Some(begun(&part, self.size).map_err(|e| self.unkept(&e))?);
+            *going = Some(begun(part, self.size).map_err(|e| {
+                transfers().remove(part);
+                self.unkept(&e)
+            })?);
         }
         let now = going.as_mut().expect("begun");
-        if let Some(free) = (self.free)(&folder)
+        if let Some(free) = (self.free)(folder)
             && free < (self.size - now.have).saturating_add(self.floor)
         {
             let why = say_with("attachments.no_room", &[
                 ("name", self.name.as_str().into()), ("host", self.host.as_str().into()),
                 ("free", size_said(free).into()), ("size", size_said(self.size).into()), ("floor", size_said(self.floor).into()),
             ]);
-            end(&mut going);
+            end(going);
             return Err(why);
         }
         // (a piece from another place than where it's got to: its sender told where that is)
@@ -223,12 +260,12 @@ impl Piece {
             return Ok(Took { have: now.have, path: None });
         }
         if self.data.len() as u64 > self.size - now.have {
-            end(&mut going);
-            return Err(say_with("attachments.changed", &[("name", self.name.as_str().into())]));
+            end(going);
+            return Err(changed());
         }
-        if let Err(e) = now.file.write_all(&self.data) {
+        if let Err(e) = opened(part).and_then(|mut file| file.write_all(&self.data)) {
             let why = self.unkept(&e);
-            end(&mut going);
+            end(going);
             return Err(why);
         }
         now.hash.update(&self.data);
@@ -237,13 +274,15 @@ impl Piece {
             return Ok(Took { have: now.have, path: None });
         };
         if !hex(now.hash.clone().finish().as_ref()).eq_ignore_ascii_case(sha256) {
-            end(&mut going);
-            return Err(say_with("attachments.changed", &[("name", self.name.as_str().into())]));
+            end(going);
+            return Err(changed());
         }
-        let named = name_it(&folder, &part, &self.name)
-            .and_then(|path| crate::state::write_strict(&record(&folder, &self.id), file_name(&path).as_bytes(), Some(0o600)).map(|()| path));
+        let named = name_it(folder, part, &self.name).and_then(|path| {
+            let kept = format!("{} {}", self.size, file_name(&path));
+            crate::state::write_strict(&record(folder, &self.id), kept.as_bytes(), Some(0o600)).map(|()| path)
+        });
         let kept = named.map_err(|e| self.unkept(&e));
-        end(&mut going);
+        end(going);
         kept.map(|path| Took { have: self.size, path: Some(path) })
     }
 
@@ -265,28 +304,45 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Where a whole file's name is kept, by its id: asked for again (the answer lost), it's answered as it was.
+/// Where a whole file's size and name are kept, by its id: asked for again (the answer lost), it's answered as it was.
 fn record(folder: &Path, id: &str) -> PathBuf {
     folder.join(format!(".{id}.done"))
 }
 
-fn whole(folder: &Path, id: &str) -> Option<PathBuf> {
-    let name = fs::read_to_string(record(folder, id)).ok()?;
-    let path = folder.join(safe_name(&name));
-    fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()).then_some(path)
+/// One that's here whole: how big it was, and where it is.
+fn whole(folder: &Path, id: &str) -> Option<(u64, PathBuf)> {
+    let kept = fs::read_to_string(record(folder, id)).ok()?;
+    let (size, name) = kept.split_once(' ')?;
+    let path = folder.join(safe_name(name));
+    let there = fs::symlink_metadata(&path).is_ok_and(|m| m.is_file());
+    there.then_some((size.parse().ok()?, path))
 }
 
-/// A transfer's temporary file, made, or gone on with as it was (since the host started again): this user's to read
-/// alone, no link followed.
-fn begun(part: &Path, size: u64) -> io::Result<Going> {
+/// A transfer's temporary file, to be added to; made if it isn't there, this user's to read alone. Never a link's or a
+/// device's: an error.
+fn opened(part: &Path) -> io::Result<File> {
+    if fs::symlink_metadata(part).is_ok_and(|m| !m.is_file()) {
+        return Err(io::Error::other(format!("{} isn't a file", part.display())));
+    }
     let mut opts = OpenOptions::new();
     opts.read(true).append(true).create(true);
+    // (nor one put there since it was looked at)
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600).custom_flags(libc::O_NOFOLLOW);
     }
-    let mut file = opts.open(part)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    opts.open(part)
+}
+
+/// A transfer begun, or gone on with from what's in its temporary file (the host started again since).
+fn begun(part: &Path, size: u64) -> io::Result<Going> {
+    let mut file = opened(part)?;
     let mut hash = digest::Context::new(&digest::SHA256);
     let mut have = file.metadata()?.len();
     if have > size {
@@ -303,7 +359,7 @@ fn begun(part: &Path, size: u64) -> io::Result<Going> {
         hash.update(&buffer[..n]);
         read += n as u64;
     }
-    Ok(Going { file, have: read, hash })
+    Ok(Going { size, have: read, hash })
 }
 
 /// The whole file given its name, or, one there already having it, the name with a number: never in its place.
@@ -334,11 +390,13 @@ pub(crate) fn sweep(dir: &Path, now: SystemTime) {
             let name = file.file_name();
             if !name.to_str().is_some_and(|n| n.starts_with('.') && n.ends_with(".part")) { continue; }
             let old = file.metadata().and_then(|m| m.modified()).is_ok_and(|at| now.duration_since(at).is_ok_and(|d| d > STALE));
-            if old && fs::remove_file(file.path()).is_ok() {
-                GOING.lock().unwrap_or_else(PoisonError::into_inner).remove(&file.path());
+            if old {
+                let _ = fs::remove_file(file.path());
             }
         }
     }
+    // (those whose file's gone, a deleted chat's too, but for one a piece is being taken of)
+    transfers().retain(|part, held| Arc::strong_count(held) > 1 || part.exists());
 }
 
 /// A size as it's said ("1.2 GB").
@@ -352,9 +410,15 @@ fn size_said(bytes: u64) -> String {
 
 /// Whether an agent's reading a file its user attached: it isn't asked about, as they gave it that.
 pub(crate) fn reads(dir: &Path, sid: &str, tool: &str, input: &Value) -> bool {
-    let path = input["file_path"].as_str().filter(|_| tool == "Read").map(Path::new);
-    let (Some(Ok(path)), Ok(folder)) = (path.map(Path::canonicalize), folder(dir, sid).canonicalize()) else { return false };
-    path.starts_with(folder)
+    // (a path of its own folder's is told by its agent alone: never by where the host runs)
+    let Some(path) = input["file_path"].as_str().filter(|_| tool == "Read").map(Path::new).filter(|p| p.is_absolute()) else { return false };
+    // (a link in place of the folder, or of the chats' all, leads elsewhere)
+    let own = |at: &Path| fs::symlink_metadata(at).is_ok_and(|m| m.is_dir());
+    if !own(&root(dir)) || !own(&folder(dir, sid)) {
+        return false;
+    }
+    let (Ok(path), Ok(dir)) = (path.canonicalize(), dir.canonicalize()) else { return false };
+    path.starts_with(folder(&dir, sid))
 }
 
 /// A PDF in a message to an agent that takes none as such (Codex, Antigravity, pi, Apple's): kept as a file, its place
@@ -548,6 +612,78 @@ mod tests {
     }
 
     #[test]
+    fn one_id_is_one_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        piece(dir, ID, "room.mp4", 9, 0, b"half", None).take().unwrap();
+        // (a smaller one of its id, while it's going and once it's whole: refused, the first left as it was)
+        assert!(piece(dir, ID, "other.mp4", 2, 0, b"no", None).take().is_err());
+        assert_eq!(piece(dir, ID, "room.mp4", 9, 4, b" room", Some(sha(b"half room"))).take().unwrap().have, 9);
+        assert!(piece(dir, ID, "other.mp4", 2, 0, b"no", None).take().is_err());
+        assert_eq!(fs::read(folder(dir, "tea").join("room.mp4")).unwrap(), b"half room");
+    }
+
+    #[test]
+    fn whats_named_is_whats_in_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        piece(dir, ID, "room.mp4", 9, 0, b"half", None).take().unwrap();
+        // (something else wrote to it: told where it is now, and it's not named by what was heard)
+        let part = folder(dir, "tea").join(format!(".{ID}.part"));
+        fs::write(&part, "halves").unwrap();
+        let last = |offset| piece(dir, ID, "room.mp4", 9, offset, &b"half room"[offset as usize..], Some(sha(b"half room"))).take();
+        assert_eq!(last(4), Ok(Took { have: 6, path: None }));
+        assert!(last(6).is_err());
+        assert_eq!(there(dir), [""; 0]);
+    }
+
+    #[test]
+    fn pieces_and_a_drop_at_once_leave_a_whole_file_or_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let (dir, data) = (dir.path(), (0..=255u8).cycle().take(4096).collect::<Vec<_>>());
+        for _ in 0..20 {
+            std::thread::scope(|s| {
+                for _ in 0..2 {
+                    s.spawn(|| {
+                        let mut at = 0;
+                        for _ in 0..2000 {
+                            let to = (at + 256).min(4096);
+                            let took = piece(dir, ID, "room.mp4", 4096, at as u64, &data[at..to], (to == 4096).then(|| sha(&data))).take();
+                            match took {
+                                Ok(Took { path: Some(_), .. }) => break,
+                                Ok(took) => at = took.have as usize,
+                                Err(_) => at = 0,
+                            }
+                        }
+                    });
+                }
+                s.spawn(|| Piece { dropped: true, ..piece(dir, ID, "room.mp4", 4096, 0, b"", None) }.take());
+            });
+            for name in there(dir) {
+                let path = folder(dir, "tea").join(&name);
+                if name.starts_with("room") { assert_eq!(fs::read(&path).unwrap(), data); }
+                fs::remove_file(path).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn a_chats_transfers_are_so_many_at_most() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let id = |n: usize| format!("aaaaaaaa-0000-4000-8000-{n:012}");
+        for n in 0..TRANSFERS_MAX {
+            piece(dir, &id(n), "room.mp4", 9, 0, b"half", None).take().unwrap();
+        }
+        assert!(piece(dir, &id(TRANSFERS_MAX), "room.mp4", 9, 0, b"half", None).take().is_err());
+        assert_eq!(there(dir).len(), TRANSFERS_MAX);
+        // (its chat deleted: none's kept count of)
+        fs::remove_dir_all(folder(dir, "tea")).unwrap();
+        sweep(dir, SystemTime::now());
+        assert!(!transfers().keys().any(|p| p.starts_with(dir)));
+    }
+
+    #[test]
     fn a_pdf_for_an_agent_that_takes_none_is_a_file() {
         let dir = tempfile::tempdir().unwrap();
         let mut content = json!([
@@ -572,5 +708,15 @@ mod tests {
         assert!(!reads("Write", &path));
         assert!(!reads("Read", &dir.join("secret")));
         assert!(!reads("Read", &folder(dir, "tea").join("../../secret")));
+        assert!(!reads("Read", Path::new("room.txt")));
+        #[cfg(unix)]
+        {
+            // (its folder put elsewhere by a link)
+            let out = tempfile::tempdir().unwrap();
+            fs::write(out.path().join("key"), "no").unwrap();
+            fs::remove_dir_all(folder(dir, "tea")).unwrap();
+            std::os::unix::fs::symlink(out.path(), folder(dir, "tea")).unwrap();
+            assert!(!reads("Read", &folder(dir, "tea").join("key")));
+        }
     }
 }

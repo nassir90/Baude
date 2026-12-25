@@ -993,7 +993,7 @@ enum Dispatch {
     Stop,
     /// A chat's removed worktree to make again (cwd, its transcript) before msg is taken: git runs off the lock.
     Restore(Value, Restoring),
-    /// A piece of a file for a chat, written off the lock and then answered: the connection's next waits, so they're in order.
+    /// A piece of a file for a chat, written off the lock and then answered: the connection's next waits, so they're in order (not one that only asks).
     Attach(Box<crate::attached::Piece>, Req),
 }
 
@@ -1667,9 +1667,12 @@ where
                     };
                 }
                 if let Dispatch::Attach(piece, req) = next {
-                    if let Ok(answer) = tokio::task::spawn_blocking(move || piece.answer(req)).await {
-                        host.lock().unwrap().send(conn, answer);
-                    }
+                    let asks = piece.asks();
+                    let (to, answered) = (host.clone(), tokio::task::spawn_blocking(move || piece.answer(req)));
+                    let answered = async move {
+                        if let Ok(answer) = answered.await { to.lock().unwrap().send(conn, answer); }
+                    };
+                    if asks { tokio::spawn(answered); } else { answered.await; }
                     next = Dispatch::Continue;
                 }
                 // (counted with how long its handling took here)

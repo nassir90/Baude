@@ -67,13 +67,43 @@ impl Shell {
     /// Where the chat's room starts from the window's left: past the left bar, or, the bar shut, its 8 px gutter (as
     /// the right edge's with the panel shut: BaudeInternal#702); none with panes open.
     pub(super) fn left_edge(&self) -> f32 {
-        if self.sidebar {
-            self.sidebar_width
-        } else if self.quad.is_some() {
-            0.
-        } else {
-            8.
+        self.sidebar_drawn().max(if self.quad.is_some() { 0. } else { 8. })
+    }
+
+    /// The left bar's width as it's drawn now: sliding, where the slide's got to; shut, 0.
+    pub(super) fn sidebar_drawn(&self) -> f32 {
+        match self.sidebar_slide {
+            Some(slide) => slide.at(client_core::rt::Instant::now()) as f32,
+            None if self.sidebar => self.sidebar_width,
+            None => 0.,
         }
+    }
+
+    /// The left bar slid open or shut, from wherever it's got to, as the side panel is.
+    pub(super) fn set_sidebar(&mut self, show: bool, cx: &mut Context<Self>) {
+        if show == self.sidebar {
+            return;
+        }
+        let from = self.sidebar_drawn();
+        self.sidebar = show;
+        let to = if show { self.sidebar_width } else { 0. };
+        self.sidebar_slide = (!cx.reduce_motion()).then(|| client_core::side_panel::slide::Slide::new(from.into(), to.into()));
+        cx.notify();
+    }
+
+    /// Whether any of the left bar's drawn this frame, the next asked for while it slides.
+    fn sidebar_moves(&mut self, window: &mut Window) -> bool {
+        if self.sidebar_slide.is_some_and(|slide| slide.done(client_core::rt::Instant::now())) {
+            self.sidebar_slide = None;
+        }
+        if self.sidebar_slide.is_some() {
+            window.request_animation_frame();
+        }
+        self.sidebar_shown()
+    }
+
+    fn sidebar_shown(&self) -> bool {
+        self.sidebar || self.sidebar_slide.is_some()
     }
 
     /// The sidebar dragged wider or narrower: between its least and a share of the window; dragged all the way to the
@@ -86,16 +116,15 @@ impl Shell {
         let want = from + f32::from(event.event.position.x) - x;
         if want <= client_core::side_panel::width::SHUT as f32 {
             if self.sidebar {
-                self.sidebar = false;
+                self.set_sidebar(false, cx);
                 self.sidebar_width = from;
-                cx.notify();
             }
             return;
         }
         let to = want.clamp(SIDEBAR_LEAST, most);
         if !self.sidebar || (to - self.sidebar_width).abs() >= 0.5 {
-            self.sidebar = true;
             self.sidebar_width = to;
+            self.set_sidebar(true, cx);
             cx.notify();
         }
     }
@@ -516,7 +545,21 @@ impl Render for Shell {
             self.meta_tools_run(calls, cx);
         }
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
-        let sidebar = self.sidebar.then(|| self.sidebar_view(&skin, metrics, cx));
+        let sidebar = self.sidebar_moves(window).then(|| {
+            let bar = self.sidebar_view(&skin, metrics, cx);
+            match self.sidebar_slide {
+                None => bar.into_any_element(),
+                // (sliding, it goes past the window's left edge whole, its right edge the chat's)
+                Some(_) => div()
+                    .relative()
+                    .flex_shrink_0()
+                    .h_full()
+                    .w(px(self.sidebar_drawn()))
+                    .overflow_hidden()
+                    .child(row().absolute().top_0().bottom_0().right_0().items_stretch().child(bar))
+                    .into_any_element(),
+            }
+        });
         self.show_scene(metrics, top_gap, window);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
@@ -584,7 +627,7 @@ impl Render for Shell {
             .pb(px(if self.quad.is_some() { 0. } else if skin.look.gutterless { 16. } else { gutter }))
             // (the left bar shut: the chat 8 px from the window's left edge, as it is from the right with the panel
             // shut (BaudeInternal#702), not against it)
-            .pl(px(if self.sidebar || self.quad.is_some() { 0. } else { gutter }))
+            .pl(px(if self.quad.is_some() { 0. } else { (gutter - self.sidebar_drawn()).max(0.) }))
             .pr(px(if panel.is_some() || self.quad.is_some() { 0. } else if skin.look.gutterless { 16. } else { gutter }))
             .child(body);
         let drawer = (self.voice.drawer && self.voice.drawer_frame.is_none()
@@ -956,12 +999,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let mut frost = Vec::new();
         // (a skin that draws the chats on cards of their own stands them on the scene itself, as GTK's: the column
         // frosted whole was a slab behind them)
-        if self.sidebar && !self.skin.look.paper() {
+        if self.sidebar_shown() && !self.skin.look.paper() {
             frost.push(baude_scene::Pane {
                 // (a full-height sidebar's from the window's top, beside the bar)
                 rect: {
                     let top = if sidebar_full { 0. } else { metrics.bar };
-                    rect(0., top, self.sidebar_width, h - top)
+                    rect(0., top, self.sidebar_drawn(), h - top)
                 },
                 radius: 0.,
             });
@@ -1131,9 +1174,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     }
 
     /// The sidebar's the window's whole height, the header bar over the chat and side panel only: the skin's
-    /// "sidebar": {"height": "full"}, while the sidebar's shown.
+    /// "sidebar": {"height": "full"}, while any of the sidebar's shown.
     pub(super) fn sidebar_full(&self, skin: &Skin) -> bool {
-        skin.look.sidebar_full && self.sidebar
+        skin.look.sidebar_full && self.sidebar_shown()
     }
 
     fn header(
@@ -3360,9 +3403,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 client_core::side_panel::running_line(&self.running_tasks()),
                 |el, (said, tip)| {
                     el.child(
+                        // (cut short as the chat narrows, as the folder is, never holding it wide)
                         flat("tasks-indicator")
+                            .flex_shrink()
+                            .min_w_0()
                             .child(
                                 div()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_size(px(metrics.caption * 0.9))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .child(said),

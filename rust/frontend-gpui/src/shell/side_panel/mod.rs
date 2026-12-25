@@ -154,12 +154,12 @@ impl Shell {
         let shown = (self.sidebar, self.view.side_panel_open);
         match self.side.frame.maximised.take() {
             Some((sidebar, panel)) if !shown.0 && !shown.1 => {
-                self.sidebar = sidebar;
+                self.set_sidebar(sidebar, cx);
                 self.set_panel(panel, cx);
             }
             _ => {
                 self.side.frame.maximised = Some(shown);
-                self.sidebar = false;
+                self.set_sidebar(false, cx);
                 self.set_panel(false, cx);
             }
         }
@@ -167,8 +167,7 @@ impl Shell {
     }
 
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.sidebar = !self.sidebar;
-        cx.notify();
+        self.set_sidebar(!self.sidebar, cx);
     }
 
     /// The window's keys for the panel, before the focused box has them: Ctrl+Alt+B (toggle). (Ctrl+Shift+Enter,

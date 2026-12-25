@@ -9,7 +9,7 @@ use std::{
 use crate::{
     copy::say,
     size::{self, Bytes},
-    state::{AppState, HostItem, SidebarGrouping, ViewState},
+    state::{AppState, HiddenChat, HostItem, Settings, SidebarGrouping, ViewState},
     when,
     wire::types::{HealthItem, HealthItemKind, Session},
 };
@@ -448,7 +448,7 @@ pub struct ListedBy {
     selected: Option<HostItem>,
     groups: BTreeSet<String>,
     chat_groups: BTreeMap<String, String>,
-    hidden: BTreeMap<String, crate::state::HiddenChat>,
+    hidden: BTreeMap<String, HiddenChat>,
     hosts: BTreeSet<String>,
     grouping: SidebarGrouping,
     query: String,
@@ -591,7 +591,6 @@ pub fn sidebar_groups_at(
         own: bool,
         alive: bool,
         dead: bool,
-        seen: f64,
         chat: &'a Session,
     }
 
@@ -635,6 +634,8 @@ pub fn sidebar_groups_at(
             .iter()
             .chain(on_disk)
             .filter(|chat| chat.draft != Some(true) || begun(chat))
+            // (one taken off the list while its host was away: not listed till its host's back, those under it on their own)
+            .filter(|chat| !dead || !view.hidden_remote.get(&chat.id).is_some_and(|h| h.still(chat, remote.seen)))
         {
             entries.push(Entry {
                 host: key.as_str(),
@@ -643,7 +644,6 @@ pub fn sidebar_groups_at(
                 own,
                 alive: remote.alive(),
                 dead,
-                seen: remote.seen,
                 chat,
             });
         }
@@ -726,10 +726,6 @@ pub fn sidebar_groups_at(
 
     for entry in &entries {
         if parent_of(entry.chat, &listed, &archived_ids).is_some() {
-            continue;
-        }
-        // (one taken off the list while its host was away: not listed till its host's back)
-        if entry.dead && view.hidden_remote.get(&entry.chat.id).is_some_and(|h| h.still(entry.chat, entry.seen)) {
             continue;
         }
         let chat = entry.chat;
@@ -930,13 +926,42 @@ pub fn pick_filter(picks: &mut BTreeSet<String>, key: &str, additive: bool) {
     }
 }
 
+impl HiddenChat {
+    /// Whether chat, its host away, stays off the list: not once its host has been heard from since (seen), nor once
+    /// it's been updated since.
+    pub fn still(&self, chat: &Session, seen: f64) -> bool {
+        let updated = chat.updated.as_ref().and_then(Option::as_ref).and_then(|n| n.as_f64());
+        self.at.is_none_or(|at| seen <= at) && updated.is_none_or(|now| self.updated.is_none_or(|was| now <= was))
+    }
+}
+
+impl ViewState {
+    /// What the settings say of the left bar's list, taken as the window reads them (at first, and as they change
+    /// here or in another window): which group each chat's in, the groups picked, how it's grouped, the chats taken
+    /// off it. True if any of it's another than it was: the list is to be made again.
+    pub fn take_settings(&mut self, settings: &Settings) -> bool {
+        fn put<T: PartialEq>(slot: &mut T, now: T) -> bool {
+            let another = *slot != now;
+            *slot = now;
+            another
+        }
+        [
+            put(&mut self.chat_groups, settings.chat_groups.clone().unwrap_or_default()),
+            put(&mut self.hidden_remote, settings.hidden_remote.clone().unwrap_or_default()),
+            put(&mut self.sidebar_groups, settings.sidebar_groups.clone().unwrap_or_default()),
+            put(&mut self.sidebar_grouping, SidebarGrouping::from_setting(settings)),
+        ]
+        .contains(&true)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn the_list_follows_the_groups_and_deleted_chats_the_settings_hold() {
-        use crate::{hosts::{FoundBy, Remote}, state::{HiddenChat, LinkState, Settings}, wire::types::Where};
+        use crate::{hosts::{FoundBy, Remote}, state::LinkState, wire::types::Where};
         let mut app = AppState::default();
         let mut remote = Remote::new(0, "away".into(), Where::default(), FoundBy::Mesh);
         remote.state.chats = ["a", "b"].map(|id| Session { id: id.into(), cwd: Some(Some("/p".into())), ..Default::default() }).into();
@@ -962,6 +987,12 @@ mod tests {
         assert!(view.take_settings(&settings));
         assert_eq!(ids(&app, &view).len(), 2);
         app.hosts.remotes.get_mut("away").unwrap().state.link = LinkState::Disconnected("gone".into());
+        assert_eq!(ids(&app, &view), ["b"]);
+        // (one under another too; and one under a chat deleted stays, on its own)
+        app.hosts.remotes.get_mut("away").unwrap().state.chats[0].spawned_by = Some(Some("b".into()));
+        assert_eq!(ids(&app, &view), ["b"]);
+        app.hosts.remotes.get_mut("away").unwrap().state.chats[0].spawned_by = None;
+        app.hosts.remotes.get_mut("away").unwrap().state.chats[1].spawned_by = Some(Some("a".into()));
         assert_eq!(ids(&app, &view), ["b"]);
         app.hosts.remotes.get_mut("away").unwrap().seen = 300.;
         assert_eq!(ids(&app, &view).len(), 2);

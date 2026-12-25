@@ -2,7 +2,7 @@
 //! show. `--scene list-follows:CASE` (scenes/list-follows.sh: two throwaway hosts, "Studio" and "Desk", the fake
 //! claude), what came of it on stderr. CASE: group ("Tea history" moved to Review from its row's menu, then Review
 //! picked in the Groups filter), away (Delete on Desk's "Desk notes", Desk stopped by whoever runs it once
-//! "list-follows away" is said), again (nothing done: what a second launch lists, Desk still stopped), typed (words typed in New session), folder (Open folder on Desk: Down to pick "alpha",
+//! "list-follows away" is said), again (what a second launch lists, Desk still stopped, then started again once "list-follows back" is said), typed (words typed in New session), folder (Open folder on Desk: Down to pick "alpha",
 //! "beta" typed and Return pressed at once).
 
 use std::time::Duration;
@@ -44,9 +44,10 @@ impl Shell {
         cx.spawn_in(window, async move |owner, cx| {
             let _undone = frontend_gpui::snapshot::Undone::new();
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
-            // (again: Desk's away, so not one to start on; Studio's list is waited for)
-            let Some(desk) = Shell::scene_host_named(&owner, if case == "again" { "Studio" } else { "Desk" }, cx).await else {
-                eprintln!("list-follows {case}: Desk never came");
+            // (again: Desk's away, so not one to start on; this machine's own is waited for)
+            let name = if case == "again" { client_core::host_filter::this_machine() } else { "Desk".to_owned() };
+            let Some(desk) = Shell::scene_host_named(&owner, &name, cx).await else {
+                eprintln!("list-follows {case}: {name} never came");
                 return;
             };
             wait(cx, 1500).await;
@@ -93,7 +94,13 @@ impl Shell {
                     for c in "beta".chars() { press(cx, Keystroke { key: c.into(), key_char: Some(c.into()), modifiers: Default::default() }); }
                     press(cx, Keystroke::parse("enter").expect("a key"));
                 }
-                "again" => {}
+                "again" => {
+                    eprintln!("list-follows back");
+                    for _ in 0..400 {
+                        wait(cx, 100).await;
+                        if listed(cx).iter().any(|t| t == "Desk notes") { break; }
+                    }
+                }
                 _ => done = false,
             }
             wait(cx, 4000).await;

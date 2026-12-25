@@ -1455,7 +1455,7 @@ fn taken<T: serde::de::DeserializeOwned>(rest: &mut Map<String, Value>, key: &st
 }
 
 /// A chat taken off the list while its host was away: when it was last updated, that it
-/// was dead, when it was hidden. Back once its host is, or it's updated since, or it's at a turn.
+/// was dead, when it was hidden. Back once its host is, or it's updated since.
 #[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct HiddenChat {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1764,15 +1764,6 @@ pub enum SidebarGrouping {
     Updated,
 }
 
-impl HiddenChat {
-    /// Whether chat, its host away, stays off the list: not once its host has been heard from since (seen), nor once
-    /// it's been updated since.
-    pub fn still(&self, chat: &crate::wire::types::Session, seen: f64) -> bool {
-        let updated = chat.updated.as_ref().and_then(Option::as_ref).and_then(|n| n.as_f64());
-        self.at.is_none_or(|at| seen <= at) && updated.is_none_or(|now| self.updated.is_none_or(|was| now <= was))
-    }
-}
-
 impl SidebarGrouping {
     pub fn from_setting(settings: &Settings) -> Self {
         settings.sidebar_group.unwrap_or_default()
@@ -1834,24 +1825,6 @@ pub enum ScrollAnchor {
 }
 
 impl ViewState {
-    /// What the settings say of the left bar's list, taken as the window reads them (at first, and as they change
-    /// here or in another window): which group each chat's in, the groups picked, how it's grouped, the chats taken
-    /// off it. True if any of it's another than it was: the list is to be made again.
-    pub fn take_settings(&mut self, settings: &Settings) -> bool {
-        fn put<T: PartialEq>(slot: &mut T, now: T) -> bool {
-            let another = *slot != now;
-            *slot = now;
-            another
-        }
-        [
-            put(&mut self.chat_groups, settings.chat_groups.clone().unwrap_or_default()),
-            put(&mut self.hidden_remote, settings.hidden_remote.clone().unwrap_or_default()),
-            put(&mut self.sidebar_groups, settings.sidebar_groups.clone().unwrap_or_default()),
-            put(&mut self.sidebar_grouping, SidebarGrouping::from_setting(settings)),
-        ]
-        .contains(&true)
-    }
-
     pub fn open_chat(&mut self, chat: HostItem) {
         if !self.chats.iter().any(|pane| pane.chat == chat) {
             self.chats.push(ChatPane {

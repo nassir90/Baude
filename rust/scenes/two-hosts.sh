@@ -39,8 +39,11 @@ S
     echo '{"links":[{"where":{"via":"ssh","dest":"desk"}}]}' >"$box/studio/server/links.json"
     serve() { as "$1" BAUDE_SSH="$3" "$daemon" serve --mesh --no-menu-bar --name "$2" --group scenes --state "$box/$1/server" \
         --socket "$box/$1/run/host.sock" --exit-after-hours 0; }
-    serve desk Desk false >"$box/desk.log" 2>&1 </dev/null & desk=$!; pids+=("$desk")
-    for _ in $(seq 100); do [ -S "$box/desk/run/host.sock" ] && break; sleep 0.1; done
+    start_desk() {
+        serve desk Desk false >"$box/desk.log" 2>&1 </dev/null & desk=$!; pids+=("$desk")
+        for _ in $(seq 100); do [ -S "$box/desk/run/host.sock" ] && break; sleep 0.1; done
+    }
+    start_desk
     serve studio Studio "$box/ssh" >"$box/studio.log" 2>&1 </dev/null & pids+=("$!")
     for _ in $(seq 100); do [ -S "$box/studio/run/host.sock" ] && break; sleep 0.1; done
 }
@@ -51,7 +54,7 @@ seed() {
 }
 
 # drive SCENE ARGS…: the app run as Studio with them, till it says "SCENE done" (OUT set: till it's drawn that and quit);
-# Desk killed once it says $away, if that's set. What it said: $box/app.log.
+# Desk killed once it says $away, and started again once it says $back, if they're set. What it said: $box/app.log.
 drive() {
     local scene=$1; shift
     (cd "$box" && as studio BAUDE_SSH=false "$app" "$@") >"$box/app.log" 2>&1 </dev/null & ui=$!; pids+=("$ui")
@@ -59,6 +62,7 @@ drive() {
         if [ -n "${away:-}" ] && [ -n "$desk" ] && grep -qx "$away" "$box/app.log"; then
             { kill -9 "$desk"; wait "$desk"; } 2>/dev/null; rm -f "$box/desk/run/host.sock"; desk=
         fi
+        if [ -n "${back:-}" ] && [ -z "$desk" ] && grep -qx "$back" "$box/app.log"; then start_desk; fi
         [ -z "${OUT:-}" ] && grep -qE "$scene done|never came|panicked" "$box/app.log" && break
         kill -0 "$ui" 2>/dev/null || break
         sleep 0.25

@@ -380,8 +380,15 @@ impl Network {
         if kept.is_some_and(|kept| at(kept) >= at(&saved.draft)) {
             return;
         }
+        // (a list says only whether there are words in it: not made again for each save of more)
+        let begun = |draft: &crate::wire::types::ChatDraft| !draft.text.trim().is_empty();
+        let listed_so = kept.is_some_and(begun) == begun(&saved.draft);
         remote.state.chat_drafts.insert(chat, Some(saved.draft.clone()));
-        self.shared.changed(&mut inner);
+        if listed_so {
+            self.shared.changed_in_a_chat(&mut inner);
+        } else {
+            self.shared.changed(&mut inner);
+        }
     }
 
     /// A session started on the host at key (named: its name, for one not known now), as the mesh's start_session
@@ -1282,9 +1289,14 @@ mod save_tests {
         let (typed, drafted) = (shown(), |text: &str, rev: i64| *read::<crate::wire::types::DraftSaved>(json!({"op": "draft_saved", "session": "c1", "draft": {"text": text, "rev": rev}})));
         let draft = || network.read(|app| app.hosts.remotes[&host].chat_drafts["c1"].as_ref().map(|d| d.text.clone()));
         network.draft_saved(&host, &drafted("typed here", 2));
-        assert!(shown().0 != typed.0 && draft().as_deref() == Some("typed here"));
+        assert!(shown().0 == typed.0 && draft().as_deref() == Some("typed here"), "more words: the lists as they were");
         network.draft_saved(&host, &drafted("an older one", 1));
         assert_eq!(draft().as_deref(), Some("typed here"));
+        network.draft_saved(&host, &drafted("", 3));
+        let emptied = shown();
+        assert!(emptied.0 != typed.0, "emptied: not listed");
+        network.draft_saved(&host, &drafted("again", 4));
+        assert!(shown().0 != emptied.0, "typed in: listed");
         // (and each thing picked in the window)
         let item = crate::state::HostItem { host: host.clone(), id: "c1".into() };
         let of = |view: &ViewState, meta: Option<&crate::state::HostItem>, metas: &[String]| network.read(|app| {

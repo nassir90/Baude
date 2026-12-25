@@ -5,7 +5,7 @@
 //! #rrggbbaa. A theme kept as a package is brought up to date from the site's index at most hourly, in the background.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     fs,
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
@@ -1160,8 +1160,60 @@ pub(crate) fn remove(name: &str) -> Result<Option<wire::ThemeFiles>> {
     Ok(before)
 }
 
+/// An op of these answered on tx from a blocking task, off the host's lock: they read and write files, and none reads
+/// the host's state. One at a time, in the order they were asked (called under the host's lock): a listing never
+/// reads a theme half saved, and one asked for after a save has it.
+pub(crate) fn answer(tx: crate::server::Sender, request: Request) {
+    static ASKED: InTurn = InTurn::new();
+    let work = move || {
+        crate::server::send_on(&tx, handle(&request));
+    };
+    if ASKED.add(Box::new(work)) {
+        tokio::task::spawn_blocking(|| ASKED.work());
+    }
+}
+
+type Work = Box<dyn FnOnce() + Send>;
+
+/// Work done one at a time, in the order it was added, on one thread however much waits.
+struct InTurn(Mutex<Turns>);
+
+struct Turns {
+    waiting: VecDeque<Work>,
+    /// Whether a thread's at it (work), or about to be.
+    working: bool,
+}
+
+impl InTurn {
+    const fn new() -> Self {
+        Self(Mutex::new(Turns { waiting: VecDeque::new(), working: false }))
+    }
+
+    /// Whether whoever added it is to have a thread do the work: none's at it.
+    #[must_use]
+    fn add(&self, work: Work) -> bool {
+        let mut turns = self.0.lock().unwrap();
+        turns.waiting.push_back(work);
+        !std::mem::replace(&mut turns.working, true)
+    }
+
+    /// All that waits done, and what's added meanwhile. One that panics stops none after it.
+    fn work(&self) {
+        while let Some(work) = self.next() {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(work));
+        }
+    }
+
+    fn next(&self) -> Option<Work> {
+        let mut turns = self.0.lock().unwrap();
+        let next = turns.waiting.pop_front();
+        turns.working = next.is_some();
+        next
+    }
+}
+
 /// The ops: themes, theme_file, theme_save, theme_remove.
-pub(crate) fn handle(request: &Request) -> baude_wire::Outgoing {
+fn handle(request: &Request) -> baude_wire::Outgoing {
     let req = Some(request.req().cloned());
     let fail = |e: String| crate::server::failed(req.clone(), e).into();
     match request {
@@ -1197,6 +1249,38 @@ pub(crate) fn handle(request: &Request) -> baude_wire::Outgoing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn work_is_done_in_the_order_it_was_added_on_one_thread_at_a_time() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        static TURNS: InTurn = InTurn::new();
+        static BUSY: AtomicBool = AtomicBool::new(false);
+        static THREADS: AtomicUsize = AtomicUsize::new(0);
+        let done = std::sync::Arc::new(Mutex::new(Vec::new()));
+        std::thread::scope(|scope| {
+            for n in 0..40 {
+                let done = done.clone();
+                let started = TURNS.add(Box::new(move || {
+                    assert!(!BUSY.swap(true, SeqCst), "one while another's done");
+                    if n == 0 {
+                        // (the rest are added while it's at this one)
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                    }
+                    done.lock().unwrap().push(n);
+                    BUSY.store(false, SeqCst);
+                    assert_ne!(n, 5, "one that fails stops none after it");
+                }));
+                if started {
+                    THREADS.fetch_add(1, SeqCst);
+                    scope.spawn(|| TURNS.work());
+                }
+            }
+        });
+        assert_eq!(*done.lock().unwrap(), (0..40).collect::<Vec<_>>());
+        assert_eq!(THREADS.load(SeqCst), 1);
+        // (and once all's done, the next has a thread again)
+        assert!(TURNS.add(Box::new(|| ())));
+    }
 
     #[test]
     fn bundled_themes_over_wire() {

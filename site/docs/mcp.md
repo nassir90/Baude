@@ -3580,7 +3580,7 @@ An object's row.
 | `id` | string | yes | What it's asked for by: a container's, image's, volume's or network's id, a Compose project's name. |
 | `name` | string | yes | Its name. |
 | `cells` | array of string |  | Each column's text. |
-| `keys` | array of any |  | Each column's sort key: a number or text. |
+| `keys` | array of number, string or null |  | Each column's sort key: a number, text, or null for nothing (last). |
 | `tones` | array of string |  | Each column's tone (ok, warn, bad), or empty. |
 | `tips` | array of string |  | Each column's tooltip, or empty (an age's: its time in full). |
 | `filters` | array of string |  | What each column's filter goes by, where it isn't the column's text, else empty (a container's Status: its state, Running or Exited, where the text says for how long). |
@@ -3965,7 +3965,7 @@ An object's row.
 | Field | Type | Required | What it is |
 |---|---|---|---|
 | `cells` | array of string |  | Each column's text. |
-| `keys` | array of any |  | Each column's sort key: a number, a list of numbers or text. |
+| `keys` | array of number, string, array of integer or null |  | Each column's sort key: a number, a list of numbers compared in turn, text, or null for nothing (last). |
 | `tones` | array of string |  | Each column's tone (ok, warn, bad), or empty. |
 | `tips` | array of string |  | Each column's tooltip, or empty (an age's: its time in full). |
 | `name` | string | yes | The object's name. |
@@ -4007,7 +4007,7 @@ A namespace's or a node's part of the stack's totals, a row of its table.
 |---|---|---|---|
 | `name` | string |  | The namespace or node. |
 | `cells` | array of string |  | Each column's text. |
-| `keys` | array of any |  | Each column's number (the name's, its text in lower case), or null where there's none (no limit set, nothing requested, no metrics API): what it's sorted by, and what an "Other (n)" row adds up. |
+| `keys` | array of number, string or null |  | Each column's number (the name's, its text in lower case), or null where there's none (no limit set, nothing requested, no metrics API): what it's sorted by, and what an "Other (n)" row adds up. |
 
 #### KubeShareColumn
 

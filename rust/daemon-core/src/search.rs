@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::filelines::FileLines;
 use crate::{
-    server::{Host, Server},
+    server::Server,
     wording::say,
 };
 
@@ -312,7 +312,7 @@ fn mtime_ns(path: &PathBuf) -> Option<u128> {
         .map(|d| d.as_nanos())
 }
 
-pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchChats) -> Option<baude_wire::Outgoing> {
+pub(crate) fn op(server: &Server, conn: u64, asked: &wire::SearchChats) -> Option<baude_wire::Outgoing> {
     let req = asked.req.clone();
     let fail = |e: String| -> baude_wire::Outgoing { crate::server::failed(req.clone(), e).into() };
     let query = asked.query.clone();
@@ -381,7 +381,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
         .as_ref()
         .and_then(|n| n.as_f64())
         .filter(|s| *s != 0.0);
-    let host = host.clone();
+    let answerer = server.connections.get(&conn)?.tx.answerer();
     let_go_after(KEPT_FOR);
     tokio::task::spawn_blocking(move || {
         use rayon::prelude::*;
@@ -428,7 +428,7 @@ pub(crate) fn op(host: &Host, server: &Server, conn: u64, asked: &wire::SearchCh
                 }
             })
             .collect();
-        host.lock().unwrap().send(conn, wire::SearchChatsReply { req, hits, ..Default::default() });
+        let _ = answerer.send(wire::SearchChatsReply { req, hits, ..Default::default() });
     });
     None
 }

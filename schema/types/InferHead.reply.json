@@ -17,7 +17,7 @@
     },
     "headers": {
       "type": "object",
-      "additionalProperties": {},
+      "additionalProperties": {"type": "string"},
       "description": "Its headers."
     }
   },

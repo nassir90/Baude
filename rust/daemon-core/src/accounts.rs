@@ -1093,7 +1093,7 @@ fn answer(host: &Host, conn: u64, a: &wire::Accounts, tx: &Sender) {
     fn given(v: &Option<String>) -> Option<&str> {
         v.as_deref().filter(|v| !v.is_empty())
     }
-    let dir = host.lock().unwrap().dir.clone();
+    let dir = host.fixed.dir.clone();
     let key_of = |profile: &str| {
         let p = store::account(profile).map_or_else(|| provider.unwrap_or("claude").to_owned(), |a| a.provider);
         store::usage_key(&p, profile)
@@ -1225,7 +1225,7 @@ fn exhausted_now(host: &Host, key: &str, limits: &[Limit], provider: &str) {
 
 /// A subscription's usage (profile; "": the CLI's own sign-in of provider).
 fn usage_answer(host: &Host, a: &wire::Accounts, tx: &Sender) {
-    let dir = host.lock().unwrap().dir.clone();
+    let dir = host.fixed.dir.clone();
     let profile = a.id.as_deref().unwrap_or_default();
     let mut provider = match a.provider {
         Some(AccountsProvider::Codex) => "codex",
@@ -2523,7 +2523,7 @@ pub(crate) fn antigravity_sign_in(
             let _ = fs::remove_dir_all(&directory);
         } else if ok {
             forget_usage(&profile);
-            let dir = host.lock().unwrap().dir.clone();
+            let dir = host.fixed.dir.clone();
             forget_seen_limits(&dir, &profile);
         }
         if !ok {

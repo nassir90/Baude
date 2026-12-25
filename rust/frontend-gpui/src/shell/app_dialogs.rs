@@ -134,7 +134,7 @@ impl Shell {
                     .right_0()
                     .flex()
                     .justify_center()
-                    .child(gpui_kit::above::above(col))
+                    .child(gpui_kit::above::passing(col))
                     .into_any_element(),
             );
         }

@@ -15,10 +15,16 @@ use std::{
 };
 
 use regex::Regex;
-use serde_json::Value;
+use serde::{Deserialize, de::DeserializeOwned};
 
-use super::py;
-use crate::{deps, procs, state::os_text};
+use super::objects::Object;
+use crate::{
+    deps,
+    given::{self, Each, Lenient},
+    procs,
+    state::os_text,
+    text::splitlines,
+};
 
 /// A failure running or parsing kubectl/helm operations.
 #[derive(Clone, Debug)]
@@ -67,8 +73,11 @@ impl KErr {
     }
 }
 
-/// kubectl's JSON: an object (any kind's, free form), or a list of them.
-pub(crate) fn loads(text: &str) -> Result<Value, KErr> {
+/// kubectl's JSON, read as a T (nothing written: T's default).
+pub(crate) fn loads<T: DeserializeOwned + Default>(text: &str) -> Result<T, KErr> {
+    if text.trim().is_empty() {
+        return Ok(T::default());
+    }
     serde_json::from_str(text).map_err(|e| KErr::expected(e.to_string()))
 }
 
@@ -97,7 +106,7 @@ static SCALAR_COMMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+#.*$")
 
 /// A YAML value as written, without a trailing comment or the quotes around it.
 pub(crate) fn scalar(value: &str) -> String {
-    let v = SCALAR_COMMENT.replace(py::strip(value), "").into_owned();
+    let v = SCALAR_COMMENT.replace(value.trim(), "").into_owned();
     let c: Vec<char> = v.chars().collect();
     if c.len() >= 2 && c[0] == c[c.len() - 1] && (c[0] == '"' || c[0] == '\'') {
         c[1..c.len() - 1].iter().collect()
@@ -183,11 +192,64 @@ struct Entries {
     unended: bool,
 }
 
+/// A kubeconfig written as JSON, as far as it's read.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct JsonConfig {
+    contexts: Each<JsonContext>,
+    clusters: Each<JsonCluster>,
+    #[serde(rename = "current-context", deserialize_with = "given::string")]
+    current: Option<String>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct JsonContext {
+    #[serde(deserialize_with = "given::string")]
+    name: Option<String>,
+    context: Lenient<JsonBody>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct JsonCluster {
+    #[serde(deserialize_with = "given::string")]
+    name: Option<String>,
+    cluster: Lenient<JsonBody>,
+}
+
+/// What a context or a cluster says.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(default)]
+struct JsonBody {
+    #[serde(deserialize_with = "given::string")]
+    cluster: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    namespace: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    user: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    server: Option<String>,
+}
+
+impl JsonBody {
+    /// Its entry, if it's named.
+    fn named(self, name: Option<String>) -> Option<Entry> {
+        let JsonBody { cluster, namespace, user, server } = self;
+        Some(Entry { name: Some(name?), line: None, cluster, namespace, user, server })
+    }
+}
+
 static ENTRY_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^([\w-]+)\s*:\s*(.*)$").unwrap());
 static USERINFO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"//[^/@\s]*@").unwrap());
 
+/// Whether a context's or a cluster's key is one that's read.
+fn kept(key: &str) -> bool {
+    matches!(key, "cluster" | "namespace" | "user" | "server")
+}
+
 fn indent(line: &str) -> usize {
-    line.chars().count() - py::lstrip(line).chars().count()
+    line.chars().count() - line.trim_start().chars().count()
 }
 
 /// kubeconfig_entries: a kubeconfig's contexts and clusters by name, and its current context. Only those keys are
@@ -201,52 +263,27 @@ fn entries(path: &str) -> Entries {
         .chars()
         .take(2 * 1024 * 1024)
         .collect();
-    const KEEP: [&str; 4] = ["cluster", "namespace", "user", "server"];
-    if py::strip(&text).is_empty() {
+    if text.trim().is_empty() {
         out.partial = true;
-    } else if !text.ends_with('\n') && !py::rstrip(&text).ends_with('}') {
+    } else if !text.ends_with('\n') && !text.trim_end().ends_with('}') {
         out.unended = true;
     }
-    if py::lstrip(&text).starts_with('{') {
-        let Ok(doc) = serde_json::from_str::<Value>(&text) else {
+    if text.trim_start().starts_with('{') {
+        let Ok(doc) = serde_json::from_str::<JsonConfig>(&text) else {
             out.partial = true;
             return out;
         };
-        for (section, inner) in [("contexts", Some("context")), ("clusters", Some("cluster"))] {
-            for e in doc[section].as_array().into_iter().flatten() {
-                let Some(name) = e["name"].as_str() else {
-                    continue;
-                };
-                let mut entry = Entry {
-                    name: Some(name.into()),
-                    ..Default::default()
-                };
-                if let Some(body) = inner.and_then(|i| e[i].as_object()) {
-                    for (k, v) in body {
-                        if KEEP.contains(&k.as_str())
-                            && let Some(v) = v.as_str()
-                        {
-                            entry.set(k, v.into());
-                        }
-                    }
-                }
-                if section == "contexts" {
-                    &mut out.contexts
-                } else {
-                    &mut out.clusters
-                }
-                .push(entry);
-            }
-        }
-        out.current = doc["current-context"].as_str().map(str::to_owned);
+        out.contexts = doc.contexts.0.into_iter().filter_map(|c| c.context.0.named(c.name)).collect();
+        out.clusters = doc.clusters.0.into_iter().filter_map(|c| c.cluster.0.named(c.name)).collect();
+        out.current = doc.current;
     } else {
-        let lines = py::splitlines(&text);
+        let lines = splitlines(&text);
         let (mut section, mut item, mut item_indent): (Option<&str>, Option<usize>, Option<usize>) =
             (None, None, None);
         let mut block: Option<usize> = None;
         for (i, line) in lines.iter().enumerate() {
             let n = i + 1;
-            if py::strip(line).is_empty() || py::lstrip(line).starts_with('#') {
+            if line.trim().is_empty() || line.trim_start().starts_with('#') {
                 continue;
             }
             let ind = indent(line);
@@ -256,7 +293,7 @@ fn entries(path: &str) -> Entries {
             block = None;
             if ind == 0 && !line.starts_with('-') {
                 let (key, value) = line.split_once(':').unwrap_or((line, ""));
-                let key = py::strip(key);
+                let key = key.trim();
                 section = ["contexts", "clusters", "users"]
                     .into_iter()
                     .find(|s| *s == key);
@@ -268,7 +305,7 @@ fn entries(path: &str) -> Entries {
                 continue;
             }
             let Some(sec) = section else { continue };
-            let (mut s, mut col) = (py::strip(line).to_owned(), ind);
+            let (mut s, mut col) = (line.trim().to_owned(), ind);
             if s.starts_with('-') && item_indent.is_none_or(|ii| ind <= ii) {
                 let entry = Entry {
                     line: Some(n),
@@ -281,7 +318,7 @@ fn entries(path: &str) -> Entries {
                         // (users: only their names are read, and nothing hostkube says needs them)
                         item = Some(usize::MAX);
                         item_indent = Some(ind);
-                        s = py::strip(&s[1..]).to_owned();
+                        s = s[1..].trim().to_owned();
                         let _ = (&s, col);
                         continue;
                     }
@@ -289,7 +326,7 @@ fn entries(path: &str) -> Entries {
                 list.push(entry);
                 item = Some(list.len() - 1);
                 item_indent = Some(ind);
-                s = py::strip(&s[1..]).to_owned();
+                s = s[1..].trim().to_owned();
                 col = ind + 2;
             }
             let Some(it) = item else { continue };
@@ -303,14 +340,14 @@ fn entries(path: &str) -> Entries {
             let mut value = scalar(raw);
             if raw.starts_with('|') || raw.starts_with('>') {
                 block = Some(col);
-                if !(key == "name" || KEEP.contains(&key) && sec != "users") {
+                if !(key == "name" || kept(key) && sec != "users") {
                     continue;
                 }
                 value = lines[n..]
                     .iter()
-                    .take_while(|x| py::strip(x).is_empty() || indent(x) > col)
-                    .filter(|x| !py::strip(x).is_empty())
-                    .map(|x| py::strip(x))
+                    .take_while(|x| x.trim().is_empty() || indent(x) > col)
+                    .filter(|x| !x.trim().is_empty())
+                    .map(|x| x.trim())
                     .collect::<Vec<_>>()
                     .join(" ");
             }
@@ -326,7 +363,7 @@ fn entries(path: &str) -> Entries {
             if key == "name" && col <= item_indent.unwrap_or(0) + 2 && entry.name.is_none() {
                 entry.name = Some(value);
                 entry.line = Some(n);
-            } else if KEEP.contains(&key) {
+            } else if kept(key) {
                 entry.set(key, value);
             }
         }
@@ -758,7 +795,7 @@ pub(crate) fn kube_fault(tool: &str) -> Option<String> {
 }
 
 fn last_line(text: &str) -> String {
-    py::splitlines(text)
+    splitlines(text)
         .last()
         .copied()
         .unwrap_or_default()
@@ -830,7 +867,7 @@ pub(crate) fn kube_run_opt(
         let decode = |b: &[u8]| crate::text::decode_text(b).map_err(KErr::expected);
         let (out, err) = (decode(&p.stdout)?, decode(&p.stderr)?);
         let said = if code != 0 {
-            py::strip(if err.is_empty() { &out } else { &err }).to_string()
+            (if err.is_empty() { &out } else { &err }).trim().to_string()
         } else {
             String::new()
         };
@@ -887,9 +924,8 @@ pub(crate) fn kube_get_opt(
 pub(crate) struct WatchEvent {
     #[serde(rename = "type", default)]
     pub kind: Option<crate::jsonfields::Said>,
-    // (the object: any kind's, as kubectl gives it, free form)
     #[serde(default)]
-    pub object: Value,
+    pub object: Object,
 }
 
 /// The watch events whole in what kubectl get --watch --output-watch-events -o json wrote so far, and what's left.
@@ -897,7 +933,7 @@ pub(crate) fn kube_watch_events(buf: &str) -> (Vec<WatchEvent>, String) {
     let mut events = Vec::new();
     let mut buf = buf;
     loop {
-        buf = py::lstrip(buf);
+        buf = buf.trim_start();
         let mut stream =
             serde_json::Deserializer::from_str(buf).into_iter::<serde::de::IgnoredAny>();
         match stream.next() {
@@ -920,13 +956,6 @@ static RFC3339: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^(\d{4})-(\d{1,2})-(\d{1,2})T(\d{1,2}):(\d{1,2}):(\d{1,2})$").unwrap()
 });
 
-/// Seconds since an RFC 3339 time (2026-10-22T09:00:00Z), or None.
-// (a field of any object's of kubectl's: any JSON, its text read)
-pub(crate) fn kube_seconds(ts: Option<&Value>, now: f64) -> Option<f64> {
-    let ts = ts.filter(|t| py::truthy(t))?;
-    kube_seconds_at(Some(&py::str_of(ts)), now)
-}
-
 /// How long ago an RFC 3339 time (text) was, in seconds (0 for one to come); None for none or not one.
 pub(crate) fn kube_seconds_at(ts: Option<&str>, now: f64) -> Option<f64> {
     let ts = ts.filter(|t| !t.is_empty())?;
@@ -946,7 +975,6 @@ pub(crate) fn kube_seconds_at(ts: Option<&str>, now: f64) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn reads_a_kubeconfig() {
@@ -975,7 +1003,7 @@ mod tests {
         assert!(kube_local(Some("https://[::1]:6443")));
         assert!(!kube_local(Some("https://k3d-dev.local:6443")));
         assert_eq!(
-            kube_seconds(Some(&json!("1970-01-01T00:01:00Z")), 120.0),
+            kube_seconds_at(Some("1970-01-01T00:01:00Z"), 120.0),
             Some(60.0)
         );
         let (events, rest) =

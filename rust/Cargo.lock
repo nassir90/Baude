@@ -2794,6 +2794,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "indexmap",
  "io-kit-sys",
  "jiff 0.2.46",
  "libc",

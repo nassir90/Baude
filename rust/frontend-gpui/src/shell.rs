@@ -1692,6 +1692,10 @@ impl Shell {
             shell.wrap_scene(state, window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:state-")) {
+            shell.state_scene(state, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "voice:long-draft") {
             shell.composer.update(cx, |input, cx| {
                 let text = (1..=16).map(|i| format!("Line {i}. Please keep the notes in their original order."))

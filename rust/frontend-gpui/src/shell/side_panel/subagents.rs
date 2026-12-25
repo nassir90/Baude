@@ -202,12 +202,20 @@ pub fn render(
             .into_any_element();
     };
     // its page: its row as its header, its chat in the inset
-    let header = widgets::detail_header(
+    let item = lists::chat_item(shell);
+    let to_pane = item.clone().map(|chat| {
+        let call = id.clone();
+        lists::icon_button("agent-pane", "adwaita/view-grid-symbolic.svg", say("side_panel.open_in_pane", &[]), &theme)
+            .on_click(cx.listener(move |this, _, _, cx| this.agent_to_pane(chat.clone(), call.clone(), cx)))
+            .into_any_element()
+    });
+    let header = widgets::detail_header_with(
         "agent-back",
         client_core::side_panel::BackTo::Subagents,
         Some(lists::mark(mark, &theme)),
         title,
         (!info.is_empty()).then_some(info),
+        to_pane,
         metrics,
         &theme,
         cx.listener(move |this, _, _, cx| {
@@ -231,7 +239,7 @@ pub fn render(
             700.,
         );
     }
-    let Some(item) = lists::chat_item(shell) else {
+    let Some(item) = item else {
         return div().into_any_element();
     };
     let whose = lists::Whose::Agent(id);

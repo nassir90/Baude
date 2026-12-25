@@ -416,6 +416,20 @@ fn find_chat(app: &AppState, named: &str) -> Result<HostItem, String> {
     }
 }
 
+/// Every subagent running in a chat the app knows, oldest first: its chat, its host's name, that chat's listing, and it.
+fn running_subagents(app: &AppState) -> Vec<(HostItem, String, &wire::Session, &wire::Subagent)> {
+    let mut out: Vec<_> = all_chats(app)
+        .into_iter()
+        .flat_map(|(key, host, c)| {
+            let item = HostItem { host: key, id: c.id.clone() };
+            c.running_subagents.iter().flatten().map(move |a| (item.clone(), host.clone(), c, a))
+        })
+        .collect();
+    let since = |a: &wire::Subagent| a.since.as_ref().and_then(serde_json::Number::as_f64).unwrap_or(0.);
+    out.sort_by(|a, b| since(a.3).total_cmp(&since(b.3)));
+    out
+}
+
 /// A part of the index: its rows, a line each.
 fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String>> {
     Some(match part {
@@ -445,6 +459,21 @@ fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String
                 })
                 .collect()
         }
+        "subagents" => running_subagents(app)
+            .into_iter()
+            .map(|(item, host, chat, agent)| {
+                let what = agent.what.clone().filter(|w| !w.is_empty()).unwrap_or_else(|| say("side_panel.subagent", &[]));
+                let mut line = format!("{} {}", agent.id, Value::from(what));
+                if let Some(kind) = &agent.kind {
+                    line += &format!(" · {kind}");
+                }
+                line += &format!(" · chat {} {}", short(&item.id), Value::from(crate::desktop::chat_title(chat)));
+                if let Some(parent) = &agent.parent {
+                    line += &format!(" · started by {parent}");
+                }
+                line + &format!(" · {host}")
+            })
+            .collect(),
         "groups" => crate::desktop::filter_groups(app, settings).into_iter().collect(),
         "hosts" => app.hosts.remotes.iter().map(|(key, r)| r.label().unwrap_or(key).to_owned()).collect(),
         "forms" => crate::meta_forms::FORMS.iter().map(|(name, what)| format!("{name}: {what}")).collect(),
@@ -453,7 +482,7 @@ fn section(settings: &Settings, app: &AppState, part: &str) -> Option<Vec<String
     })
 }
 
-const PARTS: [&str; 6] = ["settings", "chats", "groups", "hosts", "forms", "buttons"];
+const PARTS: [&str; 7] = ["settings", "chats", "subagents", "groups", "hosts", "forms", "buttons"];
 
 /// The buttons show offers (button:<action>): what each does.
 const BUTTONS: [(&str, &str); 2] = [
@@ -868,6 +897,11 @@ fn laid_out(network: &Network, layout: Value) -> Result<LayoutSpec, String> {
     };
     let mut spec: LayoutSpec = serde_json::from_value(layout).map_err(|e| e.to_string())?;
     spec.each(&mut |pane| {
+        // (a subagent running is found by its own id: which chat it's in needn't be said)
+        if let (None, None, Some(agent)) = (pane.pane, &pane.chat, &pane.subagent) {
+            let found = network.read(|app| running_subagents(app).into_iter().find(|(.., a)| a.id == *agent).map(|(item, ..)| item.id));
+            pane.chat = Some(found.ok_or_else(|| format!("No subagent {agent} is running (app_index subagents lists them): say its chat too for one that's over."))?);
+        }
         if let (None, Some(chat)) = (pane.pane, &mut pane.chat) {
             *chat = network.read(|app| find_chat(app, chat))?.id;
         }

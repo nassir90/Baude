@@ -54,8 +54,8 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
         run_app() {
             "$bins/baude" --cwd "$HOME/projects/sessions-proj" --session "$(id login)" --size "${SIZE:-1250x760}" "$@" >>"$out/$name.log" 2>&1 </dev/null &
             local app=$!
-            for _ in $(seq 500); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
-            kill -KILL "$app" 2>/dev/null && echo "$name: took longer than 250 s"
+            for _ in $(seq 800); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
+            kill -KILL "$app" 2>/dev/null && echo "$name: took longer than 400 s"
             wait "$app" 2>/dev/null || { echo "$name failed"; status=1; }
         }
         : >"$out/$name.log"

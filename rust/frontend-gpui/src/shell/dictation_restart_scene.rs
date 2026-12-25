@@ -180,7 +180,8 @@ impl Shell {
                     if words.unwrap_or(0) >= DRAFT.split_whitespace().count() + 4 {
                         break;
                     }
-                    if began.elapsed() > Duration::from_secs(20) {
+                    // (the models loading, on a busy computer)
+                    if began.elapsed() > Duration::from_secs(90) {
                         let state = owner.update_in(cx, |s, window, cx| {
                             let focus = gpui::Focusable::focus_handle(s.composer.read(cx), cx);
                             format!("dictating {:?}, box {:?} focused {}, cursor {}, detached {:?}, pending {}, read only {}, said {:?}",

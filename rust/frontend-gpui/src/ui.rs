@@ -167,7 +167,7 @@ pub fn caret_list(
         (line.top() - px(CARET_LIST_GAP), gpui::Anchor::BottomLeft)
     };
     gpui::deferred(
-        gpui::anchored()
+        gpui_kit::anchored()
             .position(gpui::point(line.left() - px(10.), y))
             .anchor(corner)
             .snap_to_window_with_margin(px(8.))

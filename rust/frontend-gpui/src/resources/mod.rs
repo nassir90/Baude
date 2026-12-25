@@ -29,8 +29,9 @@ use client_core::{
 use gpui::{
     AnyElement, AppContext, ClickEvent, Context, Entity, FocusHandle, FontWeight, Hsla, InteractiveElement, InteractiveText,
     IntoElement, KeyDownEvent, MouseButton, ParentElement, SharedString, StatefulInteractiveElement, Styled, StyledText,
-    Window, anchored, deferred, div, list, prelude::FluentBuilder, px, relative, svg, uniform_list,
+    Window, deferred, div, list, prelude::FluentBuilder, px, relative, svg, uniform_list,
 };
+use gpui_kit::anchored;
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme,

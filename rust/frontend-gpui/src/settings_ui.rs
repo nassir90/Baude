@@ -12,8 +12,9 @@ use client_core::{
 };
 use gpui::{
     AnyElement, Context, Hsla, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, anchored, deferred, div, prelude::FluentBuilder, px,
+    StatefulInteractiveElement, Styled, Window, deferred, div, prelude::FluentBuilder, px,
 };
+use gpui_kit::anchored;
 use gpui_kit::press::OpensOnPress as _;
 
 use crate::{model_palette, prefs_kit::{self as kit, Look}};

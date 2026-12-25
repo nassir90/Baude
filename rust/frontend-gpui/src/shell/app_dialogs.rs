@@ -79,9 +79,8 @@ impl Shell {
                 .inset_0()
                 .occlude()
                 .when(top, |d| d.track_focus(&self.overlay_focus).tab_group())
-                .child(el)
-                .into_any_element();
-            out.push(el);
+                .child(el);
+            out.push(gpui_kit::above::above(el).into_any_element());
         }
         // (a dialog opened with nothing focused: focus put in it, so its keys reach it; one that only asks, whatever
         // had it: what's typed isn't the chat's behind it, nor its Enter a message sent)

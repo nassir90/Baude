@@ -176,7 +176,7 @@ pub fn family_row<H: MenuHost>(this: &mut H, action: Action, look: Look, cx: &mu
             this.menu_open_view(action, Some(key), window, cx);
         });
         let list = this.res_host_list(&id, items, &[], false, on_pick, cx);
-        gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.)).child(crate::host_list::dropdown(&id, list, look, 236.))).with_priority(3)
+        gpui::deferred(gpui_kit::anchored().snap_to_window_with_margin(px(8.)).child(crate::host_list::dropdown(&id, list, look, 236.))).with_priority(3)
     });
     kit::row().w_full().child(name).child(div().relative().child(caret).children(list)).into_any_element()
 }

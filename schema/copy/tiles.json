@@ -1,6 +1,7 @@
 {
   "description": "The main area in panes: a pane's bar.",
   "messages": {
-    "close": "Close Pane"
+    "close": "Close Pane",
+    "full": "A window holds {$n} panes at most: close one first"
   }
 }

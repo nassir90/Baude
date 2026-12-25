@@ -39,6 +39,7 @@ use client_core::copy::say;
 use client_core::outbox::To;
 
 mod account_menu;
+mod agent_pane;
 mod app_dialogs;
 mod app_update;
 mod area;
@@ -1945,14 +1946,19 @@ impl Shell {
         // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
         // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
         let folder = self.current().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from);
-        self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty() && !c.id.is_empty()).and_then(|c| {
-            if self.frame.local.as_deref() == Some(c.host.as_str()) {
-                folder.clone().map(md_links::Base::Here)
-            } else {
-                let home = self.network.read(|app| app.hosts.remotes.get(&c.host)?.info.as_ref()?.home.clone()).map(PathBuf::from);
-                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone(), home })
-            }
-        })
+        self.link_base_of(self.view.selected_chat.as_ref()?, folder)
+    }
+
+    /// The same of any chat, by its folder.
+    fn link_base_of(&self, chat: &HostItem, folder: Option<PathBuf>) -> Option<md_links::Base> {
+        if chat.host.is_empty() || chat.id.is_empty() {
+            return None;
+        }
+        if self.frame.local.as_deref() == Some(chat.host.as_str()) {
+            return folder.map(md_links::Base::Here);
+        }
+        let home = self.network.read(|app| app.hosts.remotes.get(&chat.host)?.info.as_ref()?.home.clone()).map(PathBuf::from);
+        Some(md_links::Base::Remote { host: chat.host.clone(), session: chat.id.clone(), folder, home })
     }
 
     /// The open chat's host and folder: whose pull requests a bare #12 is one of, and who's asked where one stands.
@@ -2157,6 +2163,7 @@ impl Shell {
         self.meta_refresh(cx);
         // (its other chat wells, beside it and in its frames)
         self.refresh_wells(cx);
+        self.agent_panes_read(cx);
         self.outgoing_seen();
         // (Meta's own conversations: its page's, not the left bar's)
         let kept = self.area.settings.meta_chats.clone().unwrap_or_default();

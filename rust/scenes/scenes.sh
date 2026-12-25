@@ -73,6 +73,8 @@ if [ "$(uname)" = Linux ]; then
     run=(dbus-run-session --)
 fi
 # (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)
+# (SCENES=subagent-panes: its subagents at work till the shots are taken)
+[ "${SCENES:-}" = subagent-panes ] && export FAKE_AGENTS_S=600
 [ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S="${FAKE_STEP_S:-40}"
 # (SCENES=missing: the host as if it had no Docker, kubectl or git)
 [ "${SCENES:-}" = missing ] && export BAUDE_HIDE_DEPS=docker,kubectl,git
@@ -221,6 +223,21 @@ if [ "${SCENES:-}" = restart-toast ]; then
         app=$!
         limit "$app" "record-restart-toast $mode"
         wait "$app" 2>/dev/null && echo "drew record-restart-toast $mode" || echo "record-restart-toast $mode failed"
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = subagent-panes ]; then
+    # (four subagents running in another chat, "Tidy the login code", the third over at once: those running in a grid
+    # beside the open chat, as Meta lays them out; then the chat's own Subagents page, one open, its button in the header)
+    printf '%s' '{"folders": {"proj": "projects/sessions-proj"}, "chats": [{"key": "tidy", "folder": "proj", "title": "Tidy the login code", "prompts": ["Look into it with SUBAGENTS"]}], "answers": {}}' >"$sandbox/tidy.json"
+    tidy=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/tidy.json" | sed -E 's/.*"tidy":"([^"]+)".*/\1/')
+    pane() { printf '{"kind": "subagent", "subagent": "agent1_%s"%s}' "$1" "${2:-}"; }
+    over=', "chat": "Tidy the login code"'
+    grid='{"layout": {"column": [{"row": [{"pane": "chat"}, '$(pane 0)']}, {"row": ['$(pane 3)', '$(pane 2 "$over")']}]}}'
+    for mode in ${MODES:-light dark}; do
+        shot subagent-panes default "$mode" --session "$(id login)" --scene 'meta-tool:app_index:{"section": "subagents"}' \
+            --scene "meta-tool:set_layout:$grid" --scene "wait:${WAIT:-6000}"
+        shot subagent-page default "$mode" --session "$tidy" --page agents --scene open:agent1_0
     done
     exit 0
 fi

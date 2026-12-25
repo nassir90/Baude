@@ -9,6 +9,7 @@ publish.workspace = true
 runtime = []
 
 [dependencies]
+arc-swap = "1"
 baude-bundled-themes = { path = "../bundled-themes" }
 baude-toolnames.workspace = true
 baude-children.workspace = true

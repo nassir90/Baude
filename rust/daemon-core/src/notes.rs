@@ -618,7 +618,7 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
                 reply.conflicts = Some(conflicts);
             }
             if shared {
-                host.lock().unwrap().shared.poke();
+                host.fixed.shared.poke();
             }
             done.extend(more);
         }

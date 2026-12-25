@@ -10,10 +10,14 @@ use std::{
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering::SeqCst},
+    },
     time::Duration,
 };
 
+use arc_swap::ArcSwap;
 use baude_wire::types as wire;
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
@@ -46,17 +50,25 @@ pub(crate) fn owner() -> crate::meta::SessionMeta {
     }
 }
 
+/// Shared as this host has it, apart from the rest of its state and read with no lock: what's kept is taken as it
+/// is, and only the refresh (one at a time: start's loop) puts another in its place.
 #[derive(Default)]
 pub(crate) struct Shared {
+    kept: ArcSwap<Kept>,
+    /// How many refreshes in a row reached too little.
+    misses: AtomicU32,
+    wake: Notify,
+}
+
+/// What the last refresh found.
+#[derive(Default)]
+struct Kept {
     /// {path: text} of its pages, as last read.
     pages: BTreeMap<String, String>,
     /// The host that keeps it (with SESSION), None if none's known.
-    where_: Option<String>,
-    refreshes: u64,
-    misses: u32,
+    at: Option<String>,
     /// Every member answered and none has pages: this host's may start it.
     none_anywhere: bool,
-    pub wake: Arc<Notify>,
 }
 
 /// The Shared notebook's own folder here.
@@ -265,48 +277,36 @@ fn export(
 }
 
 impl Shared {
-    /// The pages kept, and where; what to write out of them as skills (written_out, after the host's lock's let go
-    /// of: files written).
-    fn keep(
-        &mut self,
-        dir: &Path,
-        pages: BTreeMap<String, String>,
-        found: Option<String>,
-    ) -> Exported {
-        self.misses = 0;
-        if found.is_some() {
-            self.none_anywhere = false;
-        }
-        self.pages = pages;
-        self.where_ = found;
-        Exported {
-            skills: skills(&self.pages),
-            manifest: dir.join("shared-skills.json"),
-        }
+    /// The pages kept, and where (None: every member answered, and none has any); what to write out of them as skills
+    /// (written_out).
+    fn keep(&self, dir: &Path, pages: BTreeMap<String, String>, at: Option<String>) -> Exported {
+        self.misses.store(0, SeqCst);
+        let exported = Exported { skills: skills(&pages), manifest: dir.join("shared-skills.json") };
+        self.kept.store(Arc::new(Kept { none_anywhere: at.is_none(), pages, at }));
+        exported
     }
 
     /// When to read again sooner than REFRESH: AGAIN_S, then twice as long each time in a row it reaches too
     /// little; None for REFRESH's own.
-    fn soon(&mut self) -> Option<Duration> {
-        let wait = (AGAIN_S << self.misses.min(8)).min(REFRESH.as_secs());
-        self.misses += 1;
+    fn soon(&self) -> Option<Duration> {
+        let wait = (AGAIN_S << self.misses.fetch_add(1, SeqCst).min(8)).min(REFRESH.as_secs());
         (wait < REFRESH.as_secs()).then(|| Duration::from_secs(wait))
     }
 
     /// Read again soon (the notebook here was written).
-    pub fn poke(&mut self) {
-        self.misses = 0;
+    pub fn poke(&self) {
+        self.misses.store(0, SeqCst);
         self.wake.notify_one();
     }
 }
 
-/// Skills to write out of the pages kept (keep's): written off the host's lock.
+/// Skills to write out of the pages kept (keep's).
 struct Exported {
     skills: BTreeMap<String, BTreeMap<String, String>>,
     manifest: PathBuf,
 }
 
-/// The skills written out, on a blocking thread (the host's lock not held: files written).
+/// The skills written out, on a blocking thread.
 async fn written_out(exported: Exported) {
     let _ = tokio::task::spawn_blocking(move || {
         export(&exported.skills, &targets(), &exported.manifest)
@@ -316,14 +316,15 @@ async fn written_out(exported: Exported) {
 
 /// Is this host's own the Shared notebook to show and write in: it keeps it, or it's sure none has pages.
 pub(crate) fn here(server: &Server) -> bool {
-    let s = &server.shared;
-    s.where_.as_deref() == Some(server.id()) || s.where_.is_none() && s.none_anywhere
+    let kept = server.shared.kept.load();
+    kept.at.as_deref() == Some(server.id()) || kept.at.is_none() && kept.none_anywhere
 }
 
 /// What every chat is told as it starts: that there are Shared docs, their pages, how to read them; None while there
 /// are none.
 pub(crate) fn told(server: &Server) -> Option<String> {
-    let paths: Vec<&String> = server.shared.pages.keys().collect();
+    let kept = server.shared.kept.load();
+    let paths: Vec<&String> = kept.pages.keys().collect();
     if paths.is_empty() {
         return None;
     }
@@ -451,15 +452,10 @@ fn pages_of(listed: &crate::mesh::Answer) -> Vec<String> {
 }
 
 /// One refresh: the host that keeps it found, its pages read, its skills written out; when to look again sooner than
-/// REFRESH, if it reached too little.
-async fn refresh(host: &Host) -> Option<Duration> {
-    let (mut found, me) = {
-        let mut server = host.lock().unwrap();
-        server.shared.refreshes += 1;
-        let s = &server.shared;
-        let keep = s.where_.clone().filter(|_| s.refreshes % LOOK_EVERY != 0);
-        (keep, server.id().to_owned())
-    };
+/// REFRESH, if it reached too little. look: the host that keeps it looked for again, though one's known.
+async fn refresh(host: &Host, look: bool) -> Option<Duration> {
+    let crate::ownwatch::Fixed { id: me, dir, shared, .. } = &host.fixed;
+    let mut found = shared.kept.load().at.clone().filter(|_| !look);
     let mut entries = None;
     if let Some(at) = &found {
         entries = listed(host, at).await;
@@ -470,21 +466,15 @@ async fn refresh(host: &Host) -> Option<Duration> {
     if found.is_none() {
         let (at, sure) = find(host).await;
         let Some(at) = at else {
-            let exported = {
-                let mut server = host.lock().unwrap();
-                if !sure {
-                    return server.shared.soon();
-                }
-                server.shared.none_anywhere = true;
-                let dir = server.dir.clone();
-                server.shared.keep(&dir, BTreeMap::new(), None)
-            };
-            written_out(exported).await;
+            if !sure {
+                return shared.soon();
+            }
+            written_out(shared.keep(dir, BTreeMap::new(), None)).await;
             return None;
         };
         entries = listed(host, &at).await;
         if entries.is_none() {
-            return host.lock().unwrap().shared.soon();
+            return shared.soon();
         }
         found = Some(at);
     }
@@ -495,17 +485,8 @@ async fn refresh(host: &Host) -> Option<Duration> {
         .filter(|p| p.ends_with(".md"))
         .take(PAGES_MAX)
         .collect();
-    let before = {
-        let server = host.lock().unwrap();
-        if server.shared.where_.as_deref() == Some(&at) {
-            server.shared.pages.clone()
-        } else {
-            BTreeMap::new()
-        }
-    };
-    let read: Vec<(String, Result<String, String>)> = if at == me {
-        // (its own pages read off the host's lock)
-        let docs = folder(&host.fixed.dir);
+    let read: Vec<(String, Result<String, String>)> = if at == *me {
+        let docs = folder(dir);
         let asked = paths.clone();
         tokio::task::spawn_blocking(move || {
             asked
@@ -526,26 +507,22 @@ async fn refresh(host: &Host) -> Option<Duration> {
                         .map(|g| g.map(|v| v.as_::<wire::BotDocsReply>().ok().and_then(|r| r.text).unwrap_or_default())),
                 )
                 .collect(),
-            Err(_) => return host.lock().unwrap().shared.soon(),
+            Err(_) => return shared.soon(),
         }
     };
+    let before = shared.kept.load_full();
     let mut pages = BTreeMap::new();
     for (path, text) in read {
         let text = match text {
             Ok(text) => text,
-            Err(_) => match before.get(&path) {
+            Err(_) => match before.pages.get(&path).filter(|_| before.at.as_ref() == Some(&at)) {
                 Some(kept) => kept.clone(),
-                None => return host.lock().unwrap().shared.soon(),
+                None => return shared.soon(),
             },
         };
         pages.insert(path, text);
     }
-    let exported = {
-        let mut server = host.lock().unwrap();
-        let dir = server.dir.clone();
-        server.shared.keep(&dir, pages, Some(at))
-    };
-    written_out(exported).await;
+    written_out(shared.keep(dir, pages, Some(at))).await;
     None
 }
 
@@ -554,16 +531,12 @@ async fn refresh(host: &Host) -> Option<Duration> {
 pub(crate) fn start(host: &Host) {
     let host = host.clone();
     tokio::spawn(async move {
-        loop {
-            let wake = {
-                let server = host.lock().unwrap();
-                if server.stopped {
-                    return;
-                }
-                server.shared.wake.clone()
-            };
-            let notified = wake.notified();
-            let soon = refresh(&host).await;
+        for n in 1u64.. {
+            if host.lock().unwrap().stopped {
+                return;
+            }
+            let notified = host.fixed.shared.wake.notified();
+            let soon = refresh(&host, n % LOOK_EVERY == 0).await;
             tokio::select! {
                 () = notified => {}
                 () = tokio::time::sleep(soon.unwrap_or(REFRESH)) => {}
@@ -620,4 +593,37 @@ pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) 
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pages(of: &[&str]) -> BTreeMap<String, String> {
+        of.iter().map(|p| ((*p).to_owned(), "text".to_owned())).collect()
+    }
+
+    #[test]
+    fn whats_kept_is_all_of_one_refresh() {
+        let shared = Shared::default();
+        let dir = Path::new("/nowhere");
+        assert!(!shared.kept.load().none_anywhere, "not known before the first refresh");
+        shared.keep(dir, BTreeMap::new(), None);
+        assert!(shared.kept.load().none_anywhere);
+        let before = shared.kept.load_full();
+        shared.keep(dir, pages(&["Home.md"]), Some("a".into()));
+        // (one reading as it's replaced goes on with what it has)
+        assert!(before.pages.is_empty() && before.none_anywhere);
+        let now = shared.kept.load();
+        assert_eq!((now.at.as_deref(), now.pages.len(), now.none_anywhere), (Some("a"), 1, false));
+    }
+
+    #[test]
+    fn it_looks_again_less_often_each_time_it_reaches_too_little_until_poked() {
+        let shared = Shared::default();
+        let waits: Vec<Option<u64>> = (0..5).map(|_| shared.soon().map(|d| d.as_secs())).collect();
+        assert_eq!(waits, [Some(20), Some(40), Some(80), Some(160), None]);
+        shared.poke();
+        assert_eq!(shared.soon().map(|d| d.as_secs()), Some(20));
+    }
 }

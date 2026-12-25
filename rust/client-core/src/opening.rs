@@ -4,8 +4,9 @@
 use std::sync::Weak;
 
 use crate::{
-    chat::{ChatOpenError, first_read},
-    connection::Client,
+    chat::{ChatOpenError, FirstRead, TRANSCRIPT_PAGE, first_read},
+    connection::{Client, Error},
+    history::ChatHistory,
     mirror,
     network::Network,
     state::{AppState, HostItem},
@@ -30,25 +31,64 @@ pub async fn open(
         return Ok(());
     }
     // (a copy shown while its host was away has been there to read, and to scroll)
-    let from = network.read(|app| read_from(app, chat, before || restored, anew && !before));
-    client.open_chat_from(&chat.id, false, from).await
+    let read = network.read(|app| what_to_read(app, chat, before || restored, anew && !before));
+    let reading = async {
+        match read {
+            FirstRead::On { from } => client.read_chat_from(&chat.id, from).await,
+            FirstRead::Newest { from, rest } => {
+                client.read_chat_from(&chat.id, from).await?;
+                fill(network, client, chat, lifetime, rest).await
+            }
+        }
+    };
+    let (attached, read) = tokio::join!(client.attach_only(&chat.id, false), reading);
+    ChatOpenError::check(attached, read)
 }
 
-/// Where chat's transcript is read from. copy: what's held of it is this machine's copy, so its end is read again.
-fn read_from(app: &AppState, chat: &HostItem, copy: bool, anew: bool) -> u64 {
-    let newer = first_read(app, chat, anew);
-    let held = app.hosts.remotes.get(&chat.host).and_then(|r| r.transcripts.get(&chat.id)?.held());
-    match held {
-        Some(held) if copy && newer == held.1 => mirror::verified_from(held),
-        _ => newer,
+/// What's read of chat's transcript. copy: what's held of it is this machine's copy, so its end is read again.
+fn what_to_read(app: &AppState, chat: &HostItem, copy: bool, anew: bool) -> FirstRead {
+    match first_read(app, chat, anew) {
+        FirstRead::On { from } if copy => {
+            let held = app.hosts.remotes.get(&chat.host).and_then(|r| r.transcripts.get(&chat.id)?.held());
+            FirstRead::On { from: held.map_or(from, mirror::verified_from) }
+        }
+        read => read,
     }
+}
+
+/// How many pages are read back for something to show.
+const LOOKS: usize = 16;
+
+/// The rest of chat's newest page, back to rest, and on back while there's nothing in it to show: a picture an agent
+/// read is one line, often longer than the page, and a chat that ended in one opened blank for good.
+async fn fill(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>, rest: u64) -> Result<(), Error> {
+    for _ in 0..LOOKS {
+        let held = network.read(|app| {
+            let transcript = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
+            let first = transcript.held()?.0;
+            // (what's before rest is only for want of anything to show)
+            Some((first, (first <= rest).then(|| ChatHistory::default().snapshot(transcript))))
+        });
+        let Some((first, page)) = held.filter(|(first, _)| *first > 0) else { return Ok(()) };
+        let shows = |page| {
+            let mut history = ChatHistory::default();
+            history.apply_snapshot(page);
+            !history.blocks.is_empty()
+        };
+        if lifetime.upgrade().is_none() || page.is_some_and(shows) {
+            return Ok(());
+        }
+        let page = if first > rest { first - rest } else { TRANSCRIPT_PAGE };
+        client.read_page_before(&chat.id, first, page).await?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        chat::TRANSCRIPT_FIRST,
+        chat::{TRANSCRIPT_FIRST, TRANSCRIPT_NEWEST},
         hosts::{FoundBy, Remote},
         state::Transcript,
     };
@@ -68,18 +108,20 @@ mod tests {
 
     #[test]
     fn a_chat_is_read_from_what_is_held_or_its_newest_page() {
+        let on = |from| FirstRead::On { from };
         let (near, chat) = app(HELD + 1000);
-        assert_eq!(read_from(&near, &chat, false, true), HELD);
+        assert_eq!(what_to_read(&near, &chat, false, true), on(HELD));
         // (a copy's end is read again, to be confirmed)
-        assert_eq!(read_from(&near, &chat, true, true), HELD - mirror::VERIFY);
+        assert_eq!(what_to_read(&near, &chat, true, true), on(HELD - mirror::VERIFY));
         let size = HELD + 10 * TRANSCRIPT_FIRST;
         let (far, chat) = app(size);
+        let newest = FirstRead::Newest { from: size - TRANSCRIPT_NEWEST, rest: size - TRANSCRIPT_FIRST };
         for copy in [false, true] {
-            assert_eq!(read_from(&far, &chat, copy, true), size - TRANSCRIPT_FIRST);
+            assert_eq!(what_to_read(&far, &chat, copy, true), newest);
         }
         // (attached again under someone reading: all that came between)
-        assert_eq!(read_from(&far, &chat, false, false), HELD);
-        assert_eq!(read_from(&far, &chat, true, false), HELD - mirror::VERIFY);
+        assert_eq!(what_to_read(&far, &chat, false, false), on(HELD));
+        assert_eq!(what_to_read(&far, &chat, true, false), on(HELD - mirror::VERIFY));
     }
 
     #[test]

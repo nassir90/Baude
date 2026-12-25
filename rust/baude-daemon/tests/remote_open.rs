@@ -11,19 +11,28 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Weak,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
 
 use client_core::{
+    chat::ChatOpenError,
+    connection::Client,
     history::{ChatBlock, ChatHistory},
     network::{Network, NetworkOptions},
     state::HostItem,
 };
 use lab::{Lab, Way};
 use serde_json::{Value, json};
+
+/// The longest an opening's waited for.
+const LONGEST: Duration = Duration::from_secs(150);
+
+async fn open(network: Network, client: Client, chat: HostItem, lifetime: Weak<()>) -> Result<(), ChatOpenError> {
+    client_core::opening::open(&network, &client, &chat, &lifetime, &Default::default(), true).await
+}
 
 /// Chats on the far host.
 const CHATS: usize = 1000;
@@ -70,6 +79,22 @@ fn long_chat() -> String {
         all += &line(900_000 + n, "assistant", json!([{"type": "text", "text": format!("Done, part {n}. {}", words(80, n))}]));
     }
     all
+}
+
+/// What an agent says and does in a while: a few hundred KB.
+fn went_on() -> String {
+    (0..60).map(|n| turn(2_000_000 + n)).collect::<String>()
+        + &line(7, "assistant", json!([{"type": "text", "text": "Finished later"}]))
+}
+
+/// A picture an agent read, this many bytes of it.
+fn picture(n: usize, bytes: usize) -> String {
+    let source = json!({"type": "base64", "media_type": "image/png", "data": "iVBORw0KGgoA".repeat(bytes / 12)});
+    line(7_000_000 + n, "user", json!([{"type": "tool_result", "tool_use_id": "seen", "content": [{"type": "image", "source": source}]}]))
+}
+
+fn append(set: &Set, chat: &HostItem, rows: &str) {
+    fs::OpenOptions::new().append(true).open(set.transcript("far", &chat.id)).unwrap().write_all(rows.as_bytes()).unwrap();
 }
 
 /// The far host's chats written: a thousand kept, the first ones long.
@@ -223,17 +248,16 @@ impl Set {
     /// chat clicked, and shown till all of it that's asked for is there. newest: what its last message says.
     fn open(&self, chat: &HostItem, newest: &str) -> Opened {
         let lifetime = Arc::new(());
-        let copied = tokio::sync::Mutex::new(false);
         self.far.watch();
         self.near.watch();
         let mut changes = self.network.changes();
         let click = Instant::now();
         self.network.chat_opened(chat);
-        let client = self.network.client(&chat.host).expect("reached");
+        let mut client = self.network.client(&chat.host).expect("reached");
         let (mut text, mut last, mut failed) = (None, None, 0);
         self.rt.block_on(async {
             let weak = Arc::downgrade(&lifetime);
-            let mut opening = Box::pin(client_core::opening::open(&self.network, &client, chat, &weak, &copied, true));
+            let mut opening = Box::pin(open(self.network.clone(), client.clone(), chat.clone(), weak.clone()));
             let mut opened = false;
             let mut history = ChatHistory::default();
             while !opened || last.is_none() {
@@ -256,14 +280,18 @@ impl Set {
                         last = Some(click.elapsed());
                     }
                 }
-                assert!(click.elapsed() < Duration::from_secs(150), "never opened\n{}", self.lab.logs());
+                assert!(click.elapsed() < LONGEST, "never opened\n{}", self.lab.logs());
                 tokio::select! {
                     got = &mut opening, if !opened => { match got {
                         Ok(()) => opened = true,
                         // (asked again, as the app does)
                         Err(_) => {
                             failed += 1;
-                            opening = Box::pin(client_core::opening::open(&self.network, &client, chat, &weak, &copied, true));
+                            while self.network.client(&chat.host).is_none() && click.elapsed() < LONGEST {
+                                tokio::time::sleep(Duration::from_millis(50)).await;
+                            }
+                            client = self.network.client(&chat.host).expect("reached again");
+                            opening = Box::pin(open(self.network.clone(), client.clone(), chat.clone(), weak.clone()));
                         }
                     }}
                     _ = changes.changed() => {}
@@ -314,7 +342,7 @@ impl Set {
             bytes: seen[0].iter().filter(|(at, _)| *at - click <= newest).map(|(_, b)| b.len()).sum(),
         };
         // (left, as a window leaves it)
-        self.rt.block_on(client.detach_chat(&chat.id)).unwrap();
+        let _ = self.rt.block_on(client.detach_chat(&chat.id));
         let _in = self.rt.enter();
         self.network.chat_left(chat);
         opened
@@ -369,11 +397,15 @@ fn a_chat_on_another_host_opens_soon_while_agents_work_there() {
     let cold = median(chats.iter().map(|c| set.open(c, "Done, part 2")).collect());
     assert!(cold.newest < Duration::from_millis(1500), "{cold:?}");
     assert!(cold.bytes < 500_000, "{cold:?}");
+    // (a chat whose end is one long line, a picture's, isn't blank)
+    append(&set, &chats[0], &picture(1, 600_000));
+    set.restart();
+    let _ = fs::remove_dir_all(set.lab.home("app/baude/mirrors"));
+    std::thread::sleep(Duration::from_secs(2));
+    set.open(&chats[0], "Done, part 2");
     set.restart();
     for chat in &chats {
-        let mut f = fs::OpenOptions::new().append(true).open(set.transcript("far", &chat.id)).unwrap();
-        (0..60).for_each(|n| f.write_all(turn(2_000_000 + n).as_bytes()).unwrap());
-        f.write_all(line(7, "assistant", json!([{"type": "text", "text": "Finished later"}])).as_bytes()).unwrap();
+        append(&set, chat, &went_on());
     }
     std::thread::sleep(Duration::from_secs(6));
     let again = median(chats.iter().map(|c| set.open(c, "Finished later")).collect());
@@ -406,13 +438,19 @@ fn how_long_a_chat_on_another_host_takes_to_open() {
         set.restart();
         row(&format!("{name}: after a restart"), &chats.iter().map(|c| set.open(c, "Done, part 2")).collect::<Vec<_>>());
         std::thread::sleep(Duration::from_millis(500));
+if std::env::var("NO_PICTURE").is_err() {
+        for c in &chats {
+            append(&set, c, &picture(3, 1_200_000));
+        }
+        set.restart();
+        // (as one never opened: its copy let go of)
+        let _ = fs::remove_dir_all(set.lab.home("app/baude/mirrors"));
+        std::thread::sleep(Duration::from_secs(3));
+        row(&format!("{name}: cold, ends in a 1.2 MB picture"), &chats.iter().map(|c| set.open(c, "Done, part 2")).collect::<Vec<_>>());
+        }
         // (its agent went on meanwhile, a few hundred KB)
         for c in &chats {
-            let mut f = fs::OpenOptions::new().append(true).open(set.transcript("far", &c.id)).unwrap();
-            for n in 0..60 {
-                f.write_all(turn(2_000_000 + n).as_bytes()).unwrap();
-            }
-            f.write_all(line(7, "assistant", json!([{"type": "text", "text": "Finished later"}])).as_bytes()).unwrap();
+            append(&set, c, &went_on());
         }
         set.restart();
         std::thread::sleep(Duration::from_secs(8));

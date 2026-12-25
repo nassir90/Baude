@@ -219,13 +219,25 @@ pub const TRANSCRIPT_PAGE: u64 = 512 * 1024;
 /// How much of a long chat's end is read as it's opened: a screenful or more, small enough to come at once over the
 /// mesh's relay (a few hundred KB a second).
 pub const TRANSCRIPT_FIRST: u64 = 128 * 1024;
+/// The end of that, asked for by itself first: a few messages, in sight while the rest comes. Each machine on the way
+/// takes a page in whole before it passes it on, so a small one is there several times sooner on a slow way.
+pub const TRANSCRIPT_NEWEST: u64 = 32 * 1024;
+
+/// What of a chat's transcript is read as it's opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FirstRead {
+    /// On from what's held.
+    On { from: u64 },
+    /// Its end alone, then what's before that back to rest.
+    Newest { from: u64, rest: u64 },
+}
 
 /// Where a chat's transcript is read from as it's opened (any head): one not held yet from its end, its last
 /// TRANSCRIPT_FIRST bytes (older pages read as it's scrolled up: read_chat_before); one held, from where what's held
 /// ends. Read from its start, a long chat came whole (a hundred MB) before it could be scrolled.
 /// anew: it's just been opened, at its end: one grown by more than that since is read as one not held is, not all that
 /// came between (what's held stays in sight till then).
-pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem, anew: bool) -> u64 {
+pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem, anew: bool) -> FirstRead {
     let size = app
         .session(item)
         .and_then(|s| s.size.as_ref())
@@ -233,7 +245,10 @@ pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem, a
         .map_or(0, |n| n.max(0) as u64);
     let held = app.hosts.remotes.get(&item.host).and_then(|r| r.transcripts.get(&item.id)).and_then(|t| t.held());
     let newest = size.saturating_sub(TRANSCRIPT_FIRST);
-    held.map_or(newest, |(_, end)| if anew { end.max(newest) } else { end })
+    match held {
+        Some((_, end)) if !anew || end >= newest => FirstRead::On { from: end },
+        _ => FirstRead::Newest { from: size.saturating_sub(TRANSCRIPT_NEWEST), rest: newest },
+    }
 }
 
 impl ChatOptions {
@@ -464,7 +479,7 @@ pub enum ChatOpenError {
 }
 
 impl ChatOpenError {
-    fn check(attached: Result<(), Error>, history: Result<(), Error>) -> Result<(), Self> {
+    pub(crate) fn check(attached: Result<(), Error>, history: Result<(), Error>) -> Result<(), Self> {
         attached.map_err(Self::Attach)?;
         history.map_err(Self::History)
     }
@@ -573,7 +588,7 @@ impl Client {
     }
 
     /// The chat attached (its live messages sent to this window; answers: this window answers what it asks).
-    async fn attach_only(&self, session: &str, answers: bool) -> Result<(), Error> {
+    pub(crate) async fn attach_only(&self, session: &str, answers: bool) -> Result<(), Error> {
         let _: Attached = self
             .call(&Attach {
                 op: AttachOp::Value,
@@ -612,7 +627,12 @@ impl Client {
     /// on, up to `before` (its host reads the line on to its end), or the line was never held whole and that call
     /// showed no output or picture for good (Call Bot, 2026-12-17).
     pub async fn read_chat_before(&self, session: &str, before: u64) -> Result<(), Error> {
-        let mut start = before.saturating_sub(TRANSCRIPT_PAGE);
+        self.read_page_before(session, before, TRANSCRIPT_PAGE).await
+    }
+
+    /// read_chat_before, a page this long.
+    pub(crate) async fn read_page_before(&self, session: &str, before: u64, page: u64) -> Result<(), Error> {
+        let mut start = before.saturating_sub(page);
         while start < before {
             let got: TranscriptReply = self
                 .call(&TranscriptRequest {

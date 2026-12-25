@@ -477,12 +477,12 @@ impl CodeBlock {
                             .child(
                                 div()
                                     .on_scroll(inside)
-                                    .child(Inline::new(
+                                    .child(super::found::scrolling_box(handle.clone(), Inline::new(
                                         "code",
                                         self.state.clone(),
                                         vec![],
                                         self.styles.clone(),
-                                    ).measure_first_line()),
+                                    ).measure_first_line())),
                             ),
                     )
                     // (Copy over the block's corner, not scrolled away with its lines)

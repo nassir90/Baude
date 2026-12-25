@@ -128,6 +128,9 @@ pub mod picture;
 pub mod picture_links;
 #[cfg(all(feature = "gpui", target_os = "macos"))]
 pub mod mac_picture;
+/// A chat's pictures opened large over the window, Baude's and Record's.
+#[cfg(feature = "gpui")]
+pub mod large_view;
 /// Videos, sounds and PDFs shown and played here: a chat's (what its replies link), Files'.
 #[cfg(feature = "gpui")]
 pub mod media;

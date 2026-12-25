@@ -675,6 +675,7 @@ object Mesh {
                             it.senders.clear()
                             it.again = it.reading
                         }
+                        Logins.follow(it)
                         senders(it) // (who its messages from others are from, if its host's store is newer)
                         read(it) // (its first read, or what it missed)
                         tellSeen(it)
@@ -1019,7 +1020,8 @@ object Mesh {
                 if (!isOpen(chat)) return@post
                 chat.asks.clear()
                 chat.asks.addAll(asks)
-                attached.login?.let { Logins.hostSaid(chat, it) } // (its sign-in, as its host has it: its card)
+                // (its sign-in, as its host has it: its card; none any more, if it was signed in to while its link was down)
+                if (attached.login != null || chat.chrome.keepsLogin) Logins.hostSaid(chat, attached.login)
             }
         }
     }

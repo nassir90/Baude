@@ -155,7 +155,12 @@ fn login_key(meta: &crate::meta::SessionMeta) -> String {
 pub(crate) fn tell(server: &mut Server, session: &crate::state::Session) {
     let sid = session.session_id();
     let Some(entry) = server.setup.chat_logins.get_mut(sid) else { return };
-    let login = entry.of.get(&login_key(&session.meta)).and_then(|c| c.login.clone());
+    let on = login_key(&session.meta);
+    // (one that finished isn't news once the chat's on another)
+    for (_, c) in entry.of.iter_mut().filter(|(key, _)| **key != on) {
+        c.login = c.login.take().filter(|l| l.state != LoginState::SignedIn);
+    }
+    let login = entry.of.get(&on).and_then(|c| c.login.clone());
     if entry.told == login {
         return;
     }

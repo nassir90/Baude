@@ -745,13 +745,15 @@ impl Shell {
         .detach();
     }
 
-    /// Waits till a preview file's host was away for is to be made again: ANEW later, or as it's back (or it's not shown).
+    /// Waits till a preview file's host was away for is to be made again: ANEW later, as it's back, or as it's
+    /// been made for something else that shows it (or it's not shown).
     async fn anew(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
         let (since, mut gone) = (Instant::now(), false);
         while visit.current() && since.elapsed() < ANEW || gone {
             cx.background_executor().timer(Duration::from_secs(1)).await;
             let there = weak.update(cx, |this, _| this.host_there(file))?;
-            if !visit.current() || gone && there {
+            let known = file.clone();
+            if !visit.current() || gone && there || cx.background_spawn(async move { kept(&known).is_some() }).await {
                 break;
             }
             gone = !there;

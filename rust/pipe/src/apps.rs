@@ -6,11 +6,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// This user's number.
-#[cfg(unix)]
+/// This user's number (Windows has none: 0).
 pub fn uid() -> u32 {
+    #[cfg(unix)]
     // SAFETY: it takes nothing and can't fail.
-    unsafe { libc::getuid() }
+    return unsafe { libc::getuid() };
+    #[cfg(not(unix))]
+    0
 }
 
 /// A folder this user's alone (made if it isn't there): one in /tmp another user could have made first.

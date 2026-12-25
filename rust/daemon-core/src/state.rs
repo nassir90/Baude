@@ -52,9 +52,7 @@ pub(crate) fn apps_data() -> PathBuf {
     env::var_os("XDG_DATA_HOME").filter(|v| !v.is_empty()).map_or_else(|| home().join(".local/share"), PathBuf::from)
 }
 
-#[cfg(unix)]
-pub(crate) use baude_pipe::uid;
-pub(crate) use baude_pipe::own_dir;
+pub(crate) use baude_pipe::{own_dir, uid};
 
 pub fn runtime_dir() -> PathBuf {
     if let Some(dir) = env::var_os("BAUDE_RUNTIME_DIR").filter(|dir| !dir.is_empty()) {

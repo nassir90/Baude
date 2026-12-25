@@ -83,8 +83,22 @@ pub struct KeptMeta {
     pub unsent: Vec<MetaDraft>,
     /// The forms Meta brought up, still open.
     pub forms: Vec<MetaFormKept>,
-    /// How far down it was scrolled (None: at its end, where it stays as it's answered).
-    pub scroll: Option<f32>,
+    /// Where it was read (None: at its end, where it stays as it's answered).
+    pub read_at: Option<ReadAt>,
+}
+
+/// Where a conversation was read, told by what's said in it: what's before may not be held as it's opened again, and
+/// more may have been said since.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadAt {
+    /// Your last message at the view's top or above it, by its uuid; with none held there, the next below it (None:
+    /// the conversation has none above, and starts there).
+    pub after: Option<String>,
+    /// The row at the view's top, counted from that message (or from the first; less than nothing: it's above), and how
+    /// far down it that is.
+    pub rows: i64,
+    pub into: f32,
 }
 
 /// What's written to Meta, not sent: the words, what they quote, and the notebook open then.
@@ -115,7 +129,7 @@ fn a_kept_window_reads_back_whole_and_one_with_less_in_it_too() {
         panel: KeptPanel { open: true, page: "git".into(), width: Some(420.) },
         maximised: Some((true, false)),
         keys: Some(Keys::Meta),
-        meta: KeptMeta { draft: MetaDraft { text: "Which?".into(), passages: quote, notebook: None }, caret: 3, scroll: Some(-80.), revert: Some(("u1".into(), MetaDraft::default())), ..Default::default() },
+        meta: KeptMeta { draft: MetaDraft { text: "Which?".into(), passages: quote, notebook: None }, caret: 3, read_at: Some(ReadAt { after: Some("u1".into()), rows: 2, into: 80. }), revert: Some(("u1".into(), MetaDraft::default())), ..Default::default() },
         ..Default::default()
     };
     let json = serde_json::to_string(&window).unwrap();

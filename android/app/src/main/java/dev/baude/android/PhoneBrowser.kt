@@ -247,5 +247,5 @@ fun PhoneBrowserButton(hostId: String, sid: String, name: String) {
     val ctx = LocalContext.current
     Mesh.tick.value
     if (!PhoneBrowser.offered(hostId)) return
-    IconButton(Adwaita.WebBrowser, "$name's browser on this phone") { PhoneBrowser.open(ctx, hostId, sid, name) }
+    IconButton(Adwaita.WebBrowser, Wording.BotBrowser.onThisPhone(bot = name)) { PhoneBrowser.open(ctx, hostId, sid, name) }
 }

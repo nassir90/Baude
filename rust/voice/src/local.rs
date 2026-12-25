@@ -1,3 +1,4 @@
+use client_core::copy::say;
 use super::*;
 use sherpa_onnx::*;
 use std::path::PathBuf;
@@ -33,7 +34,7 @@ pub struct Missing {
 }
 impl std::fmt::Display for Missing {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "{} isn't installed. Install it in Settings → Dependencies → Voice", self.name)
+        f.write_str(&say("speech.model_missing", &[("model", self.name.into())]))
     }
 }
 impl std::error::Error for Missing {}
@@ -81,7 +82,7 @@ fn parakeet(model: &str) -> Result<Arc<Offline>> {
     m.tokens = path(model, "tokens.txt");
     m.num_threads = 4;
     let decoder = Arc::new(Offline {
-        decoder: OfflineRecognizer::create(&cfg).context("Could not load Parakeet TDT")?,
+        decoder: OfflineRecognizer::create(&cfg).with_context(|| say("speech.parakeet_unread", &[]))?,
         whisper: false,
     });
     if cache.is_none() {
@@ -119,7 +120,7 @@ pub(super) fn asr(input: picker::Input) -> Result<Arc<Offline>> {
     m.tokens = path(ASR, "base.en-tokens.txt");
     m.num_threads = 4;
     Ok(Arc::new(Offline {
-        decoder: OfflineRecognizer::create(&cfg).context("Could not load Whisper")?,
+        decoder: OfflineRecognizer::create(&cfg).with_context(|| say("speech.whisper_unread", &[]))?,
         whisper: true,
     }))
 }
@@ -147,7 +148,7 @@ pub(super) fn vad(fast: bool) -> Result<VoiceActivityDetector> {
         num_threads: 1,
         ..Default::default()
     };
-    VoiceActivityDetector::create(&cfg, 32.).context("Could not load Silero")
+    VoiceActivityDetector::create(&cfg, 32.).with_context(|| say("speech.silero_unread", &[]))
 }
 pub(super) fn tts(voice: &str) -> Result<(OfflineTts, GenerationConfig)> {
     let mut cfg = OfflineTtsConfig::default();
@@ -163,7 +164,7 @@ pub(super) fn tts(voice: &str) -> Result<(OfflineTts, GenerationConfig)> {
         voice_embedding_cache_capacity: 4,
     };
     Ok((
-        OfflineTts::create(&cfg).context("Could not load Pocket TTS")?,
+        OfflineTts::create(&cfg).with_context(|| say("speech.pocket_unread", &[]))?,
         voice_prompt(voice)?,
     ))
 }
@@ -172,7 +173,7 @@ fn voice_prompt(voice: &str) -> Result<GenerationConfig> {
     if !std::path::Path::new(&sample).is_file() {
         bail!(dependencies::POCKET);
     }
-    let wave = Wave::read(&sample).with_context(|| format!("Could not read the voice sample {sample}"))?;
+    let wave = Wave::read(&sample).with_context(|| say("speech.sample_unread", &[("sample", sample.as_str().into())]))?;
     let prompt = GenerationConfig {
         speed: 1.,
         reference_audio: Some(wave.samples().to_vec()),
@@ -212,7 +213,7 @@ pub async fn run(
     settings: picker::Settings,
     mlx: Option<super::mlx::Endpoint>,
 ) -> Result<()> {
-    let _ = events.send(Event::Status("Loading Pocket…".into()));
+    let _ = events.send(Event::Status(say("speech.loading_pocket", &[])));
     let fast = settings.input == picker::Input::Streaming;
     let detector = vad(fast || settings.input.transducer().is_some() || settings.input == picker::Input::ParakeetMlx)?;
     let (live, live_rx) = mpsc::unbounded_channel();
@@ -317,7 +318,7 @@ pub async fn run(
                     return;
                 }
             };
-            let _ = out.send(Event::Status("Listening".into()));
+            let _ = out.send(Event::Status(say("voice.widget_listening", &[])));
             while let Some(samples) = word_rx.blocking_recv() {
                 if out.is_closed() {
                     return;
@@ -339,7 +340,7 @@ pub async fn run(
                     text
                 };
                 let _ = out.send(Event::Said(text));
-                let _ = out.send(Event::Status("Listening".into()));
+                let _ = out.send(Event::Status(say("voice.widget_listening", &[])));
             }
         })?;
     let mut samples = Vec::new();
@@ -348,10 +349,10 @@ pub async fn run(
         let input = tokio::select! {
             cmd = commands.recv() => {
                 let Some(text) = cmd else { return Ok(()) };
-                speech.send(text).context("Speech worker stopped")?;
+                speech.send(text).with_context(|| say("speech.speech_stopped", &[]))?;
                 continue;
             }
-            input = frames.recv() => input.context("Microphone disconnected")?,
+            input = frames.recv() => input.with_context(|| say("speech.microphone_gone", &[]))?,
         };
         samples.extend(input.chunks_exact(3).map(|s| (s[0] + s[1] + s[2]) / 3.));
         while samples.len() >= 512 {
@@ -360,7 +361,7 @@ pub async fn run(
                 // Preserve the onset while Silero confirms speech.
                 if talking {
                     live.send(streaming::Input::Audio(samples[..512].to_vec()))
-                        .context("Recognition stopped")?;
+                        .with_context(|| say("speech.recognition_stopped", &[]))?;
                 } else {
                     if preroll.len() >= PRE_ROLL {
                         preroll.drain(..512);
@@ -368,7 +369,7 @@ pub async fn run(
                     preroll.extend(samples[..512].iter().copied());
                     if detector.detected() {
                         live.send(streaming::Input::Audio(preroll.drain(..).collect()))
-                            .context("Recognition stopped")?;
+                            .with_context(|| say("speech.recognition_stopped", &[]))?;
                     }
                 }
             }
@@ -382,13 +383,13 @@ pub async fn run(
             while !detector.is_empty() {
                 if fast {
                     live.send(streaming::Input::End)
-                        .context("Recognition stopped")?;
+                        .with_context(|| say("speech.recognition_stopped", &[]))?;
                     preroll.resize(PRE_ROLL, 0.);
                     talking = false;
                 } else if let Some(segment) = detector.front() {
                     words
                         .send(segment.samples().to_vec())
-                        .context("Recognition worker stopped")?;
+                        .with_context(|| say("speech.recognition_worker_stopped", &[]))?;
                 }
                 detector.pop();
             }

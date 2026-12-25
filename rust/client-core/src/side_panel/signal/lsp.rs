@@ -4,6 +4,7 @@
 //! definition a code name means where the code uses it (previous.job_id: whatever previous is there). The
 //! protocol's messages are lsp-types'; the framing (Content-Length, JSON-RPC) is here.
 
+use crate::copy::say;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::{BufRead, BufReader, Read, Write},
@@ -132,10 +133,10 @@ pub fn commands() -> BTreeMap<&'static str, Vec<String>> {
 /// The pinned servers installed into lsp_dir() with npm (lsp_fetch): Ok(what) or Err(why). A minute or so: run it
 /// off the main loop.
 pub fn fetch() -> Result<String, String> {
-    let node = node().ok_or("they need Node.js (node and npm), which isn't installed")?;
+    let node = node().ok_or_else(|| say("signal_reason.lsp_no_node", &[]))?;
     let npm = node.with_file_name("npm");
     if !npm.is_file() {
-        return Err("they need Node.js (node and npm), which isn't installed".into());
+        return Err(say("signal_reason.lsp_no_node", &[]));
     }
     let folder = lsp_dir();
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
@@ -163,27 +164,21 @@ pub fn fetch() -> Result<String, String> {
         .env("PATH", path)
         .stdin(Stdio::null())
         .output()
-        .map_err(|e| format!("npm failed ({e})"))?;
+        .map_err(|e| say("signal_reason.npm_not_run", &[("why", e.to_string().into())]))?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!(
-            "npm failed: {}",
-            err.lines()
+        return Err(say("signal_reason.npm_failed", &[("why", (err.lines()
                 .last()
                 .unwrap_or("")
                 .chars()
                 .take(200)
-                .collect::<String>()
-        ));
+                .collect::<String>()).to_string().into())]));
     }
-    Ok(format!(
-        "fetched {}",
-        PACKAGES
+    Ok(say("signal_reason.npm_fetched", &[("what", (PACKAGES
             .iter()
             .map(|(n, v)| format!("{n} {v}"))
             .collect::<Vec<_>>()
-            .join(", ")
-    ))
+            .join(", ")).to_string().into())]))
 }
 
 /// A file's language, as the servers name it (REF_LSP_LANG).
@@ -890,9 +885,7 @@ impl Signal {
                 continue;
             };
             self.update(|st| {
-                st.activity = Some(format!(
-                    "Asking a language server about {name} ({path}:{n})…"
-                ))
+                st.activity = Some(say("signal_reason.asking_lsp", &[("name", name.to_string().into()), ("path", path.to_string().into()), ("n", n.to_string().into())]))
             });
             let full = Path::new(&self.root).join(path);
             let at = col(text, i + name.len() - last.len());
@@ -913,7 +906,7 @@ impl Signal {
             }
         }
         let parts: Vec<&str> = name.split('.').collect();
-        let mut how = "where the code uses it";
+        let mut how = say("signal_reason.how_used", &[]);
         // (Class.member.member: each member in its class, on through its type: _lsp_chain)
         if found.is_empty()
             && outside.is_empty()
@@ -921,7 +914,7 @@ impl Signal {
             && parts[0].starts_with(|c: char| c.is_ascii_uppercase())
         {
             found = self.lsp_chain(repo, &parts);
-            how = "through the members of the first name's class";
+            how = say("signal_reason.how_members", &[]);
         }
         // (a name the patterns found no definition of: a symbol of that name in the project of a file that uses it)
         if found.is_empty()
@@ -939,7 +932,7 @@ impl Signal {
                     found.push((rel, line));
                 }
             }
-            how = "among the symbols of the packages that use it";
+            how = say("signal_reason.how_symbols", &[]);
         }
         self.update(|st| st.activity = None);
         if !found.is_empty() {
@@ -995,7 +988,7 @@ impl Signal {
                 name.clone()
             };
             if found.len() > 1 {
-                r.reason = format!("{} definitions, by a language server {how}", found.len());
+                r.reason = say("signal_reason.lsp_definitions", &[("n", found.len().to_string().into()), ("how", how.to_string().into())]);
             }
             r.data.lsp = Some(how.into());
             r.locations = locs;
@@ -1004,7 +997,7 @@ impl Signal {
         let (path, line, what) = outside.into_iter().next()?;
         let mut r = Ref::new(surface, "external", "resolved");
         r.canonical = name;
-        r.data.note = Some(format!("Defined {what}"));
+        r.data.note = Some(say("signal_reason.defined", &[("what", what.to_string().into())]));
         r.data.lsp = Some(how.into());
         r.locations.push(Loc::new("definition", &path, Some(line)));
         Some(r)
@@ -1103,25 +1096,25 @@ impl Signal {
             .unwrap()
             .captures(&real)
         {
-            return Err(format!("in the Python package {}", &c[1]));
+            return Err(say("signal_reason.in_python", &[("name", (&c[1]).to_string().into())]));
         }
         if regex::Regex::new(r"/typeshed[^/]*/stdlib/|/lib/python3[\d.]*/")
             .unwrap()
             .is_match(&real)
         {
-            return Err("in the Python standard library".into());
+            return Err(say("signal_reason.in_stdlib", &[]));
         }
         if let Some(c) = regex::Regex::new(r"/node_modules/((?:@[^/]+/)?[^/]+)/")
             .unwrap()
             .captures(&real)
         {
             return Err(if &c[1] == "typescript" {
-                "in TypeScript's own types".into()
+                say("signal_reason.in_typescript", &[])
             } else {
-                format!("in the npm package {}", &c[1])
+                say("signal_reason.in_npm", &[("name", (&c[1]).to_string().into())])
             });
         }
-        Err("outside the repository".into())
+        Err(say("signal_reason.outside", &[]))
     }
 }
 

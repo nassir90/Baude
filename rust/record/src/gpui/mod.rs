@@ -119,6 +119,9 @@ pub fn run(launch: Launch) -> ExitCode {
             let launch = launch.clone();
             let snapshot = launch.snapshot.clone();
             let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
+            // (a scene that only measures quits when it's done)
+            #[cfg(feature = "snapshot")]
+            let measures = frontend_gpui::opening_probe::chat(&launch.scene).is_some();
             // (opened once the app's running, as Multiplex's: an X11 window opened before that is never drawn)
             cx.spawn(async move |cx| {
                 let opened = cx.open_window(
@@ -152,6 +155,8 @@ pub fn run(launch: Launch) -> ExitCode {
                 );
                 match opened.await {
                     Ok(window) => {
+                        #[cfg(feature = "snapshot")]
+                        let snapshot = snapshot.filter(|_| !measures);
                         if let Some(path) = snapshot {
                             frontend_gpui::snapshot::once_settled(window.into(), path, "record", cx);
                         }
@@ -826,6 +831,18 @@ impl Record {
         let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-summary:", "meta-behind:"].iter().any(|p| s.starts_with(p))).cloned().collect();
         if !steps.is_empty() {
             me.meta_scene(steps, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(chat) = frontend_gpui::opening_probe::chat(&launch.scene) {
+            me.meta_open_scene(chat, true, window, cx);
+        }
+        // (meta-back:CHAT, or CHAT@UUID:ROWS: that conversation in Meta come back to, for a shot of it; read that many rows
+        // from that message of yours)
+        #[cfg(feature = "snapshot")]
+        if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-back:")) {
+            let (chat, at) = chat.split_once('@').map_or((chat, None), |(chat, at)| (chat, Some(at)));
+            me.meta_read_at_scene(at);
+            me.meta_open_scene(chat.to_owned(), false, window, cx);
         }
         // (meta-tool:NAME:JSON, each in turn: Meta's tool run as its call is, once the notebook's open)
         #[cfg(feature = "snapshot")]
@@ -1750,9 +1767,9 @@ impl Record {
             .chain(self.hosted.books.iter())
             .map(|n| n.full_name().to_lowercase())
             .collect();
-        let (mut name, mut n) = ("Untitled".to_string(), 2);
+        let (mut name, mut n) = (say("record.untitled", &[]), 2);
         while used.contains(&name.to_lowercase()) {
-            name = format!("Untitled {n}");
+            name = say("record.untitled_n", &[("n", n.to_string().into())]);
             n += 1;
         }
         name
@@ -1776,7 +1793,7 @@ impl Record {
                 }
             };
             self.show(Some(&id), window, cx);
-            self.ask_rename(&format!("New {}", book(false)), &say("common.create", &[]), window, cx);
+            self.ask_rename(&say("record.new_book", &[("book", book(false).into())]), &say("common.create", &[]), window, cx);
             return;
         }
         let id = match self.store.notebooks.iter().find(|n| n.is_blank()) {
@@ -1790,7 +1807,7 @@ impl Record {
         };
         self.show(Some(&id), window, cx);
         self.ask_rename(
-            &format!("New {}", book(false)),
+            &say("record.new_book", &[("book", book(false).into())]),
             &say("common.create", &[]),
             window,
             cx,
@@ -1946,9 +1963,8 @@ impl Record {
             return;
         };
         Self::ask_sure(
-            format!("Delete {name}?"),
-            // (one page: "1 page", not "1 pages")
-            format!("Its notes ({n} page{}) go with it.", if n == 1 { "" } else { "s" }),
+            say("tasks.delete_heading", &[("name", name.into())]),
+            say("record.delete_notes", &[("n", n.into())]),
             say("common.delete", &[]),
             window,
             cx,
@@ -2199,10 +2215,10 @@ impl Record {
         }
         let body = under
             .as_ref()
-            .map(|u| format!("Under {u}"))
+            .map(|u| say("record.under", &[("page", u.as_str().into())]))
             .unwrap_or_default();
         Self::ask_text(
-            "New page".into(),
+            say("record_meta.new_page", &[]),
             body,
             String::new(),
             String::new(),
@@ -2230,7 +2246,7 @@ impl Record {
             return;
         }
         Self::ask_sure(
-            format!("Delete {}?", short_page(&page)),
+            say("tasks.delete_heading", &[("name", short_page(&page).into())]),
             String::new(),
             say("common.delete", &[]),
             window,
@@ -2300,7 +2316,7 @@ impl Record {
             // (a bookmark's source, its chat (BaudeInternal#621): opened as a citation's is, from its top)
             LinkTo::Uri(uri) if bookmark_chat(&uri).is_some() => {
                 let Some(path) = bookmark_chat(&uri).and_then(|s| client_core::record::transcripts::session_path(&s)) else {
-                    return self.toast("That chat isn't on this computer", window, cx);
+                    return self.toast(say("record.chat_elsewhere", &[]), window, cx);
                 };
                 return self.open_chat(&path.to_string_lossy(), true, cx);
             }
@@ -2354,7 +2370,7 @@ impl Record {
     fn open_citation(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         use client_core::record::transcripts::{parse_citation, session_path};
         let Some((cite, path)) = parse_citation(url).and_then(|c| session_path(&c.session).map(|p| (c, p))) else {
-            return self.toast("That chat isn't on this computer", window, cx);
+            return self.toast(say("record.chat_elsewhere", &[]), window, cx);
         };
         let path = std::fs::canonicalize(&path).unwrap_or(path).to_string_lossy().into_owned();
         self.open_chat(&path, true, cx);
@@ -2386,7 +2402,7 @@ impl Record {
         let chat = OpenChat {
             path: path.clone(),
             title: if title.is_empty() {
-                "Untitled chat".into()
+                say("record.untitled_chat", &[])
             } else {
                 title
             },
@@ -2438,7 +2454,7 @@ impl Record {
     }
 
     fn choose_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(say("panes.search", &[])));
         let found: Entity<Vec<Recent>> = cx.new(|_| Vec::new());
         let f = found.clone();
         // (a Bot's thread titled with its Bot's name)
@@ -2496,7 +2512,7 @@ impl Record {
                                 ),
                         )
                         .when(now - s.mtime < 180.0, |el| {
-                            el.child(div().text_xs().text_color(cx.theme().success).child("live"))
+                            el.child(div().text_xs().text_color(cx.theme().success).child(say("record.live", &[])))
                         })
                         .cursor_pointer().on_click(move |_, window, cx| {
                             let path = path.to_string_lossy().into_owned();
@@ -2516,7 +2532,7 @@ impl Record {
                         .w_full()
                         .text_center()
                         .font_weight(gpui::FontWeight::BOLD)
-                        .child("Open a chat"),
+                        .child(say("record.open_chat", &[])),
                 )
                 .w(px(560.))
                 .h(px(620.))
@@ -2559,7 +2575,7 @@ impl Record {
         };
         let (path, title) = (c.chat.path.clone(), c.chat.title.clone());
         Self::ask_text(
-            "Rename chat".into(),
+            say("record.rename_chat", &[]),
             String::new(),
             String::new(),
             title.clone(),
@@ -2572,7 +2588,7 @@ impl Record {
                     return;
                 }
                 if let Err(e) = rename_chat(Path::new(&path), &typed) {
-                    this.toast(format!("Couldn't rename the chat: {e}"), window, cx);
+                    this.toast(say("record.couldnt_rename_chat", &[("why", e.to_string().into())]), window, cx);
                     return;
                 }
                 if let Some(Tab::Chat(c)) = this
@@ -2606,7 +2622,7 @@ impl Record {
     fn restart_onto(&mut self, program: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
         let Some(program) = program.or_else(client_core::restart::program_path) else {
-            return self.toast("no executable", window, cx);
+            return self.toast(say("record.no_program", &[]), window, cx);
         };
         let mut command = std::process::Command::new(program);
         command.args(std::env::args_os().skip(1));
@@ -2916,9 +2932,9 @@ impl Record {
         match self.link_of(at) {
             Some(link) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-                self.toast("Link copied", window, cx);
+                self.toast(say("tabs.link_copied", &[]), window, cx);
             }
-            None => self.toast("This page has no link to copy", window, cx),
+            None => self.toast(say("tabs.no_link", &[]), window, cx),
         }
     }
 
@@ -2942,9 +2958,9 @@ impl Record {
         match found {
             Some(link) => {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(link));
-                self.toast("Citation link copied", window, cx);
+                self.toast(say("record.citation_copied", &[]), window, cx);
             }
-            None => self.toast("Select a passage to cite first", window, cx),
+            None => self.toast(say("record.cite_first", &[]), window, cx),
         }
     }
 
@@ -2958,24 +2974,24 @@ impl Record {
             (0..c.records.items.len()).any(|i| said_view(&view, c, i)).then_some(passage)
         });
         let Some(passage) = passage.filter(|p| !p.trim().is_empty()) else {
-            return self.toast("Select a passage to bookmark first", window, cx);
+            return self.toast(say("bookmarks.nothing_selected", &[]), window, cx);
         };
         let session = Path::new(&c.chat.path).file_stem().and_then(|s| s.to_str()).unwrap_or_default().to_string();
         let bookmark = Bookmark::new(passage.trim(), "", Some(Source::chat(&c.chat.title, &session)));
         let Some(book) = self.notebook_mut() else {
-            return self.toast("Pick a notebook to keep the bookmark in first", window, cx);
+            return self.toast(say("record.bookmark_where", &[]), window, cx);
         };
         let name = book.full_name();
         add_to_notebook(book, &bookmark);
         self.save_now();
         self.reread_notes(window, cx);
-        self.toast(format!("Bookmarked on {name}'s Bookmarks page"), window, cx);
+        self.toast(say("bookmarks.added_notebook", &[("notebook", name.into())]), window, cx);
         cx.notify();
     }
 
     fn copy_transcript(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Tab::Chat(c)) = self.tabs.get(self.selected) else {
-            self.toast("No chat open", window, cx);
+            self.toast(say("record.no_chat_open", &[]), window, cx);
             return;
         };
         // (Baude's report of it (client_core::transcript_report, Baude's Copy Transcript for an Issue): App Record,
@@ -3009,7 +3025,7 @@ impl Record {
         head.insert(1, ("Chat".into(), chat.title.clone()));
         let text = report::report(&head, entries, report::REPORT_MOST);
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
-        self.toast("Transcript copied", window, cx);
+        self.toast(say("window.transcript_copied", &[]), window, cx);
     }
 
     fn ask_export(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -3023,7 +3039,7 @@ impl Record {
         };
         let extras = cx.new(|_| false);
         let me = cx.entity().downgrade();
-        let heading = format!("Export {name}");
+        let heading = say("record.export", &[("name", name.as_str().into())]);
         window.open_dialog(cx, move |dialog, window, cx| {
             let (extras2, notebooks, name, me) =
                 (extras.clone(), notebooks.clone(), name.clone(), me.clone());
@@ -3036,14 +3052,12 @@ impl Record {
                     div()
                         .id("extras-tip")
                         .tooltip(|window, cx| {
-                            gpui_kit::tooltip::Tooltip::new(
-                                "What's shown of the chats named in its notes, and what's been looked up in their folders",
-                            )
+                            gpui_kit::tooltip::Tooltip::new(say("record.extras_tip", &[]))
                             .build(window, cx)
                         })
                         .child(
                             gpui_kit::checkbox::Checkbox::new("extras")
-                                .label("Include glossary and chats")
+                                .label(say("record.extras", &[]))
                                 .checked(on)
                                 .on_click(move |v, _, cx| {
                                     toggled.update(cx, |x, cx| {
@@ -3056,7 +3070,7 @@ impl Record {
                 ),
                 tall: 20.,
                 cancel: say("common.cancel", &[]).into(),
-                ok: "Export…".into(),
+                ok: say("record.export_button", &[]).into(),
                 kind: AlertKind::Suggested,
             }
             .dialog(
@@ -3091,8 +3105,8 @@ impl Record {
                             })
                             .await;
                         let said = match r {
-                            Ok(()) => format!("Exported to {shown}"),
-                            Err(e) => format!("Couldn't export: {e}"),
+                            Ok(()) => say("record.exported", &[("path", shown.to_string().into())]),
+                            Err(e) => say("record.couldnt_export", &[("why", e.into())]),
                         };
                         let _ = me.update(cx, |_, cx| {
                             if let Some(w) = cx.windows().first() {
@@ -3198,9 +3212,9 @@ impl Record {
         }
         let mut wanted: Vec<(bool, String, Vec<Notebook>)> = Vec::new();
         if let Some(n) = self.notebook() {
-            wanted.push((false, format!("Export {}…", book(false)), vec![n.clone()]));
+            wanted.push((false, say("record.export_menu", &[("name", book(false).into())]), vec![n.clone()]));
         }
-        wanted.push((true, format!("Export All {}…", book(true)), self.store.notebooks.clone()));
+        wanted.push((true, say("record.export_all", &[("books", book(true).into())]), self.store.notebooks.clone()));
         self.export_rows = wanted.iter().map(|(all, title, _)| (*all, title.clone(), None)).collect();
         for (at, (_, _, notebooks)) in wanted.into_iter().enumerate() {
             let visit = self.host_pages.visit.clone();
@@ -3208,8 +3222,8 @@ impl Record {
             cx.spawn(async move |this, cx| {
                 let (alone, whole) = task.await;
                 let said = match whole {
-                    Some(whole) => format!("{}, or {} with glossary and chats", size_said(alone), size_said(whole)),
-                    None => format!("{}; with glossary and chats, not known", size_said(alone)),
+                    Some(whole) => say("record.size_both", &[("size", size_said(alone).into()), ("whole", size_said(whole).into())]),
+                    None => say("record.size_alone", &[("size", size_said(alone).into())]),
                 };
                 let _ = this.update(cx, |this, cx| {
                     if !this.accepts_settings(&visit) { return; }
@@ -3256,7 +3270,7 @@ impl Record {
         let version = kit::action_row(said, Some(when.into()), vec![], vec![], look).into_any_element();
         let backup = switch_row(
             "backup",
-            "Include glossary and chats in backup".into(),
+            say("record.extras_backup", &[]),
             Some(short_dir(&backup_zip().to_string_lossy())),
             self.store.backup_all,
             cx,
@@ -3275,7 +3289,7 @@ impl Record {
                     .cursor_pointer()
                     .child(kit::action_row(
                         title,
-                        Some(size.unwrap_or_else(|| "Working out size…".into()).into()),
+                        Some(size.unwrap_or_else(|| say("record.size_working", &[])).into()),
                         vec![],
                         vec![kit::icon("adwaita/go-next-symbolic.svg", 16.).text_color(look.dim).into_any_element()],
                         look,
@@ -3379,7 +3393,7 @@ impl Record {
                 .id(id)
                 .when(id == "new-book", |el| el.tooltip(|window, cx| {
                     let shortcut = if cfg!(target_os = "macos") { "⌘N" } else { "Ctrl+N" };
-                    gpui_kit::tooltip::Tooltip::new(format!("New {} ({shortcut})", book(false))).build(window, cx)
+                    gpui_kit::tooltip::Tooltip::new(say("record.new_book_tip", &[("book", book(false).into()), ("shortcut", shortcut.into())])).build(window, cx)
                 }))
                 .size(px(24.))
                 .flex()
@@ -3418,7 +3432,7 @@ impl Record {
         let m = me.clone();
         let pages_head = heading(
             tree::MARGIN + tree::FOLD_SIZE + 2.,
-            title("Pages".into(), true).into_any_element(),
+            title(say("record.pages", &[]), true).into_any_element(),
             Some(plus("new-page", Box::new(move |window, cx| m.update(cx, |this, cx| this.ask_new_page(None, window, cx))))),
         );
         let depths: Vec<usize> = order.iter().map(|n| n.matches(':').count()).collect();
@@ -4181,7 +4195,7 @@ impl Record {
                         .text_xl()
                         .font_weight(gpui::FontWeight::BOLD)
                         .text_color(theme.muted_foreground)
-                        .child("Nothing said yet")
+                        .child(say("record.nothing_said", &[]))
                         .into_any_element();
                 }
                 // (each message a child of what scrolls, so a citation's can be scrolled to: as wide as the column)
@@ -4264,7 +4278,7 @@ impl Record {
                 .justify_center()
                 .text_color(theme.muted_foreground)
                 .child(if self.current.is_none() {
-                    format!("Make a {}", book(false))
+                    say("record.make_book", &[("book", book(false).into())])
                 } else {
                     String::new()
                 })
@@ -4575,7 +4589,7 @@ impl Render for Record {
             .selected(self.side) // (pressed while the bar's shown, as the gtk-rs window's toggle)
             .icon(gpui_kit::Icon::empty().path("adwaita/sidebar-show-symbolic.svg"))
             // (its key said, as GTK's (C-580))
-            .tooltip(if cfg!(target_os = "macos") { "Notebooks and pages (⌘B)" } else { "Notebooks and pages (Ctrl+B)" })
+            .tooltip(say("record.side_tip", &[("shortcut", (if cfg!(target_os = "macos") { "⌘B" } else { "Ctrl+B" }).into())]))
             .on_click(move |_, _, cx| {
                 m.update(cx, |this, cx| {
                     this.side = !this.side;
@@ -5084,7 +5098,7 @@ fn bookmark_chat(uri: &str) -> Option<String> {
 fn page_menu(menu: PopupMenu, me: Entity<Record>, page: String) -> PopupMenu {
     let (a, b, c) = (me.clone(), me.clone(), me);
     let (p1, p2, p3) = (page.clone(), page.clone(), page.clone());
-    let menu = menu.item(PopupMenuItem::new("New Page…").on_click(move |_, window, cx| {
+    let menu = menu.item(PopupMenuItem::new(say("record.new_page_menu", &[])).on_click(move |_, window, cx| {
         a.update(cx, |this, cx| this.ask_new_page(Some(p1.clone()), window, cx))
     }));
     if page == HOME {
@@ -5183,8 +5197,8 @@ impl Record {
         let look = frontend_gpui::prefs_kit::Look::of(cx);
         let mut sections: Vec<Vec<gpui::AnyElement>> = vec![
             vec![
-                menu_ui::item_row("rmenu-open", "Open a Chat…", None, None, true, look, cx, |r: &mut Record, w, cx| r.choose_chat(w, cx)),
-                menu_ui::item_row("rmenu-link", "Copy Link to This Page", None, None, true, look, cx, |r: &mut Record, w, cx| {
+                menu_ui::item_row("rmenu-open", say("record.open_chat_menu", &[]), None, None, true, look, cx, |r: &mut Record, w, cx| r.choose_chat(w, cx)),
+                menu_ui::item_row("rmenu-link", say("tabs.copy_link_to_page", &[]), None, None, true, look, cx, |r: &mut Record, w, cx| {
                     let at = r.selected;
                     r.copy_link(at, w, cx)
                 }),
@@ -5269,10 +5283,10 @@ impl Record {
             sections.push(vec![usage]);
         }
         sections.push(vec![
-            menu_ui::item_row("rmenu-export", format!("Export {}…", "Notebook"), None, None, true, look, cx, |r: &mut Record, w, cx| {
+            menu_ui::item_row("rmenu-export", say("record.export_menu", &[("name", book(false).into())]), None, None, true, look, cx, |r: &mut Record, w, cx| {
                 r.ask_export(false, w, cx)
             }),
-            menu_ui::item_row("rmenu-export-all", "Export All Notebooks…", None, None, true, look, cx, |r: &mut Record, w, cx| {
+            menu_ui::item_row("rmenu-export-all", say("record.export_all", &[("books", book(true).into())]), None, None, true, look, cx, |r: &mut Record, w, cx| {
                 r.ask_export(true, w, cx)
             }),
         ]);
@@ -5887,7 +5901,7 @@ impl frontend_gpui::palette::PaletteHost for Record {
         match &item.target {
             RefTarget::Chat { item: chat, .. } => match client_core::record::transcripts::session_path(&chat.id) {
                 Some(path) => self.open_chat(&path.to_string_lossy(), true, cx),
-                None => self.toast("That chat isn't on this computer", window, cx),
+                None => self.toast(say("record.chat_elsewhere", &[]), window, cx),
             },
             RefTarget::Name { .. } => frontend_gpui::signal_ui::open_project_name(self, item, window, cx),
         }
@@ -6194,6 +6208,6 @@ impl frontend_gpui::settings_ui::SettingsHost for Record {
 
     fn theme_next_start(&self) -> Option<String> {
         let picked = self.res_settings.theme().map(str::to_owned);
-        (picked != self.started_theme).then(|| "Record takes it from its next start".to_owned())
+        (picked != self.started_theme).then(|| say("record.theme_next_start", &[]))
     }
 }

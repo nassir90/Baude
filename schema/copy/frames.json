@@ -1,0 +1,25 @@
+{
+  "description": "Frames: a pane or a window that shows a terminal, a browser, a cluster or Docker beside a chat.",
+  "messages": {
+    "install_dep": "Install {$dep} in Settings → Dependencies",
+    "context_gone": "Context no longer available",
+    "unread": "Could not read resources",
+    "no_contexts": "Could not load contexts",
+    "pick_context": "Select a current context on the host",
+    "unknown_resource": "Unknown resource",
+    "no_context_name": "Missing context name",
+    "loading": "Loading…",
+    "no_resources": "No resources",
+    "new_frame": "New Frame",
+    "quad": "Toggle chat, browser and two terminals",
+    "choose_host": "Choose a host first",
+    "unknown_view": "Unknown frame view",
+    "window_closed": "Baude window closed",
+    "terminal_n": "Terminal {$n}",
+    "add_terminal": "+ Terminal",
+    "add_tab": "+ Tab",
+    "own_window": "Use a separate window for this view",
+    "no_host": "Choose a connected host first",
+    "own_chat_stays": "The window's own chat stays: close the others"
+  }
+}

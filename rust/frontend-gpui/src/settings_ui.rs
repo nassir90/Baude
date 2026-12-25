@@ -454,7 +454,7 @@ pub fn shared_rows<H: SettingsHost>(host: &mut H, rebuild: bool, look: Look, cx:
     let picked = s.accent().map(str::to_owned);
     let system = crate::accent::system_primary(cx);
     let mut accents = vec![(
-        "System".to_owned(),
+        say("shared_settings.system", &[]),
         Some(dot(system)),
         picked.is_none(),
         None,
@@ -625,14 +625,14 @@ pub fn running_code_font() -> String {
 pub fn launcher_toggled(on: bool, accent: Option<&str>) -> String {
     if on {
         match app_list::install_all(accent) {
-            Ok(paths) => format!("added to {}: {}", app_list::place(), paths.first().map(|p| p.display().to_string()).unwrap_or_default()),
-            Err(e) => format!("launcher: {e}"),
+            Ok(paths) => say("install.launcher_added", &[("place", app_list::place().to_string().into()), ("path", paths.first().map(|p| p.display().to_string()).unwrap_or_default().into())]),
+            Err(e) => say("install.launcher_failed", &[("why", e.to_string().into())]),
         }
     } else {
         match app_list::uninstall_all() {
-            Ok(gone) if !gone.is_empty() => format!("removed from {}", app_list::place()),
-            Ok(_) => "launcher was not installed".into(),
-            Err(e) => format!("launcher: {e}"),
+            Ok(gone) if !gone.is_empty() => say("install.launcher_removed", &[("place", app_list::place().to_string().into())]),
+            Ok(_) => say("install.launcher_not_installed", &[]),
+            Err(e) => say("install.launcher_failed", &[("why", e.to_string().into())]),
         }
     }
 }

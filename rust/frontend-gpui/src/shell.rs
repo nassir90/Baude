@@ -312,7 +312,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 || cycle_probe::rest(&launch.scene).is_some()
                 || bar_probe::step(&launch.scene).is_some()
                 || switch_probe::rounds(&launch.scene).is_some()
-                || meta_long_probe::turns(&launch.scene).is_some();
+                || meta_long_probe::turns(&launch.scene).is_some()
+                || meta_long_probe::opens(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame" || s == "copy-tags:frame");
@@ -1094,11 +1095,11 @@ impl Shell {
                 let client = network.client(&host);
                 let task = runtime.spawn(async move {
                     let Some(client) = client else {
-                        return client_core::side_panel::git::GitReply::Error("the server isn't there".into());
+                        return client_core::side_panel::git::GitReply::Error(say("hosts.not_there", &[]));
                     };
                     tokio::time::timeout(Duration::from_secs(60), request.send(&client))
                         .await
-                        .unwrap_or_else(|_| client_core::side_panel::git::GitReply::Error("the server didn't answer".into()))
+                        .unwrap_or_else(|_| client_core::side_panel::git::GitReply::Error(say("hosts.no_answer", &[])))
                 });
                 Box::pin(async move {
                     task.await
@@ -1873,6 +1874,10 @@ impl Shell {
         if let Some(turns) = meta_long_probe::turns(&launch.scene) {
             Self::meta_long(turns, window.window_handle(), cx);
         }
+        #[cfg(feature = "snapshot")]
+        if let Some(chat) = meta_long_probe::opens(&launch.scene) {
+            Self::meta_open(chat, window.window_handle(), cx);
+        }
         if let Some(rounds) = cycle_probe::rounds(&launch.scene).or(cycle_probe::rest(&launch.scene).map(|_| 0)) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
@@ -2571,13 +2576,14 @@ impl Shell {
             self.list.set_follow_mode(gpui::FollowMode::Tail);
         } else if self.history.rebuilds != rebuilds {
             // (read again from the start, an earlier page come: every block may differ, but the newest are as they
-            // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
+            // were, so what's in sight is kept in sight: the same block at the same
             // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
             // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
             // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
             // 50-70 ms on each older page)
-            let list = self.list.clone();
-            wells::keep_in_sight(&list, || self.reshape_rebuilt());
+            let (top, old) = (frontend_gpui::talk_list::InSight::of(&self.list), Rc::clone(&self.shown));
+            self.reshape_rebuilt();
+            top.keep(&self.list, &old, &self.shown);
         } else if grew {
             // (the blocks streaming in again too: a reply grows in place)
             self.reshape(Some(settled.min(before).min(now)));
@@ -2902,7 +2908,7 @@ impl Shell {
     /// What each block drawn keeps its views by, and which turns can be reverted: made as the blocks are, not hashed
     /// every frame.
     fn rekey(&mut self) {
-        self.shown_keys = Rc::new(view::block_keys(&self.shown));
+        self.shown_keys = Rc::new(frontend_gpui::talk_list::block_keys(&self.shown));
         self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
     }
 
@@ -2914,7 +2920,7 @@ impl Shell {
         if anew {
             self.list.reset(new.len());
         } else {
-            wells::reshape_rows(&self.list, &old, &new);
+            frontend_gpui::talk_list::reshape_rows(&self.list, &old, &new);
         }
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
@@ -3068,7 +3074,7 @@ impl Shell {
         }
         // (or its find's looking in it)
         let wanted = self.find.clone().filter(|find| find.read(cx).wants_earlier());
-        if !self.shown.is_empty() && (wells::near_top(&self.list) || wanted.is_some()) {
+        if (!self.shown.is_empty() || self.history.starts_partway()) && (frontend_gpui::talk_list::near_top(&self.list) || wanted.is_some()) {
             self.fetch_older(cx);
         }
         if let Some(find) = wanted {
@@ -3563,7 +3569,7 @@ impl Shell {
             })
         });
         let Some(item) = item else {
-            self.failure = Some(format!("@{session}: not found"));
+            self.failure = Some(say("window.not_found", &[("name", session.to_string().into())]));
             cx.notify();
             return;
         };

@@ -136,11 +136,7 @@ fun saidNothing(base: String, text: String, isError: Boolean): Boolean {
 val ASKS_PERSON = setOf("mcp__chat__ask_user", "mcp__chat__revise_ask")
 
 /** The ask an ask_user or revise_ask call made or put anew, or null. */
-fun askMade(text: String): String? = try {
-    var got = JSONObject(text)
-    got.optJSONArray("content")?.let { c -> got = JSONObject((0 until c.length()).joinToString("") { c.optJSONObject(it)?.optString("text").orEmpty() }) }
-    got.optString("ask").ifBlank { null }
-} catch (_: Exception) { null }
+fun askMade(text: String): String? = toolReply(text)?.optString("ask")?.ifBlank { null }
 
 /** A Bot's answer to its task's ask: drawn as "Answered <task>". */
 const val ANSWER_TASK = "mcp__mesh__answer_task"
@@ -157,16 +153,8 @@ fun answerLine(input: JSONObject): String {
     return first((input.opt("text") as? String).orEmpty())
 }
 
-/** What an answer_task call came back with (Codex's inside the MCP result it gives), or
- * null. */
-fun answerResult(text: String): JSONObject? {
-    var got = runCatching { JSONObject(text) }.getOrNull() ?: return null
-    got.optJSONArray("content")?.let { parts ->
-        got = runCatching { JSONObject((0 until parts.length()).joinToString("") { parts.optJSONObject(it)?.optString("text").orEmpty() }) }
-            .getOrNull() ?: return null
-    }
-    return if (got.opt("task") is String) got else null
-}
+/** What an answer_task call came back with, or null. */
+fun answerResult(text: String): JSONObject? = toolReply(text)?.takeIf { it.opt("task") is String }
 
 /** The mesh's tools that start a subagent on a host or message a chat there, which Baude draws as cards of their own. */
 val MESH_CHAT_TOOLS = setOf("mcp__mesh__start_session", "mcp__mesh__start_subagent", "mcp__mesh__message_chat")  // (start_subagent: its name before)

@@ -1005,10 +1005,53 @@ pub struct EditCard {
     pub pending: Option<String>,
 }
 
+/// The page edits in a conversation, each call's card told of whichever's drawn, and in whatever order.
 #[derive(Default)]
 pub struct EditCards {
+    /// Which call of an edit's was the last to succeed, and the edits proposed in it.
     latest: BTreeMap<String, String>,
-    proposals: BTreeMap<String, (String, String)>,
+    proposed: std::collections::BTreeSet<String>,
+    /// What a revision's edit was before it, by the revision's call.
+    before: BTreeMap<String, Proposal>,
+}
+
+#[derive(Clone)]
+struct Proposal {
+    page: String,
+    old: String,
+}
+
+/// A call that changes a page's words, as it was asked.
+struct EditCall {
+    id: Option<String>,
+    revises: bool,
+    page: String,
+    old: Option<String>,
+    new: String,
+}
+
+impl EditCall {
+    fn of(call: &crate::history::ToolCall) -> Option<Self> {
+        let tool = call.name.strip_prefix("mcp__app__").unwrap_or(&call.name);
+        if !matches!(tool, "propose_edit" | "revise_edit" | "edit_page") || call.failed || call.interrupted {
+            return None;
+        }
+        let args: Args = serde_json::from_value(call.input.clone()).ok()?;
+        call.input.get("new_text")?.as_str()?;
+        // edit_said includes the stable edit id in the transcript.
+        let id = match tool {
+            "revise_edit" => Some(args.id),
+            "propose_edit" => EditCards::result_id(call).map(str::to_owned),
+            _ => None,
+        };
+        Some(Self { id, revises: tool == "revise_edit", page: page_name(&args.page), old: args.old_text, new: args.new_text })
+    }
+
+    /// What it was to change, and where: a revision may leave both out, and has them of the edit it revises.
+    fn proposal(&self, before: Option<&Proposal>) -> Option<Proposal> {
+        let page = if self.revises { before?.page.clone() } else { self.page.clone() };
+        Some(Proposal { page, old: self.old.clone().or_else(|| before.map(|p| p.old.clone())).unwrap_or_default() })
+    }
 }
 
 impl EditCards {
@@ -1017,12 +1060,27 @@ impl EditCards {
     pub fn for_blocks<B: std::borrow::Borrow<crate::history::ChatBlock>>(blocks: &[B]) -> Self {
         use crate::history::ChatBlock;
         let mut cards = Self::default();
+        let mut proposals: BTreeMap<String, Proposal> = BTreeMap::new();
         let mut remember = |call: &crate::history::ToolCall| {
             let name = call.name.strip_prefix("mcp__app__").unwrap_or(&call.name);
-            if matches!(name, "propose_edit" | "revise_edit") && !call.failed && !call.interrupted
-                && let Some(id) = Self::result_id(call)
-            {
+            if !matches!(name, "propose_edit" | "revise_edit") || call.failed || call.interrupted {
+                return;
+            }
+            if let Some(id) = Self::result_id(call) {
                 cards.latest.insert(id.to_owned(), call.id.clone());
+                if name == "propose_edit" {
+                    cards.proposed.insert(id.to_owned());
+                }
+            }
+            let Some(edit) = EditCall::of(call) else { return };
+            let Some(id) = &edit.id else { return };
+            let before = proposals.get(id).cloned();
+            let now = edit.proposal(before.as_ref()).filter(|_| call.output.is_some());
+            if let Some(before) = before.filter(|_| edit.revises) {
+                cards.before.insert(call.id.clone(), before);
+            }
+            if let Some(now) = now {
+                proposals.insert(id.clone(), now);
             }
         };
         for block in blocks {
@@ -1035,37 +1093,19 @@ impl EditCards {
         cards
     }
 
-    /// The edits proposed in the blocks it was made for (for_blocks).
+    /// The edits proposed in the blocks it was made for (for_blocks): not those of before, only revised in them.
     pub fn proposed(&self) -> impl Iterator<Item = &str> {
-        self.latest.keys().map(String::as_str)
+        self.proposed.iter().map(String::as_str)
     }
 
     fn result_id(call: &crate::history::ToolCall) -> Option<&str> {
         call.output.as_deref()?.strip_prefix("Edit ")?.split_once(" to ").map(|(id, _)| id)
     }
 
-    pub fn read(&mut self, call: &crate::history::ToolCall, waiting: &[wire::Edit]) -> Option<EditCard> {
-        let tool = call.name.strip_prefix("mcp__app__").unwrap_or(&call.name);
-        if !matches!(tool, "propose_edit" | "revise_edit" | "edit_page") || call.failed || call.interrupted {
-            return None;
-        }
-        let args: Args = serde_json::from_value(call.input.clone()).ok()?;
-        call.input.get("new_text")?.as_str()?;
-        // edit_said includes the stable edit id in the transcript.
-        let id = match tool {
-            "revise_edit" => Some(args.id.as_str()),
-            "propose_edit" => Self::result_id(call),
-            _ => None,
-        };
-        let open = id.and_then(|id| waiting.iter().find(|e| e.id == id));
-        let prior = id.and_then(|id| self.proposals.get(id));
-        let page = if tool == "revise_edit" {
-            prior.map(|p| p.0.clone()).or_else(|| open.map(|e| e.page.clone()))?
-        } else { page_name(&args.page) };
-        let old = args.old_text.or_else(|| prior.map(|p| p.1.clone())).or_else(|| open.map(|e| e.old.clone())).unwrap_or_default();
-        if let Some(id) = id && call.output.is_some() {
-            self.proposals.insert(id.to_owned(), (page.clone(), old.clone()));
-        }
+    /// A call's card, if it has one. waiting: the edits still to be accepted or rejected.
+    pub fn read(&self, call: &crate::history::ToolCall, waiting: &[wire::Edit]) -> Option<EditCard> {
+        let edit = EditCall::of(call)?;
+        let open = edit.id.as_ref().and_then(|id| waiting.iter().find(|e| e.id == *id));
         if let Some(e) = open.filter(|e| self.latest.get(&e.id) == Some(&call.id)) {
             return Some(EditCard {
                 page: short(&e.page).to_owned(),
@@ -1073,39 +1113,44 @@ impl EditCards {
                 pending: Some(e.id.clone()),
             });
         }
-        let pending = None;
-        Some(EditCard { page: short(&page).to_owned(), hunk: crate::tool_view::Hunk::of(&old, &args.new_text), pending })
+        let of_open = open.map(|e| Proposal { page: e.page.clone(), old: e.old.clone() });
+        let was = edit.proposal(self.before.get(&call.id).or(of_open.as_ref()))?;
+        Some(EditCard { page: short(&was.page).to_owned(), hunk: crate::tool_view::Hunk::of(&was.old, &edit.new), pending: None })
     }
 }
 
 #[test]
 fn revision_recovers_its_own_original_and_page() {
-    let mut cards = EditCards::default();
+    use crate::history::ChatBlock;
     let mut call = crate::history::ToolCall {
         id: "p".into(), name: "mcp__app__propose_edit".into(),
         input: serde_json::json!({"page":"Work:Launch","old_text":"Monday","new_text":"Friday"}),
         output: Some("Edit e1 to Work:Launch shown on the page".into()),
         description: String::new(), body: String::new(), images: vec![], failed: false, ended: true, interrupted: false, background: None,
     };
-    assert_eq!(cards.read(&call, &[]).unwrap().page, "Launch");
+    assert_eq!(EditCards::default().read(&call, &[]).unwrap().page, "Launch");
     let original = call.clone();
     call.id = "r".into();
     call.name = "revise_edit".into();
     call.input = serde_json::json!({"id":"e1","new_text":"Tuesday"});
+    // (whichever's drawn first, only what's in sight being drawn)
+    let cards = EditCards::for_blocks(&[ChatBlock::Tool(original.clone()), ChatBlock::Tool(call.clone())]);
     let card = cards.read(&call, &[]).unwrap();
     assert_eq!(card.hunk.old, ["Monday"]);
     assert_eq!(card.hunk.new, ["Tuesday"]);
     call.input = serde_json::json!({"id":"e1","new_text":"Friday"});
     let pending = [wire::Edit { id: "e1".into(), page: "Work:LAUNCH".into(), old: "Monday\n".into(),
         new: "Friday and Saturday".into(), ..Default::default() }];
-    use crate::history::ChatBlock;
-    let mut latest = EditCards::for_blocks(&[ChatBlock::Tool(original.clone()), ChatBlock::Tool(call.clone())]);
+    // (proposed before what's taken back, only revised in it: it stays)
+    let since = EditCards::for_blocks(&[ChatBlock::Tool(call.clone())]);
+    assert!(since.proposed().next().is_none() && cards.proposed().eq(["e1"]));
+    let latest = EditCards::for_blocks(&[ChatBlock::Tool(original.clone()), ChatBlock::Tool(call.clone())]);
     assert!(latest.read(&original, &pending).unwrap().pending.is_none());
     let live = latest.read(&call, &pending).unwrap();
     assert_eq!(live.pending.as_deref(), Some("e1"));
     assert_eq!(live.page, "LAUNCH");
     assert_eq!(live.hunk.new, ["Friday and Saturday"]);
-    call.input = serde_json::json!({"id":"other","new_text":"Thursday"});
+    (call.id, call.input) = ("o".into(), serde_json::json!({"id":"other","new_text":"Thursday"}));
     assert!(cards.read(&call, &[]).is_none());
     call.name = "edit_page".into();
     call.input = serde_json::json!({"page":"Notes","old_text":"Draft","new_text":""});

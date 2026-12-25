@@ -166,6 +166,12 @@ pub fn revert_targets<'a>(uuids: &[Option<String>], shown: impl IntoIterator<Ite
     }).collect()
 }
 
+/// The first of old's blocks, from there on, that's still among new (the very same), and where it is in each.
+pub fn still_there(old: &[std::sync::Arc<ChatBlock>], new: &[std::sync::Arc<ChatBlock>], from: usize) -> Option<(usize, usize)> {
+    let now: std::collections::HashMap<_, _> = new.iter().enumerate().map(|(at, block)| (std::sync::Arc::as_ptr(block), at)).collect();
+    old.iter().enumerate().skip(from).find_map(|(at, block)| Some((at, *now.get(&std::sync::Arc::as_ptr(block))?)))
+}
+
 /// held, what a view keeps of the history's blocks, brought up to them after an update: a block that's as it was stays
 /// the very same one, so what's drawn of it is kept. keep: those before it are as they were but for those the update
 /// touched; None, it was read again from its start, and they're matched by what they say, from both ends (what's new may
@@ -1004,6 +1010,8 @@ pub struct ChatHistory {
     cwd: Option<String>,
     /// A persisted page's last line, cut where the page ended: read with the next page.
     partial: Vec<u8>,
+    /// Something before what's been read of it, or between, hasn't been.
+    partway: bool,
     /// How many times it's been read again from the start (the transcript replaced): a list drawn from blocks
     /// is drawn again whole when this changes.
     pub rebuilds: u64,
@@ -1146,6 +1154,11 @@ impl ChatHistory {
         Self { agent: crate::state::of_agent(id).is_some(), ..Self::default() }
     }
 
+    /// Whether it's read from past its start: there may be nothing to show of that, all of it reverted.
+    pub fn starts_partway(&self) -> bool {
+        self.partway
+    }
+
     /// How many blocks lead the stream's (those streaming in, last, may change on the next update).
     pub fn settled(&self) -> usize {
         self.blocks.len() - self.streamed
@@ -1273,6 +1286,7 @@ impl ChatHistory {
             if self.pages.is_empty() && chunk.offset > 0 {
                 self.prompted = true;
             }
+            self.partway |= chunk.offset > self.pages.values().next_back().copied().unwrap_or(0);
             // (a page that doesn't follow the last one read: what was cut at its end is dropped)
             if self.pages.values().next_back() != Some(&chunk.offset) {
                 self.partial.clear();
@@ -1673,6 +1687,8 @@ impl ChatHistory {
         let to = match kept {
             Some(id) => match self.ends.get(id) {
                 Some(&end) => end,
+                // (it's in what's before, not read yet: all that has been is after it)
+                None if self.partway => 0,
                 // (one this chat never read: nothing to cut against)
                 None => return,
             },
@@ -3507,6 +3523,24 @@ mod turn_tests {
         transcript.seed_bytes(from, size, then.into_bytes());
         history.update(&transcript);
         assert!(matches!(&history.blocks[..], [ChatBlock::User(u), ChatBlock::Reply(r)] if u == "first" && &**r == "one"), "{:?}", history.blocks);
+    }
+
+    #[test]
+    fn a_revert_to_before_whats_been_read_cuts_all_that_has() {
+        let row = |kind: &str, id: &str, text: &str| format!("{}\n", serde_json::json!({"type": kind, "uuid": id, "message": {"id": id, "role": kind, "content": text}}));
+        let first = row("user", "u0", "first") + &row("assistant", "a0", "one");
+        let then = row("assistant", "a1", "two") + "{\"type\":\"last-prompt\",\"rewound\":true,\"leafUuid\":\"a0\"}\n" + &row("user", "u2", "instead");
+        let (from, size) = (first.len() as u64, (first.len() + then.len()) as u64);
+        let (mut transcript, mut history) = (Transcript::default(), ChatHistory::default());
+        // (from the end of the line before: that one's left out)
+        transcript.seed_bytes(from - 1, size, format!("\n{then}").into_bytes());
+        history.update(&transcript);
+        assert!(matches!(&history.blocks[..], [ChatBlock::User(u)] if u == "instead"), "{:?}", history.blocks);
+        assert!(history.starts_partway());
+        transcript.seed_bytes(0, size, first.into_bytes());
+        history.update(&transcript);
+        assert!(matches!(&history.blocks[..], [ChatBlock::User(_), ChatBlock::Reply(r), ChatBlock::User(u)] if &**r == "one" && u == "instead"), "{:?}", history.blocks);
+        assert!(!history.starts_partway());
     }
 
     #[test]

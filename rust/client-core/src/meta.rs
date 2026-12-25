@@ -1757,6 +1757,11 @@ impl PendingPrompt {
         self.sequence
     }
 
+    /// So many more replies held of the conversation, from before what was: none of them this one's answer.
+    pub fn earlier(&mut self, replies: usize) {
+        self.replies += replies;
+    }
+
     pub fn failed(&mut self, sequence: u64) {
         if self.sequence == sequence {
             self.text.clear();

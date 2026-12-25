@@ -1296,6 +1296,8 @@ pub struct EmissionView {
     control: Rc<Control<Model>>,
     address: Entity<InputState>,
     exit_search: Entity<InputState>,
+    /// The header's width as last drawn.
+    bar_width: Rc<Cell<f32>>,
     offers: Vec<client_core::emission::history::Suggestion>,
     dress: crate::scene::Dress,
     backdrop: Option<crate::scene::Backdrop>,
@@ -1369,6 +1371,7 @@ impl EmissionView {
             model,
             control,
             exit_search: crate::host_list::search(window, cx),
+            bar_width: Rc::default(),
             address,
             offers: Vec::new(),
             dress,
@@ -1550,8 +1553,9 @@ impl EmissionView {
     }
 }
 
-/// A window narrower than this has Exit Node's icon alone.
-const NARROW: f32 = 640.;
+/// A bar narrower than this has Exit Node's icon alone, and one narrower than NARROWER the profile's too.
+const NARROW: f32 = 680.;
+const NARROWER: f32 = 560.;
 
 impl Render for EmissionView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1653,11 +1657,16 @@ impl Render for EmissionView {
         let show_nodes = show_menu.clone();
         let standalone = !self.model.hosted && !self.model.agent;
         let route = self.model.routing.borrow().title("Exit Node");
+        // (not drawn yet: as if there's room)
+        let bar_width = match self.bar_width.get() {
+            0. => f32::INFINITY,
+            width => width,
+        };
         let exit = crate::host_list::picker(
             "exit-picker",
-            // (a narrow window: its icon alone, its words the tooltip's, the address given their room)
+            // (a narrow bar: its icon alone, its words the tooltip's, the address given their room)
             Button::new("exit-button").ghost()
-                .when(window.viewport_size().width >= px(NARROW), |b| b.label(route.clone()))
+                .when(bar_width >= NARROW, |b| b.child(div().max_w(px(120.)).truncate().child(route.clone())))
                 .tooltip(route).icon(gpui_kit::Icon::empty().path("adwaita/network-server-symbolic.svg")),
             &self.exit_search,
             move || {
@@ -1680,13 +1689,20 @@ impl Render for EmissionView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(profile.clone())
+                    .map(|el| {
+                        if bar_width >= NARROWER {
+                            el.child(div().max_w(px(if bar_width >= NARROW { 120. } else { 80. })).truncate().child(profile.clone()))
+                        } else {
+                            el.child(gpui_kit::Icon::empty().path("adwaita/system-users-symbolic.svg").size(px(16.)))
+                        }
+                    })
                     .child(
                         gpui_kit::Icon::empty()
                             .path("adwaita/pan-down-symbolic.svg")
                             .size(px(14.)),
                     ),
             )
+            .tooltip(profile.clone())
             .dropdown_menu(move |menu, _, cx| profile_menu::profile_menu(menu, me_who.clone(), standalone, cx))
             .on_visibility_change(show_menu.clone());
         let me = cx.entity().downgrade();
@@ -1708,6 +1724,7 @@ impl Render for EmissionView {
                 .item(PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_,window,cx|{if let Some(me)=pdf.upgrade(){me.update(cx,|this,cx|this.ask_pdf(window,cx));}}))
             }).on_visibility_change(show_menu);
         let bar = crate::header::Header::new()
+            .width_to(self.bar_width.clone())
             .start(back)
             .start(fwd)
             .start(reload)

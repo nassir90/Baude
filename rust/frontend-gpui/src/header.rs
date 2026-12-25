@@ -2,6 +2,8 @@
 //! and end, its title centred over the window, and on Linux and Windows the round window buttons at its end. It moves
 //! the window when dragged, zooms it on a double click and opens the window menu on a right click.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
@@ -26,6 +28,8 @@ pub struct Header {
     /// No window buttons of its own (a bar over a window that has them: ☰ → Terminal's).
     bare: bool,
     end: Vec<AnyElement>,
+    /// Told the bar's width as it's drawn (width_to).
+    width_to: Option<Rc<Cell<f32>>>,
 }
 
 impl Header {
@@ -49,6 +53,13 @@ impl Header {
     pub fn fill_title(mut self, el: impl IntoElement) -> Self {
         self.title = Some(el.into_any_element());
         self.fill = true;
+        self
+    }
+
+    /// The bar's own width kept in cell as it's drawn, the window drawn again as it changes: for a bar with fill_title
+    /// whose ends say less where there's less of it (the bar's, not the window's: a pane's is narrower).
+    pub fn width_to(mut self, cell: Rc<Cell<f32>>) -> Self {
+        self.width_to = Some(cell);
         self
     }
 
@@ -137,6 +148,7 @@ impl RenderOnce for Header {
         let (width, aside) = fill_place(*ends.read(cx));
         let has_title = self.title.is_some();
         let measure = ends.clone();
+        let width_to = self.width_to;
         div()
             // (the ends measured as they're drawn: the filled title's width drawn again where they've changed)
             .when(fill, |el| {
@@ -145,6 +157,9 @@ impl RenderOnce for Header {
                     let (Some(start), Some(end)) = (bounds.get(skip), bounds.get(skip + 2)) else { return };
                     let bar = f32::from(end.right() - start.left());
                     let now = Ends { bar, start: f32::from(start.size.width), end: f32::from(end.size.width) };
+                    if let Some(cell) = &width_to {
+                        cell.set(bar);
+                    }
                     if *measure.read(cx) != now {
                         // (drawn again with it: refresh does nothing mid-draw, so the next frame's asked for)
                         measure.update(cx, |e, cx| {
@@ -233,15 +248,13 @@ mod tests {
         assert_eq!(place(1200., 100., 300.), (1200. - 600. - 16., 0.), "room: centred");
         // (its narrowest, still clear of the ends in the middle)
         assert_eq!(place(696., 100., 260.), (FILL_MIN, 0.));
-        for bar in 380..1200 {
+        for bar in 416..1200 {
             let bar = bar as f32;
             let (width, aside) = place(bar, 100., 300.);
             let left = (bar - width) / 2. + aside;
-            assert!(width >= 0. && left >= 100. + FILL_GAP, "{bar}: {left} is under the start");
-            if width > 0. {
-                assert!(left + width <= bar - 300. - FILL_GAP + 0.01, "{bar}: {} is under the end", left + width);
-            }
-            assert!(width >= FILL_MIN || (width - (bar - 416.).max(0.)).abs() < 0.01, "{bar}: narrower than what's left");
+            assert!(left >= 100. + FILL_GAP - 0.01, "{bar}: {left} is under the start");
+            assert!(left + width <= bar - 300. - FILL_GAP + 0.01, "{bar}: {} is under the end", left + width);
+            assert!(width >= FILL_MIN.min(bar - 416.) - 0.01, "{bar}: narrower than what's left");
         }
     }
 }

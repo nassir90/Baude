@@ -64,6 +64,9 @@ pub fn parse_remote_href(href: &str) -> Option<(String, String, PathBuf)> {
 /// A web page in the person's own browser (the desktop's default for it).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_in_browser(url: &str) {
+    if let Some(why) = crate::links::kept_in() {
+        return eprintln!("{why}: {url}");
+    }
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
     let _ = std::process::Command::new(opener).arg(url).spawn().map(baude_children::leave);
 }
@@ -77,6 +80,9 @@ pub fn open_in_emission(url: &str) -> Result<(), String> {
         profiles::{DEFAULT, call, hand_over, profile_id},
         protocol::{OkReply, OpenRequest},
     };
+    if let Some(why) = crate::links::kept_in() {
+        return Err(why.into());
+    }
     if let Some(pid) = profile_id(DEFAULT)
         && hand_over(&pid, &[url.to_owned()])
     {

@@ -27,21 +27,26 @@ pub struct Opened {
 // (made on one thread, then only used on the window's: an asset may be, a loader holds what's Send, and nothing else holds the composition)
 unsafe impl Send for Opened {}
 
+/// A video as the system reads it, and what gives it its bytes if it's on another host: to be held for as long as it's used.
+pub fn asset(media: &Media) -> Result<(Retained<AVURLAsset>, Option<Retained<Loader>>), String> {
+    Ok(match media {
+        Media::Here(path) => {
+            let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+            (unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) }, None)
+        }
+        Media::There(stream) => {
+            let loader = Loader::new(stream.clone());
+            (loader.asset()?, Some(loader))
+        }
+    })
+}
+
 /// Slow: call it off the window's thread.
 pub fn open(media: &Media) -> Result<Opened, String> {
     objc2::rc::autoreleasepool(|_| {
-        let (asset, loader, path) = match media {
-            Media::Here(path) => {
-                let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-                (unsafe { AVURLAsset::URLAssetWithURL_options(&url, None) }, None, path.as_path())
-            }
-            Media::There(stream) => {
-                let loader = Loader::new(stream.clone());
-                (loader.asset()?, Some(loader), stream.path())
-            }
-        };
+        let (asset, loader) = asset(media)?;
         if !unsafe { asset.isPlayable() } {
-            return Err(format!("{}: not a video this Mac plays", path.display()));
+            return Err(format!("{}: not a video this Mac plays", media.path().display()));
         }
         #[allow(deprecated)]
         let turned = unsafe { AVVideoComposition::videoCompositionWithPropertiesOfAsset(&asset) };

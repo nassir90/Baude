@@ -54,7 +54,7 @@ impl Launch {
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
-                "--snapshot" => launch.snapshot = Some(value()?.into()),
+                "--snapshot" => launch.snapshot = Some(frontend_gpui::snapshot::to(value()?)?),
                 "--size" => launch.size = Some(window_size(&value()?)?),
                 "-ApplePersistenceIgnoreState" => {
                     let _ = value();

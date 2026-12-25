@@ -5,7 +5,7 @@
 use crate::{
     copy::say,
     resources::{Row, SortKey},
-    wire::types::{Kube, KubeContext, KubeFollow, KubeFollowOp, KubeFollowWhat, KubeOp, KubePage, KubeRow, KubeWhat},
+    wire::types::{Kube, KubeContext, KubeFollow, KubeFollowOp, KubeFollowWhat, KubeOp, KubePage, KubeRow, KubeRowKeysItem, KubeWhat},
 };
 
 /// A cluster: its context's name and its server (a context deleted and made again under the name is another).
@@ -154,13 +154,22 @@ pub fn row_id(namespace: &str, name: &str) -> String {
     format!("{namespace}/{name}")
 }
 
+fn sort_key(key: Option<&KubeRowKeysItem>) -> SortKey {
+    match key {
+        Some(KubeRowKeysItem::Number(n)) => n.as_f64().map_or(SortKey::Nothing, SortKey::Number),
+        Some(KubeRowKeysItem::Array(ns)) => SortKey::Numbers(ns.iter().filter_map(|n| n.as_f64()).collect()),
+        Some(KubeRowKeysItem::String(s)) => SortKey::text(s),
+        None => SortKey::Nothing,
+    }
+}
+
 impl Row {
     pub fn kube(row: &KubeRow, now: f64) -> Self {
         Self {
             id: row_id(row.namespace.as_deref().unwrap_or(""), &row.name),
             name: row.name.clone(),
             cells: row.cells.clone().unwrap_or_default(),
-            keys: row.keys.iter().flatten().map(SortKey::of).collect(),
+            keys: row.keys.iter().flatten().map(|k| sort_key(k.as_ref())).collect(),
             tones: row.tones.clone().unwrap_or_default(),
             tips: row.tips.clone().unwrap_or_default(),
             filters: Vec::new(),
@@ -359,7 +368,7 @@ pub fn resource_of(kind: &str) -> String {
 
 // ---- Home: the stack's CPU and memory
 
-use crate::wire::types::{KubeShare, KubeShareColumn, KubeShareColumnKind};
+use crate::wire::types::{KubeShare, KubeShareColumn, KubeShareColumnKind, KubeShareKeysItem};
 
 /// A history sample's time, as its tooltip says it (14:02:31).
 pub fn clock(at: f64) -> String {
@@ -384,7 +393,10 @@ pub fn fmt_cell(kind: &KubeShareColumnKind, n: Option<f64>, none: &str) -> Strin
 }
 
 fn share_key(r: &KubeShare, i: usize) -> Option<f64> {
-    r.keys.as_ref()?.get(i)?.as_f64()
+    match r.keys.as_ref()?.get(i)?.as_ref()? {
+        KubeShareKeysItem::Number(n) => n.as_f64(),
+        KubeShareKeysItem::String(_) => None,
+    }
 }
 
 /// An "Other (n)" row (kube_shares_other): rows added up under columns, each number's sum (none where none has one),
@@ -412,21 +424,24 @@ pub fn shares_other(columns: &[KubeShareColumn], rows: &[KubeShare], title: &str
             fmt_cell(&c.kind, *n, none)
         }))
         .collect();
-    let mut key_values: Vec<serde_json::Value> = vec![serde_json::Value::String(title.to_lowercase())];
-    key_values.extend(keys.iter().skip(1).map(|k| k.map_or(serde_json::Value::Null, |v| serde_json::json!(v))));
+    let mut key_values = vec![Some(KubeShareKeysItem::String(title.to_lowercase()))];
+    key_values.extend(keys.iter().skip(1).map(|k| k.and_then(serde_json::Number::from_f64).map(KubeShareKeysItem::Number)));
     KubeShare { name: Some(String::new()), cells: Some(cells), keys: Some(key_values) }
 }
 
 /// rows sorted by column col's number, most first when desc; a row without one last either way, rows alike kept in
 /// the host's order (share_order).
 pub fn share_order(rows: Vec<KubeShare>, col: usize, desc: bool) -> Vec<KubeShare> {
-    let key = |r: &KubeShare| -> Option<serde_json::Value> { r.keys.as_ref()?.get(col).filter(|v| !v.is_null()).cloned() };
+    let key = |r: &KubeShare| r.keys.as_ref()?.get(col)?.clone();
+    let text = |k: Option<KubeShareKeysItem>| match k {
+        Some(KubeShareKeysItem::String(s)) => s,
+        _ => String::new(),
+    };
     let (mut have, none): (Vec<KubeShare>, Vec<KubeShare>) = rows.into_iter().partition(|r| key(r).is_some());
     have.sort_by(|a, b| {
-        let (x, y) = (key(a).expect("kept"), key(b).expect("kept"));
-        let o = match (x.as_f64(), y.as_f64()) {
+        let o = match (share_key(a, col), share_key(b, col)) {
             (Some(x), Some(y)) => x.partial_cmp(&y).unwrap_or(std::cmp::Ordering::Equal),
-            _ => x.as_str().unwrap_or("").cmp(y.as_str().unwrap_or("")),
+            _ => text(key(a)).cmp(&text(key(b))),
         };
         if desc { o.reverse() } else { o }
     });

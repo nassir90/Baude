@@ -292,6 +292,17 @@ impl Agent {
         }
         let sid = session.meta.cli_id.as_deref().filter(|s| !s.is_empty()).unwrap_or_else(|| session.session_id());
         command.args(["--resume", sid]);
+        // (Meta's: its prompt in place of the program's own, its tools and what it reads files with)
+        let meta = session.meta.local_meta();
+        if meta {
+            if let Some(system) = &session.meta.options.system {
+                command.args(["--system-prompt", system]);
+            }
+            command.args(["--tools", &crate::agenttools::READS.join(",")]);
+        }
+        if meta && program == "apple" && let Some(tools) = &tools {
+            command.args(["--mcp-config", &tools.config()]);
+        }
         if program == "pi" {
             if let Some(effort) = session.meta.effort.as_deref().filter(|s| !s.is_empty()) {
                 command.args(["--effort", effort]);

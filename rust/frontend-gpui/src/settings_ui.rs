@@ -37,6 +37,10 @@ pub trait SettingsHost: Sized + 'static {
     fn meta_offered(&self) -> Vec<client_core::meta_settings::MetaModel>;
     /// The model palette's search (typed into as it opens).
     fn model_search(&self) -> &gpui::Entity<gpui_kit::input::InputState>;
+    /// What has the keys once Model's list closes (None: the window sees to it).
+    fn settings_focus(&self) -> Option<gpui::FocusHandle> {
+        None
+    }
     /// The theme package the window draws with: its options' rows under Theme (None: no rows).
     fn theme_package(&self) -> Option<&baude_theme::Theme> {
         None
@@ -233,15 +237,23 @@ fn spin_row<H: SettingsHost>(
     .into_any_element()
 }
 
+/// Model's list put away, the keys back to the window: its search isn't drawn to have them.
+fn model_list_closed<H: SettingsHost>(host: &mut H, window: &mut gpui::Window, cx: &mut Context<H>) {
+    *host.settings_drop() = None;
+    if let Some(focus) = host.settings_focus() {
+        window.focus(&focus, cx);
+    }
+    cx.notify();
+}
+
 /// Settings → Meta (Baude's and Record's): Model (the model palette), Provider, Effort, Run
 /// commands.
 pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>) -> AnyElement {
     let s = host.settings_now();
     let offered = host.meta_offered();
     let listed = meta_settings::listed(&s, &offered);
-    let value = meta_settings::model(&s);
-    let picked = meta_settings::entry(&value, &offered).cloned();
-    let name = picked.as_ref().map_or(value.clone(), |m| m.label.clone());
+    let picked = meta_settings::entry(&meta_settings::model(&s), &offered).cloned();
+    let name = meta_settings::model_name(&s, &offered);
     let mut rows = vec![];
     let face_icon = picked
         .as_ref()
@@ -274,16 +286,26 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
     let list = open.then(|| {
         let entries: Vec<model_palette::Entry> = listed
             .iter()
-            .map(|m| model_palette::Entry { value: m.value.clone(), label: m.label.clone(), not_here: None })
+            .map(|m| model_palette::Entry {
+                value: m.value.clone(),
+                label: m.label.clone(),
+                slug: client_core::models::slug(&m.value).to_owned(),
+                not_here: None,
+            })
             .collect();
         let ink = model_palette::Ink { fg: look.fg, dim: look.dim };
-        let pick: model_palette::Pick<H> = std::rc::Rc::new(|this: &mut H, value, _, cx| {
-            *this.settings_drop() = None;
+        let pick: model_palette::Pick<H> = std::rc::Rc::new(|this: &mut H, value, window, cx| {
+            model_list_closed(this, window, cx);
             this.save_settings(|s| s.meta_model = Some(value));
             cx.notify();
         });
-        let body = model_palette::palette(host.model_search(), "meta", &entries, picked.as_ref().map(|p| p.value.as_str()), ink, pick, cx);
-        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(vec![body], look, 300.)))
+        let body = model_palette::palette(host.model_search(), "meta", &entries, picked.as_ref().map(|p| p.value.as_str()), ink, pick, cx).on_close({
+            let host = cx.entity().downgrade();
+            move |window, cx| {
+                let _ = host.update(cx, |this, cx| model_list_closed(this, window, cx));
+            }
+        });
+        deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_list(vec![body.into_any_element()], look, 300.)))
             .with_priority(2)
     });
     rows.push(

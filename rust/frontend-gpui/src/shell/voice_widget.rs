@@ -311,7 +311,7 @@ fn session_list(
                 .child(fade_text::fade_text_found(title, found.clone()));
             let entry = model_palette::palette_row(
                 SharedString::from(format!("voice-session-{}-{}", item.host, item.id)),
-                mark.into_any_element(), label, target == Some(&item), theme.popover_foreground,
+                Some(mark.into_any_element()), label, Some(target == Some(&item)), theme.popover_foreground,
             ).h(px(height)).flex_none();
             let allowed = !row.dead && !row.asleep && !row.unsaved && shell.voice_destination(&item, &row.chat);
             let entry = if allowed {

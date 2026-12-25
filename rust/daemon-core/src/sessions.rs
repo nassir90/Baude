@@ -584,11 +584,11 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         allowed_tools: words("allowed_tools", &s.allowed_tools)?,
         disallowed_tools: words("disallowed_tools", &s.disallowed_tools)?,
     };
-    // Codex exposes the same app MCP relay and receives Meta's prompt as
-    // developer instructions. Keep Claude-only launch flags restricted.
-    let codex_meta = program == "codex" && s.app_tools.as_deref().is_some_and(|tools| tools == ["app"]);
+    // Codex, pi and Apple's model expose the same app MCP relay and take
+    // Meta's prompt. Keep Claude-only launch flags restricted.
+    let relayed_meta = matches!(program, "codex" | "pi" | "apple") && s.app_tools.as_deref().is_some_and(|tools| tools == ["app"]);
     let mut fields: Vec<&str> = [
-        ("system", options.system.is_some() && !codex_meta),
+        ("system", options.system.is_some() && !relayed_meta),
         ("add_dirs", !options.add_dirs.is_empty()),
         ("allowed_tools", !options.allowed_tools.is_empty()),
         ("disallowed_tools", !options.disallowed_tools.is_empty()),
@@ -604,8 +604,8 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
         if tools.len() > 4 || tools.iter().any(|t| !crate::state::is_id(t)) {
             return Err(invalid("app_tools is a list of up to 4 names"));
         }
-        if !tools.is_empty() && program != "claude" && !codex_meta {
-            return Err(invalid("app_tools require Claude or the Codex Meta relay"));
+        if !tools.is_empty() && program != "claude" && !relayed_meta {
+            return Err(invalid("app_tools are a head's own, Meta's (app), on every program but Antigravity"));
         }
         // (an ephemeral chat has no tool servers; and the host's own servers' names are theirs)
         if !tools.is_empty() && s.ephemeral == Some(true) {
@@ -2464,7 +2464,10 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 if request.subtype.as_deref() != Some("can_use_tool") {
                     proc.send(json!({"type":"control_response","response":{"subtype":"error","request_id":rid,
                         "error":format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]))}}));
-                } else if request.tool_name.as_deref().is_some_and(|tool| session.allowed.contains(tool)) {
+                } else if request.tool_name.as_deref().is_some_and(|tool| {
+                    let input = request.input.as_ref().and_then(Option::as_ref).unwrap_or(&Value::Null);
+                    session.allowed.contains(tool) || crate::agenttools::runs_unasked(&session.meta, tool, input)
+                }) {
                     proc.send(control(rid, json!({"behavior":"allow","updatedInput":match &request.input {
                         None => json!({}),
                         Some(given) => given.clone().unwrap_or(Value::Null),

@@ -1138,8 +1138,8 @@ impl Shell {
         .into_iter()
         .filter(|m| !m.value.is_empty())
         .map(|m| {
-            let label = m.display_name.clone().unwrap_or_else(|| m.value.clone());
-            super::model_palette::Entry { value: m.value, label, not_here: None }
+            let label = client_core::models::RawModel::from(&m).name();
+            super::model_palette::Entry { slug: m.resolved_model.unwrap_or_else(|| client_core::models::slug(&m.value).to_owned()), value: m.value, label, not_here: None }
         })
         .collect();
         let ink = super::model_palette::Ink { fg: look.fg, dim: look.dim };
@@ -1148,7 +1148,7 @@ impl Shell {
             this.circumvent(chat.clone(), request.clone(), value, cx);
         });
         // (the chat's own model ticked: where it is now, for the eye; any can be picked)
-        let palette = self.model_palette("circumvent", &entries, own.as_deref(), ink, pick, cx);
+        let palette = self.model_palette("circumvent", &entries, own.as_deref(), ink, pick, cx).max(320.);
         let responses = vec![
             kit::response("circumvent-cancel", say("common.cancel", &[]), Response::Plain)
                 .cursor_pointer()
@@ -1159,7 +1159,7 @@ impl Shell {
             "circumvent-pick",
             say("circumvent.button", &[]),
             Some(say("circumvent.pick", &[]).into()),
-            Some(div().id("circumvent-models").max_h(px(360.)).overflow_y_scroll().child(palette).into_any_element()),
+            Some(palette.into_any_element()),
             responses,
             420.,
             look,
@@ -1402,7 +1402,7 @@ impl Shell {
             // (transcript-search[:QUERY]: ⌘⇧F, what's typed searched)
             "transcript-search" => self.open_transcript_search(arg.as_deref().unwrap_or_default(), window, cx),
             // (docker[:<page>[,select|logs|logs:<name>|remove|filter:<n>]]: ☰ → Docker on this machine's host)
-            // (kube[:<context>[,<page resource>[,select|logs|delete|owner]]]: ☰ → Kubernetes on this machine's host)
+            // (kube[:<context>[,<page resource>[,select|logs|delete|owner]]], kube:contexts[:Q]: ☰ → Kubernetes on this machine's host)
             "kube" => self.open_kube(None, Some(super::resources::kube::scene_ask(arg.as_deref())), window, cx),
             "docker" => self.open_docker(None, Some(super::resources::docker::scene_ask(arg.as_deref())), window, cx),
             // (the Inbox's first ask opened on its own page, once its asks are read)
@@ -1721,9 +1721,13 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     (first, others)
 }
 
-/// The messages it was still to be answered for: the first window's to send again.
+/// The messages it was still to be answered for, and those left as the app last quit: the first window's to send again.
 pub(super) fn take_unanswered() -> Vec<restart::Unanswered> {
-    RESTORED.with_borrow_mut(|state| state.as_mut().map(|s| std::mem::take(&mut s.unanswered)).unwrap_or_default())
+    static TAKEN: std::sync::Once = std::sync::Once::new();
+    let mut sent = Vec::new();
+    TAKEN.call_once(|| sent = client_core::unsent::take());
+    RESTORED.with_borrow_mut(|state| sent.extend(state.as_mut().map(|s| std::mem::take(&mut s.unanswered)).unwrap_or_default()));
+    sent
 }
 
 /// Only one window should replay a pending edit to the host.

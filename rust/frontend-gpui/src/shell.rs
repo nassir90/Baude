@@ -674,6 +674,8 @@ struct Shell {
     scene_chat_line: Option<chat_line::Scene>,
     /// The digest-models scene: two hosts' Ollama coder:latest, other models of one name, and one qwen3:8b on both.
     scene_digest_models: bool,
+    /// A model the pick-model:KEY scene picks in the header, once it's offered and the chat's open.
+    scene_pick_model: Option<String>,
     scene_provider: bool,
     provider_moves: BTreeMap<HostItem, (String, String)>,
     /// Only the latest mode choice in a chat can report back to its picker.
@@ -1271,9 +1273,10 @@ impl Shell {
             }),
             scene_sub_exhausted: launch.scene.iter().find_map(|s| s.strip_prefix("subscription-exhausted:")?.parse().ok()),
             scene_chat_line: launch.scene.iter().find_map(|s| chat_line::Scene::named(s.strip_prefix("chat-line:")?)),
-            scene_provider: launch.scene.iter().any(|s| s == "provider-sample"),
+            scene_provider: launch.scene.iter().any(|s| s == "provider-sample" || s == "provider-sample:apple"),
             provider_moves: Default::default(),
             mode_changes: Default::default(),
+            scene_pick_model: launch.scene.iter().find_map(|s| s.strip_prefix("pick-model:")).map(str::to_owned),
             scene_digest_models: launch.scene.iter().any(|s| s == "digest-models"),
             // (counters-now: what's counted told within seconds, not a minute: the Telemetry page's shot shows it)
             scene_settings_end: launch.scene.iter().any(|s| s == "settings-end"),
@@ -1663,7 +1666,12 @@ impl Shell {
         shell.view = view;
         if shell.scene_provider {
             shell.menu = Some(Menu::Provider);
-            shell.draft_options.model = Some("ollama/sample".into());
+            let apple = launch.scene.iter().any(|s| s.ends_with(":apple"));
+            shell.draft_options.model = Some(if apple { "apple" } else { "ollama/sample" }.into());
+        }
+        // (new-model:VALUE: a new session's model picked)
+        if let Some(value) = launch.scene.iter().find_map(|s| s.strip_prefix("new-model:")) {
+            shell.draft_options.model = Some(value.to_owned());
         }
         shell.area.scene = launch.open.clone().or_else(|| shell.scene_health.then(|| "health".into())).map(|o| (o, std::time::Instant::now()));
         shell.follow_settings(cx);
@@ -2089,6 +2097,11 @@ impl Shell {
         }
         self.follow_pick(cx);
         self.finish_provider_moves(cx);
+        if let Some(key) = self.scene_pick_model.take_if(|key| {
+            self.view.selected_chat.is_some() && self.frame.current.is_some() && self.frame.models.models.iter().any(|m| m.key == *key)
+        }) {
+            self.pick_header_model(key, cx);
+        }
         self.maybe_ready(cx);
         // (the open chat's subagents and processes read as they come, the panel shown or not: the status bar's count)
         // (and the subagents it lists, kept for the cards' View; a card that loses its Output measured again)
@@ -4100,6 +4113,12 @@ impl Shell {
     /// A change to a chat's queue made on its host, its answer taken here (client_core::queue).
     fn queue_change(&mut self, chat: HostItem, change: QueueChange, cx: &mut Context<Self>) {
         if self.change_outgoing(&change, cx) { return; }
+        // (deleted or edited before its host said it had it: its host told that instead, however long that takes)
+        if let QueueChange::Drop(id) = &change && let Some(m) = self.stop_sending(id) {
+            self.unqueue(chat, id.clone());
+            self.pump(&m.to, cx);
+            return cx.notify();
+        }
         self.queue_then(chat, change, None, cx)
     }
 
@@ -4111,9 +4130,7 @@ impl Shell {
             _ => None,
         };
         let client = self.network.client(&chat.host);
-        // (deleted or edited before its host said it had it: its host told that instead, however long that takes)
-        let stopped = self.stop_sending(&change, &chat, cx) && client.is_none();
-        let again = stopped || adding.as_ref().and_then(|id| self.outbox.get(id)).is_some_and(|m| m.again);
+        let again = adding.as_ref().and_then(|id| self.outbox.get(id)).is_some_and(|m| m.again);
         if client.is_none() && !again {
             if let Some(id) = adding { self.refused(&id, say("sidebar.no_connection", &[]), cx); }
             return;
@@ -4156,14 +4173,7 @@ impl Shell {
                         async move { client.queue_add(&chat, queued).await }
                     }).await
                 }
-                // (one taken out already is no different taken out again)
-                (QueueChange::Drop(id), _) => {
-                    let sent = client_core::resend::Sent { host: &chat.host, id: &format!("drop {id}"), again, needs_once: false };
-                    network.answered(sent, |client, _| {
-                        let (chat, id) = (chat.id.clone(), id.clone());
-                        async move { client.queue_drop(&chat, &id).await }
-                    }).await
-                }
+                (QueueChange::Drop(id), _) => outgoing::dropped(&network, &chat, id, again).await,
                 (_, None) => Err(client_core::connection::Error::Closed),
                 (QueueChange::SendNow(id), Some(client)) => {
                     for tool_use_id in moving {
@@ -4186,7 +4196,7 @@ impl Shell {
             }
             result
         });
-        if let Some(id) = &going { self.sending(id, task.abort_handle()); }
+        if let Some(id) = &going { self.sending(id, true, task.abort_handle()); }
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -4222,11 +4232,11 @@ impl Shell {
     }
 
     fn provider_picker(&self) -> Option<client_core::provider_picker::Picker> {
-        if self.scene_provider { return Some(client_core::provider_picker::sample()); }
+        if self.scene_provider { return Some(client_core::provider_picker::sample(self.draft_options.model.as_deref() == Some("apple"))); }
         let chat = self.view.selected_chat.as_ref();
         let host = chat.map(|c| c.host.clone()).or_else(|| self.host_for_new())?;
         let value = chat.and_then(|c| self.provider_moves.get(c)).map(|(_, v)| v.clone()).or_else(|| self.model_value())?;
-        if client_core::models::runs_on(&value) != "pi" { return None; }
+        if !client_core::provider_picker::has_hosts(&value) { return None; }
         self.network.read(|app| {
             let remote = app.hosts.remotes.get(&host)?;
             let info = remote.info.as_ref()?;

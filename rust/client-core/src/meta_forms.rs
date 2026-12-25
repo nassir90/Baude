@@ -75,7 +75,7 @@ fn offered(app: &AppState, host: &str) -> Vec<(String, String)> {
     crate::models::models_from_info(info)
         .into_iter()
         .filter(|m| m.value != "codex/default" && !m.value.is_empty())
-        .map(|m| (m.value.clone(), m.display_name.clone().unwrap_or(m.value)))
+        .map(|m| (m.value.clone(), m.name()))
         .collect()
 }
 

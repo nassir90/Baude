@@ -58,6 +58,7 @@ pub mod docs;
 pub mod dots;
 pub mod follow;
 pub mod keys;
+pub mod kube_contexts;
 pub mod kube_view;
 pub mod sender;
 #[cfg(not(target_arch = "wasm32"))]
@@ -135,6 +136,8 @@ pub mod held;
 pub mod reach;
 pub mod resend;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod unsent;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod record_launch;
 pub mod resources;
 #[cfg(not(target_arch = "wasm32"))]
@@ -169,21 +172,39 @@ pub mod voice_route;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod frame;
 
-/// rust/parity/checks.jsonl: no two acceptance checks share an id (two PRs merged at once both took C-839,
-/// 2026-12-17). Here so every worker's usual `cargo test -p client-core --lib` catches it before a merge.
+/// The acceptance checks (rust/parity/checks/, a file each, and the older ones in checks.jsonl): each has the id its
+/// file is named for, and no two share one (two PRs merged at once both took C-839, 2026-12-17). Here so every worker's
+/// usual `cargo test -p client-core --lib` catches it before a merge.
 #[cfg(test)]
 mod parity_checks {
     #[test]
     fn no_two_checks_share_an_id() {
-        let mut seen = std::collections::BTreeMap::new();
-        for (n, line) in include_str!("../../parity/checks.jsonl").lines().enumerate() {
-            if line.trim().is_empty() {
-                continue;
+        let parity = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../parity");
+        let mut checks = Vec::new();
+        for (n, line) in std::fs::read_to_string(parity.join("checks.jsonl")).unwrap().lines().enumerate() {
+            if !line.trim().is_empty() {
+                checks.push((format!("checks.jsonl line {}", n + 1), line.to_owned(), None));
             }
-            let row: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| panic!("line {}: {e}", n + 1));
-            let id = row["id"].as_str().unwrap_or_else(|| panic!("line {}: no id", n + 1)).to_owned();
-            if let Some(first) = seen.insert(id.clone(), n + 1) {
-                panic!("{id} is on lines {first} and {}: give the newer one the next free id", n + 1);
+        }
+        for file in std::fs::read_dir(parity.join("checks")).unwrap() {
+            let path = file.unwrap().path();
+            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue; // (Finder's .DS_Store)
+            }
+            let stem = name.strip_suffix(".json").unwrap_or_else(|| panic!("checks/{name}: not a .json file"));
+            let text = std::fs::read_to_string(&path).unwrap();
+            checks.push((format!("checks/{name}"), text, Some(stem.to_owned())));
+        }
+        let mut seen = std::collections::BTreeMap::new();
+        for (at, text, named) in checks {
+            let row: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| panic!("{at}: {e}"));
+            let id = row["id"].as_str().unwrap_or_else(|| panic!("{at}: no id")).to_owned();
+            if let Some(named) = named {
+                assert_eq!(id, named, "{at}: a check's file is named for its id");
+            }
+            if let Some(first) = seen.insert(id.clone(), at.clone()) {
+                panic!("{id} is in {first} and {at}: give the newer one another id");
             }
         }
     }

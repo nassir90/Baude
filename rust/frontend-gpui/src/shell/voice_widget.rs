@@ -138,7 +138,7 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             None => row.child(pause).child(end),
         })
         .when(look.can_send && look.status.is_none(), |row| {
-            let send = button("voice-send", "Finish dictation and send", theme.primary, theme.primary_hover)
+            let send = button("voice-send", "Send and keep dictating", theme.primary, theme.primary_hover)
                 .child(prefs_kit::icon("baude/baude-return-symbolic.svg", 16.).text_color(theme.primary_foreground))
                 .when_some(acts.clone(), |el, a| el.on_click(move |ev, _, cx| {
                     // In the viewer, ↵ appears where the mic was. Ignore the second click of a double-click.

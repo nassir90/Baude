@@ -1217,11 +1217,14 @@ fn a_page_from_part_way_through_a_line_says_where_the_line_starts() {
     // (a short line, a picture's far longer than a look back, a short one)
     let picture = 700_000;
     fs::write(&path, format!("one\n{}\nlast\n", "p".repeat(picture))).unwrap();
-    let line = |offset: i64| read_lines(Some(&path), Some(offset), Some(1000)).line.and_then(|n| n.as_i64());
+    let line = |offset: i64| read_lines(Some(&path), Some(offset), Some(1000), false).line.and_then(|n| n.as_i64());
     let last = 4 + picture as i64 + 1;
     assert_eq!([0, 2, 4, 5, last - 1, last, last + 2].map(line), [None, Some(0), None, Some(4), Some(4), None, Some(last)]);
-    let page = read_lines(Some(&path), Some(last - 10), Some(1000));
+    let page = read_lines(Some(&path), Some(last - 10), Some(1000), false);
     assert_eq!((page.offset, page.next), (Some((last - 10).into()), page.size));
+    // (a piece of the picture, no more than it's asked)
+    let piece = read_lines(Some(&path), Some(100), Some(50), true);
+    assert_eq!((piece.next, piece.data), (Some(150.into()), Some(STANDARD.encode("p".repeat(50)))));
 }
 
 #[cfg(test)]
@@ -1327,7 +1330,7 @@ fn line_start(file: &mut File, offset: u64) -> io::Result<u64> {
     Ok(0)
 }
 
-pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option<i64>) -> wire::TranscriptReply {
+pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option<i64>, exact: bool) -> wire::TranscriptReply {
     let read = || -> io::Result<wire::TranscriptReply> {
         let mut file = File::open(path.ok_or_else(|| io::Error::other("no transcript"))?)?;
         let size = file.metadata()?.len();
@@ -1338,15 +1341,18 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
         let line = line_start(&mut file, offset)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut data = Vec::new();
-        let chunk = chunk_limit(limit);
+        // (exact: a piece of a line, as short as it's asked)
+        let chunk = if exact { limit.map_or(1 << 20, |n| n.clamp(1, 16 << 20) as u64) } else { chunk_limit(limit) };
         loop {
             let start = data.len();
             (&mut file).take(chunk).read_to_end(&mut data)?;
-            if data.len() == start || data[start..].contains(&b'\n') || data.len() >= (64 << 20) {
+            if exact || data.len() == start || data[start..].contains(&b'\n') || data.len() >= (64 << 20) {
                 break;
             }
         }
-        data.truncate(data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
+        if !exact {
+            data.truncate(data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
+        }
         Ok(wire::TranscriptReply {
             offset: Some((offset as i64).into()),
             next: Some(((offset + data.len() as u64) as i64).into()),
@@ -1415,6 +1421,7 @@ pub(crate) fn read_subagents(
                 Some(&file),
                 Some(if offset < size { offset as i64 } else { 0 }),
                 Some(room),
+                false,
             );
             let got_offset = got.offset.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
             let got_next = got.next.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);

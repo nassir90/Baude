@@ -39,7 +39,7 @@ pub async fn open(
 }
 
 async fn read(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>, copy: bool, anew: bool) -> Result<(), Error> {
-    let Newest { from, rest } = match network.read(|app| what_to_read(app, chat, copy, anew)) {
+    let mut at = match network.read(|app| what_to_read(app, chat, copy, anew)) {
         FirstRead::On { from } => {
             let (to, _) = client.read_on_from(&chat.id, from).await?;
             landed(network, chat, to).await;
@@ -52,6 +52,20 @@ async fn read(network: &Network, client: &Client, chat: &HostItem, lifetime: &We
         }
         FirstRead::Newest(newest) => newest,
     };
+    if at.from == 0 {
+        // (a short chat; or its host, just started, is yet to list how long it is: all of a long one, read from its start,
+        // could be a hundred MB. Its first lines say)
+        let start = client.read_transcript(&chat.id, 0, TRANSCRIPT_NEWEST).await?;
+        let (next, size) = (unsigned(&start.next).unwrap_or(0), unsigned(&start.size).unwrap_or(0));
+        landed(network, chat, next).await;
+        at = Newest::of(size);
+        if at.from <= next {
+            let (to, _) = client.read_on_from(&chat.id, next).await?;
+            landed(network, chat, to).await;
+            return Ok(());
+        }
+    }
+    let Newest { from, rest } = at;
     network.at_newest(chat, 0);
     let (to, line) = client.read_on_from(&chat.id, from).await?;
     if to > from {
@@ -129,11 +143,17 @@ async fn fill(
 /// next chat clicked) comes after the piece on its way, not after a whole picture. (One that doesn't come is read as it's scrolled up to:
 /// the chat's open without it.)
 async fn fill_holes(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>) {
-    let mut last = None;
+    let (mut last, mut piece) = (None, TRANSCRIPT_FIRST);
     while let Some((from, to)) = of(network, chat, Transcript::hole).filter(|hole| last != Some(*hole)) {
         last = Some((from, to));
-        if lifetime.upgrade().is_none() || client.read_page_before(&chat.id, to, (to - from).min(TRANSCRIPT_FIRST)).await.is_err() {
+        if lifetime.upgrade().is_none() {
             return;
+        }
+        match client.read_piece_before(&chat.id, to, (to - from).min(piece)).await {
+            Ok(true) => {}
+            // (its host sends the line's end with each piece of it: the rest at once)
+            Ok(false) => piece = u64::MAX,
+            Err(_) => return,
         }
         landed(network, chat, to).await;
     }
@@ -244,5 +264,54 @@ mod tests {
         // (one further back, what's between still to be read: not held as far as that)
         t.seed_bytes(0, 108, b"{\"a\":1}\n".to_vec());
         assert_eq!((t.held(), t.hole()), (Some((84, 108)), Some((8, 84))));
+    }
+
+    /// A host just started lists its chats before it has looked at how long each is: a long one isn't read from its start.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_chat_of_a_size_not_listed_yet_is_read_at_its_end() {
+        use baude_wire::types::Transcript as Asked;
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_util::codec::{Framed, LinesCodec};
+        const SIZE: i64 = 30_000_000;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("host.sock");
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        let host = tokio::spawn(async move {
+            let mut channel = Framed::new(listener.accept().await.unwrap().0, LinesCodec::new());
+            // (relay, hello)
+            channel.next().await.unwrap().unwrap();
+            channel.send(r#"{"op":"relayed","req":0}"#).await.unwrap();
+            channel.next().await.unwrap().unwrap();
+            channel.send(r#"{"op":"hello","server":{"id":"studio"}}"#).await.unwrap();
+            let mut read = Vec::new();
+            while read.len() < 2 {
+                let line = channel.next().await.unwrap().unwrap();
+                let Ok(asked) = baude_wire::decode_line::<Asked>(line.as_bytes()) else { continue };
+                let offset = asked.offset.unwrap().as_i64().unwrap();
+                read.push((offset, asked.limit.unwrap().as_i64().unwrap()));
+                let req = asked.req.flatten().unwrap().as_i64().unwrap();
+                let answer = serde_json::json!({"op": "transcript", "session": "a", "req": req,
+                    "offset": offset, "next": offset + 3, "size": SIZE, "data": "e30K"});
+                channel.send(answer.to_string()).await.unwrap();
+            }
+            // (still there: nothing's failed meanwhile)
+            (read, channel)
+        });
+        let to = crate::connection::Endpoint::Mesh { member: "studio".into(), socket: Some(socket) };
+        let connection = crate::connection::Connection::connect(&to, &Default::default()).await.unwrap();
+        let network = Network::in_browser(Default::default());
+        let chat = HostItem { host: "studio".into(), id: "a".into() };
+        let shown = std::sync::Arc::new(());
+        let lifetime = std::sync::Arc::downgrade(&shown);
+        let copied = Default::default();
+        tokio::select! {
+            read = host => {
+                let page = TRANSCRIPT_NEWEST as i64;
+                let (read, _channel) = read.unwrap();
+                assert_eq!((read[0], read[1].0), ((0, page), SIZE - page));
+            }
+            opened = open(&network, &connection.client, &chat, &lifetime, &copied, true) => panic!("read otherwise: {opened:?}"),
+        }
     }
 }

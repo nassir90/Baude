@@ -264,6 +264,13 @@ pub struct Newest {
     pub rest: u64,
 }
 
+impl Newest {
+    /// That of a transcript size long.
+    pub(crate) fn of(size: u64) -> Newest {
+        Newest { from: size.saturating_sub(TRANSCRIPT_NEWEST), rest: size.saturating_sub(TRANSCRIPT_FIRST) }
+    }
+}
+
 /// Where a chat's transcript is read from as it's opened (any head): one not held yet from its end, its last
 /// TRANSCRIPT_FIRST bytes (older pages read as it's scrolled up: read_chat_before); one held, from where what's held
 /// ends. Read from its start, a long chat came whole (a hundred MB) before it could be scrolled.
@@ -278,14 +285,14 @@ pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem, a
     }
 }
 
-/// A chat's newest page, whatever's held of it.
+/// A chat's newest page, whatever's held of it. (Its size not listed yet: from 0, as an empty one's.)
 pub(crate) fn newest(app: &crate::state::AppState, item: &crate::state::HostItem) -> Newest {
     let size = app
         .session(item)
         .and_then(|s| s.size.as_ref())
         .and_then(crate::wire::Integer::as_i64)
         .map_or(0, |n| n.max(0) as u64);
-    Newest { from: size.saturating_sub(TRANSCRIPT_NEWEST), rest: size.saturating_sub(TRANSCRIPT_FIRST) }
+    Newest::of(size)
 }
 
 impl ChatOptions {
@@ -703,6 +710,18 @@ impl Client {
 
     /// One read of a chat's transcript (its host sends whole lines: more than limit, for a line that's longer).
     pub(crate) async fn read_transcript(&self, session: &str, offset: u64, limit: u64) -> Result<TranscriptReply, Error> {
+        self.read_part(session, offset, limit, false).await
+    }
+
+    /// The page of a chat's transcript that ends at before, no more than that, though it's a piece of a line. Whether its
+    /// host sent just that (one from before it could sends on to the line's end).
+    pub(crate) async fn read_piece_before(&self, session: &str, before: u64, page: u64) -> Result<bool, Error> {
+        let start = before.saturating_sub(page);
+        let got = self.read_part(session, start, before - start, true).await?;
+        Ok(unsigned(&got.next).is_some_and(|next| next <= before))
+    }
+
+    async fn read_part(&self, session: &str, offset: u64, limit: u64, exact: bool) -> Result<TranscriptReply, Error> {
         self.call(&TranscriptRequest {
             op: TranscriptOp::Value,
             req: None,
@@ -710,6 +729,7 @@ impl Client {
             session: session.to_owned(),
             offset: Some((offset as i64).into()),
             limit: Some((limit as i64).into()),
+            exact: exact.then_some(true),
         })
         .await
     }

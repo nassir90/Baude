@@ -34,8 +34,8 @@ pub fn this_name() -> String {
         rustix::process::Pid::from_raw(pid as i32)
             .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
     };
-    #[cfg(not(unix))]
-    let alive = |_pid: i64| true;
+    #[cfg(windows)]
+    let alive = |pid: i64| u32::try_from(pid).is_ok_and(baude_pipe::pid_alive);
     if let Some(kept) = kept
         && kept.pid.is_some_and(alive)
         && let Some(name) = kept.me.and_then(|me| me.name)

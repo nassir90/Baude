@@ -167,7 +167,7 @@ impl Terminal {
     pub fn new(id: String, run: Run, title: Option<String>, cx: &mut Context<Self>) -> Self {
         let (argv, cwd, host, hosted) = match run {
             Run::Local { argv, cwd } => {
-                let argv = if argv.is_empty() { client_core::terminal::pty::login_shell() } else { argv };
+                let argv = if argv.is_empty() { baude_children::shell::login() } else { argv };
                 (argv, cwd, client_core::terminal::this_name(), None)
             }
             Run::Hosted(hosted) => (

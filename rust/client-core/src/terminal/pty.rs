@@ -47,19 +47,11 @@ pub fn terminal_env() -> HashMap<String, String> {
     env
 }
 
-/// The user's shell, as a login shell: what a terminal runs when nothing is asked for.
-pub fn login_shell() -> Vec<String> {
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "/bin/sh".into());
-    vec![shell, "-l".into()]
-}
-
 pub use crate::folders::home;
 
 pub struct LocalPty {
-    master: Arc<Mutex<Box<dyn MasterPty + Send>>>,
+    /// None once it's closed (Windows: as its program ends, or to end it).
+    master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pid: Option<u32>,
     clears: mpsc::Sender<(u16, u16)>,
@@ -102,7 +94,7 @@ impl LocalPty {
         for (k, v) in terminal_env().into_iter().chain(extra_env.clone()) {
             command.env(k, v);
         }
-        let mut child = pair
+        let child = pair
             .slave
             .spawn_command(command)
             .map_err(|e| e.to_string())?;
@@ -110,6 +102,20 @@ impl LocalPty {
         let pid = child.process_id();
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
+        let master = Arc::new(Mutex::new(Some(pair.master)));
+        // (Windows: what's read ends only once the console's closed, not with the program in it)
+        #[cfg(windows)]
+        let ended = {
+            let (master, mut child) = (Arc::clone(&master), child);
+            thread::Builder::new()
+                .name("terminal-end".into())
+                .spawn(move || {
+                    let status = child.wait();
+                    close(&master);
+                    status
+                })
+                .map_err(|e| e.to_string())?
+        };
         let (raw_tx, raw_rx) = mpsc::channel::<Option<Vec<u8>>>();
         let (size_tx, size_rx) = mpsc::channel::<(u16, u16)>();
         thread::Builder::new()
@@ -165,15 +171,16 @@ impl LocalPty {
                         }
                     }
                 }
-                let status = match child.wait() {
-                    Ok(status) => wait_status(&status),
-                    Err(_) => -1,
-                };
+                #[cfg(unix)]
+                let status = { child }.wait().ok();
+                #[cfg(windows)]
+                let status = ended.join().ok().and_then(Result::ok);
+                let status = status.map_or(-1, |status| wait_status(&status));
                 let _ = events.send(PtyEvent::Exited(status, None));
             })
             .map_err(|e| e.to_string())?;
         let pty = Self {
-            master: Arc::new(Mutex::new(pair.master)),
+            master,
             writer: Arc::new(Mutex::new(writer)),
             pid,
             clears: size_tx,
@@ -184,6 +191,13 @@ impl LocalPty {
     pub fn pid(&self) -> Option<u32> {
         self.pid
     }
+}
+
+/// A terminal's console closed (once): its programs are told it's gone, and end. It may wait for them.
+#[cfg(windows)]
+fn close(master: &Mutex<Option<Box<dyn MasterPty + Send>>>) {
+    let closed = master.lock().ok().and_then(|mut master| master.take());
+    drop(closed);
 }
 
 fn wait_status(status: &portable_pty::ExitStatus) -> i32 {
@@ -215,7 +229,9 @@ impl Pty for LocalPty {
     }
 
     fn resize(&self, columns: u16, rows: u16) {
-        if let Ok(master) = self.master.lock() {
+        if let Ok(master) = self.master.lock()
+            && let Some(master) = &*master
+        {
             let _ = master.resize(PtySize {
                 rows: rows.max(1),
                 cols: columns.max(1),
@@ -237,5 +253,67 @@ impl Pty for LocalPty {
                 let _ = kill_process(pid, Signal::HUP);
             }
         }
+        #[cfg(windows)]
+        {
+            let master = Arc::clone(&self.master);
+            let _ = thread::Builder::new().name("terminal-close".into()).spawn(move || close(&master));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// What a program here draws, and its status once it's ended; `at` it's hung up on, if that's drawn.
+    fn ran(line: &str, at: &str) -> (String, i32) {
+        let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+        let pty = LocalPty::spawn(&baude_children::shell::running(line), &home(), 80, 24, &HashMap::new(), tx).unwrap();
+        // (no answer in a minute, and it's ended: the test fails on its status rather than waits on)
+        let (told, waits) = mpsc::channel::<()>();
+        let mut out = String::new();
+        std::thread::scope(|threads| {
+            let pty = &pty;
+            threads.spawn(move || {
+                if waits.recv_timeout(Duration::from_secs(60)).is_err_and(|e| e == mpsc::RecvTimeoutError::Timeout) {
+                    pty.hang_up();
+                }
+            });
+            let _told = told;
+            loop {
+                match events.blocking_recv().unwrap() {
+                    PtyEvent::Output(data) => {
+                        let data = String::from_utf8_lossy(&data).into_owned();
+                        // (a console asks as it starts where the cursor is, and waits for it)
+                        if data.contains("\x1b[6n") {
+                            pty.write(b"\x1b[1;1R");
+                        }
+                        out += &data;
+                        if !at.is_empty() && out.contains(at) {
+                            pty.hang_up();
+                        }
+                    }
+                    PtyEvent::Exited(status, _) => return (out, status),
+                    other => panic!("{other:?}"),
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn a_programs_last_words_come_and_then_its_status() {
+        let (out, status) = ran("echo hello; exit 3", "");
+        assert!(out.contains("hello"), "{out:?}");
+        assert_eq!(status, 3 << 8);
+    }
+
+    #[test]
+    fn a_program_hung_up_on_ends_with_what_it_started() {
+        let line = if cfg!(windows) { "echo hello; ping -n 50 127.0.0.1" } else { "echo hello; sleep 50" };
+        let began = std::time::Instant::now();
+        let (out, status) = ran(line, "hello");
+        assert!(out.contains("hello") && status != 0, "{status} {out:?}");
+        assert!(began.elapsed() < Duration::from_secs(40), "{:?}", began.elapsed());
     }
 }

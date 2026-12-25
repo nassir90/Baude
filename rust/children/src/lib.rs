@@ -4,6 +4,8 @@
 
 use std::process::Child;
 
+pub mod shell;
+
 /// A program left to run on its own (a browser, an editor): collected when it ends.
 pub fn leave(mut child: Child) {
     let _ = std::thread::Builder::new().name("child-wait".into()).stack_size(64 * 1024).spawn(move || child.wait());

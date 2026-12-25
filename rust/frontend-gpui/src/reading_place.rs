@@ -62,14 +62,6 @@ struct Part {
     child: AnyElement,
 }
 
-impl IntoElement for Part {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Part {
     type RequestLayoutState = ();
     type PrepaintState = ();

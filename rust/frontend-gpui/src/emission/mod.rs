@@ -1397,21 +1397,27 @@ impl EmissionView {
             told_seen: None,
             offer_pick: None,
         };
-        me.start_scene(cx);
+        me.start_scene(window, cx);
         me
     }
 
     /// The theme's scene behind the window, its frames shown as they come (none: the plain background).
-    fn start_scene(&mut self, cx: &mut Context<Self>) {
-        (self.backdrop, self.frame, self.frames) = (None, None, None);
+    fn start_scene(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        (self.backdrop, self.frames) = (None, None);
+        // (each frame let go of once it's no longer shown: gpui keeps a picture it's drawn till it's told)
+        if let Some(old) = self.frame.take() {
+            let _ = window.drop_image(old);
+        }
         let Some(path) = self.dress.scene.clone() else { return };
         let (backdrop, mut frames) = crate::scene::start(path);
         self.backdrop = Some(backdrop);
-        self.frames = Some(cx.spawn(async move |this, cx| {
+        self.frames = Some(cx.spawn_in(window, async move |this, cx| {
             use futures::StreamExt;
             while let Some(frame) = frames.next().await {
-                let shown = this.update(cx, |this, cx| {
-                    this.frame = Some(frame);
+                let shown = this.update_in(cx, |this, window, cx| {
+                    if let Some(old) = this.frame.replace(frame) {
+                        let _ = window.drop_image(old);
+                    }
                     cx.notify();
                 });
                 if shown.is_err() {
@@ -1452,7 +1458,7 @@ impl EmissionView {
         match taken {
             Ok(package) => {
                 self.dress = crate::scene::dress(&package, path, cx);
-                self.start_scene(cx);
+                self.start_scene(window, cx);
                 window.refresh();
             }
             // (one that can't be read: the window stays as it is)

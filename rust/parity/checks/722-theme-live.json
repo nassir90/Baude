@@ -2,7 +2,7 @@
   "id": "722-theme-live",
   "rows": [],
   "feature": "A theme picked in Settings while the apps run",
-  "check": "Have Baude and an Emission window open. In Baude's Settings, pick each theme in turn, then go back through them to Default. After each pick, with neither app restarted: Baude, its Settings dialog and the Emission window are all in the theme picked, and look as they do when started in it. The page open in Emission stays as it was: not loaded again, where it was scrolled to. An Emission started with --theme or --no-theme keeps the theme it was given.",
+  "check": "Have Baude and an Emission window open. In Baude's Settings, pick each theme in turn, then go back through them to Default. After each pick, with neither app restarted: Baude, its Settings dialog and the Emission window are all in the theme picked, and look as they do when started in it: the header bar and the left bar with no strip of another colour at their edges, a code block's language and copy button in the new theme's grey. The page open in Emission stays as it was: not loaded again, where it was scrolled to. An Emission started with --theme or --no-theme keeps the theme it was given.",
   "gtk": "",
   "gpui": "--scene theme-live:Claude,IceWM,XP,Default (BAUDE_THEME_SHOTS=PATH: where its pictures go)"
 }

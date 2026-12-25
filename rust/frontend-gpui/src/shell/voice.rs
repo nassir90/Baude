@@ -583,7 +583,13 @@ impl Shell {
             // A switch during the final decode must never send into the newly selected chat.
             let text = match result {
                 Ok(SpaceAction::Draft(text)) => text,
-                Err(_) => old.recovery_draft(),
+                Err(why) => {
+                    // (one listening on elsewhere says it there)
+                    if old.tells_failures() {
+                        let _ = weak.update(cx, |this, cx| this.toast_with(why, None, 8, cx));
+                    }
+                    old.recovery_draft()
+                }
                 _ => return,
             };
             if text == expected { return; }
@@ -1302,13 +1308,17 @@ impl Shell {
         self.voice.settings = Settings::load(self.voice_preference(false));
         self.voice.provider = self.voice_provider();
         let settings = self.voice.settings.effective(self.voice_codex());
-        if let Err(missing) = baude_voice::call_ready(settings) {
+        // (one not begun leaves nothing of itself, Meta's settings read for the next chat's voice least of all: stop)
+        if let Err(mut missing) = baude_voice::call_ready(settings) {
+            // (a voice stood in for the one picked: no setting names it)
+            missing.picked &= settings.output == self.voice.settings.output || baude_voice::models_ready(settings).is_err();
+            self.voice.stop();
             return self.voice_missing(missing, meta, false, cx);
         }
         let provider = if settings.output == Engine::Codex {
             match self.voice.provider.resolve(&self.network) {
                 Ok(client) => client,
-                Err(error) => {self.toast(error.to_string(),cx);return;}
+                Err(error) => {self.voice.stop();self.toast(error.to_string(),cx);return;}
             }
         } else { None };
         let mut call = match Call::handoff(
@@ -1326,8 +1336,8 @@ impl Shell {
                 c
             }
             Err(error) => {
-                self.failure = Some(error.to_string());
-                cx.notify();
+                self.voice.stop();
+                self.toast_with(format!("{error:#}"), None, 8, cx);
                 return;
             }
         };

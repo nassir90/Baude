@@ -91,7 +91,13 @@ impl Service {
     fn stopped(&mut self) -> Option<String> {
         let status = self.child.try_wait().ok()??;
         // (its last words may still be on their way from the pipe)
-        std::thread::sleep(Duration::from_millis(100));
+        // (its reader lets go of them at the pipe's end; not waited on for ever, a child of its own may hold that open)
+        for _ in 0..100 {
+            if Arc::strong_count(&self.said) == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let said = self.said.lock().unwrap_or_else(|e| e.into_inner()).clone();
         // (one that was killed left no reason: its last line's of something else)
         Some(if said.is_empty() || status.code().is_none() { status.to_string() } else { said })

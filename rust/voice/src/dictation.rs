@@ -441,6 +441,11 @@ impl Dictation {
         self.release = Some(release);
         Ok(())
     }
+    /// Its microphone's and recogniser's failures come to it: not to where a retarget took them.
+    pub fn tells_failures(&self) -> bool {
+        self.errors.is_some()
+    }
+
     pub fn mic_muted(&self) -> bool {
         self.muted.load(Ordering::Relaxed)
     }
@@ -907,7 +912,8 @@ fn decode(
                 continue;
             }
         } else if !done {
-            if input == picker::Input::ParakeetMlx || input.transducer().is_some()
+            // (an MLX input's own model writes its phrases whole: no other is loaded in its place for a caption)
+            if input.mlx() || input.transducer().is_some()
                 || audio.len() < preview_at + 16000 || !frames.is_empty()
             {
                 continue;
@@ -2094,5 +2100,8 @@ fn a_failure_keeps_every_word_heard() {
     errors.send(Event::Failed("MLX Audio stopped: killed".into())).unwrap();
     assert_eq!(d.poll_editor("Typed"), Some(Err("MLX Audio stopped: killed".into())));
     assert_eq!(d.recovery_draft(), "Typed The first phrase. and a caption still being drawn");
-    assert!(d.recording() && d.listening());
+    assert!(d.recording() && d.listening() && d.tells_failures());
+    // (gone on to another chat: failures are told there, once)
+    let old = d.retarget("").unwrap();
+    assert!(!old.tells_failures() && d.tells_failures());
 }

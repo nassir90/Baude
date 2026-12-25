@@ -211,6 +211,8 @@ pub enum ToastAction {
     OpenUrl(String),
     OpenFolder(std::path::PathBuf),
     WaitingFor(String),
+    /// Settings, at Dependencies.
+    OpenDependencies,
     /// Delete Group's Undo: the groups as they were.
     /// (and whether the Groups filter picked it)
     RestoreGroups(client_core::row_menu::GroupsBefore, bool, std::rc::Rc<std::cell::Cell<bool>>),

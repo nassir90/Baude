@@ -155,6 +155,7 @@ impl Shell {
     pub(super) fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             ToastAction::OpenUrl(url) => cx.open_url(&url),
+            ToastAction::OpenDependencies => self.open_settings(Some("dependencies"), window, cx),
             ToastAction::OpenFolder(path) => cx.open_url(&format!("file://{}", path.display())),
             ToastAction::RestoreGroups(before, picked, used) => {
                 if used.replace(true) {

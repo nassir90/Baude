@@ -37,6 +37,11 @@ mod local;
 pub fn models_ready(settings: picker::Settings) -> std::result::Result<(), Missing> {
     local::check_input(settings)
 }
+/// The same for a call, its voice's too: none for one through Codex.
+#[cfg(feature = "desktop")]
+pub fn call_ready(settings: picker::Settings) -> std::result::Result<(), Missing> {
+    if settings.output == Engine::Codex { Ok(()) } else { local::check(settings) }
+}
 #[cfg(feature = "desktop")]
 pub use local::Missing;
 #[cfg(target_os = "macos")]
@@ -121,9 +126,7 @@ impl Call {
             .name("baude-voice".into())
             .spawn(move || {
                 let result = (|| -> Result<()> {
-                    if engine != Engine::Codex {
-                        local::check(settings)?
-                    }
+                    call_ready(settings)?;
                     let service =
                         if engine != Engine::Codex && settings.input.mlx() {
                             let _ = tx.send(Event::Status("Starting MLX…".into()));

@@ -175,7 +175,7 @@ fun BaudeTheme(overScene: () -> Boolean = { false }, content: @Composable () -> 
     val c = (if (dark) DarkBaude else LightBaude).copy(accentBg = accent, accent = Settings.standalone(accent, dark))
         .themed(Settings.themeColours.value)
     val skin = ThemeScene.skin.value
-    BarIcons(c.frame, skin?.takeIf { !it.plain && ThemeScene.active.value?.scene != null && overScene() })
+    BarIcons(c.frame, skin?.takeIf { !it.plain && ThemeScene.active.value?.scene != null }, overScene)
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
         primary = c.accentBg, onPrimary = c.accentFg, background = c.inside, onBackground = c.fg,
         surface = c.inside, onSurface = c.fg, surfaceVariant = c.frame, onSurfaceVariant = c.dim,
@@ -220,16 +220,20 @@ fun BaudeTheme(overScene: () -> Boolean = { false }, content: @Composable () -> 
 
 /** The phone's own bars' icons (the clock, the battery) light where the app's ground under them is dark, whatever the
  * phone's own mode or Settings → Appearance (a theme may be dark in both); the status bar's as the header's ink over a
- * theme's scene (skin's). */
+ * theme's scene (skin's), and light over a picture opened large. (The screen that's up is read here, so that going to
+ * another draws only this again.) */
 @Composable
-private fun BarIcons(ground: Color, skin: Skin?) {
+private fun BarIcons(frame: Color, skin: Skin?, overScene: () -> Boolean) {
+    val large = Viewer.state.value != null // (on black: ViewerOverlay)
     val view = androidx.compose.ui.platform.LocalView.current
     val window = (view.context as? android.app.Activity)?.window ?: return
-    val light = lightStatusIcons(ground, skin?.headerInk)
+    val ground = if (large) Color.Black else frame
+    val light = lightStatusIcons(ground, skin?.headerInk?.takeIf { !large && overScene() })
     androidx.compose.runtime.SideEffect {
         androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = !light
-            isAppearanceLightNavigationBars = !lightStatusIcons(ground, null)
+            // (Android 9 and older: its buttons are on a scrim of the phone's own light or dark, enableEdgeToEdge's)
+            if (android.os.Build.VERSION.SDK_INT >= 29) isAppearanceLightNavigationBars = !lightStatusIcons(ground, null)
         }
     }
 }

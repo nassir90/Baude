@@ -270,6 +270,7 @@ fun Modifier.sceneTouches(): Modifier = if (ThemeScene.active.value?.scene == nu
             val v = ThemeScene.view ?: continue
             val first = e.changes.firstOrNull() ?: continue
             if (e.type != PointerEventType.Press) continue
+            if (ThemeScene.shot.value == null) continue // (not drawn, as with two panes: nothing of it to touch)
             val at = first.position
             if (ThemeScene.covered(at) || !v.onPresent(at.x, at.y)) continue
             first.consume()

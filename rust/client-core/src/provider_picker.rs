@@ -1,4 +1,5 @@
 //! Where the selected chat model can run, as seen from the chat's own host.
+use crate::models::{Kind, RawModel};
 use baude_wire::types::{Info, Provider, ProviderModel};
 
 #[derive(Clone, Debug)]
@@ -7,7 +8,7 @@ pub struct Choice {
     pub provider: String,
     pub value: String,
     pub source: String,
-    pub digest: Option<String>,
+    pub kind: Kind,
     pub label: String,
 }
 
@@ -32,12 +33,11 @@ fn same(a: &ProviderModel, b: &ProviderModel) -> bool {
                 == b.display_name.as_ref().unwrap_or(&b.value).to_lowercase()
         }
     };
-    identity
-        && !matches!((&a.version, &b.version), (Some(a),Some(b)) if a != b)
-        && !matches!((&a.digest, &b.digest), (Some(a),Some(b)) if a != b)
-        && (a.digest.is_some()
-            || b.digest.is_some()
-            || !matches!((&a.window,&b.window), (Some(a),Some(b)) if a != b))
+    identity && kind(a).fits(&kind(b))
+}
+
+fn kind(m: &ProviderModel) -> Kind {
+    Kind::from(&RawModel::from(m))
 }
 
 fn routed_name(http: bool, m: &ProviderModel) -> &str {
@@ -121,18 +121,18 @@ pub(crate) fn elsewhere(info: &Info) -> Vec<Elsewhere<'_>> {
         .collect()
 }
 
-/// What info's host runs a model picked by value (and digest, where its name isn't enough) as: its own if it has
+/// What info's host runs a model picked by value (and kind, where its name isn't enough) as: its own if it has
 /// it, else the first host of its mesh that does. As picked where none's known to have it.
-pub fn routed(info: &Info, value: &str, digest: Option<&str>) -> String {
-    let same = |v: &str, d: Option<&str>| {
-        v.eq_ignore_ascii_case(value) && !matches!((digest, d), (Some(a), Some(b)) if a != b)
-    };
-    if let Some(own) = crate::models::host_models(info).into_iter().find(|m| same(&m.value, m.digest.as_deref())) {
+pub fn routed(info: &Info, value: &str, wanted: &Kind) -> String {
+    let own = crate::models::host_models(info)
+        .into_iter()
+        .find(|m| m.value.eq_ignore_ascii_case(value) && Kind::from(m).fits(wanted));
+    if let Some(own) = own {
         return own.value;
     }
     elsewhere(info)
         .into_iter()
-        .find(|e| same(&e.model.value, e.model.digest.as_deref()))
+        .find(|e| e.model.value.eq_ignore_ascii_case(value) && kind(e.model).fits(wanted))
         .map_or_else(|| value.to_owned(), |e| e.value)
 }
 
@@ -146,8 +146,8 @@ pub fn moved(from: &Info, to: &Info, value: &str) -> String {
         Some(e) => elsewhere(to)
             .into_iter()
             .find(|t| t.member == e.member && t.model.value == e.model.value)
-            .map_or_else(|| routed(to, &e.model.value, e.model.digest.as_deref()), |t| t.value),
-        None => routed(to, value, None),
+            .map_or_else(|| routed(to, &e.model.value, &kind(e.model)), |t| t.value),
+        None => routed(to, value, &Kind::default()),
     }
 }
 
@@ -163,8 +163,13 @@ pub(crate) fn window(info: &Info, value: &str) -> Option<u64> {
         .or_else(|| elsewhere(info).iter().find(|e| e.value == value).and_then(|e| tokens(e.model)))
 }
 
+/// Whether the model has hosts to pick among: a served one, and Apple's own (each Mac's).
+pub fn has_hosts(value: &str) -> bool {
+    matches!(crate::models::runs_on(value), "pi" | "apple")
+}
+
 pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> Option<Picker> {
-    if crate::models::runs_on(value) != "pi" {
+    if !has_hosts(value) {
         return None;
     }
     let groups = groups(info, host, local_id);
@@ -192,9 +197,9 @@ pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> O
         choices.push(Choice {
             host: host.into(),
             source: m.value.clone(),
-            digest: m.digest.clone(),
+            kind: kind(m),
             provider: provider.name.clone().unwrap_or_else(|| provider.id.clone()),
-            label: crate::models::RawModel::from(m).name(),
+            label: RawModel::from(m).name(),
             value,
         });
     }
@@ -202,18 +207,20 @@ pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> O
     Some(Picker { choices, picked })
 }
 
-pub fn sample() -> Picker {
-    let choices = [
-        ("local", "Ollama", "ollama/sample"),
-        ("Studio", "MLX", "agent/studio/sample"),
-    ]
+/// A model on two hosts, for a scene; apple: Apple's own.
+pub fn sample(apple: bool) -> Picker {
+    let choices = if apple {
+        [("local", "Apple", "apple"), ("Studio", "Apple", "agent/studio/apple")]
+    } else {
+        [("local", "Ollama", "ollama/sample"), ("Studio", "MLX", "agent/studio/sample")]
+    }
     .map(|(h, p, v)| Choice {
         host: h.into(),
         provider: p.into(),
         source: v.into(),
-        digest: None,
+        kind: Kind::default(),
         value: v.into(),
-        label: "Sample".into(),
+        label: if apple { "Apple Foundation Model" } else { "Sample" }.into(),
     });
     Picker {
         choices: choices.into(),
@@ -267,6 +274,19 @@ mod tests {
     }
 
     #[test]
+    fn a_model_told_apart_only_by_its_version_is_run_where_it_is() {
+        let info: Info = serde_json::from_value(serde_json::json!({
+            "id":"here","providers":[{"id":"apple","models":[{"value":"apple","version":"3","window":4096}]}],
+            "mesh":{"members":[{"id":"studio","providers":[
+                {"id":"apple","models":[{"value":"apple","version":"4","window":4096}]}
+            ]}]}
+        })).unwrap();
+        let version = |v: &str| Kind { version: Some(v.into()), window: Some(4096), ..Default::default() };
+        assert_eq!(routed(&info, "apple", &version("3")), "apple");
+        assert_eq!(routed(&info, "apple", &version("4")), "agent/studio/apple");
+    }
+
+    #[test]
     fn a_model_only_another_host_has_is_run_there() {
         let info: Info = serde_json::from_value(serde_json::json!({
             "id":"here","providers":[{"id":"ollama","models":[
@@ -283,12 +303,13 @@ mod tests {
                 {"id":"other","providers":[{"id":"ollama","http":true,"models":[{"id":"big","value":"ollama/big"}]}]}
             ]}
         })).unwrap();
-        assert_eq!(routed(&info, "ollama/both", Some("a")), "ollama/both", "its own first");
-        assert_eq!(routed(&info, "OLLAMA/both", None), "ollama/both");
-        assert_eq!(routed(&info, "ollama/named", Some("b")), "openai/mesh-studio-ollama/named", "the model picked, not its namesake");
-        assert_eq!(routed(&info, "ollama/big", None), "openai/mesh-studio-ollama/big", "the first host that has it");
-        assert_eq!(routed(&info, "mlx-sample", None), "agent/studio/mlx-sample");
-        assert_eq!(routed(&info, "opus", None), "opus");
+        let digest = |d: &str| Kind { digest: Some(d.into()), ..Default::default() };
+        assert_eq!(routed(&info, "ollama/both", &digest("a")), "ollama/both", "its own first");
+        assert_eq!(routed(&info, "OLLAMA/both", &Kind::default()), "ollama/both");
+        assert_eq!(routed(&info, "ollama/named", &digest("b")), "openai/mesh-studio-ollama/named", "the model picked, not its namesake");
+        assert_eq!(routed(&info, "ollama/big", &Kind::default()), "openai/mesh-studio-ollama/big", "the first host that has it");
+        assert_eq!(routed(&info, "mlx-sample", &Kind::default()), "agent/studio/mlx-sample");
+        assert_eq!(routed(&info, "opus", &Kind::default()), "opus");
         assert_eq!(picker(&info, "local", None, "openai/mesh-studio-ollama/big").unwrap().face(), "Studio / ollama");
     }
 
@@ -332,6 +353,25 @@ mod tests {
             1
         );
         assert!(picker(&info, "local", None, "opus").is_none());
-        assert!(picker(&info, "local", None, "apple").is_none());
+    }
+
+    #[test]
+    fn apples_model_lists_the_hosts_that_have_it() {
+        let apple = |version: &str| serde_json::json!({"id":"apple","name":"Apple","models":[
+            {"value":"apple","displayName":"Apple Foundation Model","version":version}]});
+        let info = |others: serde_json::Value| -> Info {
+            serde_json::from_value(serde_json::json!({"id":"here","providers":[apple("3")],"mesh":{"members":others}})).unwrap()
+        };
+        // (on its own: one choice, which the header shows greyed)
+        let alone = picker(&info(serde_json::json!([])), "local", None, "apple").unwrap();
+        assert_eq!((alone.choices.len(), alone.face().as_str()), (1, "local / Apple"));
+        let several = info(serde_json::json!([
+            {"id":"studio","name":"Studio","providers":[apple("3")]},
+            {"id":"older","name":"Older","providers":[apple("2")]}
+        ]));
+        let found = picker(&several, "local", None, "apple").unwrap();
+        let values: Vec<_> = found.choices.iter().map(|c| (c.host.as_str(), c.value.as_str())).collect();
+        assert_eq!(values, [("local", "apple"), ("Studio", "agent/studio/apple")]);
+        assert_eq!(picker(&several, "local", None, "agent/studio/apple").unwrap().picked, 1);
     }
 }

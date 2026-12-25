@@ -2,6 +2,7 @@
   "description": "Under a message sent whose host hasn't said whether it has it: it's sent again by itself, and taken once.",
   "messages": {
     "lost": "Not confirmed: lost the connection to {$host}. Sent again when it reconnects.",
+    "cancel_tip": "Stop sending it and put it back in the box",
     "slow": "Not confirmed by {$host} yet"
   }
 }

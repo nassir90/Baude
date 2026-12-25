@@ -8,7 +8,11 @@ use serde::Deserialize;
 // Raw Claude stream-json `tool_use.input` objects have per-tool schemas.
 use serde_json::Value;
 
-use crate::{copy::say, state::Transcript};
+use crate::{
+    copy::say,
+    side_panel::told::{TaskNotification, started, task_notification},
+    state::Transcript,
+};
 
 /// Claude Code's note, kept as a message of yours, that a turn was stopped ("[Request interrupted by user]", "… for
 /// tool use]"): not something you typed, so not shown as yours.
@@ -290,14 +294,9 @@ fn tag_attr(text: &str, name: &str) -> Option<String> {
 }
 
 /// What a <task-notification> says, as its line.
-fn task_note(text: &str) -> Option<TaskNote> {
-    let text = text.trim_start();
-    if !text.starts_with("<task-notification>") {
-        return None;
-    }
-    let body = tag(text, "task-notification")?;
-    let status = tag(body, "status").filter(|s| !s.is_empty()).unwrap_or("completed");
-    let summary = tag(body, "summary").map(unescape).unwrap_or_default();
+fn task_note(told: &TaskNotification) -> TaskNote {
+    let status = if told.status.is_empty() { "completed" } else { &told.status };
+    let summary = unescape(&told.summary);
     let what = if summary.starts_with("Agent") || summary.starts_with("Subagent") {
         say("common.agent", &[])
     } else {
@@ -321,7 +320,7 @@ fn task_note(text: &str) -> Option<TaskNote> {
     if let Some(code) = summary.split("exit code ").nth(1).map(|r| r.chars().take_while(char::is_ascii_digit).collect::<String>()).filter(|c| !c.is_empty()) {
         ending = say("task_notes.ending_exit", &[("ending", ending.as_str().into()), ("code", code.as_str().into())]);
     }
-    Some(TaskNote { what, desc, ending, failed: matches!(status, "failed" | "killed" | "error") })
+    TaskNote { what, desc, ending, failed: matches!(status, "failed" | "killed" | "error") }
 }
 
 /// What a <ci-monitor-event> says: its title (what happened: its second paragraph's first
@@ -404,8 +403,8 @@ fn said(text: &str) -> Option<ChatBlock> {
     if let Some(reply) = inbox_reply(text).or_else(|| inbox_reply(unsent.trim())) {
         return Some(ChatBlock::InboxReply(reply));
     }
-    if let Some(note) = task_note(text) {
-        return Some(ChatBlock::TaskNote(note));
+    if let Some(told) = task_notification(text) {
+        return Some(ChatBlock::TaskNote(task_note(&told)));
     }
     if let Some((title, text)) = ci_event(text) {
         return Some(ChatBlock::Fold { title, text });
@@ -562,6 +561,19 @@ pub struct ToolCall {
     pub ended: bool,
     /// Its turn was stopped before it gave anything back (a stop ended it, not just a turn's end).
     pub interrupted: bool,
+    /// The task it goes on as in the background, once its result has said so.
+    pub background: Option<Background>,
+}
+
+/// A call going on in the background, past its first result (which only says it started): a command or a subagent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Background {
+    /// Its task's id, as its chat's listing names those running.
+    pub task: String,
+    /// The file a command writes its output to; a subagent has none.
+    pub output_file: Option<String>,
+    /// It ended, and its call's output is what it came to.
+    pub over: bool,
 }
 
 /// A picture in a tool's result: its bytes as the file held them (PNG, JPEG, GIF, WebP) and their media type.
@@ -613,12 +625,19 @@ impl ToolCall {
             failed: false,
             ended: false,
             interrupted: false,
+            background: None,
         }
     }
 
-    /// Whether it's still running: no output yet, and its turn not over.
+    /// Whether it's still running: no output yet, and its turn not over; or it went on in the background and hasn't
+    /// ended.
     pub fn running(&self) -> bool {
-        self.output.is_none() && !self.ended
+        self.output.is_none() && !self.ended || self.in_background()
+    }
+
+    /// Whether it's running in the background, its first result come.
+    pub fn in_background(&self) -> bool {
+        self.background.as_ref().is_some_and(|b| !b.over)
     }
 
     pub fn is_shell(&self) -> bool {
@@ -630,7 +649,7 @@ impl ToolCall {
     pub fn backgroundable(&self) -> bool {
         let base = self.name.rsplit("__").next().unwrap_or(&self.name);
         // BashOutput reads an existing job. It uses the shell card but cannot itself be moved.
-        self.running() && !self.interrupted && matches!(base, "Bash" | "PowerShell" | "Agent" | "Task")
+        self.running() && !self.in_background() && !self.interrupted && matches!(base, "Bash" | "PowerShell" | "Agent" | "Task")
     }
 }
 
@@ -681,6 +700,15 @@ struct TranscriptRow {
     /// A status row's status: absent, null (one ended) or a word ("compacting").
     #[serde(default, deserialize_with = "present")]
     status: Option<Option<String>>,
+    /// A background task's ending, as it happens: which, its call, what it came to and the file it wrote.
+    #[serde(default)]
+    task_id: Option<String>,
+    #[serde(default)]
+    tool_use_id: Option<String>,
+    #[serde(default)]
+    summary: Option<String>,
+    #[serde(default)]
+    output_file: Option<String>,
     #[serde(default)]
     compact_result: Option<String>,
     #[serde(default)]
@@ -1011,7 +1039,11 @@ impl ChatHistory {
         let earlier = transcript.chunks.keys().any(|offset| {
             !self.pages.contains_key(offset) && last.is_some_and(|last| *offset < last)
         });
-        replaced || earlier
+        // (what was said here before the first of its pages came, as the app starts on a message to send again: they're
+        // before it)
+        let before = self.pages.is_empty() && self.live > 0 && !transcript.chunks.is_empty()
+            && transcript.live.iter().take(self.live).all(|f| f.kind == crate::state::LiveKind::Said);
+        replaced || earlier || before
     }
 
     /// Take under the network lock, then apply to this same history after releasing it.
@@ -1181,6 +1213,17 @@ impl ChatHistory {
             self.retrying = Some(text).filter(|_| live);
             return true;
         }
+        if event == "task_notification" {
+            self.task_ended(&TaskNotification {
+                status: row.status.clone().flatten().unwrap_or_default(),
+                summary: row.summary.clone().unwrap_or_default(),
+                task_id: row.task_id.clone().unwrap_or_default(),
+                tool_use_id: row.tool_use_id.clone().unwrap_or_default(),
+                output_file: row.output_file.clone().unwrap_or_default(),
+                ..TaskNotification::default()
+            });
+            return true;
+        }
         if event == "vcs_state_changed" {
             let branch = row.branch.clone().unwrap_or_default();
             let text = say(
@@ -1321,6 +1364,12 @@ impl ChatHistory {
             || a.command_mode.as_deref().is_some_and(|m| m != "prompt")
             || a.origin.as_ref().and_then(|o| o.kind.as_deref()) == Some("task-notification")
         {
+            // (a task that ended mid-turn: its call says so)
+            if let Some(RowContent::Text(text)) = &a.prompt
+                && let Some(told) = task_notification(text)
+            {
+                self.task_ended(&told);
+            }
             return;
         }
         let uuid = a.source_uuid.clone().filter(|u| !u.is_empty()).or_else(|| row.uuid.clone()).unwrap_or_default();
@@ -1402,6 +1451,13 @@ impl ChatHistory {
     fn take(&mut self, row: TranscriptRow, live: bool) {
         if row.kind == "last-prompt" && row.rewound == Some(true) {
             return self.rewind(row.leaf_uuid.as_deref());
+        }
+        // (no record of the chat's: what a message is reverted to is never a note)
+        if row.kind == "_note" {
+            if let Some(text) = row.text.as_deref().map(str::trim).filter(|t| !t.is_empty()) {
+                self.note(text.to_owned());
+            }
+            return;
         }
         if live && self.retrying.is_some() && row.parent_tool_use_id.is_none()
             && matches!(row.kind.as_str(), "stream_event" | "assistant" | "user" | "result" | "_said")
@@ -1719,7 +1775,7 @@ impl ChatHistory {
                         self.blocks.push(ChatBlock::Interrupted);
                     }
                 }
-                RowContent::Text(text) if user => self.blocks.extend(said(&text)),
+                RowContent::Text(text) if user => self.said_or_ended(&text),
                 RowContent::Text(text) if !text.is_empty() => self.blocks.push(ChatBlock::Reply(text)),
                 RowContent::Blocks(blocks) => {
                     for block in &blocks {
@@ -1768,11 +1824,44 @@ impl ChatHistory {
         }
     }
 
+    /// What a message of yours is drawn as; a background task's ending, on its call's card instead while the chat has
+    /// it.
+    fn said_or_ended(&mut self, text: &str) {
+        if !task_notification(text).is_some_and(|told| self.task_ended(&told)) {
+            self.blocks.extend(said(text));
+        }
+    }
+
+    /// A background task's ending put on its call: what it came to in place of the result that said it had started.
+    /// False if its call isn't in the chat.
+    fn task_ended(&mut self, told: &TaskNotification) -> bool {
+        let Some(&index) = self.tools.get(&told.tool_use_id).filter(|_| !told.tool_use_id.is_empty()) else { return false };
+        let Some(ChatBlock::Tool(tool)) = self.blocks.get_mut(index) else { return false };
+        // (told twice, as it happens and by the transcript: the one with what it came to wins)
+        let came_to = Some(&told.result).filter(|r| !r.is_empty()).unwrap_or(&told.summary);
+        let began = tool.background.take();
+        let first = began.as_ref().is_none_or(|b| !b.over);
+        if !came_to.is_empty() && (first || !told.result.is_empty()) {
+            tool.output = Some(unescape(came_to));
+        }
+        tool.failed = !matches!(told.status.as_str(), "" | "completed");
+        tool.background = Some(Background {
+            task: told.task_id.clone(),
+            output_file: Some(told.output_file.clone())
+                .filter(|f| !f.is_empty())
+                .or_else(|| began.and_then(|b| b.output_file))
+                .filter(|_| tool.is_shell()),
+            over: true,
+        });
+        self.touched.insert(index);
+        true
+    }
+
     fn block(&mut self, block: &ContentBlock, user: bool) {
         match block.kind.as_str() {
             "text" => {
                 match block.text.as_deref().filter(|t| !t.is_empty()) {
-                    Some(text) if user => self.blocks.extend(said(text)),
+                    Some(text) if user => self.said_or_ended(text),
                     Some(text) => self.blocks.push(ChatBlock::Reply(text.into())),
                     None => {}
                 }
@@ -1814,10 +1903,13 @@ impl ChatHistory {
                     .as_deref()
                     .and_then(|id| self.tools.get(id))
                     && let Some(ChatBlock::Tool(tool)) = self.blocks.get_mut(*index)
+                    // (a task over before its call's result said it had started: the ending stays)
+                    && tool.background.as_ref().is_none_or(|b| !b.over)
                 {
                     tool.output = Some(content_text(block.content.as_ref()));
                     tool.images = content_images(block.content.as_ref());
                     tool.failed = block.is_error == Some(true);
+                    tool.background = tool.output.as_deref().filter(|_| !tool.failed).and_then(started).map(|(task, output_file)| Background { task, output_file, over: false });
                     if !tool.failed && tool.name.rsplit("__").next() == Some("Artifact")
                         && let Some(info) = crate::side_panel::artifacts::Artifacts::publication(
                             &tool.input, tool.output.as_deref().unwrap_or_default(), false,
@@ -2107,6 +2199,23 @@ mod tests {
         assert!(matches!(&history.blocks[..], [ChatBlock::Pictures(p), ChatBlock::User(t)]
             if &p[0].data[..] == b"GIF8" && t == "new"));
         assert!(!history.update(&transcript));
+    }
+
+    #[test]
+    fn a_message_said_before_the_first_page_comes_is_after_it() {
+        let mut transcript = Transcript::default();
+        transcript.push_live(val(r#"{"type":"_said","uuid":"m1","message":{"content":"buy milk"}}"#));
+        let mut history = ChatHistory::read(&transcript);
+        let said = |history: &ChatHistory| history.blocks.iter().filter_map(|b| match b {
+            ChatBlock::User(text) => Some(text.to_string()),
+            _ => None,
+        }).collect::<Vec<_>>();
+        assert_eq!(said(&history), ["buy milk"]);
+        let first = page(0, &[r#"{"type":"user","uuid":"m0","message":{"content":"list the files"}}"#]);
+        transcript.size = first.size;
+        transcript.chunks.insert(0, first);
+        assert!(history.update(&transcript));
+        assert_eq!(said(&history), ["list the files", "buy milk"]);
     }
 
     #[test]
@@ -2631,6 +2740,41 @@ mod turn_tests {
         assert_eq!(notes, 1, "{:?}", history.blocks);
         let Some(ChatBlock::Tool(t)) = history.blocks.iter().find(|b| matches!(b, ChatBlock::Tool(_))) else { panic!() };
         assert!(t.ended && t.interrupted && t.output.is_none(), "the call says it was stopped: {t:?}");
+    }
+
+    #[test]
+    fn a_background_task_ends_on_its_calls_card_and_only_without_one_as_a_line() {
+        let v = |s: &str| -> Value { serde_json::from_str(s).unwrap() };
+        let ending = |uuid: &str, status: &str| {
+            let text = format!("<task-notification>\n<task-id>b7</task-id>\n<tool-use-id>t1</tool-use-id>\n<output-file>/tmp/b7.output</output-file>\n<status>{status}</status>\n<summary>Background command \"Build\" ended (exit code 2)</summary>\n</task-notification>");
+            serde_json::json!({"type": "user", "uuid": uuid, "message": {"content": text}})
+        };
+        let call = |history: &ChatHistory| match &history.blocks[0] {
+            ChatBlock::Tool(tool) => tool.clone(),
+            other => panic!("{other:?}"),
+        };
+        let mut transcript = Transcript::default();
+        transcript.push_live(v(r#"{"type":"assistant","uuid":"a1","message":{"id":"m1","content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"make","run_in_background":true}}]}}"#));
+        transcript.push_live(v(r#"{"type":"user","uuid":"r1","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"Command running in background with ID: b7. Output is being written to: /tmp/b7.output."}]}}"#));
+        transcript.push_live(v(r#"{"type":"result","uuid":"e1"}"#));
+        let mut history = ChatHistory::read(&transcript);
+        let started = call(&history);
+        assert!(started.running() && started.in_background() && !started.backgroundable(), "past its turn's end: {started:?}");
+        assert_eq!(started.background.as_ref().unwrap().output_file.as_deref(), Some("/tmp/b7.output"));
+
+        // (as it happens, then as the transcript tells it: one ending, on the card)
+        transcript.push_live(v(r#"{"type":"system","subtype":"task_notification","uuid":"n1","task_id":"b7","tool_use_id":"t1","status":"failed","summary":"Build failed","output_file":"/tmp/b7.output"}"#));
+        transcript.push_live(ending("n2", "failed"));
+        history.update(&transcript);
+        assert_eq!(history.blocks.len(), 1, "{:?}", history.blocks);
+        assert!(history.touched.contains(&0));
+        let over = call(&history);
+        assert!(over.failed && !over.running());
+        assert_eq!(over.output.as_deref(), Some("Build failed"));
+
+        let mut alone = Transcript::default();
+        alone.push_live(ending("n3", "completed"));
+        assert!(matches!(ChatHistory::read(&alone).blocks.as_slice(), [ChatBlock::TaskNote(note)] if note.ending == "finished (exit 2)"));
     }
 
     #[test]

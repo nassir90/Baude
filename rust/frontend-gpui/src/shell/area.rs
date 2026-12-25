@@ -53,11 +53,8 @@ pub enum Overlay {
     Feedback,
     /// Mark Regions over a feedback note's capture (which, and the drag: area.feedback.marking).
     MarkRegions,
-    WaitingFor {
-        host: Option<String>,
-        initial: Option<client_core::wire::types::RestartState>,
-        own: Vec<String>,
-    },
+    /// A host's restart (its key): what it waits for, Restart and Force Restart.
+    Restart(String),
     BotSettings {
         host: String,
         session: String,
@@ -222,6 +219,8 @@ pub struct Area {
     pub file: Option<SettingsFile>,
     pub settings: Settings,
     pub overlays: Vec<Overlay>,
+    /// app_dialogs_ui::watch_restarts' number.
+    pub restarts_watch: u64,
     pub toasts: Vec<Toast>,
     /// The notices shown lately, newest first, RECENT_MOST at most: the health light's Recent.
     pub recent: std::collections::VecDeque<Recent>,
@@ -251,6 +250,7 @@ impl Default for Area {
             file,
             settings,
             overlays: vec![],
+            restarts_watch: 0,
             toasts: vec![],
             recent: Default::default(),
             drop: None,
@@ -531,7 +531,7 @@ impl Shell {
     }
 
     /// The tick pages that read again run on while they're shown (Subscriptions' usage every 30 s, Telemetry's
-    /// machine every 5 s, Mesh and Waiting For as their hosts change).
+    /// machine every 5 s, Mesh as its hosts change).
     pub(super) fn tick_area(&mut self, cx: &mut Context<Self>) {
         if self.area.ticking {
             return;

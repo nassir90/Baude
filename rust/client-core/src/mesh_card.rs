@@ -294,7 +294,7 @@ mod tests {
         assert_eq!(l.kind, Kind::Start);
         assert_eq!(l.mark, Mark::Done);
         assert_eq!(l.title, "Fix the build");
-        assert_eq!(l.sub, "cache · opus");
+        assert_eq!(l.sub, "cache · Opus");
         assert_eq!(l.answer, Some(("Done.".into(), true)));
         assert_eq!(l.tip.as_deref(), Some("This chat on cache isn't listed here yet"));
     }

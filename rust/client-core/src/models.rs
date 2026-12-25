@@ -125,7 +125,8 @@ pub fn name_among(value: &str, listed: &[RawModel]) -> String {
     listed
         .iter()
         .find(|m| m.value == value)
-        .or_else(|| listed.iter().find(|m| m.resolved_model.as_deref() == Some(value)))
+        // (not claude's "default", named for being it)
+        .or_else(|| listed.iter().find(|m| m.value != "default" && m.resolved_model.as_deref() == Some(value)))
         .map(RawModel::name)
         .or_else(|| elsewhere(value).map(|inner| name_among(inner, listed)))
         .unwrap_or_else(|| unlisted_name(value))

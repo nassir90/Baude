@@ -5,7 +5,7 @@
 #   picked    a chat on Studio, moved to the model only Desk has
 #   named     a chat on a Claude model no host lists
 #   settings  Settings, Meta's model one of Desk's
-#   meta      Meta on Studio's local model, asked to wrap long lines
+#   meta      Meta on Studio's local model, asked for full-width text
 #   meta-desk Meta on Desk's
 #   meta-apple Meta on Apple's real on-device model, only by name (BAUDE_APPLE_CLAUDE: apple-claude's build)
 #
@@ -51,7 +51,7 @@ S
             BAUDE_UPDATE=0 BAUDE_GH= BAUDE_KEEP_FILING=0 BAUDE_SNAPSHOT_RENDER=1 BAUDE_NETWORK_FILE="$box/network" \
             BAUDE_MESH_ADDRESS=off ${BAUDE_APPLE_CLAUDE:+BAUDE_APPLE_CLAUDE="$BAUDE_APPLE_CLAUDE"} "$@"
     }
-    call=(--call "Wrap long lines" set_setting '{"name": "wrap", "value": "on"}')
+    call=(--call "Make the text full width" set_setting '{"name": "full_width", "value": "true"}')
     "$target/fake-ollama" "$port_studio" small:4b=aaaa1111 "${call[@]}" --log "$box/studio.asked" & pids+=("$!")
     "$target/fake-ollama" "$port_desk" small:4b=aaaa1111 big:32b=bbbb2222 "${call[@]}" --log "$box/desk.asked" & pids+=("$!")
     mkdir -m 700 "$box/studio/server" "$box/desk/server"
@@ -75,9 +75,9 @@ S
         picked) args+=(--session "$tea" --scene pick-model:ollama/big:32b --scene "wait:${WAIT:-9000}") ;;
         named) args+=(--session "$tea") ;;
         settings) meta "$big"; args+=(--open settings:meta) ;;
-        meta) meta ollama/small:4b; args+=(--scene "meta:Wrap long lines" --scene "wait:${WAIT:-15000}") ;;
-        meta-desk) meta "$big"; args+=(--scene "meta:Wrap long lines" --scene "wait:${WAIT:-15000}") ;;
-        meta-apple) meta apple; args+=(--scene "meta:${SAY:-Wrap long lines}" --scene "wait:${WAIT:-30000}") ;;
+        meta) meta ollama/small:4b; args+=(--scene "meta:Make the text full width" --scene "wait:${WAIT:-15000}") ;;
+        meta-desk) meta "$big"; args+=(--scene "meta:Make the text full width" --scene "wait:${WAIT:-15000}") ;;
+        meta-apple) meta apple; args+=(--scene "meta:${SAY:-Make the text full width}" --scene "wait:${WAIT:-30000}") ;;
     esac
     (cd "$box" && as studio BAUDE_SSH=false "$app" "${args[@]}" ${EXTRA:-}) >"$out/$scene-$mode.log" 2>&1 </dev/null & ui=$!; pids+=("$ui")
     for _ in $(seq 240); do kill -0 "$ui" 2>/dev/null || break; sleep 0.25; done

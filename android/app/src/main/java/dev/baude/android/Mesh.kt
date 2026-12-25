@@ -117,6 +117,7 @@ class Chat(hostId: String, sid: String, val agent: Subagent? = null) {
     var fetchingSenders = false
     val artifacts = mutableStateListOf<Artifact>() // (what it published, newest first: the Artifacts page)
     val agents = mutableStateListOf<Subagent>()    // (the subagents it started, newest first: the Subagents page)
+    internal var agentMetas = AgentMetas()         // (what its host's said of those they started)
     val btw = mutableStateListOf<SideQuestion>()   // (its side questions, newest first, while it's open)
     val siteTitles = HashMap<String, String>()     // (the ChatGPT Sites it made: each one's slug, its title)
     val uses = HashMap<String, JSONObject>()       // (an Artifact or Agent call's id: the call, till its result's read)
@@ -187,6 +188,7 @@ class Chat(hostId: String, sid: String, val agent: Subagent? = null) {
         rewound.clear()
         stream.clear()
         agents.clear()
+        agentMetas = AgentMetas()
         artifacts.clear()
         siteTitles.clear()
         senders.clear()
@@ -259,7 +261,15 @@ object Mesh {
 
     /** How the chat stands, for its calls that go on (settle): a subagent over is as a chat between turns. */
     private fun standing(chat: Chat) = if (chat.agent == null) session(chat.hostId, chat.sid)?.state
-        else if (chat.agent.status.value == "running") null else "idle"
+        else if (agentStatus(opened.firstOrNull { it.hostId == chat.hostId && it.sid == chat.sid } ?: chat, chat.agent) == "running") null
+        else "idle"
+
+    /** What goes on of what's read of a chat (or a subagent: calls, lines), as its host lists it now. */
+    private fun asListed(chat: Chat, calls: ChatCalls = chat.calls, lines: List<Line> = chat.lines) {
+        settle(calls, standing(chat))
+        settleTasks(calls, if (isWorking(chat)) lines else emptyList(), session(chat.hostId, chat.sid))
+    }
+
     var lastOpen by mutableStateOf<Pair<String, String>?>(null) // (host, session: the chat last opened, kept as it's
     // closed: the chat list keeps it, archived, where it was, greyed, BaudeInternal#406)
     var shown = false // (the app in front: no notification for the chat open)
@@ -690,9 +700,12 @@ object Mesh {
                     Inbox.listed(c) // (its asks of a person, once each link: then kept as inbox_changed says)
                     withdrawSeen(c.id, now)
                     listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
+                    for (page in agentPages) if (page.hostId == c.id) asListed(page)
                     for (it in opened(c.id)) {
                         val listed = now.firstOrNull { s -> s.id == it.sid }
                         if (listed != null) listed(it.calls, it.lines, working = isWorking(it))
+                        asListed(it)
+                        if (it.loaded.value) runningListed(it, listed)
                         val rotated = listed?.rotated?.toDouble()
                         if (listed == null) Unit // (not listed now: nothing to go by)
                         else if (!it.rotatedKnown) {
@@ -985,8 +998,7 @@ object Mesh {
                     chat.earlier.value = from > 0
                     chat.offset = from + bytes.size
                     take(chat, lines!!)
-                    settle(chat.calls, session(hostId, sid)?.state)
-                    settleTasks(chat)
+                    asListed(chat)
                 }
                 if (isOpen(chat)) read(chat) // (before it's loaded: its end may be read in place of what was kept)
                 if (chat.offset >= 0) chat.loaded.value = true
@@ -1412,10 +1424,10 @@ object Mesh {
                     chat.again = false
                     read(chat, got.size?.toLong() ?: 0)
                 } else {
-                    settle(chat.calls, standing(chat))
+                    asListed(chat)
+                    if (chat.agent == null) runningListed(chat, session(chat.hostId, chat.sid))
                     chat.loaded.value = true
                     if (chat.agent != null) return@post
-                    settleTasks(chat)
                     if (isOpen(chat) && conns[chat.hostId]?.state == "up" && chat.hostId in live && !isWorking(chat))
                         Queue.resend(chat) // (back, and caught up: what waited for it)
                     tellSeen(chat)
@@ -1571,7 +1583,7 @@ object Mesh {
         chat.rewound.addAll(part.rewound) // (what's still waiting, settled by the parts before it)
         chat.orphans.addAll(part.orphans)
         if (chat.lines.any { it.kind == "you" }) overtaken(part.calls, part.lines)
-        settle(part.calls, standing(chat))
+        asListed(chat, part.calls, if (chat.lines.any { it.kind == "you" }) emptyList() else part.lines)
         val before = itemIndex(chat, chat.lines.size - 1) + 1
         val n = part.lines.size
         chat.calls.byId.putAll(part.calls.byId)
@@ -1590,10 +1602,10 @@ object Mesh {
         for ((i, a) in chat.artifacts.toList().withIndex()) if (a.title == unnamedArtifact(a.url))
             (part.artifacts.firstOrNull { it.url == a.url }?.title ?: siteTitle(chat.siteTitles, a.url))
                 ?.let { chat.artifacts[i] = a.copy(title = it) }
+        for ((id, t) in part.chrome.tasks) chat.chrome.tasks[id]?.let { startedAs(chat.chrome, id, t) }
         val heard = part.chrome.taskOrder.filter { it !in chat.chrome.tasks } // (its background tasks, heard first)
         for (id in heard) chat.chrome.tasks[id] = part.chrome.tasks[id]!!
         chat.chrome.taskOrder.addAll(0, heard)
-        if (heard.isNotEmpty() && chat.agent == null) settleTasks(chat)
         chat.start = begin
         val had = chat.earlier.value
         chat.earlier.value = begin > 0

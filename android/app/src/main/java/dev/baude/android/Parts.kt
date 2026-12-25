@@ -1,5 +1,17 @@
 package dev.baude.android
 
+import androidx.compose.foundation.layout.wrapContentWidth
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.AbsoluteAlignment
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextStyle
+import android.text.TextDirectionHeuristics
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -119,19 +131,45 @@ private fun gaussTail(x: Float): Float {
 private val DONE = androidx.compose.ui.graphics.Color(0xFF3584E4) // (Baude's .status-dot.done)
 private val WAITING = androidx.compose.ui.graphics.Color(0xFFE5A50A) // (.status-dot.waiting: GPUI's, light and dark)
 
-/** A chat's state, as Baude's StatusDot: working (grey, pulsing), waiting (asking: yellow), done (blue: where it's
- * said, a run's Started); nothing between turns. */
+/** How far in from the cut a line's fade begins (the desktop's CUT_FADE). */
+private val CUT_FADE = 28.dp
+
+/** Text on one line, never "…": too long for its place, it's cut and fades out there, whatever's behind it showing
+ * through (the desktop's fade_text); right-to-left text from the right, cut and faded at its left. */
 @Composable
-fun StatusDot(state: String, asking: Boolean) {
+internal fun FadedLine(text: AnnotatedString, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    val rtl = remember(text) { TextDirectionHeuristics.FIRSTSTRONG_LTR.isRtl(text, 0, text.length) }
+    var wide by remember { mutableIntStateOf(0) }
+    Box(modifier.clipToBounds()
+        .graphicsLayer { if (wide > size.width) compositingStrategy = CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            if (wide > size.width) {
+                val w = CUT_FADE.toPx().coerceAtMost(size.width / 3)
+                val (from, to) = if (rtl) w to 0f else size.width - w to size.width
+                drawRect(Brush.horizontalGradient(listOf(Color.Black, Color.Transparent), startX = from, endX = to),
+                    topLeft = Offset(minOf(from, to), 0f), size = Size(w, size.height), blendMode = BlendMode.DstIn)
+            }
+        }) {
+        Text(text, style = style, color = color, maxLines = 1, softWrap = false, onTextLayout = { wide = it.size.width },
+            modifier = Modifier.fillMaxWidth()
+                .wrapContentWidth(if (rtl) AbsoluteAlignment.Right else AbsoluteAlignment.Left, unbounded = true))
+    }
+}
+
+/** A chat's state, as Baude's StatusDot: working (grey, pulsing), waiting (asking: yellow), done (blue: where it's
+ * said, a run's Started); nothing between turns. muted: still, in the muted ink (its subscription's disabled). */
+@Composable
+fun StatusDot(state: String, asking: Boolean, muted: Boolean = false) {
     val c = LocalBaude.current
     val colour = when {
-        asking -> WAITING
+        asking || state == "waiting" -> WAITING
         state == "working" -> c.fg.copy(alpha = 0.55f)
         state == "done" -> DONE
         else -> return
-    }
+    }.let { if (muted) c.dim else it }
     val pulse by rememberInfiniteTransition(label = "dot").animateFloat(
-        1f, if (state == "working" && !asking) 0.35f else 1f,
+        1f, if (state == "working" && !asking && !muted) 0.35f else 1f,
         infiniteRepeatable(tween(Tokens.Motion.pulseMs), RepeatMode.Reverse), label = "pulse",
     )
     Box(Modifier.size(Gap.dot).alpha(pulse).clip(CircleShape).background(colour))

@@ -773,6 +773,32 @@ private fun Modifier.pressed(at: (Offset) -> Unit, onClick: () -> Unit, onLong: 
     this.pointerInput(Unit) { awaitEachGesture { at(awaitFirstDown(requireUnconsumed = false).position) } }
         .combinedClickable(onClick = onClick, onLongClick = onLong)
 
+/** Its subscription's disabled, on a host that's reached: nothing's sent to it till it's enabled (BaudeInternal#625). */
+internal fun asleep(item: Item): Boolean = item.s.accountDisabled == true && !dead(item.hostId) && !off(item.hostId)
+
+/** Its name's greyed, a Bot's as a chat's (the desktop's row): its host's gone or deactivated; its subscription's
+ * disabled; a finished Bot subagent on its archive clock (#382); archived, the chat last open or its agent (#406). */
+internal fun dim(item: Item): Boolean = dead(item.hostId) || off(item.hostId) || asleep(item) ||
+    item.s.botChildArchiveAt != null || item.greyed
+
+/** What's after a row's name, a Bot's and a chat's alike: a crossed-out cloud with its host gone, else whether
+ * messages are held for it, and a zzz with its subscription disabled; its model, its tag; its status dot, none where
+ * its host isn't reached. */
+@Composable
+private fun RowEnd(item: Item, tag: String?, model: String?, mark: Mark?) {
+    val c = LocalBaude.current
+    val s = item.s
+    val dead = dead(item.hostId)
+    val asleep = asleep(item)
+    if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
+    else HeldTag(s)
+    if (asleep) Icon(Adwaita.Sleeping, Wording.Sidebar.subscriptionDisabled, tint = c.dim, modifier = Modifier.size(16.dp.icon))
+    model?.let { ModelTag(s.model.orEmpty(), it) }
+    tag?.let { RowTag(it) }
+    if (!dead && !off(item.hostId)) StatusDot(Mesh.dot(s), !s.asks.isNullOrEmpty(), muted = asleep)
+    MarkNote(mark)
+}
+
 /** A chat's row (Baude's session_row): its title on one line, nested under its parent with its parents' lines
  * (underBot: the top one comes down from a Bot's picture), its status dot; a long-press: its menu. A host that's gone or deactivated: its title dim, and a crossed-out cloud if it's gone. */
 @Composable
@@ -780,8 +806,6 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
                         onClick: () -> Unit) {
     val c = LocalBaude.current
     val s = item.s
-    val off = off(item.hostId)
-    val dead = dead(item.hostId)
     var menu by remember { mutableStateOf(false) }
     var pressed by remember { mutableStateOf(Offset.Zero) }
     var height by remember { mutableStateOf(0) }
@@ -796,22 +820,14 @@ internal fun SessionRow(item: Item, through: Set<Int>, underBot: Boolean, tag: S
             val title = chatName(s) ?: Wording.Common.untitled
             // (a sub-Bot, a Bot under another: its picture small before its name, a chat row's height, as the
             // desktop's: BaudeInternal#648)
-            if (item.bot != null && item.depth > 0 && !dead) {
+            if (item.bot != null && item.depth > 0 && !dead(item.hostId)) {
                 val contact = Contact(item.hostId, s)
                 LaunchedEffect(contact.pictureKey) { Mesh.picture(contact) }
                 Avatar(contact.name, Mesh.pictures[contact.pictureKey], size = Tokens.Gap.subAvatar.icon)
             }
             val mark = metaMark(item.hostId, item.id)
-            Text(foundIn(markedName(title, mark?.how, mark != null)), style = Type.body, color = if (dead || off ||
-                s.botChildArchiveAt != null || item.greyed) c.dim else c.fg, // (a finished Bot subagent on its archive
-                // clock: greyed, #382; archived, the chat last open or its agent: #406)
-                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            if (dead) Icon(Adwaita.NoConnection, Wording.Sidebar.noConnection, tint = c.dim, modifier = Modifier.size(16.dp.icon))
-            else HeldTag(s)
-            model?.let { ModelTag(item.s.model.orEmpty(), it) }
-            tag?.let { RowTag(it) }
-            StatusDot(if (dead || off) "" else Mesh.dot(s), !dead && !off && (!s.asks.isNullOrEmpty() || Mesh.dot(s) == "waiting"))
-            MarkNote(mark)
+            FadedLine(foundIn(markedName(title, mark?.how, mark != null)), Type.body, if (dim(item)) c.dim else c.fg, Modifier.weight(1f))
+            RowEnd(item, tag, model, mark)
         }
         RowMenu(item, menu, pressed, height) { menu = false }
     }
@@ -855,13 +871,8 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, model: Strin
             Avatar(contact.name, Mesh.pictures[contact.pictureKey])
             Spacer(Modifier.width(Gap.avatarGap))
             val mark = metaMark(item.hostId, item.id)
-            Text(foundIn(markedName(contact.name, mark?.how, mark != null)), style = Type.bold, color = if (item.greyed) c.dim else c.fg, maxLines = 1,
-                overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-            HeldTag(item.s)
-            model?.let { ModelTag(item.s.model.orEmpty(), it) }
-            tag?.let { RowTag(it) }
-            StatusDot(Mesh.dot(item.s), contact.asking)
-            MarkNote(mark)
+            FadedLine(foundIn(markedName(contact.name, mark?.how, mark != null)), Type.bold, if (dim(item)) c.dim else c.fg, Modifier.weight(1f))
+            RowEnd(item, tag, model, mark)
         }
         RowMenu(item, menu, pressed, height) { menu = false }
     }

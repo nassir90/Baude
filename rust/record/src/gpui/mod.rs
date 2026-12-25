@@ -6081,7 +6081,7 @@ fn picture_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>) {
                 && clicked.update(cx, |this, cx| this.open_large(url, Some(at), in_window, cx)).unwrap_or(false)
         },
     );
-    gpui_kit::text::set_picture_menu(move |url, link, at, in_window: &mut Window, cx: &mut App| {
+    gpui_kit::text::set_picture_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
         let (copied, failed) = (me.clone(), me.clone());
         let (viewed, src) = (me.clone(), url.to_owned());
         let view: frontend_gpui::picture_links::View = std::rc::Rc::new(move |window, cx| {
@@ -6089,7 +6089,6 @@ fn picture_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>) {
         });
         let items = frontend_gpui::picture_links::menu(
             url,
-            link,
             Some(view),
             move |window, cx| drop(copied.update(cx, |this, cx| this.toast(say("images.copied", &[]), window, cx))),
             move |why, window, cx| drop(failed.update(cx, |this, cx| this.toast(why, window, cx))),

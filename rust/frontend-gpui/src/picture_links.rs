@@ -81,12 +81,11 @@ pub fn over(src: &str, cx: &mut App) -> Option<AnyElement> {
 /// What a menu's View does, where the app has a large view.
 pub type View = Rc<dyn Fn(&mut Window, &mut App)>;
 
-/// The menu of a picture Markdown draws: View (view: the app's large view, if it has one), the items of the link it is
-/// (link; else a web one's own address's), Copy image, Open with default app, Open in folder. A web one's fetched as it's asked for; copied: told once it is; failed: told
+/// The menu of a picture Markdown draws: View (view: the app's large view, if it has one), a web one's address's items
+/// (link_menu's), Copy image, Open with default app, Open in folder. A web one's fetched as it's asked for; copied: told once it is; failed: told
 /// why it couldn't be had.
 pub fn menu(
     src: &str,
-    link: Option<&str>,
     view: Option<View>,
     copied: impl Fn(&mut Window, &mut App) + 'static,
     failed: impl Fn(String, &mut Window, &mut App) + 'static,
@@ -97,9 +96,8 @@ pub fn menu(
     if let Some(view) = view {
         items.push(PopupMenuItem::new(say("common.view", &[])).on_click(move |_, window, cx| view(window, cx)));
     }
-    let own = if let From::Web(url) = &from { Some(url.as_str()) } else { None };
-    if let Some(url) = link.or(own) {
-        items.extend(link_menu::items(client_core::links::Copied::Link(url.to_owned())));
+    if let From::Web(url) = &from {
+        items.extend(link_menu::items(client_core::links::Copied::Link(url.clone())));
     }
     let read = |label: &str, then: Rc<dyn Fn(Vec<u8>, &mut Window, &mut App)>| {
         let (from, failed) = (from.clone(), Rc::clone(&failed));

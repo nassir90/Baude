@@ -41,11 +41,9 @@ type Wants = Box<dyn Fn(&str) -> bool>;
 thread_local! {
     /// What's drawn over a view's pictures, and their right-click menu (TextView::picture_lines).
     static PICTURE_LINE: std::cell::Cell<Option<PictureLine>> = const { std::cell::Cell::new(None) };
-    static PICTURE_MENU: RefCell<Option<OnPicture>> = const { RefCell::new(None) };
+    static PICTURE_MENU: RefCell<Option<Menu>> = const { RefCell::new(None) };
 }
 
-/// A picture right-clicked: its source, the address of the link it is (if it's one), where.
-type OnPicture = Box<dyn Fn(&str, Option<&str>, Point<Pixels>, &mut Window, &mut App) -> bool>;
 type PictureLine = fn(&str, &mut App) -> Option<gpui::AnyElement>;
 
 /// The line over a picture (its source), in a view that has them (TextView::picture_lines).
@@ -57,17 +55,16 @@ pub(super) fn picture_line(url: &str, cx: &mut App) -> Option<gpui::AnyElement> 
     PICTURE_LINE.get().and_then(|line| line(url, cx))
 }
 
-/// A picture right-clicked, in a view that has lines over them (its source, and the address of the link it is, if it's
-/// one): true if the app showed its menu for it.
-pub fn set_picture_menu(menu: impl Fn(&str, Option<&str>, Point<Pixels>, &mut Window, &mut App) -> bool + 'static) {
+/// A picture right-clicked, in a view that has lines over them: true if the app showed its menu for it.
+pub fn set_picture_menu(menu: impl Fn(&str, Point<Pixels>, &mut Window, &mut App) -> bool + 'static) {
     PICTURE_MENU.with_borrow_mut(|m| *m = Some(Box::new(menu)));
 }
 
-pub(super) fn picture_menu(url: &str, link: Option<&str>, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
+pub(super) fn picture_menu(url: &str, at: Point<Pixels>, window: &mut Window, cx: &mut App) -> bool {
     // (taken out while it runs, as open_picture's)
     let menu = PICTURE_MENU.with_borrow_mut(Option::take);
     let Some(menu) = menu else { return false };
-    let done = menu(url, link, at, window, cx);
+    let done = menu(url, at, window, cx);
     PICTURE_MENU.with_borrow_mut(|m| {
         if m.is_none() {
             *m = Some(menu);

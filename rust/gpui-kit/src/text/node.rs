@@ -907,13 +907,13 @@ impl Paragraph {
                                     cx.open_url(&link.url);
                                 })
                         })
-                        // (a link's too where pictures have no menu of their own: as any other link's)
+                        // (one that's a link: the link's menu, as its text's would be)
                         .when(menu || link.is_some(), |this| {
                             let (url, link) = (url.clone(), link.map(|l| l.url));
                             this.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
                                 let shown = match &link {
-                                    Some(link) if !menu => super::hooks::link_menu(link, event.position, window, cx),
-                                    link => super::hooks::picture_menu(&url, link.as_deref(), event.position, window, cx),
+                                    Some(link) => super::hooks::link_menu(link, event.position, window, cx),
+                                    None => super::hooks::picture_menu(&url, event.position, window, cx),
                                 };
                                 if shown {
                                     cx.stop_propagation();
@@ -2066,7 +2066,7 @@ mod picture_tests {
         crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
         let asked = Rc::new(RefCell::new(Vec::new()));
         let heard = asked.clone();
-        crate::text::set_picture_menu(move |url, link, _, _, _| { heard.borrow_mut().push(link.unwrap_or(url).to_owned()); true });
+        crate::text::set_picture_menu(move |url, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
         let linked = Rc::new(RefCell::new(Vec::new()));
         let heard = linked.clone();
         crate::text::set_link_menu(move |url, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
@@ -2102,15 +2102,12 @@ mod picture_tests {
         }
         assert_eq!(CLICKS.take(), [url, other.to_str().unwrap()]);
         crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
-        // (one that's a link: its picture's menu is told where it goes; in a view with no such menu, the link's own)
-        let where_to = "https://example.com/where";
-        show(format!("[![wide]({url})]({where_to})"), true, cx);
-        let line = cx.debug_bounds("from").expect("a line over it");
-        cx.simulate_mouse_down(gpui::point(line.left() + px(100.), line.bottom() + px(60.)), gpui::MouseButton::Right, gpui::Modifiers::default());
-        assert_eq!((asked.take(), linked.take()), (vec![where_to.to_owned()], vec![]));
-        show(format!("[![wide]({url})]({where_to})"), false, cx);
-        cx.simulate_mouse_down(gpui::point(px(100.), px(60.)), gpui::MouseButton::Right, gpui::Modifiers::default());
-        assert_eq!((asked.take(), linked.take()), (vec![], vec![where_to.to_owned()]));
+        // (one that's a link: the link's menu)
+        for lines in [true, false] {
+            show(format!("[![wide]({url})](https://example.com/where)"), lines, cx);
+            cx.simulate_mouse_down(gpui::point(px(100.), px(60.)), gpui::MouseButton::Right, gpui::Modifiers::default());
+            assert_eq!((asked.take(), linked.take()), (vec![], vec!["https://example.com/where".to_owned()]));
+        }
         // (among words, or in a view that isn't a chat: none)
         for (text, lines) in [(format!("See ![wide]({url}) there"), true), (format!("![wide]({url})"), false)] {
             show(text, lines, cx);

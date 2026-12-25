@@ -3,7 +3,7 @@
 
 use client_core::copy::say;
 use client_core::state::HostItem;
-use gpui::{AnyElement, AppContext, Context, Window};
+use gpui::{AppContext, Context, Window};
 
 use super::Shell;
 
@@ -22,7 +22,7 @@ impl Shell {
         ink: Ink,
         pick: Pick,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> frontend_gpui::pick_list::PickList {
         frontend_gpui::model_palette::palette(&self.model_search, prefix, entries, picked, ink, pick, cx)
     }
 
@@ -65,7 +65,7 @@ impl Shell {
     pub(super) fn pick_header_model(&mut self, key: String, cx: &mut Context<Self>) {
         if self.pending { return; }
         let listed = self.frame.models.models.iter().find(|m| m.key == key);
-        let (value, digest) = listed.map_or_else(|| (key.clone(), None), |m| (m.value.clone(), m.digest.clone()));
+        let (value, kind) = listed.map_or_else(|| (key.clone(), Default::default()), |m| (m.value.clone(), m.kind()));
         if !self.chat_going() {
             // (where it'd start: the open draft's host, else the one beside New session)
             let draft = self.view.selected_chat.clone();
@@ -95,7 +95,7 @@ impl Shell {
         let here = self.view.selected_chat.as_ref().map(|c| c.host.clone()).or_else(|| self.host_for_new());
         let value = self.network.read(|app| {
             let info = here.and_then(|h| app.hosts.remotes.get(&h)).and_then(|r| r.info.as_ref());
-            info.map_or_else(|| value.clone(), |info| client_core::provider_picker::routed(info, &value, digest.as_deref()))
+            info.map_or_else(|| value.clone(), |info| client_core::provider_picker::routed(info, &value, &kind))
         });
         self.setting(client_core::chat::ChatSetting::Model(value), cx);
     }

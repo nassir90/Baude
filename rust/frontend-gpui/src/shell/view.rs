@@ -1158,7 +1158,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let provider = self.provider_picker();
         let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
         let selected = choice
-            .and_then(|c| self.frame.models.with_digest(&c.source, c.digest.as_deref()))
+            .and_then(|c| self.frame.models.of_kind(&c.source, &c.kind))
             .or_else(|| self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref())));
         let model_name = selected.map(|m| m.label.clone())
             .or_else(|| choice.map(|c| c.label.clone()))
@@ -2634,7 +2634,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             // (run on another host: its copy there, not its namesake here)
                             let there = self.provider_picker().and_then(|p| {
                                 let run = &p.choices[p.picked];
-                                self.frame.models.key_with(&run.source, run.digest.as_deref())
+                                self.frame.models.of_kind(&run.source, &run.kind).map(|m| m.key.clone())
                             });
                             if let Some(key) = there { return key; }
                             match &host {
@@ -2643,8 +2643,19 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             }
                         });
                         let ink = super::model_palette::Ink { fg: theme.popover_foreground, dim: theme.muted_foreground };
-                        let pick: super::model_palette::Pick = Rc::new(|this, value, _, cx| this.pick_header_model(value, cx));
-                        entries = entries.child(self.model_palette("header", &self.header_model_entries(), picked.as_deref(), ink, pick, cx));
+                        let pick: super::model_palette::Pick = {
+                            let now = picked.clone();
+                            Rc::new(move |this, value, _, cx| {
+                                // (the one it's on: nothing to move)
+                                if now.as_ref() == Some(&value) {
+                                    this.menu = None;
+                                    cx.notify();
+                                } else {
+                                    this.pick_header_model(value, cx);
+                                }
+                            })
+                        };
+                        entries = entries.child(self.model_palette("header", &self.header_model_entries(), picked.as_deref(), ink, pick, cx).max(376.));
                     }
                     Menu::Effort => {
                         if let Some(model) = self.frame.models.find(picked_model.as_deref()) {
@@ -2844,8 +2855,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let seen_now: Vec<(String, String)> = held
             .iter()
             .map(|h| (h.id.clone(), h.said.clone()))
-            .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_deref().unwrap_or_default()))))
-            .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, unanswered_at(&t.id).unwrap_or_default()))))
+            .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_ref().map_or("", |u| &u.why)))))
+            .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, unanswered_at(&t.id).map(|u| u.why).unwrap_or_default()))))
             .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
         // or go, its height no longer theirs)
@@ -2860,7 +2871,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             }
         }
         // (what's said under those queued that their host hasn't confirmed it has)
-        let unanswered: std::collections::BTreeMap<String, String> =
+        let unanswered: std::collections::BTreeMap<String, super::outgoing::Unconfirmed> =
             queued.iter().filter_map(|t| Some((t.id.clone(), unanswered_at(&t.id)?))).collect();
         let queued = Rc::new(queued);
         let scene_queued = !self.scene_queued.is_empty();
@@ -2884,7 +2895,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         i += 1;
                     }
                     if let Some(why) = &m.unanswered {
-                        tail = tail.child(unanswered_row(why, item_metrics.chat_h, chat_max, cx));
+                        tail = tail.child(unanswered_row(why, &entity, item_metrics.chat_h, chat_max, cx));
                     }
                 }
                 if let Some(chat) = waiting {
@@ -4256,9 +4267,9 @@ fn fold(
 
 
 /// What's said under a message its host hasn't confirmed it has, in the chat's column.
-fn unanswered_row(why: &str, chat_h: f32, chat_max: f32, cx: &App) -> gpui::Div {
+fn unanswered_row(why: &super::outgoing::Unconfirmed, shell: &gpui::WeakEntity<Shell>, chat_h: f32, chat_max: f32, cx: &App) -> gpui::Div {
     div().w_full().flex().justify_center().px(px(chat_h))
-        .child(div().w_full().max_w(px(chat_max)).child(super::outgoing::unanswered_line(why, cx)))
+        .child(div().w_full().max_w(px(chat_max)).child(super::outgoing::unanswered_line(why, shell, cx)))
 }
 
 /// The messages queued while the agent works (GTK's chat::queued_turn): under the conversation,
@@ -4269,7 +4280,7 @@ fn queued_turns(
     chat: &client_core::state::HostItem,
     held: &[client_core::held::Held],
     turns: &[client_core::wire::types::QueuedMessage],
-    unanswered: &std::collections::BTreeMap<String, String>,
+    unanswered: &std::collections::BTreeMap<String, super::outgoing::Unconfirmed>,
     entity: &gpui::WeakEntity<Shell>,
     m: Metrics,
     chat_max: f32,
@@ -4421,7 +4432,7 @@ fn queued_turns(
             div().w_full().flex().justify_center().px(px(m.chat_h)).py(px(m.message / 2.)).child(div().w_full().max_w(px(chat_max)).child(line_row)),
         );
         if let Some(why) = unanswered.get(&turn.id) {
-            col = col.child(unanswered_row(why, m.chat_h, chat_max, cx));
+            col = col.child(unanswered_row(why, entity, m.chat_h, chat_max, cx));
         }
     }
     col.into_any_element()

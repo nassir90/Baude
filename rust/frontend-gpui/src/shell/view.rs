@@ -1747,6 +1747,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         // (the chats open in the wells besides the active one: each pane's own open chat, marked in the list)
+        let lit_chat = self.lit_chat().cloned();
         let in_panes: Vec<client_core::state::HostItem> = {
             let active = self.active_well();
             let mut ids: Vec<_> = self.wells.iter().map(|w| w.id).collect();
@@ -2056,6 +2057,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
                 let in_pane = !active && in_panes.contains(chat);
+                // (picked in ⌘K or the @ list: which of these it is)
+                let lit = lit_chat.as_ref() == Some(chat);
                 const SELECTED: &[&str] = &["selected"];
                 let list = Node::new("list", &["navigation-sidebar"]);
                 let chat_node = Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] });
@@ -2346,6 +2349,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .when_some(css.rest.color, |el, color| el.text_color(hsla(color)))
                             .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                     };
+                    // (over what the row has: the open chat may be the one picked)
+                    let inner = inner.when(lit, |el| {
+                        let tint = div().absolute().inset_0().rounded(px(if is_bot { 10. } else { 6. })).bg(theme.link.opacity(0.16));
+                        el.relative().child(tint)
+                    });
                     // (each row a row's space below the last, its tree's lines drawn over the gap between them)
                     tree::wrap(rowed(inner).child(line).into_any_element(), geometry.segments(height, line_colour))
                 });
@@ -3284,7 +3292,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         #[cfg(feature = "snapshot")]
         let shown = if self.scene_next_turn { client_core::dots::DotsClock::next_turn_scene() } else { shown };
         self.tick_dots(shown, cx);
-        let dots = dots_row(shown, cx);
+        let dots = frontend_gpui::ui::dots_row(shown, cx);
         let mut details = self.mode_notices();
         if let Some(error) = self.unread().or_else(|| self.failure.clone()) {
             // (a start on the host picked that failed: said quietly, as a host's state is)
@@ -3585,28 +3593,6 @@ pub(super) fn context_meter(
                 .text_color(theme.muted_foreground)
                 .child(meter_text),
         )
-}
-
-/// The working dots (client_core::dots), all three laid out, the rest see-through, so what's after them doesn't move.
-pub(super) fn dots_row(shown: client_core::dots::Dots, cx: &App) -> Div {
-    let theme = cx.theme();
-    let dot_colour = match shown {
-        client_core::dots::Dots::Asking => theme.warning,
-        client_core::dots::Dots::Quiet(_) => theme.muted_foreground.opacity(0.6),
-        _ => theme.muted_foreground,
-    };
-    let lit = match shown {
-        client_core::dots::Dots::None => 0,
-        client_core::dots::Dots::Asking => 1,
-        client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
-        client_core::dots::Dots::Quiet(_) => 3,
-    };
-    row().w(px(22.)).children((0..3).map(|i| {
-        div()
-            .text_color(dot_colour)
-            .when(i >= lit, |el| el.opacity(0.))
-            .child(if matches!(shown, client_core::dots::Dots::Asking) { "●" } else { "•" })
-    }))
 }
 
 impl Shell {

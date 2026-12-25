@@ -1,0 +1,7 @@
+{
+ "id": "789-software-graphics",
+ "rows": [],
+ "feature": "The windows are drawn where there's no graphics card, on every system the README says the packages run on",
+ "check": "Given Debian 12, and Ubuntu 22.04, with an X11 display and no graphics card's driver (only Mesa's software drawing), when Baude, Record, Multiplex and Emission are each started, then each window shows its contents, not black. A terminal in them, or in a host Baude started, isn't told to leave any graphics driver out. Where a graphics card's driver is there too, or VK_ICD_FILENAMES or VK_DRIVER_FILES is set, or the display is Wayland's, the driver used is the one used before. A program restarted picks its driver again.",
+ "gpui": "client-core startup::graphics's tests; started in debian:12 and ubuntu:22.04 containers, x86_64 and arm64. Rendered: fix-shots software-graphics/"
+}

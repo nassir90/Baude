@@ -1226,12 +1226,16 @@ mod tests {
             {"kind":"chat","session":"ordinary","name":"A chat"}
         ])).unwrap();
         let rows = crate::restart_status::blockers(&blockers, |id| {
-            (id == "bot").then(|| ("local".into(), id.into(), "Juniper".into()))
+            (id == "bot").then(|| crate::restart_status::BlockerBot {
+                chat: HostItem { host: "local".into(), id: id.into() },
+                name: "Juniper".into(),
+                picture: None,
+            })
         });
         assert_eq!(rows[0].title, "Juniper");
         assert_eq!(rows[1].title, "Morning report");
         assert_eq!(rows[2].title, "A chat");
-        assert_eq!(rows[0].bot, Some(("local".into(), "bot".into(), "Juniper".into())));
+        assert_eq!(rows[0].bot.as_ref().map(|b| b.chat.id.as_str()), Some("bot"));
         assert_eq!(rows[0].bot, rows[1].bot);
         assert!(rows[2].bot.is_none());
     }

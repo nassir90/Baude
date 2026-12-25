@@ -737,7 +737,7 @@ impl Paragraph {
         &self,
         node_cx: &NodeContext,
         in_table: bool,
-        cell: Option<(Range<usize>, super::TableCells)>,
+        cell: Option<super::CellAt>,
         _window: &mut Window,
         cx: &mut App,
     ) -> impl IntoElement {
@@ -1005,9 +1005,28 @@ impl Paragraph {
             highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
             // (not in a table edited in place: a click there is found in its source by what's shown)
             let pills = if cell.is_none() { pills_in(&text, &links, &found, named, cx) } else { Vec::new() };
+            // (a page's own links: their brackets not drawn, and what's marked kept to its words)
+            let (mut cuts, mut copies) = (Vec::new(), Vec::new());
+            if let Some(find) = cell.as_ref().and_then(|c| c.words.as_ref()) {
+                let mut words = find(&text, cx);
+                let over = |r: &Range<usize>, t: &Range<usize>| t.start < r.end && r.start < t.end;
+                words.retain(|w| !monos.iter().chain(links.iter().map(|(r, _)| r)).any(|t| over(&w.range, t)));
+                highlights = gpui::combine_highlights(highlights, words.iter().map(|w| (w.shown.clone(), w.look))).collect();
+                cuts = words.iter().flat_map(|w| [w.range.start..w.shown.start, w.shown.end..w.range.end]).filter(|r| !r.is_empty()).collect();
+                let drawn = |at: usize| at - cuts.iter().map(|c| at.clamp(c.start, c.end) - c.start).sum::<usize>();
+                let moved = |r: &Range<usize>| drawn(r.start)..drawn(r.end);
+                highlights = highlights.into_iter().map(|(r, h)| (moved(&r), h)).filter(|(r, _)| !r.is_empty()).collect();
+                links.iter_mut().for_each(|(r, _)| *r = moved(r));
+                monos.iter_mut().for_each(|r| *r = moved(r));
+                probes.iter_mut().for_each(|p| p.range = moved(&p.range));
+                copies = words.iter().filter(|w| w.range != w.shown).map(|w| super::pills::Copies::of(moved(&w.shown), &text[w.range.clone()])).collect();
+                for cut in cuts.iter().rev() {
+                    text.replace_range(cut.clone(), "");
+                }
+            }
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).names(node_cx.names.clone()).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell, cuts, copies).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).names(node_cx.names.clone()).into_any_element());
         }
 
         let empty = child_nodes.is_empty() && !probes.is_empty();
@@ -1437,7 +1456,21 @@ impl Node {
                     longest.push(LEAST);
                 }
                 // (one edited in place keeps its text)
-                let len = if click.is_some() { cell.children.text_len() } else { cell.children.drawn_len(node_cx, cx) };
+                let len = if let Some(click) = &click {
+                    // (but its page links' brackets)
+                    let mut text = String::new();
+                    let mut kept = Vec::new();
+                    for node in &cell.children.children {
+                        let at = text.len();
+                        kept.extend(node.marks.iter().filter(|(_, m)| m.code || m.link.is_some()).map(|(r, _)| at + r.start..at + r.end));
+                        text.push_str(&node.text);
+                    }
+                    let cut: usize = click.words.as_ref().map_or(0, |find| {
+                        let words = find(&text, cx).into_iter().filter(|w| !kept.iter().any(|k| k.start < w.range.end && w.range.start < k.end));
+                        words.map(|w| w.range.len() - w.shown.len()).sum()
+                    });
+                    text.len().saturating_sub(cut)
+                } else { cell.children.drawn_len(node_cx, cx) };
                 cols[ix] = cols[ix].max(len.min(most));
                 longest[ix] = longest[ix].max(len.min(MOST * 3));
             }
@@ -1472,7 +1505,7 @@ impl Node {
             let mut cells = Vec::with_capacity(widths.len());
             for (ix, width) in widths.iter().enumerate() {
                 let align = table.column_align(ix);
-                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, true, click.as_ref().map(|c| (cell.source.clone(), c.cells.clone())), window, cx));
+                let body = row.children.get(ix).map(|cell| cell.children.render(node_cx, true, click.as_ref().map(|c| super::CellAt { range: cell.source.clone(), cells: c.cells.clone(), words: c.words.clone() }), window, cx));
                 // (its own width, given up in proportion to it where the chat's narrower, down to its least; where it's
                 // wider, the room left shared out by how long the column's text is: the table always the chat's width)
                 let mut cell = div().flex_basis(rems(*width)).flex_shrink(1.).min_w(rems(least[ix]));

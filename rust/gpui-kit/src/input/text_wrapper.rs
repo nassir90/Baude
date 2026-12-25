@@ -54,6 +54,17 @@ impl LineItem {
         words + self.room()
     }
 
+    /// A row of its words.
+    pub(super) fn row_height(&self, line_height: Pixels) -> Pixels {
+        self.page.as_ref().map_or(line_height, |p| line_height * p.scale)
+    }
+
+    /// The top of the row a byte of it is in, from its own.
+    pub(super) fn top_of(&self, at: usize, line_height: Pixels) -> Pixels {
+        let row = self.wrapped_lines.iter().rposition(|r| r.start <= at).unwrap_or(0);
+        self.page.as_ref().map_or(px(0.), |p| p.above) + row as f32 * self.row_height(line_height)
+    }
+
     /// The space under its words kept clear (PageLine::room).
     pub(super) fn room(&self) -> Pixels {
         self.page.as_ref().map_or(px(0.), |p| p.room)
@@ -205,8 +216,19 @@ impl TextWrapper {
         }
     }
 
-    pub(super) fn page_height(&self, line: Pixels) -> Pixels {
-        self.lines.iter().fold(px(0.), |h, row| h + row.height(line))
+    /// How tall its first rows are, `most` at most, each as tall as it's drawn.
+    pub(super) fn page_height(&self, line: Pixels, most: usize) -> Pixels {
+        let (mut height, mut left) = (px(0.), most);
+        for item in &self.lines {
+            let rows = item.lines_len();
+            if rows > left {
+                let shown = item.page.as_ref().filter(|_| left > 0);
+                return height + shown.map_or(px(0.), |p| p.above) + left as f32 * item.row_height(line);
+            }
+            height += item.height(line);
+            left -= rows;
+        }
+        height
     }
 
     fn restore_tail(&mut self) {

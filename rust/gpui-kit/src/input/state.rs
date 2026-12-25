@@ -1873,12 +1873,14 @@ impl InputState {
         } else {
             line_height
         };
+        // (Baude: a page's heading's row is taller, all of it is brought into sight)
+        let under = self.text_wrapper.lines.get(row).map_or(edge_height, |l| l.row_height(line_height).max(edge_height));
         if row_offset_y - edge_height + line_height < -scroll_offset.y {
             // Scroll up
             scroll_offset.y = -row_offset_y + edge_height - line_height;
-        } else if row_offset_y + edge_height > -scroll_offset.y + bounds.size.height {
+        } else if row_offset_y + under > -scroll_offset.y + bounds.size.height {
             // Scroll down
-            scroll_offset.y = -(row_offset_y - bounds.size.height + edge_height);
+            scroll_offset.y = -(row_offset_y - bounds.size.height + under);
         }
 
         // Avoid necessary scroll, when it was already in the correct position.

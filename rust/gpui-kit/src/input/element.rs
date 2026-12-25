@@ -153,6 +153,19 @@ impl TextElement {
 
                 // Just increase the offset_y and prev_lines_offset.
                 // This will let the scroll_offset to track the cursor position correctly.
+                // (Baude: a page's is found where it is, the last line's too: after a long paste)
+                if text_wrapper.page_layout.is_some() {
+                    let within = prev_lines_offset..=prev_lines_offset + wrap_line.len();
+                    let at = |offset: usize| {
+                        let top = || offset_y + wrap_line.top_of(offset - prev_lines_offset, line_height);
+                        within.contains(&offset).then(|| point(px(0.), top()))
+                    };
+                    if cursor_pos.is_none() && let Some(pos) = at(cursor) {
+                        (current_row, cursor_pos) = (Some(row), Some(pos));
+                    }
+                    cursor_start = cursor_start.or_else(|| at(selected_range.start));
+                    cursor_end = cursor_end.or_else(|| at(selected_range.end));
+                }
                 if prev_lines_offset >= cursor && cursor_pos.is_none() {
                     current_row = Some(row);
                     cursor_pos = Some(line_origin);
@@ -173,6 +186,9 @@ impl TextElement {
         if let (Some(cursor_pos), Some(cursor_start), Some(cursor_end)) =
             (cursor_pos, cursor_start, cursor_end)
         {
+            // (Baude: a page's heading's rows are taller, the caret's whole one is kept in sight)
+            let caret_row = current_row.and_then(|row| text_wrapper.lines.get(row)).map(|l| l.row_height(line_height));
+            let top_bottom_margin = top_bottom_margin.max(caret_row.unwrap_or(line_height));
             let selection_changed = state.last_selected_range != Some(selected_range);
             if selection_changed && !is_selected_all {
                 scroll_offset.x = if scroll_offset.x + cursor_pos.x
@@ -194,7 +210,7 @@ impl TextElement {
                         // cursor is out of bottom
                         // (Baude: a page's rows aren't all one height: by as much as it's out)
                         if state.text_wrapper.page_layout.is_some() {
-                            (bounds.size.height - top_bottom_margin - cursor_pos.y).min(scroll_offset.y - line_height)
+                            (bounds.size.height - top_bottom_margin - cursor_pos.y).max(-cursor_pos.y)
                         } else {
                             scroll_offset.y - line_height
                         }
@@ -1041,8 +1057,8 @@ impl Element for TextElement {
                 style.min_size.height = if state.text_wrapper.page_layout.is_none() {
                     (rows * line_height).into()
                 } else {
-                    let (least, most) = (state.mode.min_rows() as f32 * line_height, state.mode.max_rows() as f32 * line_height);
-                    state.text_wrapper.page_height(line_height).max(least).min(most).into()
+                    let least = state.mode.min_rows() as f32 * line_height;
+                    state.text_wrapper.page_height(line_height, state.mode.max_rows()).max(least).into()
                 };
             } else {
                 style.min_size.height = line_height.into();
@@ -1257,7 +1273,7 @@ impl Element for TextElement {
 
         let content_height = if state.text_wrapper.page_layout.is_none() {
             state.text_wrapper.len() as f32 * line_height
-        } else { state.text_wrapper.page_height(line_height) };
+        } else { state.text_wrapper.page_height(line_height, usize::MAX) };
         let empty_bottom_height = if state.mode.is_code_editor() {
             bounds
                 .size

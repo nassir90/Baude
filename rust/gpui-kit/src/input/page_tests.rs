@@ -571,7 +571,8 @@ fn a_message_boxs_last_row_goes_round_its_buttons(cx: &mut TestAppContext) {
             InputState::new(window, cx).auto_grow(1, 5).plain_tables().page_layout(|text, _, _| {
                 text.split('\n')
                     .map(|line| {
-                        let mut out = PageLine { above: 0.01, ..Default::default() };
+                        let scale = if line.starts_with('#') { 2. } else { 1. };
+                        let mut out = PageLine { above: 0.01, scale, ..Default::default() };
                         line.match_indices("**").for_each(|(i, m)| out.spans.hide(i..i + m.len()));
                         out
                     })
@@ -615,7 +616,21 @@ fn a_message_boxs_last_row_goes_round_its_buttons(cx: &mut TestAppContext) {
     ends(cx);
     set("1\n2\n3\n4\n5\n6\n7", cx);
     let height = input.read_with(cx, |i, _| i.last_bounds.unwrap().size.height);
-    assert_eq!(height, px(100.), "five rows of it");
+    assert_eq!(height.round(), px(101.), "five rows of it");
+    // (a heading's row is one of them, as tall as it's drawn; and the caret's row is all in sight, wherever that is)
+    for (text, tall) in [("# 1\n2\n3\n4\n5\n6\n7", 121.), ("1\n2\n3\n4\n5\n6\n# 7", 101.)] {
+        set(text, cx);
+        input.update_in(cx, |i, w, cx| {
+            let end = i.text.len();
+            i.set_cursor(end, w, cx);
+        });
+        cx.run_until_parked();
+        input.read_with(cx, |i, _| {
+            let (height, all) = (i.last_bounds.unwrap().size.height, i.text_wrapper.page_height(px(20.), 1000));
+            assert_eq!(height.round(), px(tall), "{text}");
+            assert!((i.scroll_handle.offset().y + all - height).abs() < px(1.), "{text}: {:?} of {all}", i.scroll_handle.offset());
+        });
+    }
     set("a | b\n--|--\n1 | 2", cx);
     assert!(input.read_with(cx, |i, _| i.text_wrapper.tables.is_empty()));
 }

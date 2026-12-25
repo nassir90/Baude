@@ -1177,6 +1177,7 @@ impl PopupMenu {
                 .disabled(*disabled)
                 .h(item_height)
                 .gap_x_1()
+                .children(crate::scene::named(format_args!("menu:{label}")))
                 .children(Self::render_icon(
                     has_left_icon,
                     is_left_check,

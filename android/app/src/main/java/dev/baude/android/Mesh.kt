@@ -287,6 +287,10 @@ object Mesh {
     private val heardHere = HashSet<String>() // (hosts that have listed their sessions since the app started)
     private val keptStates = HashMap<String, List<Msg.Session>>() // (a host's sessions as LinkCache kept them, turns and
     // all, till it lists them: what a queue left at a turn is sent by, Queue.sendLeft)
+    private val listingFrom = HashMap<String, List<Msg.Session>?>() // (hosts whose listing's coming in parts: what they
+    // listed before it, what the whole of it is measured against)
+    private val endedEarly = HashMap<String, ArrayList<JSONObject>>() // (a host whose listing's coming: turns that ended in
+    // chats it hasn't come to yet, said once it has)
     private val catchUp = HashSet<String>() // (hosts back after a drop: Bots' turns that ended meanwhile, notified)
     private var started = false
 
@@ -414,6 +418,8 @@ object Mesh {
         states.remove(host.id)
         sessions.remove(host.id)
         keptStates.remove(host.id)
+        listingFrom.remove(host.id)
+        endedEarly.remove(host.id)
         LinkCache.forget(host.id)
         Replies.forget(host.id)
         listedBy.remove(host.id)
@@ -558,6 +564,8 @@ object Mesh {
         conns.remove(c.id)
         states.remove(c.id)
         sessions.remove(c.id)
+        listingFrom.remove(c.id)
+        endedEarly.remove(c.id)
         members.remove(c.id.removePrefix("mesh:"))
         tick.value++
         Shares.look()
@@ -632,6 +640,10 @@ object Mesh {
         main.postDelayed(block, ms)
     }
 
+    /** The hosts whose sessions are all known: as they list them now, or listed them before. (Not one whose first
+     * listing is still coming in parts.) */
+    val listed: Set<String> get() = sessions.keys.filterTo(HashSet()) { it !in listingFrom || listingFrom[it] != null }
+
     /** A session as its host lists it, or null. */
     fun session(hostId: String, sid: String): Msg.Session? = sessions[hostId]?.firstOrNull { it.id == sid }
 
@@ -669,7 +681,7 @@ object Mesh {
         main.post {
             if (conns[c.id] !== c) return@post
             if (!started) { // (a link SeenJob made, the app not started: only what's been seen heard)
-                if (msg.optString("op") == Op.SESSIONS) Listed.of(msg).sessions?.let { now -> // (none: its info alone)
+                if (msg.optString("op") == Op.SESSIONS && (msg as? Listed)?.coming == null) Listed.of(msg).sessions?.let { now -> // (none: its info alone)
                     sessions[c.id] = now
                     withdrawSeen(c.id, now)
                     listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
@@ -680,18 +692,26 @@ object Mesh {
             when (msg.optString("op")) {
                 Op.SESSIONS -> {
                     val listing = Listed.of(msg)
-                    val before = sessions[c.id]
-                    val now = listing.sessions ?: before.orEmpty() // (none: its info alone, its sessions as they were)
+                    val coming = (msg as? Listed)?.coming // (more of it to come: what needs it all waits for its last part)
+                    val had = sessions[c.id]
+                    if (coming != null && c.id !in listingFrom) listingFrom[c.id] = had
+                    val before = if (coming == null && c.id in listingFrom) listingFrom.remove(c.id) else had
+                    // (none: its info alone, its sessions as they were)
+                    val now = listing.sessions?.let { coming?.with(it, had.orEmpty()) ?: it } ?: had.orEmpty()
                     val was = opened(c.id).filter { isWorking(it) }
-                    val left = keptStates.remove(c.id) ?: before
-                    sessions[c.id] = now
-                    live.add(c.id)
-                    heardHere.add(c.id)
-                    if (c.place is Place.Direct) LinkCache.keepSessions(hosts.mapNotNull { h -> sessions[h.id]?.let { h.id to it } }.toMap())
+                    if (listing.sessions != null || had != null || coming == null) sessions[c.id] = now
                     was.filter { !isWorking(it) }.forEach { Queue.flush(it) } // (a turn ended: what's queued sent)
-                    Queue.sendLeft(c.id, left, now) // (and the queues of chats left at a turn that's ended)
-                    resend(c, now) // (permission answers whose connection went: sent again, if still asked)
-                    Shares.look() // (its Bots, in the share sheet)
+                    if (coming == null) {
+                        val left = keptStates.remove(c.id) ?: before
+                        live.add(c.id)
+                        heardHere.add(c.id)
+                        if (c.place is Place.Direct) LinkCache.keepSessions(hosts.mapNotNull { h -> // (one half listed: as it was)
+                            (if (h.id in listingFrom) listingFrom[h.id] else sessions[h.id])?.let { h.id to it }
+                        }.toMap())
+                        Queue.sendLeft(c.id, left, now) // (and the queues of chats left at a turn that's ended)
+                        resend(c, now) // (permission answers whose connection went: sent again, if still asked)
+                        Shares.look() // (its Bots, in the share sheet)
+                    }
                     listing.server?.let { // (its mesh as it is now)
                         val was = c.info
                         c.info = it
@@ -703,31 +723,22 @@ object Mesh {
                             meshed()
                         }
                     }
-                    if (catchUp.remove(c.id) && before != null) missed(c, before, now)
-                    asked(c, before, now)
-                    Inbox.listed(c) // (its asks of a person, once each link: then kept as inbox_changed says)
-                    withdrawSeen(c.id, now)
-                    listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
-                    for (page in agentPages) if (page.hostId == c.id) asListed(page)
-                    for (it in opened(c.id)) {
+                    val said = { sid: String -> coming?.says(sid) != false } // (a part: its chats alone)
+                    if (coming == null) {
+                        if (catchUp.remove(c.id) && before != null) missed(c, before, now)
+                        endedEarly.remove(c.id)?.forEach { ended(c, it) }
+                        asked(c, before, now)
+                        Inbox.listed(c) // (its asks of a person, once each link: then kept as inbox_changed says)
+                        withdrawSeen(c.id, now)
+                        listedAt[c.id] = android.os.SystemClock.elapsedRealtime()
+                    }
+                    for (page in agentPages) if (page.hostId == c.id && said(page.sid)) asListed(page)
+                    for (it in opened(c.id).filter { said(it.sid) }) {
                         val listed = now.firstOrNull { s -> s.id == it.sid }
                         if (listed != null) listed(it.calls, it.lines, working = isWorking(it))
                         asListed(it)
                         if (it.loaded.value) runningListed(it, listed)
-                        val rotated = listed?.rotated?.toDouble()
-                        if (listed == null) Unit // (not listed now: nothing to go by)
-                        else if (!it.rotatedKnown) {
-                            it.rotated = rotated
-                            it.rotatedKnown = true
-                        } else if (rotated != it.rotated) { // (a Bot rotated, since it was first read: its new
-                            it.rotated = rotated            // conversation, read from nothing)
-                            restart(it)
-                            it.sent.clear()
-                            it.asks.clear()
-                            it.sendersRev = -1
-                            it.senders.clear()
-                            it.again = it.reading
-                        }
+                        if (listed != null) rotated(it, listed) // (not listed now: nothing to go by)
                         Logins.follow(it)
                         senders(it) // (who its messages from others are from, if its host's store is newer)
                         read(it) // (its first read, or what it missed)
@@ -1110,6 +1121,23 @@ object Mesh {
         opened.forEach { attach(it) }
     }
 
+    /** A Bot rotated, since its chat was first read: its new conversation, read from nothing. */
+    private fun rotated(chat: Chat, now: Msg.Session) {
+        val rotated = now.rotated?.toDouble()
+        if (!chat.rotatedKnown) {
+            chat.rotated = rotated
+            chat.rotatedKnown = true
+        } else if (rotated != chat.rotated) {
+            chat.rotated = rotated
+            restart(chat)
+            chat.sent.clear()
+            chat.asks.clear()
+            chat.sendersRev = -1
+            chat.senders.clear()
+            chat.again = chat.reading
+        }
+    }
+
     /** The chat attached to live, as one that answers what it asks while the app's on screen (its asks, as they are,
      * shown to answer). */
     private fun attach(chat: Chat) {
@@ -1128,6 +1156,8 @@ object Mesh {
             val asks = attached.asks.orEmpty().mapNotNull(Ask::of)
             main.post {
                 if (!isOpen(chat)) return@post
+                // (ahead of the part of the list it's in: rotated since, what's asked now isn't let go of as that comes)
+                if (chat.hostId in listingFrom) attached.session?.let { rotated(chat, it) }
                 chat.asks.clear()
                 chat.asks.addAll(asks)
                 // (its sign-in, as its host has it: its card; none any more, if it was signed in to while its link was down)
@@ -1386,7 +1416,8 @@ object Mesh {
         val anew = chat.offset < 0 || behind
         // (a subagent's size isn't listed: its end asked for as that, its host having agent_pages)
         val from = if (!anew) chat.offset else if (agent != null) -NEWEST else (now - TAIL).coerceAtLeast(0)
-        if (chat.offset < 0 && agent == null && sessions[chat.hostId] == null) return // (its size not known yet: read once it is)
+        if (chat.offset < 0 && agent == null && (sessions[chat.hostId] == null ||
+                chat.hostId in listingFrom && session(chat.hostId, chat.sid) == null)) return // (its size not known yet: read once it is)
         chat.reading = true
         val era = chat.era
         c.request(Msg.Transcript(session = chat.sid, agent = agent, offset = from).json()) { r ->
@@ -1975,7 +2006,9 @@ object Mesh {
             read(it)
         }
         if (here.isNotEmpty() && shown) return // (on screen in a pane: no notification)
-        val contact = contact(c.id, sid) ?: return
+        val contact = contact(c.id, sid)
+        if (contact == null && c.id in listingFrom && session(c.id, sid) == null) endedEarly.getOrPut(c.id) { ArrayList() }.add(msg)
+        contact ?: return
         val result = turn.result.orEmpty().trim()
         when {
             turn.isError == true -> notify(contact, Wording.Meta.endedError(error = result.ifEmpty { Wording.Meta.errorUnknown }), at)

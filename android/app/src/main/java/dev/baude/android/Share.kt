@@ -154,7 +154,7 @@ object Shares {
         published.keys.retainAll(existing.map { it.id }.toSet())
         val bots = Mesh.contacts.take(most)
         val wanted = bots.map { it.id }.toSet()
-        val listed = Mesh.sessions.keys
+        val listed = Mesh.listed
         val settled = Mesh.hosts.all { Mesh.conn(it.id)?.state == "up" } // (the mesh as your hosts list it, whole)
         val hosts = app.getSharedPreferences("shares", Context.MODE_PRIVATE)
         fun gone(id: String): Boolean { // (no longer a Bot of yours: not listed anywhere, and its host has listed)
@@ -163,7 +163,7 @@ object Shares {
             return host in listed || host != "phone" && !host.startsWith("mesh:") && Mesh.hosts.none { it.id == host }
         }
         val dropped = existing.map { it.id }.filter { id ->
-            id !in wanted && (gone(id) || hostOf(id) in listed || hostOf(id).orEmpty().startsWith("mesh:") && settled)
+            id !in wanted && (gone(id) || hostOf(id) in listed || hostOf(id).orEmpty().let { it.startsWith("mesh:") && settled && it !in Mesh.sessions })
         }
         val kept = existing.filter { it.id !in wanted && it.id !in dropped }.sortedBy { it.rank }
         val over = kept.drop((most - bots.size).coerceAtLeast(0)).map { it.id } // (room made for the live ones)

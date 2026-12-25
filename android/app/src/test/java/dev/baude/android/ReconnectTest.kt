@@ -145,6 +145,7 @@ class ReconnectTest {
             started(host)
             until { host.subscribed != null }
             assertEquals(takes, host.subscribed!!.has("changes")) // (one from before would refuse a subscribe with it)
+            assertEquals(takes, host.subscribed!!.has("parts"))
             assertTrue(host.subscribed!!.getBoolean("archived"))
         }
     }

@@ -131,6 +131,33 @@ class LinesTest {
         assertEquals("sessions", l.read(listing("shop", a))!!.getString("op"))
     }
 
+    @Test fun aListingInPartsIsWhatHasComeTillItsLast() {
+        val l = Listing()
+        fun at(id: String, title: String, said: Int) = session(id, title).put("said", said)
+        fun said(o: JSONObject) = l.read(one(o.put("op", "sessions").toString()))!!
+        fun part(more: Boolean, vararg s: JSONObject) = said(JSONObject().put("more", more).put("changed", JSONArray(s.toList())))
+        fun titles(s: List<Msg.Session>) = s.map { it.title }
+        val before = l.read(listing("shop", at("old", "Old", 90), at("a", "A", 10), at("e", "E", 50)))!!.said.sessions!!
+        val first = part(true, at("d", "D", 80), at("c", "C", 70))
+        assertEquals(listOf("D", "C"), titles(first.said.sessions!!))
+        assertTrue(first.coming!!.says("d") && !first.coming!!.says("a"))
+        assertEquals(listOf("Old", "D", "C", "E", "A"), titles(first.coming!!.with(first.said.sessions!!, before))) // (till they've all come)
+        // (said meanwhile, ahead of the part that has them as they were)
+        val meanwhile = said(JSONObject().put("changed", JSONArray(listOf(at("b", "B, said again", 100)))).put("gone", JSONArray(listOf("e"))))
+        assertTrue(meanwhile.coming!!.says("b"))
+        assertEquals(listOf("B, said again", "Old", "D", "C", "A"), titles(meanwhile.coming!!.with(meanwhile.said.sessions!!, before)))
+        assertNull(said(JSONObject().put("server", JSONObject().put("id", "m"))).said.sessions) // (its info alone)
+        val next = part(true, at("b", "B", 60), at("e", "E", 50))
+        assertFalse(next.coming!!.says("b"))
+        assertEquals(listOf("B, said again", "D", "C"), titles(next.said.sessions!!))
+        val last = part(false, at("a", "A", 10))
+        assertNull(last.coming)
+        assertEquals(listOf("B, said again", "D", "C", "A"), titles(last.said.sessions!!)) // (what was in none of them is gone)
+        assertEquals(listOf("D", "C", "A"), titles(said(JSONObject().put("gone", JSONArray(listOf("b")))).said.sessions!!))
+        // (a host with none)
+        Listing().read(one("""{"op":"sessions","more":false,"changed":[]}"""))!!.let { assertTrue(it.coming == null && it.said.sessions!!.isEmpty()) }
+    }
+
     @Test fun onlyWhatsChangedInAListingIsSaid() {
         val l = Listing()
         fun at(id: String, title: String, said: Int) = session(id, title).put("said", said)

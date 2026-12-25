@@ -461,11 +461,6 @@ fn run_thumbnailer(exec: &str, path: &str, uri: &str, px: u32) -> Option<image::
     image::open(out).ok()
 }
 
-#[cfg(not(target_os = "macos"))]
-fn quicklook(_path: &str, _px: u32) -> Option<image::DynamicImage> {
-    None
-}
-
 /// Into the cache as the spec has it: written aside, the owner's alone, then moved into place.
 fn save(image: &image::DynamicImage, folder: &Path, name: &str, uri: &str, mtime: u64) {
     #[cfg(unix)]

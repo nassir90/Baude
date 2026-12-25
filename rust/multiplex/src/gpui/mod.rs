@@ -135,6 +135,7 @@ impl Multiplex {
         }
         self.opening = true;
         let size_asked = self.launch.size;
+        let snapshot = self.launch.snapshot.clone();
         let app = cx.entity();
         let scene = self.dress.scene.clone();
         cx.spawn(async move |this, cx| {
@@ -170,7 +171,12 @@ impl Multiplex {
                 cx.notify();
             })
             .ok()?;
-            let _ = window.update(cx, |_, window, _| window.activate_window());
+            match snapshot {
+                Some(path) => frontend_gpui::snapshot::once_settled(window.into(), path, "multiplex", cx),
+                None => {
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                }
+            }
             Some(())
         })
         .detach();

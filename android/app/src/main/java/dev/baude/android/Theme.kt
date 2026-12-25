@@ -175,7 +175,7 @@ fun BaudeTheme(overScene: () -> Boolean = { false }, content: @Composable () -> 
     val c = (if (dark) DarkBaude else LightBaude).copy(accentBg = accent, accent = Settings.standalone(accent, dark))
         .themed(Settings.themeColours.value)
     val skin = ThemeScene.skin.value
-    BarIcons(dark, skin?.takeIf { !it.plain && ThemeScene.active.value?.scene != null && overScene() })
+    BarIcons(c.frame, skin?.takeIf { !it.plain && ThemeScene.active.value?.scene != null && overScene() })
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
         primary = c.accentBg, onPrimary = c.accentFg, background = c.inside, onBackground = c.fg,
         surface = c.inside, onSurface = c.fg, surfaceVariant = c.frame, onSurfaceVariant = c.dim,
@@ -218,24 +218,26 @@ fun BaudeTheme(overScene: () -> Boolean = { false }, content: @Composable () -> 
     }
 }
 
-/** The phone's own bars' icons (the clock, the battery) light where the app under them is dark, as Settings →
- * Appearance has it, whatever the phone's own is; the status bar's as the header's ink over a theme's scene (skin's). */
+/** The phone's own bars' icons (the clock, the battery) light where the app's ground under them is dark, whatever the
+ * phone's own mode or Settings → Appearance (a theme may be dark in both); the status bar's as the header's ink over a
+ * theme's scene (skin's). */
 @Composable
-private fun BarIcons(dark: Boolean, skin: Skin?) {
+private fun BarIcons(ground: Color, skin: Skin?) {
     val view = androidx.compose.ui.platform.LocalView.current
     val window = (view.context as? android.app.Activity)?.window ?: return
-    val light = lightStatusIcons(dark, skin?.headerInk)
+    val light = lightStatusIcons(ground, skin?.headerInk)
     androidx.compose.runtime.SideEffect {
         androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
             isAppearanceLightStatusBars = !light
-            isAppearanceLightNavigationBars = !dark
+            isAppearanceLightNavigationBars = !lightStatusIcons(ground, null)
         }
     }
 }
 
 /** Whether the status bar's icons are light: over a scene (headerInk: what its header's drawn in) as the header is,
- * else in a dark app. */
-internal fun lightStatusIcons(dark: Boolean, headerInk: Color?): Boolean = headerInk?.let { it.luminance() > 0.5f } ?: dark
+ * else on a dark ground. */
+internal fun lightStatusIcons(ground: Color, headerInk: Color?): Boolean =
+    if (headerInk != null) headerInk.luminance() > 0.4f else ground.luminance() < 0.4f
 
 /** libadwaita's avatar colours (AdwAvatar's .color1 to .color14, Tokens.avatar: a gradient's two ends, and its
  * initials'), picked as it picks them: g_str_hash of the name, mod 14. Under a skin with avatars.colors, a flat one

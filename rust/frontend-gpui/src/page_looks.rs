@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::ops::Range;
 
 use client_core::markdown_page::{self as page, LineKind, Look};
-use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px, rgba};
+use gpui::{App, FontStyle, FontWeight, HighlightStyle, Hsla, StrikethroughStyle, UnderlineStyle, px};
 use gpui_kit::ActiveTheme;
 use gpui_kit::input::{InputState, LineMark, PageLine, Styler};
 use gpui_kit::text::CellWord;
@@ -93,9 +93,9 @@ pub fn style(look: Look, cx: &App) -> HighlightStyle {
             ..none
         },
         Look::Ref => HighlightStyle {
-            color: Some(rgba(0x2f8f72ff).into()),
+            color: crate::theme::token("color.reference", cx),
             font_weight: Some(FontWeight::SEMIBOLD),
-            background_color: Some(rgba(0x4f8a7c24).into()),
+            background_color: crate::theme::token("color.reference-tint", cx),
             ..none
         },
         Look::Number => none,

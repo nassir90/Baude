@@ -1395,7 +1395,7 @@ pub trait HostPagesOps: HostPagesHost {
         let attempt = card.attempt();
         form.card = Some(card);
         form.sign_in = None;
-        let (host, code) = (form.host.clone(), form.code.clone());
+        let (host, code, here) = (form.host.clone(), form.code.clone(), form.host.local());
         // (nothing of an earlier sign-in's left in this one's box)
         code.update(cx, |s, cx| s.set_value("", window, cx));
         let Some(address) = self.res_network().read(|app| {
@@ -1407,7 +1407,7 @@ pub trait HostPagesOps: HostPagesHost {
             return;
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let task = self.res_runtime().spawn(SignIn::start(address, msg, tx));
+        let task = self.res_runtime().spawn(SignIn::start(address, msg, here, tx));
         let visit = self.hp().visit.clone();
         cx.spawn_in(window, async move |weak, cx| {
             let started = task.await;
@@ -1469,6 +1469,7 @@ pub trait HostPagesOps: HostPagesHost {
                                 }
                             }
                             SignInEvent::Login(login) => card.login(&login),
+                            SignInEvent::PortTaken => card.port_taken(),
                             SignInEvent::Page(m) => {
                                 // (Codex took it: not to be sent again)
                                 if card.pasted(&m) {

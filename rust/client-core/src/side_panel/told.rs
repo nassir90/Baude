@@ -2,8 +2,40 @@
 //! its host still lists one as running. Read by the chat itself (history, the web's too) and the side panel's pages
 //! (work).
 
-use baude_wire::types::{Session, SessionState};
+use baude_wire::{
+    Integer,
+    types::{File, ReadFile, ReadFileOp, Session, SessionState},
+};
+use base64::{Engine as _, engine::general_purpose::STANDARD};
 use regex::Regex;
+
+use crate::connection::{Client, Error};
+
+/// Bytes of a process's output read, from its end.
+pub const TAIL: u64 = 6000;
+
+/// The end of a process's output, read through its host (read_file); None if the host couldn't.
+pub async fn output_tail(client: &Client, session: &str, path: &str) -> Option<String> {
+    let read = async |offset: u64, limit: u64| -> Result<File, Error> {
+        let ask = ReadFile {
+            op: ReadFileOp::Value,
+            req: None,
+            trace: None,
+            path: Some(path.to_owned()),
+            limit: Some(Integer::from(limit as i64)),
+            offset: Some(Integer::from(offset as i64)),
+            session: Some(session.to_owned()),
+        };
+        client.call(&ask).await
+    };
+    let first = read(0, 1).await.ok().filter(|f| f.error.is_none())?;
+    let size = first.size.as_ref().and_then(|n| n.as_i64()).unwrap_or(0).max(0) as u64;
+    let from = size.saturating_sub(TAIL);
+    let reply = read(from, TAIL).await.ok()?;
+    let data = STANDARD.decode(reply.data.as_deref().unwrap_or("")).unwrap_or_default();
+    let text = String::from_utf8_lossy(&data);
+    Some(if from > 0 { format!("… {text}") } else { text.into_owned() })
+}
 
 fn backgrounded() -> &'static Regex {
     static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();

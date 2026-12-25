@@ -44,6 +44,7 @@ mod agent_talk;
 mod app_dialogs;
 mod app_update;
 mod area;
+mod leaving;
 #[cfg(feature = "snapshot")]
 mod attach_scene;
 mod attachments;
@@ -222,23 +223,6 @@ impl Launch {
     }
 }
 
-/// The app quitting: once it's done all it does as it goes, its process ends there, its libraries not taken down first.
-/// The speech recogniser's threads may still be at work or letting go of their models (a dictation going, or just
-/// over), and crash once its library's own statics are gone (BaudeInternal#796). Asked for only now, as what's asked
-/// for last goes first, before those statics.
-fn leave_at_exit() {
-    // SAFETY: the C library's, on every system.
-    unsafe extern "C" {
-        fn atexit(run: extern "C" fn()) -> std::ffi::c_int;
-        safe fn _exit(status: std::ffi::c_int) -> !;
-    }
-    extern "C" fn leave() {
-        _exit(0)
-    }
-    // SAFETY: a function that's there as long as the process.
-    unsafe { atexit(leave) };
-}
-
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     // (every panic logged and told to the host's telemetry, a task's the app goes on without too: crash.rs)
     client_core::crash::install("baude");
@@ -261,6 +245,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
     });
+    // (before the window: a chat shown at once waits for as little of it as may be)
+    client_core::warm::ahead();
     // (text drawn as GTK's is: not thickened)
     frontend_gpui::fonts::plain_glyphs();
     let package = frontend_gpui::theme::load(launch.theme.as_deref())?;
@@ -285,11 +271,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             gpui_kit::init(cx);
             gpui_kit::motion::follow(cx);
             frontend_gpui::picture::init(cx);
-            cx.on_app_quit(|_| {
-                leave_at_exit();
-                async {}
-            })
-            .detach();
+            leaving::without_teardown(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(frontend_gpui::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
@@ -403,6 +385,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .detach(),
             }
         });
+    // (macOS ends the app itself: never back here)
+    #[cfg(not(target_os = "macos"))]
+    leaving::over();
     Ok(())
 }
 
@@ -3135,7 +3120,7 @@ impl Shell {
             };
             for t in calls {
                 if let Some(ask) = client_core::tool_view::question_ask_for(t, &asks) {
-                    wanted.push((ask.request_id.clone(), tool_cards::questions(&t.input).map(|q| q.0).collect()));
+                    wanted.push((ask.request_id.clone(), client_core::tool_view::asked(&t.input).into_iter().map(|q| q.question).collect()));
                 }
             }
         }
@@ -3156,7 +3141,7 @@ impl Shell {
             let (picks, own): (Vec<_>, Vec<_>) = asked
                 .iter()
                 .map(|_| {
-                    let (picks, own) = kept.next().map(|a| ((a.picked, a.other), a.own)).unwrap_or_default();
+                    let (picks, own) = kept.next().map(|a| (client_core::tool_view::Picked { chosen: a.picked, other: a.other }, a.own)).unwrap_or_default();
                     let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("asks.own_answer", &[])).default_value(own));
                     cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change) {
@@ -3208,23 +3193,9 @@ impl Shell {
     }
 
 
-    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
-    /// again since).
+    /// The open chat's calls whose background task went without its end told (ChatHistory::cut_tasks).
     fn cut_tasks(&self) -> BTreeSet<String> {
-        use client_core::history::ChatBlock;
-        let Some(chat) = self.current() else { return BTreeSet::new() };
-        // (at a turn, one that turn started may not be listed yet: only those before it)
-        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
-        let before = if turn {
-            self.history.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
-        } else {
-            self.history.blocks.len()
-        };
-        self.history.blocks.iter().take(before).filter_map(|block| {
-            let ChatBlock::Tool(tool) = block else { return None };
-            let task = tool.background.as_ref().filter(|b| !b.over)?;
-            (!client_core::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
-        }).collect()
+        self.current().map(|chat| self.history.cut_tasks(chat)).unwrap_or_default()
     }
 
     /// The end of what each ended background command wrote, read once its card's Output is open.
@@ -3352,55 +3323,32 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
-    /// Code does (background_tasks); Codex, pi and Apple's model have no way to.
+    /// Whether the open chat's agent moves what it runs to the background when asked.
     fn offers_background(&self) -> bool {
-        self.current().is_some_and(|c| c.model.clone().flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
+        self.current().is_some_and(client_core::chat::moves_to_background)
     }
 
-    /// A running command or subagent moved to the background (its card's Background): asked of the chat's agent, its
-    /// answer read off the chat as it comes, for up to 15 s; refused (or nothing to move), said, and its button back.
+    /// A running command or subagent moved to the background (its card's Background); refused (or nothing to move),
+    /// said, and its button back.
     fn to_background(&mut self, tool_use_id: String, what: String, cx: &mut Context<Self>) {
+        use client_core::chat::ToBackground;
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
-        let Some(client) = self.network.client(&item.host) else { return };
+        if self.network.client(&item.host).is_none() {
+            return;
+        }
         self.backgrounding.insert(tool_use_id.clone());
         cx.notify();
-        let (chat, id) = (item.id.clone(), tool_use_id.clone());
-        let asked = self.runtime.spawn(async move {
-            client.control(&chat, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
-        });
+        let (network, id) = (self.network.clone(), tool_use_id.clone());
+        let asked = self.runtime.spawn(async move { network.to_background(&item, &id, &what).await });
         cx.spawn(async move |weak, cx| {
-            let mut answered = true;
-            let outcome = match asked.await.unwrap_or_else(|e| Err(e.to_string())) {
-                Err(why) => Err(Some(why)),
-                Ok(request_id) => {
-                    // (no answer in 15 s: its button back, quietly, as it may have moved all the same)
-                    answered = false;
-                    let mut got = Ok(());
-                    for _ in 0..60 {
-                        cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                        let Ok(answer) = weak.update(cx, |this, _| this.network.read(|app| client_core::chat::background_outcome(app, &item, &request_id))) else { return };
-                        if let Some(answer) = answer {
-                            got = answer;
-                            answered = true;
-                            break;
-                        }
-                    }
-                    got
-                }
-            };
+            // (moved: its card goes on as its call does; not moved, or no answer: its button back)
+            let outcome = asked.await.unwrap_or(ToBackground::Unanswered);
             let _ = weak.update(cx, |this, cx| {
-                if !answered {
+                if outcome != ToBackground::Moved {
                     this.backgrounding.remove(&tool_use_id);
                 }
-                // (moved: its card goes on as its call does; not moved: its button back, and why)
-                if let Err(why) = outcome {
-                    this.backgrounding.remove(&tool_use_id);
-                    let said = match why {
-                        Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
-                        None => say("tool_calls.not_moved", &[("what", what.as_str().into())]),
-                    };
-                    this.toast(said, cx);
+                if let ToBackground::Not(why) = outcome {
+                    this.toast(why, cx);
                 }
                 cx.notify();
             });
@@ -3416,51 +3364,8 @@ impl Shell {
 
     /// open_asked_runs for a chat's asks: the blocks it shows, and the list they're in.
     fn open_asked(&mut self, asks: tool_cards::Asks, shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>, list: gpui::ListState) {
-        use client_core::tool_view;
-        if asks.list.is_empty() && self.opened_to_ask.is_empty() {
-            return;
-        }
-        let mut asking = std::collections::HashSet::new();
-        // (the calls shown, by id, and their rows: only theirs folded again, only those rows measured again)
-        let mut rows: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for (ix, block) in shown.iter().enumerate() {
-            // (a run's calls, its own fold opened for one that asks; or a call on its own)
-            let (run_key, calls): (Option<String>, Vec<&client_core::history::ToolCall>) = match block.as_ref() {
-                client_core::history::ChatBlock::Tools(run) => (Some(tool_view::run_key(run)), run.calls().collect()),
-                client_core::history::ChatBlock::Tool(t) => (None, vec![t]),
-                _ => continue,
-            };
-            let mut changed = false;
-            for t in calls {
-                rows.insert(t.id.clone(), ix);
-                let permission = tool_view::ask_for(t, &asks.list).is_some();
-                if (permission || tool_view::question_ask_for(t, &asks.list).is_some())
-                    && let Some(key) = &run_key
-                {
-                    changed |= self.disclosed.insert((key.clone(), false));
-                }
-                // (asked about it: what it would run opened, to judge it, once; closed again by you, it stays closed;
-                // folded again once it's answered unless you'd opened it)
-                if permission && t.name != "AskUserQuestion" && !tool_view::input_redundant(t) {
-                    asking.insert(t.id.clone());
-                    if !self.opened_to_ask.contains_key(&t.id) {
-                        let ours = self.disclosed.insert((t.id.clone(), false));
-                        self.opened_to_ask.insert(t.id.clone(), ours);
-                        changed |= ours;
-                    }
-                }
-            }
-            if changed {
-                list.remeasure_items(ix..ix + 1);
-            }
-        }
-        // (answered: a call of this chat's that isn't asked about any more; another chat's are left as they are)
-        let answered: Vec<(String, usize)> =
-            self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).filter_map(|id| rows.get(id).map(|ix| (id.clone(), *ix))).collect();
-        for (id, ix) in answered {
-            if self.opened_to_ask.remove(&id) == Some(true) && self.disclosed.remove(&(id, false)) {
-                list.remeasure_items(ix..ix + 1);
-            }
+        for ix in client_core::tool_view::open_asked(&shown, &asks.list, &mut self.disclosed, &mut self.opened_to_ask) {
+            list.remeasure_items(ix..ix + 1);
         }
     }
 

@@ -136,6 +136,9 @@ pub struct HostPages {
     pub subs_listed: Option<Instant>,
     pub deps: Vec<DepsHost>,
     pub deps_asked: Option<Instant>,
+    /// Dependencies opened for its Voice group: looked for as the page is drawn, and then where in it that is, to scroll to.
+    pub show_voice: bool,
+    pub voice_at: Option<usize>,
     pub deciders: Option<Result<DecidersReply, String>>,
     pub decider_name: Option<Entity<InputState>>,
     pub decider_url: Option<Entity<InputState>>,
@@ -230,6 +233,8 @@ impl Default for HostPages {
             subs_listed: None,
             deps: vec![],
             deps_asked: None,
+            show_voice: false,
+            voice_at: None,
             deciders: None,
             decider_name: None,
             decider_url: None,
@@ -2050,6 +2055,7 @@ pub trait HostPagesOps: HostPagesHost {
                 .into_any_element(),
         ];
         let many = self.hp_mut().deps.len() > 1;
+        let mut voice_at = None;
         for d in &self.hp_mut().deps {
             if many {
                 out.push(kit::heading(d.host.name.clone()).into_any_element());
@@ -2075,6 +2081,9 @@ pub trait HostPagesOps: HostPagesHost {
                 }
                 Ok(reply) => {
                     for (title, deps) in deps_page::grouped(reply, d.host.local()) {
+                        if d.host.local() && title == say("deps.voice", &[]) {
+                            voice_at = Some(out.len());
+                        }
                         let rows = deps
                             .iter()
                             .map(|dep| dep_row(dep, None, look, cx))
@@ -2083,6 +2092,9 @@ pub trait HostPagesOps: HostPagesHost {
                     }
                 }
             }
+        }
+        if voice_at.is_some() && std::mem::take(&mut self.hp_mut().show_voice) {
+            self.hp_mut().voice_at = voice_at;
         }
         // Deciders
         let mut rows: Vec<AnyElement> = vec![];

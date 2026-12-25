@@ -1287,6 +1287,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "sherpa-onnx",
+ "tempfile",
  "tokio",
  "ureq 3.6.0",
  "webrtc",

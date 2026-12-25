@@ -18,7 +18,7 @@ use crate::{
     agent_access::{self, Writer},
     meta::SessionMeta,
     agent::{self, Agent, Event},
-    bot,
+    bot, given,
     mesh::{clean_sender, relay_sender},
     server::{Server, denied, req_of},
     state::*,
@@ -1188,7 +1188,7 @@ fn session_request(
                 proc.send(json!({"type":"control_request","request_id":key,
                     "request":{"subtype":"rename_session","title":title}}));
                 let due = Instant::now() + Duration::from_secs(RENAME_S);
-                session.renames.insert(key, (conn, msg.clone(), title, due));
+                session.renames.insert(key, (conn, req_of(msg), title, due));
                 return Ok(None);
             }
             write_title(server, session, &title, false)?;
@@ -2452,7 +2452,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 } else if session.context_route.as_deref() == Some(rid) {
                     session.context_route = None;
                     if response.succeeded() {
-                        keep_context(server, &mut session, gave);
+                        let given::Object(usage) = given::read_as(gave).unwrap_or_default();
+                        keep_context(server, &mut session, usage);
                     }
                     if std::mem::take(&mut session.context_pending) {
                         ask_context(server, &mut session);
@@ -2911,16 +2912,16 @@ fn write_title(
 
 /// A rename its claude was asked for, done: by it (answered), or here (refused, gone, or not answered in time).
 fn finish_rename(server: &mut Server, session: &mut Session, key: &str, by_claude: bool) {
-    let Some((conn, request, title, _)) = session.renames.remove(key) else {
+    let Some((conn, req, title, _)) = session.renames.remove(key) else {
         return;
     };
     let answer = match write_title(server, session, &title, by_claude) {
         Ok(()) => Outgoing::from(wire::Renamed {
-            req: crate::server::req_of(&request),
+            req,
             session: Some(crate::bot::listing(server, session)),
             ..Default::default()
         }),
-        Err(issue) => failure(&request, issue.into()),
+        Err(issue) => fail_out(req, os_text(&issue, None)),
     };
     server.send(conn, answer);
 }
@@ -3020,19 +3021,14 @@ fn ask_context(server: &mut Server, session: &mut Session) {
 }
 
 /// What the agent said of its context, kept as every head is told it.
-pub(crate) fn keep_context(server: &mut Server, session: &mut Session, usage: &Value) {
-    let Some(kept) = context_kept(usage) else {
+pub(crate) fn keep_context(server: &mut Server, session: &mut Session, usage: ContextSaid) {
+    let Some(kept) = usage.kept() else {
         return;
     };
-    let shown = |v: &Value| {
-        let mut v = v.clone();
-        if let Some(o) = v.as_object_mut() {
-            o.shift_remove("categories");
-        }
-        v
-    };
-    let listed = shown(&kept) != shown(&json!(session.meta.context_usage));
-    session.meta.context_usage = serde_json::from_value(kept).ok();
+    // (a listing leaves its categories out)
+    let shown = |c: &wire::ContextUsage| wire::ContextUsage { categories: None, ..c.clone() };
+    let listed = session.meta.context_usage.as_ref().map(shown) != Some(shown(&kept));
+    session.meta.context_usage = Some(kept);
     if !session.busy {
         let _ = session.save(&server.dir);
     }

@@ -83,7 +83,8 @@ pub(crate) struct Said {
     #[serde(deserialize_with = "given::each")]
     pub choices: Vec<Value>,
     /// codex_context's: its context's usage (keep_context reads it).
-    pub usage: Option<Value>,
+    #[serde(deserialize_with = "given::object")]
+    pub usage: Option<crate::state::ContextSaid>,
 }
 
 /// What a head sends on to a chat's agent (input's msg: Claude Code's stream-json, as the head wrote it), as the

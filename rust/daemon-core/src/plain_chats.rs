@@ -17,9 +17,8 @@ use std::{
 };
 
 use baude_wire::types as wire;
-use serde::Deserialize;
 
-use crate::state::home;
+use crate::{state::home, transcriptline::{Content, Line}};
 
 /// The folder read again this often at most.
 const LOOK: Duration = Duration::from_secs(5);
@@ -65,43 +64,6 @@ fn projects() -> PathBuf {
         .join("projects")
 }
 
-/// One line of a transcript's start: the fields read (a transcript's lines are Claude Code's own JSON).
-#[derive(Deserialize)]
-struct Line {
-    entrypoint: Option<String>,
-    #[serde(default)]
-    cwd: Option<String>,
-    #[serde(default, rename = "type")]
-    kind: Option<String>,
-    #[serde(default)]
-    timestamp: Option<String>,
-    #[serde(default)]
-    message: Option<LineMessage>,
-    #[serde(default, rename = "isSidechain")]
-    sidechain: Option<bool>,
-    #[serde(default, rename = "isMeta")]
-    meta: Option<bool>,
-    /// The summary claude wrote as it compacted.
-    #[serde(default, rename = "isCompactSummary")]
-    compact_summary: Option<bool>,
-    /// Claude Code's own row beside a turn (an image's scaling note): never its title.
-    #[serde(default, rename = "turnCompanion")]
-    companion: Option<bool>,
-    /// A summary line's (Claude Code's own title for it).
-    #[serde(default)]
-    summary: Option<String>,
-    /// A custom-title line's (the title it was given).
-    #[serde(default, rename = "customTitle")]
-    custom_title: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct LineMessage {
-    // (Claude Code's message content as its transcript keeps it: text or its own blocks, any JSON)
-    #[serde(default)]
-    content: Option<serde_json::Value>,
-}
-
 /// text with the tagged sections it starts with left out (<system-reminder>…</system-reminder>, <command-name>…, an
 /// attachment's note): what's said after them.
 fn untagged(text: &str) -> &str {
@@ -126,19 +88,8 @@ fn titled(text: &str) -> Option<String> {
 }
 
 /// A prompt's words as a title: the first text it has past any tagged sections, on one line.
-// (content: Claude Code's message content, any JSON its transcript has)
-fn title_of(content: &serde_json::Value) -> Option<String> {
-    // (a message's content: Claude Code's, a string or blocks; only text read)
-    match content {
-        serde_json::Value::String(s) if baude_wire::is_image_scale_note(s) => None,
-        serde_json::Value::String(s) => titled(untagged(s)),
-        serde_json::Value::Array(blocks) => blocks
-            .iter()
-            .filter(|b| b["type"] == "text")
-            .filter_map(|b| b["text"].as_str().filter(|t| !baude_wire::is_image_scale_note(t)))
-            .find_map(|t| titled(untagged(t))),
-        _ => None,
-    }
+fn title_of(content: &Content) -> Option<String> {
+    content.texts().into_iter().filter(|t| !baude_wire::is_image_scale_note(t)).find_map(|t| titled(untagged(t)))
 }
 
 /// Check the tail of changed Desktop transcripts for a terminal continuation.
@@ -150,12 +101,8 @@ fn last_prompt(path: &std::path::Path, size: u64) -> Option<f64> {
     file.take(HEAD as u64).read_to_end(&mut bytes).ok()?;
     bytes.rsplit(|b| *b == b'\n').find_map(|raw| {
         // External Claude Code transcript records use the same prompt rules as session history.
-        let record = serde_json::from_slice::<serde_json::Value>(raw).ok()?;
-        if !crate::state::is_prompt(&record) {
-            return None;
-        }
-        let time = record["timestamp"].as_str()?.parse::<jiff::Timestamp>().ok()?;
-        Some(time.as_millisecond() as f64 / 1000.)
+        let line = Line::of(raw).filter(crate::state::is_prompt)?;
+        Some(line.at()?.as_millisecond() as f64 / 1000.)
     })
 }
 
@@ -168,11 +115,11 @@ fn read_head(path: &std::path::Path, size: u64, mtime: f64) -> Head {
     }
     let (mut summary, mut custom) = (None, None);
     for raw in bytes.split(|b| *b == b'\n') {
-        let Ok(line) = serde_json::from_slice::<Line>(raw) else { continue };
-        if custom.is_none() && line.kind.as_deref() == Some("custom-title") {
+        let Some(line) = Line::of(raw) else { continue };
+        if custom.is_none() && line.is("custom-title") {
             custom = line.custom_title.as_deref().map(|t| baude_plaintext::cut(t, TITLE)).filter(|t| !t.is_empty());
         }
-        if summary.is_none() && line.kind.as_deref() == Some("summary") {
+        if summary.is_none() && line.is("summary") {
             summary = line.summary.clone().map(|t| t.split_whitespace().collect::<Vec<_>>().join(" ")).filter(|t| !t.is_empty());
         }
         if head.cwd.is_none() {
@@ -180,16 +127,12 @@ fn read_head(path: &std::path::Path, size: u64, mtime: f64) -> Head {
             head.cwd = line.cwd.clone().filter(|c| !c.is_empty());
         }
         if head.created.is_none() {
-            head.created = line.timestamp.as_deref().and_then(|t| t.parse::<jiff::Timestamp>().ok()).map(|t| t.as_millisecond() as f64 / 1000.0);
+            head.created = line.at().map(|t| t.as_millisecond() as f64 / 1000.0);
         }
         if head.title.is_none()
-            && line.kind.as_deref() == Some("user")
-            && line.sidechain != Some(true)
-            && line.meta != Some(true)
-            && line.companion != Some(true)
-            && line.compact_summary != Some(true)
+            && line.users()
         {
-            head.title = line.message.as_ref().and_then(|m| m.content.as_ref()).and_then(title_of);
+            head.title = title_of(&line.message.content);
         }
         if head.cwd.is_some() && (head.title.is_some() || custom.is_some()) && head.created.is_some() {
             break;

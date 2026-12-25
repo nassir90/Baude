@@ -9,10 +9,8 @@ use std::{
 };
 
 use fancy_regex::{Regex, RegexBuilder};
-use serde::{Deserialize, Deserializer};
-use serde_json::Value;
 
-use crate::given::{self, Object};
+use crate::transcriptline::{Content, Line};
 
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:"));
 static NAME_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:\d+(?::\d+)?$"));
@@ -143,56 +141,10 @@ pub(crate) fn linked_paths(text: &str, cwd: Option<&str>) -> BTreeSet<PathBuf> {
     found
 }
 
-/// A line of a transcript, as far as it's read here.
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Line {
-    #[serde(rename = "type", deserialize_with = "given::string")]
-    kind: Option<String>,
-    #[serde(deserialize_with = "given::object")]
-    message: Message,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Message {
-    content: Content,
-}
-
-/// What a message, or a tool's result in it, says: a text, or blocks.
-#[derive(Default)]
-enum Content {
-    Text(String),
-    Blocks(Vec<Block>),
-    #[default]
-    Nothing,
-}
-
-impl<'de> Deserialize<'de> for Content {
-    /// (by its kind, not as an untagged enum: one of those fails whole on a number past 64 bits anywhere in it)
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Ok(match Value::deserialize(d)? {
-            Value::String(text) => Self::Text(text),
-            Value::Array(blocks) => {
-                Self::Blocks(blocks.into_iter().filter_map(|b| Object::deserialize(b).ok()).map(|Object(b)| b).collect())
-            }
-            _ => Self::Nothing,
-        })
-    }
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default)]
-struct Block {
-    #[serde(deserialize_with = "given::string")]
-    text: Option<String>,
-    content: Content,
-}
-
 /// Normalized absolute file paths linked or named in one JSONL transcript line (its user's and assistant's texts,
 /// and its tool results').
 pub(crate) fn transcript_paths(line: &[u8], cwd: Option<&str>) -> BTreeSet<PathBuf> {
-    let Some(Object(line)) = given::parse::<Object<Line>>(line) else {
+    let Some(line) = Line::of(line) else {
         return BTreeSet::new();
     };
     if !matches!(line.kind.as_deref(), Some("assistant" | "user")) {

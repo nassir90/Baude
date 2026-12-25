@@ -9,7 +9,7 @@ if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then
     echo "compaction.sh is scenes.sh's SCENE_SETUP, not run by itself" >&2
     exit 1
 fi
-printf '%s' '{"folders": {"f": "projects/notes"}, "chats": [{"key": "notes", "folder": "f", "title": "Reading the notes", "prompts": ["Read the notes on the garden"]}], "answers": {}}' >"$sandbox/notes.json"
+printf '%s' '{"folders": {"f": "projects/notes"}, "chats": [{"key": "notes", "folder": "f", "title": "How settings load", "prompts": ["Part 2: how are they loaded?"]}], "answers": {}}' >"$sandbox/notes.json"
 notes=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/notes.json" | sed -E 's/.*"notes":"([^"]+)".*/\1/')
 draw() {  # NAME MS
     "$bin" --snapshot "$out/compaction-$1.png" --size "${SIZE:-1100x760}" --cwd "$HOME/projects/notes" --session "$notes" \

@@ -1260,7 +1260,7 @@ fn run_raise(server: &mut Server, conn: u64, r: &wire::InboxRaise, run: &Run) ->
         }
         None => r.clone(),
     };
-    let version = server.inbox.version(Given::raised(&masked), server.copied.get(&conn), None, None)?;
+    let version = server.inbox.version(Given::raised(&masked), server.ahead.copied(conn).as_deref(), None, None)?;
     let aid = new_ask_id();
     let said = title_of(&version);
     let ask = KeptAsk {
@@ -1357,7 +1357,7 @@ fn raise(server: &mut Server, conn: u64, r: &wire::InboxRaise) -> Result<(String
     if let Some(run) = r.run.as_deref() {
         return run_raise(server, conn, r, &Run { run, token: r.token.as_deref() });
     }
-    let version = server.inbox.version(Given::raised(r), server.copied.get(&conn), None, None)?;
+    let version = server.inbox.version(Given::raised(r), server.ahead.copied(conn).as_deref(), None, None)?;
     let sid = own(server, conn, r.session.as_deref())?;
     let aid = new_ask_id();
     let ask = KeptAsk {
@@ -1596,7 +1596,7 @@ fn revise(server: &mut Server, conn: u64, r: &wire::InboxRevise) -> Result<(Stri
     if ask.status != Status::Waiting && !reopens {
         return Err(say("inbox.not_waiting", &[]));
     }
-    let version = server.inbox.version(given, server.copied.get(&conn), ask.last(), by)?;
+    let version = server.inbox.version(given, server.ahead.copied(conn).as_deref(), ask.last(), by)?;
     let a = mut_ask(server, &aid);
     a.versions.push(version);
     if a.versions.len() > VERSIONS_MAX {

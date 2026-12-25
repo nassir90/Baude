@@ -214,7 +214,7 @@ pub(crate) fn seen(server: &mut Server, looked: Option<((String, String), String
     server.notes.file = Some(written);
     if seen != server.notes.seen {
         server.notes.seen = seen;
-        server.info_dirty = true;
+        server.info_dirty.set();
     }
 }
 
@@ -675,7 +675,7 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
                 let seen = edits_stamp();
                 if seen != server.notes.edits_seen {
                     server.notes.edits_seen = seen;
-                    server.info_dirty = true;
+                    server.info_dirty.set();
                 }
                 server.send(conn, answer);
             }

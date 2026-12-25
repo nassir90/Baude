@@ -88,7 +88,7 @@ impl<'a> Given<'a> {
     }
 }
 
-/// The files a request's pictures are given as, copied off the lock before it's taken (Server.copied): none of another
+/// The files a request's pictures are given as, copied off the lock before it's taken (Server.ahead): none of another
 /// host's request.
 pub(crate) async fn copied(host: &Host, conn: u64, request: &Request) {
     let (pictures, most) = match request {
@@ -117,7 +117,7 @@ pub(crate) async fn copied(host: &Host, conn: u64, request: &Request) {
         }).collect::<Copied>()
     });
     if let Ok(copies) = copies.await {
-        host.lock().unwrap().copied.insert(conn, copies);
+        host.fixed.ahead.copy(conn, copies);
     }
 }
 

@@ -532,7 +532,7 @@ pub(crate) fn start(host: &Host) {
     let host = host.clone();
     tokio::spawn(async move {
         for n in 1u64.. {
-            if host.lock().unwrap().stopped {
+            if host.fixed.stopped.is_set() {
                 return;
             }
             let notified = host.fixed.shared.wake.notified();
@@ -575,7 +575,7 @@ pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) 
             move |server, answer| {
                 if changed && answer.op() == "bot_docs" {
                     server.shared.poke();
-                    server.info_dirty = true;
+                    server.info_dirty.set();
                 }
             },
         );
@@ -589,7 +589,7 @@ pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) 
         move |server, _| {
             if written {
                 server.shared.poke();
-                server.info_dirty = true;
+                server.info_dirty.set();
             }
         },
     )

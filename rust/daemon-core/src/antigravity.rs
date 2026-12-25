@@ -2399,7 +2399,7 @@ pub(crate) fn start(host: &crate::server::Host) {
 fn changed() {
     let host = HOST.lock().unwrap().as_ref().and_then(Weak::upgrade);
     if let Some(host) = host {
-        host.lock().unwrap().info_dirty = true;
+        host.fixed.info_dirty.set();
     }
 }
 

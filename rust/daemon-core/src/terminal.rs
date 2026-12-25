@@ -253,7 +253,8 @@ pub(crate) fn own(host: &Host, to: &Answerer, conn: u64, msg: &serde_json::Value
         return false;
     }
     let Ok(request) = baude_wire::Request::decode(msg) else { return false };
-    if !takes(&request) {
+    // (the host going: dispatch takes nothing more)
+    if !takes(&request) || host.fixed.stopped.is_set() {
         return false;
     }
     if let Some(bad) = take(&host.fixed.terminals, to, conn, &request) {
@@ -561,120 +562,120 @@ struct Pump {
 }
 
 impl Pump {
-/// What a terminal's program writes, its clears rewritten cleanly and carried to its viewers till it ends;
-/// then its status, and its end said.
-async fn run(self, terminals: Arc<Terminals>, tid: String) {
-    let Self { mut reader, mut resized, rows, columns, pid, waited } = self;
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
-    tokio::task::spawn_blocking(move || {
-        let mut buf = vec![0u8; 65536];
+    /// What a terminal's program writes, its clears rewritten cleanly and carried to its viewers till it ends;
+    /// then its status, and its end said.
+    async fn run(self, terminals: Arc<Terminals>, tid: String) {
+        let Self { mut reader, mut resized, rows, columns, pid, waited } = self;
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
+        tokio::task::spawn_blocking(move || {
+            let mut buf = vec![0u8; 65536];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.blocking_send(buf[..n].to_vec()).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let mut clears = Clears::new(rows, columns);
+        let mut sizing = true;
         loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if tx.blocking_send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    let mut clears = Clears::new(rows, columns);
-    let mut sizing = true;
-    loop {
-        if clears.has_held() {
-            tokio::select! {
-                chunk = rx.recv() => match chunk {
-                    Some(data) => {
-                        let out = clears.take(&data, true);
-                        if !deliver(&terminals, &tid, &out) {
+            if clears.has_held() {
+                tokio::select! {
+                    chunk = rx.recv() => match chunk {
+                        Some(data) => {
+                            let out = clears.take(&data, true);
+                            if !deliver(&terminals, &tid, &out) {
+                                break;
+                            }
+                        }
+                        None => {
+                            let out = clears.flush();
+                            deliver(&terminals, &tid, &out);
                             break;
                         }
+                    },
+                    res = resized.changed(), if sizing => {
+                        // (the terminal gone, its sender with it: not waited on again, or this would spin)
+                        if res.is_ok() {
+                            let (r, c) = *resized.borrow();
+                            clears.size(r, c);
+                        } else {
+                            sizing = false;
+                        }
                     }
-                    None => {
+                    () = tokio::time::sleep(HOLD) => {
                         let out = clears.flush();
-                        deliver(&terminals, &tid, &out);
-                        break;
-                    }
-                },
-                res = resized.changed(), if sizing => {
-                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
-                    if res.is_ok() {
-                        let (r, c) = *resized.borrow();
-                        clears.size(r, c);
-                    } else {
-                        sizing = false;
-                    }
-                }
-                () = tokio::time::sleep(HOLD) => {
-                    let out = clears.flush();
-                    if !deliver(&terminals, &tid, &out) {
-                        break;
-                    }
-                }
-            }
-        } else {
-            tokio::select! {
-                chunk = rx.recv() => match chunk {
-                    Some(data) => {
-                        let out = clears.take(&data, true);
                         if !deliver(&terminals, &tid, &out) {
                             break;
                         }
                     }
-                    None => break,
-                },
-                res = resized.changed(), if sizing => {
-                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
-                    if res.is_ok() {
-                        let (r, c) = *resized.borrow();
-                        clears.size(r, c);
-                    } else {
-                        sizing = false;
+                }
+            } else {
+                tokio::select! {
+                    chunk = rx.recv() => match chunk {
+                        Some(data) => {
+                            let out = clears.take(&data, true);
+                            if !deliver(&terminals, &tid, &out) {
+                                break;
+                            }
+                        }
+                        None => break,
+                    },
+                    res = resized.changed(), if sizing => {
+                        // (the terminal gone, its sender with it: not waited on again, or this would spin)
+                        if res.is_ok() {
+                            let (r, c) = *resized.borrow();
+                            clears.size(r, c);
+                        } else {
+                            sizing = false;
+                        }
                     }
                 }
             }
         }
-    }
-    let code = tokio::task::spawn_blocking(move || {
-        #[cfg(not(unix))]
-        {
-            let _ = pid;
-            return waited
-                .and_then(|mut c| c.wait().ok())
-                .map_or(-1, |s| s.exit_code() as i32);
-        }
-        #[cfg(unix)]
-        let _ = waited;
-        #[cfg(unix)]
-        let mut status = 0;
-        #[cfg(unix)]
-        if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
-            if libc::WIFEXITED(status) {
-                libc::WEXITSTATUS(status)
-            } else if libc::WIFSIGNALED(status) {
-                -libc::WTERMSIG(status)
+        let code = tokio::task::spawn_blocking(move || {
+            #[cfg(not(unix))]
+            {
+                let _ = pid;
+                return waited
+                    .and_then(|mut c| c.wait().ok())
+                    .map_or(-1, |s| s.exit_code() as i32);
+            }
+            #[cfg(unix)]
+            let _ = waited;
+            #[cfg(unix)]
+            let mut status = 0;
+            #[cfg(unix)]
+            if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+                if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else if libc::WIFSIGNALED(status) {
+                    -libc::WTERMSIG(status)
+                } else {
+                    -1
+                }
             } else {
                 -1
             }
-        } else {
-            -1
+        })
+        .await
+        .unwrap_or(-1);
+        let mut open = terminals.open();
+        let Some(term) = open.get(&tid) else {
+            return;
+        };
+        term.status = Some(code);
+        for viewer in term.viewers.values() {
+            let _ = viewer.to.send(ended(viewer.req.clone(), code));
         }
-    })
-    .await
-    .unwrap_or(-1);
-    let mut open = terminals.open();
-    let Some(term) = open.get(&tid) else {
-        return;
-    };
-    term.status = Some(code);
-    for viewer in term.viewers.values() {
-        let _ = viewer.to.send(ended(viewer.req.clone(), code));
+        if term.viewers.is_empty() {
+            open.forget(&tid);
+        }
     }
-    if term.viewers.is_empty() {
-        open.forget(&tid);
-    }
-}
 }
 
 fn ended(req: Req, status: i32) -> wire::TerminalEnd {

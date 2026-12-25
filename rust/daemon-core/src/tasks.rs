@@ -1706,7 +1706,7 @@ pub(crate) fn start(host: &Host, socket: &Path) {
         loop {
             tick.tick().await;
             let Ok(mut server) = host.lock() else { return };
-            if server.stopped {
+            if server.stopped.is_set() {
                 return;
             }
             due(&mut server);
@@ -2935,7 +2935,7 @@ fn report(server: &mut Server, conn: u64, r: &wire::TaskReport) -> Result<(), St
     }
     let (mut shown, mut why) = (None, None);
     if !pictures.is_empty() {
-        match st.keep_pictures(&rid, &pictures, server.copied.get(&conn)) {
+        match st.keep_pictures(&rid, &pictures, server.ahead.copied(conn).as_deref()) {
             Ok(got) => shown = Some(got),
             Err(e) => why = Some(e),
         }
@@ -3589,7 +3589,7 @@ fn telling(server: &mut Server, cid: &str) {
         let more = server.sessions.get(&cid).is_some_and(|c| {
             c.meta.task_run.as_ref().is_some_and(|t| !t.pending.is_empty())
         });
-        if !server.stopped && more {
+        if !server.stopped.is_set() && more {
             telling(&mut server, &cid);
         }
     });
@@ -3607,7 +3607,7 @@ async fn tell(host: &Host, cid: &str) {
     loop {
         {
             let mut server = host.lock().unwrap();
-            if server.stopped {
+            if server.stopped.is_set() {
                 return;
             }
             let dir = server.dir.clone();
@@ -3842,7 +3842,7 @@ async fn look(host: Host, looks: Vec<(String, String, String, KeptTrigger)>) {
             Err(e) => (t.seen.clone(), None, Some(cut(&e, 300))),
         };
         let mut server = host.lock().unwrap();
-        if server.stopped || !server.sessions.contains_key(&sid) {
+        if server.stopped.is_set() || !server.sessions.contains_key(&sid) {
             continue;
         }
         let Some(st) = store_of(&mut server, &sid) else {

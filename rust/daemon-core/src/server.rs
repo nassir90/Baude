@@ -115,7 +115,7 @@ fn look(host: &Host) {
         let (snap, last) = {
             let mut server = host.lock().unwrap();
             if heads_resolved {
-                server.info_dirty = true;
+                server.info_dirty.set();
             }
             let snap = server.tick_prepare(notes, ready, scanned);
             (snap, server.last_sessions.clone())
@@ -282,6 +282,41 @@ pub(crate) struct Connection {
     pub task: Option<crate::tasks::ScriptConn>,
 }
 
+/// What's got ready for a connection's request off the host's lock, before it's taken for it: with a lock of its own,
+/// held only to put it there and take it.
+#[derive(Default)]
+pub(crate) struct Ahead {
+    /// A remote Bot's memory, for the chat the connection's start makes (bot::prefetch).
+    memory: std::sync::Mutex<BTreeMap<u64, String>>,
+    /// The files its request gives its pictures as (pictures::copied).
+    copied: std::sync::Mutex<BTreeMap<u64, Arc<crate::pictures::Copied>>>,
+}
+
+impl Ahead {
+    pub(crate) fn remember(&self, conn: u64, text: String) {
+        self.memory.lock().unwrap().insert(conn, text);
+    }
+
+    pub(crate) fn memory(&self, conn: u64) -> Option<String> {
+        self.memory.lock().unwrap().remove(&conn)
+    }
+
+    pub(crate) fn copy(&self, conn: u64, copies: crate::pictures::Copied) {
+        self.copied.lock().unwrap().insert(conn, Arc::new(copies));
+    }
+
+    pub(crate) fn copied(&self, conn: u64) -> Option<Arc<crate::pictures::Copied>> {
+        self.copied.lock().unwrap().get(&conn).cloned()
+    }
+
+    /// The request's done: what it didn't take let go of (the files removed here, with no lock held).
+    fn done(&self, conn: u64) {
+        self.memory(conn);
+        let files = self.copied.lock().unwrap().remove(&conn);
+        drop(files);
+    }
+}
+
 pub(crate) struct Server {
     pub dir: PathBuf,
     pub identity: Identity,
@@ -297,12 +332,14 @@ pub(crate) struct Server {
     pub setup: crate::hostsetup::Setup,
     pub agents: mpsc::UnboundedSender<agent::Event>,
     pub dirty: bool,
-    pub info_dirty: bool,
+    /// Info to be made again and said at the next look: set without the lock too.
+    pub info_dirty: Arc<crate::flag::Flag>,
     /// mesh-endpoints.json, beside the socket: what runs here is told of the mesh's endpoints,
     /// written the first time the mesh changes and again only if what it says does.
     pub endpoints: PathBuf,
     pub endpoints_told: Option<crate::meshfile::EndpointsFile>,
-    pub stopped: bool,
+    /// The host's going: set once, read without the lock too.
+    pub stopped: Arc<crate::flag::Flag>,
     pub restart: bool,
     restart_requested: bool,
     restart_holds: BTreeSet<u64>,
@@ -311,12 +348,8 @@ pub(crate) struct Server {
     pub inbox: crate::inbox::Inbox,
     pub shared: Arc<crate::shared::Shared>,
     pub notes: crate::notes::Notes,
-    /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
-    pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
-    /// A remote Bot's memory fetched for the chat a connection's start makes (bot::prefetch: (conn, its text)).
-    pub prefetched: Option<(u64, String)>,
-    /// The files a connection's request gives its pictures as, by the connection (pictures::copied).
-    pub copied: BTreeMap<u64, crate::pictures::Copied>,
+    /// What's been got ready for a connection's request before the lock's taken for it.
+    pub ahead: Arc<Ahead>,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
     pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
@@ -609,12 +642,12 @@ impl Server {
             .remove(&conn)
             .is_some_and(|c| c.head.is_some() && c.subscribed)
         {
-            self.info_dirty = true;
+            self.info_dirty.set();
             Mesh::publish(self);
             Mesh::changed(self);
         }
         if self.restart_holds.remove(&conn) {
-            self.info_dirty = true;
+            self.info_dirty.set();
         }
         for (sid, session) in &mut self.sessions {
             if session.answerers.remove(&conn) {
@@ -657,14 +690,14 @@ impl Server {
         ready: Vec<String>,
         scanned: Vec<(String, crate::state::Scanned)>,
     ) -> Option<(PathBuf, Vec<crate::state::ListingSnapshot>, bool)> {
-        if self.stopped {
+        if self.stopped.is_set() {
             return None;
         }
         crate::notes::seen(self, notes);
         self.expire_drafts();
         sessions::forget_linked(&self.sessions);
         if counted_since() {
-            self.info_dirty = true;
+            self.info_dirty.set();
         }
         let mut closed = Vec::new();
         self.dirty |= sessions::resolve_asks(&mut self.sessions, &mut closed);
@@ -748,7 +781,7 @@ impl Server {
         }
         if snap.is_none() {
             self.dirty = false;
-            self.info_dirty = false;
+            self.info_dirty.take();
         }
         snap
     }
@@ -757,7 +790,7 @@ impl Server {
     /// The look's listing taken as the last published, and what's to be sent of it decided (to whom, which of its
     /// chats each may see), under the lock; made and sent off it (Publish::send). changed: it isn't the last.
     fn tick_publish(&mut self, listing: Arc<Vec<wire::Session>>, last: &Arc<Vec<wire::Session>>, changed: bool) -> Option<Publish> {
-        if self.stopped {
+        if self.stopped.is_set() {
             return None;
         }
         // (compared with the last as the look took it; a head subscribing since made a newer last: compared with that)
@@ -768,7 +801,9 @@ impl Server {
             self.last_sessions = listing;
         }
         let mut publish = None;
-        if self.dirty || self.info_dirty {
+        // (taken before Info's made: what's said without the lock while it is, is the next look's)
+        let info_dirty = self.info_dirty.take();
+        if self.dirty || info_dirty {
             let info = Arc::new(self.info());
             let info_changed = self.last_info.as_ref() != Some(&info);
             let mut to = Vec::new();
@@ -796,7 +831,6 @@ impl Server {
             publish = Some(Publish { to });
         }
         self.dirty = false;
-        self.info_dirty = false;
         publish
     }
 
@@ -857,7 +891,7 @@ impl Server {
     }
 
     pub fn halt(&mut self, restart: bool) {
-        self.stopped = true;
+        self.stopped.set();
         self.restart = restart;
         crate::tasks::stop_all(self);
         let _ = write_atomic(&self.dir.join(".stopping"), b"");
@@ -1097,7 +1131,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             return Dispatch::Continue;
         }
     };
-    if server.stopped {
+    if server.stopped.is_set() {
         return Dispatch::Continue;
     }
     if !restored && let Some(restoring) = restore_wanted(&server, conn, &request) {
@@ -1238,7 +1272,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             }
             if first {
                 // (with nobody subscribed the look publishes nothing, so the last Info may be an old one)
-                server.info_dirty = true;
+                server.info_dirty.set();
                 server.setup.claude_lookup.notify_one();
                 // (this machine's providers looked at again for a head that's come, and the mesh told)
                 Mesh::changed(&mut server);
@@ -1328,7 +1362,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::HealthSeen(seen) => {
             // A head's shown an OOM kill's report: it goes, and every head's light with it.
             if server.health.seen(seen.kind) {
-                server.info_dirty = true;
+                server.info_dirty.set();
             }
             Some(Outgoing::from(wire::Accepted {
                 req,
@@ -1343,7 +1377,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             } else if server.restart_requested {
                 server.restart_holds.insert(conn);
             }
-            server.info_dirty = true;
+            server.info_dirty.set();
             Some(Outgoing::from(wire::RestartPending {
                 req,
                 restart: Some(server.restart_state().map(|s| crate::selfupdate::restart_shown(&server, conn, s))),
@@ -1676,12 +1710,7 @@ where
                 let mut next = dispatch(&host, conn, message);
                 // (what was fetched or copied for it above let go of: only these requests have any)
                 if matches!(op.as_str(), "start" | "inbox_raise" | "inbox_revise" | "task_report") {
-                    let done = {
-                        let mut server = host.lock().unwrap();
-                        server.prefetched = None;
-                        server.copied.remove(&conn)
-                    };
-                    drop(done); // (its files removed off the lock)
+                    host.fixed.ahead.done(conn);
                 }
                 while let Dispatch::Restore(msg, Restoring { sid, cwd, transcript }) = next {
                     // (this connection waits; the others and the lock don't)
@@ -1885,9 +1914,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         inbox,
         shared: Arc::default(),
         notes: crate::notes::Notes::new(),
-        peeked: std::collections::HashMap::new(),
-        prefetched: None,
-        copied: BTreeMap::new(),
+        ahead: Arc::default(),
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
@@ -1900,10 +1927,10 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         agents,
         next: 0,
         dirty: false,
-        info_dirty: false,
+        info_dirty: Arc::default(),
         endpoints: endpoints.clone(),
         endpoints_told: None,
-        stopped: false,
+        stopped: Arc::default(),
         restart: false,
         restart_requested: false,
         restart_holds: BTreeSet::new(),
@@ -2033,7 +2060,7 @@ async fn watch_health(host: Host) {
         every.tick().await;
         let (dir, agents, oom) = {
             let server = host.lock().unwrap();
-            if server.stopped {
+            if server.stopped.is_set() {
                 return;
             }
             let agents: Vec<u32> = server
@@ -2054,7 +2081,7 @@ async fn watch_health(host: Host) {
         };
         let mut server = host.lock().unwrap();
         if server.health.apply(look) {
-            server.info_dirty = true;
+            server.info_dirty.set();
         }
         crate::hostsetup::health_looked(&mut server);
     }

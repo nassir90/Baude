@@ -3418,17 +3418,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .when_some(
                 client_core::side_panel::running_line(&self.running_tasks()),
                 |el, (said, tip)| {
+                    // (cut short as the chat narrows, well before the cost and the context meter are, its cog and count
+                    // kept: they and the button's 9 px at each side and its border)
+                    let size = metrics.caption * 0.9;
+                    let least = client_core::side_panel::running_least(&said);
+                    let least = super::prefs_kit::text_width(&least, size, gpui::FontWeight::BOLD, window).ceil() + 20.;
                     el.child(
-                        // (cut short as the chat narrows, well before the cost and the context meter are, its cog and
-                        // count kept)
                         flat("tasks-indicator")
                             .flex_shrink(50.)
-                            .min_w(px(48.))
+                            .min_w(px(least))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(metrics.caption * 0.9))
+                                    .text_size(px(size))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .child(said),
                             )

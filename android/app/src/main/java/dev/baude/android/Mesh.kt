@@ -674,6 +674,7 @@ object Mesh {
                     for (it in opened(c.id)) {
                         val listed = now.firstOrNull { s -> s.id == it.sid }
                         if (listed != null) listed(it.calls, it.lines, working = isWorking(it))
+                        settleTasks(it.calls, listed)
                         val rotated = listed?.rotated?.toDouble()
                         if (listed == null) Unit // (not listed now: nothing to go by)
                         else if (!it.rotatedKnown) {
@@ -966,6 +967,7 @@ object Mesh {
                     chat.offset = from + bytes.size
                     take(chat, lines!!)
                     settle(chat.calls, session(hostId, sid)?.state)
+                    settleTasks(chat.calls, session(hostId, sid))
                 }
                 if (isOpen(chat)) read(chat) // (before it's loaded: its end may be read in place of what was kept)
                 if (chat.offset >= 0) chat.loaded.value = true
@@ -1378,6 +1380,7 @@ object Mesh {
                     read(chat, got.size?.toLong() ?: 0)
                 } else {
                     settle(chat.calls, session(chat.hostId, chat.sid)?.state)
+                    settleTasks(chat.calls, session(chat.hostId, chat.sid))
                     chat.loaded.value = true
                     if (isOpen(chat) && conns[chat.hostId]?.state == "up" && chat.hostId in live && !isWorking(chat))
                         Queue.resend(chat) // (back, and caught up: what waited for it)
@@ -1533,6 +1536,7 @@ object Mesh {
         chat.orphans.addAll(part.orphans)
         if (chat.lines.any { it.kind == "you" }) overtaken(part.calls, part.lines)
         settle(part.calls, session(chat.hostId, chat.sid)?.state)
+        settleTasks(part.calls, session(chat.hostId, chat.sid))
         val before = itemIndex(chat, chat.lines.size - 1) + 1
         val n = part.lines.size
         chat.calls.byId.putAll(part.calls.byId)

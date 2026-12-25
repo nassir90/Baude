@@ -111,6 +111,17 @@ private val finishedAt = java.util.WeakHashMap<Chat, MutableMap<String, Long>>()
 private val finishedOpen = java.util.WeakHashMap<Chat, MutableMap<String, androidx.compose.runtime.MutableState<Boolean>>>()
 private const val FINISHED_MS = 300_000L
 
+/** Rows as Finished folds them at now, ended saying when each finished, if it has: the list's, Finished's, and when the
+ * next goes from one to the other. */
+internal fun <T> folded(rows: List<T>, depth: (T) -> Int, ended: (T) -> Long?, now: Long): Triple<List<T>, List<T>, Long?> {
+    val trees = ArrayList<MutableList<T>>()
+    for (r in rows) if (depth(r) == 0 || trees.isEmpty()) trees.add(mutableListOf(r)) else trees.last().add(r)
+    val folds = trees.map { t -> t.map(ended).takeIf { null !in it }?.maxOf { it!! }?.plus(FINISHED_MS) }
+    val (past, on) = trees.zip(folds).partition { (_, at) -> at != null && at <= now }
+    return Triple(on.flatMap { it.first }, past.sortedByDescending { it.second }.flatMap { it.first },
+        folds.filterNotNull().filter { it > now }.minOrNull())
+}
+
 /** A page's rows as they're laid out: the running and lately finished in a boxed list (a finished one
  * greyed), those finished FINISHED_MS ago under it in Finished, folded till it's opened (its caret, as the Inbox's
  * Dismissed), the last to finish first; one running again back in the list. depth: how far in a row's nested under those
@@ -121,14 +132,8 @@ fun <T> FinishedLists(chat: Chat, page: String, rows: List<T>, empty: String, id
     val at = finishedAt.getOrPut(chat) { mutableMapOf() }
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     rows.forEach { r -> val k = "$page/${id(r)}"; if (finished(r)) at.putIfAbsent(k, System.currentTimeMillis()) else at.remove(k) }
-    val trees = ArrayList<MutableList<T>>()
-    for (r in rows) if (depth(r) == 0 || trees.isEmpty()) trees.add(mutableListOf(r)) else trees.last().add(r)
-    val folds = trees.map { t -> t.map { at["$page/${id(it)}"] }.takeIf { null !in it }?.maxOf { it!! }?.plus(FINISHED_MS) }
-    val due = folds.filterNotNull().filter { it > now }.minOrNull()
+    val (live, old, due) = folded(rows, depth, { at["$page/${id(it)}"] }, now)
     LaunchedEffect(due) { if (due != null) { delay(due - System.currentTimeMillis()); now = System.currentTimeMillis() } }
-    val (past, on) = trees.zip(folds).partition { (_, at) -> at != null && at <= now }
-    val old = past.sortedByDescending { it.second }.flatMap { it.first }
-    val live = on.flatMap { it.first }
     val greyed: @Composable (T) -> Unit = { r -> Box(Modifier.alpha(if (finished(r)) 0.55f else 1f)) { row(r) } }
     if (live.isNotEmpty() || old.isEmpty()) BoxedList(live, empty) { greyed(it) }
     if (old.isNotEmpty()) {

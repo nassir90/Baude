@@ -86,6 +86,12 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
         if (state == "done") state = "background"
     }
 
+    /** Its task's state, by its chat's listing (settleTasks). */
+    fun settle(listed: Msg.Session) {
+        val id = taskId.takeIf { taskStatus == "running" && (state == "background" || state == "interrupted") } ?: return
+        state = if (runs(id, taskType == "local_agent", listed)) "background" else "interrupted"
+    }
+
     /** The task ended (ToolCard.finish_task): its report, or a command's summary, and how it ended. */
     fun finish(status: String?, summary: String?, type: String?) {
         if (taskId != null && state != "running" && state != "background" && state != "interrupted") return
@@ -236,13 +242,19 @@ fun took(calls: ChatCalls, lines: MutableList<Line>, line: Line) {
 }
 
 /** The calls a chat's host says aren't going on settled: with its session idle or stopped, those running never
- * will be (stopped: nor those in the background). */
+ * will be. */
 fun settle(calls: ChatCalls, state: String?) {
     if (state != "idle" && state != "stopped") return
     for (call in calls.byId.values) {
         if (call.state == "running") call.guessed = !call.over
-        if (call.state == "running" || state == "stopped" && call.state == "background") call.state = "interrupted"
+        if (call.state == "running") call.state = "interrupted"
     }
+}
+
+/** The background tasks calls started, as their chat's host lists them now: one never said to have ended goes on while
+ * its agent runs it, and was cut off if it doesn't (history.rs's cards alike). */
+fun settleTasks(calls: ChatCalls, listed: Msg.Session?) {
+    if (listed != null) for (call in calls.byId.values) call.settle(listed)
 }
 
 /** (its host lists its session, at work or not) At work: the calls since you last wrote that settle took for over by a

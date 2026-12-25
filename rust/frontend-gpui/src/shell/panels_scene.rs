@@ -2,7 +2,7 @@
 //! - panels:front: Ongoing Feedback's tab opened over the chat, then the chat already open picked again; opened again,
 //!   then New session. The tab in front is said after each.
 //! - panels:maximise[:PNG]: Maximise, then again, the width each bar's drawn at said a frame; a frame part of the way
-//!   there kept in PNG.
+//!   back kept in PNG.
 //! - running:N:M: the status bar as with N processes and M subagents running in the background.
 
 use std::time::{Duration, Instant};
@@ -72,7 +72,7 @@ async fn maximise(weak: &WeakEntity<Shell>, window: AnyWindowHandle, path: Optio
             cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok()?;
             widths.push(weak.read_with(cx, |this, _| format!("{:.0}/{:.0}", this.left_edge(), this.panel_width_now())).ok()?);
             #[cfg(feature = "snapshot")]
-            if let Some(path) = path.filter(|_| way == "maximised" && widths.len() == 3) {
+            if let Some(path) = path.filter(|_| way == "back" && widths.len() == 2) {
                 match cx.update_window(window, |_, window, _| frontend_gpui::snapshot::image(window)).ok()? {
                     Ok(image) => drop(image.save(path)),
                     Err(error) => eprintln!("panels: the frame: {error}"),

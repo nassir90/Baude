@@ -3381,10 +3381,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 client_core::side_panel::running_line(&self.running_tasks()),
                 |el, (said, tip)| {
                     el.child(
-                        // (cut short as the chat narrows, as the folder is, never holding it wide)
+                        // (cut short as the chat narrows, well before the cost and the context meter are, its cog and
+                        // count kept)
                         flat("tasks-indicator")
-                            .flex_shrink_1()
-                            .min_w_0()
+                            .flex_shrink(50.)
+                            .min_w(px(48.))
                             .child(
                                 div()
                                     .min_w_0()
@@ -3410,7 +3411,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(text.clone()).build(window, cx))
                 })))
             })
-            .child(client_core::chat::cost_text(cost, model.as_deref()))
+            .child(div().flex_shrink_0().child(client_core::chat::cost_text(cost, model.as_deref())))
             .child(meter);
         let empty = self.history.blocks.is_empty() && !saying;
         let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);

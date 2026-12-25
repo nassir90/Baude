@@ -374,11 +374,11 @@ impl Record {
                         }
                         Some(("meta-find", words)) => this.meta_find(window, cx).update(cx, |find, cx| find.look_for(words, window, cx)),
                         Some(("meta-summary", past)) => {
-                            let key = this.meta.blocks.iter().find_map(|b| match b.as_ref() {
-                                ChatBlock::Compaction(c) if c.summary.is_some() => Some(chat_marks::compaction_key(c)),
+                            let mark = this.meta.blocks.iter().enumerate().find_map(|(i, b)| match b.as_ref() {
+                                ChatBlock::Compaction(c) if c.summary.is_some() => Some((i, chat_marks::compaction_key(c))),
                                 _ => None,
                             });
-                            this.meta.summaries.extend(key);
+                            if let Some((i, key)) = mark { this.meta_summary_toggled(key, i, cx); }
                             let past: f32 = past.parse().unwrap_or(0.);
                             // (laid out open first)
                             cx.spawn_in(window, async move |this, cx| {
@@ -1419,13 +1419,7 @@ impl Record {
                     let said = open.then(|| TextView::markdown(id, summary.clone(), window, cx).selectable(true).into_any_element());
                     let (me, toggled) = (cx.entity().downgrade(), key.clone());
                     let toggle = move |_: &mut Window, cx: &mut gpui::App| {
-                        let _ = me.update(cx, |this, cx| {
-                            if !this.meta.summaries.remove(&toggled) {
-                                this.meta.summaries.insert(toggled.clone());
-                            }
-                            this.meta.list.remeasure_items(i..i + 1);
-                            cx.notify();
-                        });
+                        let _ = me.update(cx, |this, cx| this.meta_summary_toggled(toggled.clone(), i, cx));
                     };
                     chat_marks::folded_summary(format!("meta-summary:{key}"), compaction, said, body, toggle, cx)
                 });
@@ -1435,6 +1429,17 @@ impl Record {
             }
             _ => return None,
         })
+    }
+
+    /// The compaction's summary at row i opened, or folded. (Opened, its row stays where it is: its growth isn't new
+    /// text, to be followed.)
+    fn meta_summary_toggled(&mut self, key: String, i: usize, cx: &mut Context<Self>) {
+        if !self.meta.summaries.remove(&key) {
+            self.meta.summaries.insert(key);
+            self.meta.list.pause_following_tail();
+        }
+        self.meta.list.remeasure_items(i..i + 1);
+        cx.notify();
     }
 
     /// Meta's page: the conversation, this turn's changes with Undo, why a send failed, the box.
@@ -1497,6 +1502,7 @@ impl Record {
             let _ = weak.update(cx, |this, cx| {
                 this.meta.summaries.remove(&open.key);
                 if open.index < this.meta.list.item_count() {
+                    this.meta.list.pause_following_tail();
                     this.meta.list.remeasure_items(open.index..open.index + 1);
                     this.meta.list.scroll_to(ListOffset { item_ix: open.index, offset_in_item: px(0.) });
                 }

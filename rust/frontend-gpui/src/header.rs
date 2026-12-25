@@ -2,6 +2,8 @@
 //! and end, its title centred over the window, and on Linux and Windows the round window buttons at its end. It moves
 //! the window when dragged, zooms it on a double click and opens the window menu on a right click.
 
+use std::{cell::Cell, rc::Rc};
+
 use gpui::{
     AnyElement, App, ElementId, InteractiveElement, IntoElement, MouseButton, ParentElement, RenderOnce,
     StatefulInteractiveElement, Styled, Window, WindowControlArea, div, prelude::FluentBuilder, px,
@@ -26,6 +28,8 @@ pub struct Header {
     /// No window buttons of its own (a bar over a window that has them: ☰ → Terminal's).
     bare: bool,
     end: Vec<AnyElement>,
+    /// Told the bar's width as it's drawn (width_to).
+    width_to: Option<Rc<Cell<f32>>>,
 }
 
 impl Header {
@@ -44,10 +48,18 @@ impl Header {
     }
 
     /// A title as wide as the bar leaves it, centred, as libadwaita centres its title widget: the bar's width less
-    /// the wider end's on both sides (its ends measured as they're drawn), a gap either side; at least FILL_MIN.
+    /// the wider end's on both sides (its ends measured as they're drawn), a gap either side. Where that's under FILL_MIN,
+    /// off centre in what the ends leave, never under their buttons.
     pub fn fill_title(mut self, el: impl IntoElement) -> Self {
         self.title = Some(el.into_any_element());
         self.fill = true;
+        self
+    }
+
+    /// The bar's own width kept in cell as it's drawn, the window drawn again as it changes: for a bar with fill_title
+    /// whose ends say less where there's less of it (the bar's, not the window's: a pane's is narrower).
+    pub fn width_to(mut self, cell: Rc<Cell<f32>>) -> Self {
+        self.width_to = Some(cell);
         self
     }
 
@@ -66,7 +78,7 @@ impl Header {
 
 struct Moving(bool);
 
-/// A filled title's narrowest (and what it takes where the ends leave less).
+/// A filled title's narrowest while the ends leave it as much.
 pub const FILL_MIN: f32 = 160.;
 /// The gap either side of a filled title.
 const FILL_GAP: f32 = 8.;
@@ -85,9 +97,17 @@ impl gpui::Render for Ends {
     }
 }
 
-/// A filled title's width, from the bar's and its ends'.
-fn fill_width(ends: Ends) -> f32 {
-    (ends.bar - 2. * ends.start.max(ends.end) - 2. * FILL_GAP).max(FILL_MIN)
+/// A filled title's width, and how far right of the bar's middle it goes, from the bar's width and its ends'.
+fn fill_place(ends: Ends) -> (f32, f32) {
+    // (not drawn yet: nothing measured)
+    if ends.bar == 0. {
+        return (FILL_MIN, 0.);
+    }
+    let room = (ends.bar - ends.start - ends.end - 2. * FILL_GAP).max(0.);
+    let width = (ends.bar - 2. * ends.start.max(ends.end) - 2. * FILL_GAP).max(FILL_MIN).min(room);
+    let centred = (ends.bar - width) / 2.;
+    let left = centred.min(ends.bar - ends.end - FILL_GAP - width).max(ends.start + FILL_GAP);
+    (width, left - centred)
 }
 
 impl gpui::Render for Moving {
@@ -125,9 +145,10 @@ impl RenderOnce for Header {
         let maximized = window.is_maximized();
         let ends = window.use_state(cx, |_, _| Ends::default());
         let fill = self.fill;
-        let width = fill_width(*ends.read(cx));
+        let (width, aside) = fill_place(*ends.read(cx));
         let has_title = self.title.is_some();
         let measure = ends.clone();
+        let width_to = self.width_to;
         div()
             // (the ends measured as they're drawn: the filled title's width drawn again where they've changed)
             .when(fill, |el| {
@@ -136,6 +157,9 @@ impl RenderOnce for Header {
                     let (Some(start), Some(end)) = (bounds.get(skip), bounds.get(skip + 2)) else { return };
                     let bar = f32::from(end.right() - start.left());
                     let now = Ends { bar, start: f32::from(start.size.width), end: f32::from(end.size.width) };
+                    if let Some(cell) = &width_to {
+                        cell.set(bar);
+                    }
                     if *measure.read(cx) != now {
                         // (drawn again with it: refresh does nothing mid-draw, so the next frame's asked for)
                         measure.update(cx, |e, cx| {
@@ -181,7 +205,7 @@ impl RenderOnce for Header {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .child(if fill { div().w(px(width)).child(t).into_any_element() } else { t })
+                    .child(if fill { div().relative().left(px(aside)).w(px(width)).overflow_hidden().child(t).into_any_element() } else { t })
             }))
             .child(div().pl(px(start_inset(window.is_fullscreen()))).flex().items_center().gap_1().children(self.start))
             .child(div().flex_1())
@@ -211,5 +235,26 @@ impl RenderOnce for Header {
                         )
                     }),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_filled_title_is_centred_while_it_fits_and_never_under_the_ends() {
+        let place = |bar, start, end| fill_place(Ends { bar, start, end });
+        assert_eq!(place(1200., 100., 300.), (1200. - 600. - 16., 0.), "room: centred");
+        // (its narrowest, still clear of the ends in the middle)
+        assert_eq!(place(696., 100., 260.), (FILL_MIN, 0.));
+        for bar in 416..1200 {
+            let bar = bar as f32;
+            let (width, aside) = place(bar, 100., 300.);
+            let left = (bar - width) / 2. + aside;
+            assert!(left >= 100. + FILL_GAP - 0.01, "{bar}: {left} is under the start");
+            assert!(left + width <= bar - 300. - FILL_GAP + 0.01, "{bar}: {} is under the end", left + width);
+            assert!(width >= FILL_MIN.min(bar - 416.) - 0.01, "{bar}: narrower than what's left");
+        }
     }
 }

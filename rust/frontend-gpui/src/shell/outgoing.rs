@@ -191,6 +191,9 @@ impl Shell {
         let text = input.read(cx).value().to_string();
         let speaking = self.voice.dictating_into(None, true);
         if text.trim().is_empty() && !speaking { return; }
+        // (a revert waiting: made first, as the chat's; "clear" begins a new conversation, nothing to take back in it)
+        let clear = matches!(text.trim().to_lowercase().as_str(), "clear" | "/clear");
+        if !clear && !self.meta_commit_revert(cx) { return; }
         let words = speaking.then(|| self.dictation_leaves(&text, false, cx)).flatten();
         input.update(cx, |i, cx| i.set_value("", window, cx));
         self.put_out(To::Meta, text, words, false, Parts::default(), cx);
@@ -304,7 +307,7 @@ impl Shell {
     pub(super) fn pump(&mut self, to: &To, cx: &mut Context<Self>) {
         loop {
             match to {
-                To::Meta if self.meta.starting || self.meta.resuming => return,
+                To::Meta if self.meta.starting || self.meta.resuming || self.meta_revert_going() => return,
                 // (another chat's start under way: this one's after it)
                 To::New if self.pending => return,
                 To::Chat(chat) if self.revert_going(chat) => return,
@@ -701,16 +704,29 @@ impl Shell {
     pub(super) fn refused(&mut self, id: &str, why: String, cx: &mut Context<Self>) {
         let Some(m) = self.outbox.take(id) else { return };
         let to = m.to.clone();
-        self.give_back(m, Some(why), cx);
+        // (its host removed here, and its chat with it: no box to have it back)
+        let removed = matches!(&to, To::Chat(HostItem { host, .. }) | To::Ask(HostItem { host, .. }) if self.network.removed(host));
+        if !removed { self.give_back(m, Some(why), cx); }
         self.pump(&to, cx);
     }
 
     /// Everything waiting to go to a chat given back (its revert was refused, or let go of).
-    pub(super) fn give_back_waiting(&mut self, chat: &HostItem, cx: &mut Context<Self>) {
-        let ids: Vec<_> = self.outbox.iter().filter(|m| matches!(&m.to, To::Chat(c) if c == chat) && m.waiting()).map(|m| m.id.clone()).collect();
+    pub(super) fn give_back_waiting(&mut self, to: &To, cx: &mut Context<Self>) {
+        let ids: Vec<_> = self.outbox.iter().filter(|m| m.to == *to && m.waiting()).map(|m| m.id.clone()).collect();
         for id in ids {
             if let Some(m) = self.outbox.take(&id) { self.give_back(m, None, cx); }
         }
+    }
+
+    /// What's on its way to old, or back from it, is new's (the same chat, its host known by another id).
+    pub(super) fn outgoing_renamed(&mut self, old: &HostItem, new: &HostItem) {
+        let put = |item: &mut HostItem| if item == old { *item = new.clone() };
+        for m in self.outbox.iter_mut().chain(self.coming_back.iter_mut().map(|b| &mut b.message)) {
+            if let To::Chat(chat) = &mut m.to { put(chat) }
+            if let Some((chat, _)) = &mut m.with.reply { put(chat) }
+            if let Some(chat) = &mut m.with.home { put(chat) }
+        }
+        self.put_in_box.iter_mut().filter_map(|b| b.owner.as_mut()).for_each(put);
     }
 
     /// A message back in the box it was written in, with what went with it, after anything written there since.
@@ -898,6 +914,7 @@ impl Shell {
 
     /// send_unsent, those for one chat, or one ask.
     fn leave_unsent(&self, to: HostItem, line: Vec<Message<Parts>>) {
+        if self.network.removed(&to.host) { return; }
         let there = self.network.client(&to.host).is_some();
         let once = self.takes_once(&to.host);
         let mut leaving = Vec::new();
@@ -930,8 +947,8 @@ impl Shell {
                         }
                     }
                 }).await;
-                // (refused: kept, for the app to put back in its box, and say why, as it next starts)
-                if answer.is_ok() && let Some(kept) = kept { kept.let_go(); }
+                // (refused: kept, for the app to put back in its box, and say why, as it next starts; its host removed: let go)
+                if (answer.is_ok() || network.removed(&to.host)) && let Some(kept) = kept { kept.let_go(); }
             }
         });
     }

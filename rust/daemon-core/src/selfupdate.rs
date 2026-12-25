@@ -339,22 +339,69 @@ pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
     })
 }
 
-/// restart_status: where the restart stands, and what one forced would stop, as conn may see it.
-pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req) -> wire::RestartStatusReply {
-    // (a chat's, a task's by its Bot's chat, and a terminal's name and command are theirs who may read them; that
-    // there's one is said to anybody reached)
+/// What holds a restart, or one ends, as conn may see it: a chat's, a task's (by its Bot's chat), an agent's and a
+/// terminal's name and command are theirs whom the access rules let read them; that there's one is said to anybody
+/// reached. Everything said of a restart to a connection goes through this.
+pub(crate) fn shown(server: &Server, conn: u64, all: Vec<wire::RestartBlocker>) -> Vec<wire::RestartBlocker> {
+    // (a connection gone since is told nothing it might not have seen)
+    let Some(connection) = server.connections.get(&conn) else {
+        return all.into_iter().map(|b| unnamed(b.kind)).collect();
+    };
     let sees = |b: &wire::RestartBlocker| match b.kind {
         wire::RestartBlockerKind::Terminal => server.allowed(conn, "shell", None),
         wire::RestartBlockerKind::Chat | wire::RestartBlockerKind::Task => {
-            server.allowed(conn, "manage_read", b.session.as_ref().and_then(|s| server.sessions.get(s)))
+            match b.session.as_ref().map(|s| server.sessions.get(s)) {
+                Some(Some(session)) => server.allowed(conn, "manage_read", Some(session)),
+                // (a chat gone since: its own rule went with it, so only this machine's heads are told)
+                Some(None) => connection.origin.is_none(),
+                None => server.allowed(conn, "manage_read", None),
+            }
         }
         wire::RestartBlockerKind::Agent => server.allowed(conn, "manage_read", None),
     };
-    let shown = |all: Vec<wire::RestartBlocker>| -> Vec<wire::RestartBlocker> {
-        all.into_iter()
-            .map(|b| if sees(&b) { b } else { wire::RestartBlocker { kind: b.kind, name: String::new(), ..Default::default() } })
-            .collect()
-    };
+    all.into_iter()
+        .map(|b| if sees(&b) { b } else { unnamed(b.kind) })
+        .collect()
+}
+
+fn unnamed(kind: wire::RestartBlockerKind) -> wire::RestartBlocker {
+    wire::RestartBlocker { kind, name: String::new(), ..Default::default() }
+}
+
+/// A pending restart as conn may see it.
+pub(crate) fn restart_shown(server: &Server, conn: u64, state: wire::RestartState) -> wire::RestartState {
+    wire::RestartState { blockers: shown(server, conn, state.blockers), ..state }
+}
+
+/// The commands an update waits for, as conn may see them: one its rules hide is counted, neither it nor its chat said.
+fn waiting_shown(server: &Server, conn: u64, all: Vec<wire::Running>) -> Vec<wire::Running> {
+    let here = server.connections.get(&conn).is_some_and(|c| c.origin.is_none());
+    waiting_seen(all, |r| {
+        here || server.sessions.get(&r.session).is_some_and(|s| server.allowed(conn, "manage_read", Some(s)))
+    })
+}
+
+fn waiting_seen(all: Vec<wire::Running>, sees: impl Fn(&wire::Running) -> bool) -> Vec<wire::Running> {
+    all.into_iter()
+        .map(|r| if sees(&r) { r } else { wire::Running { session: String::new(), what: None } })
+        .collect()
+}
+
+/// The host's Info as conn may see it: what its update and its restart wait for, the rest is the same to everyone (and
+/// the same Info, uncopied, where nothing's left out).
+pub(crate) fn info_shown(server: &Server, conn: u64, info: &std::sync::Arc<wire::Info>) -> std::sync::Arc<wire::Info> {
+    let restart = info.restart.clone().map(|r| r.map(|state| restart_shown(server, conn, state)));
+    let update = info.update.clone().map(|u| {
+        u.map(|u| wire::Update { waiting: u.waiting.map(|w| waiting_shown(server, conn, w)), ..u })
+    });
+    if restart == info.restart && update == info.update {
+        return info.clone();
+    }
+    std::sync::Arc::new(wire::Info { restart, update, ..wire::Info::clone(info) })
+}
+
+/// restart_status: where the restart stands, and what one forced would stop, as conn may see it.
+pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req) -> wire::RestartStatusReply {
     let cuts = server
         .sessions
         .values()
@@ -366,8 +413,8 @@ pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req
         to: server.restart_requested().then(|| server.setup.restart_to.clone()).flatten(),
         pending: server.restart_requested(),
         paused: server.restart_paused(),
-        blockers: shown(server.restart_blockers()),
-        left: shown(crate::terminal::left(server)),
+        blockers: shown(server, conn, server.restart_blockers()),
+        left: shown(server, conn, crate::terminal::left(server)),
         cuts: (cuts as i64).into(),
         may_restart: server.allowed(conn, "access_write", None),
         ..Default::default()
@@ -376,7 +423,7 @@ pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req
 
 /// update: the checkout brought up to date, and restarted onto once nothing blocks it; the apps on this machine told
 /// to, once they're idle. On a thread: it fetches (and builds).
-pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::server::Req) {
+pub(crate) fn update(host: &Host, server: &Server, conn: u64, tx: Sender, req: crate::server::Req) {
     let (started, root) = (started(server), root(server));
     let weak = std::sync::Arc::downgrade(host);
     tokio::task::spawn_blocking(move || {
@@ -407,12 +454,13 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::serve
         for c in heads {
             server.send(c, wire::AppsUpdate { to: commit.clone(), ..Default::default() });
         }
+        let state = state.map(|s| restart_shown(&server, conn, s));
         crate::server::send_on(&tx, wire::Updating { req, to: commit, restart: Some(state), ..Default::default() });
     });
 }
 
 /// The host kept up to date (once it's asked for: --auto-update, or Baude's setting): every CHECK_S a look at its
-/// checkout (installed from the site: a look at the site's feed as it starts, then hourly, an update waiting or not;
+/// checkout (installed from the site: a look at the site's feed as it starts, then every 5 minutes, an update waiting or not;
 /// release.rs), and a new commit that builds restarted onto once nothing blocks it; info's update says what it waits
 /// for.
 pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
@@ -427,7 +475,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
         let mut first = true;
         loop {
             // (following the site: a look as it starts, once it's served long enough to be kept (release.rs's
-            // CONFIRM_S), then every hour, as the Android app looks at its feed)
+            // CONFIRM_S), then every 5 minutes)
             let site = crate::install::follows_site();
             let wait = match (ready.is_some(), site, first) {
                 (true, _, _) => READY_S,
@@ -477,8 +525,10 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                 }
             }
             // (following the site, looked at again as the restart waits: a newer version takes this one's place)
+            // (after downloads that failed, less often: they'd start over)
+            let resting = site && crate::release::resting();
             let again = site && looked.is_some_and(|l| l.elapsed().as_secs() >= crate::release::look_s());
-            if ready.is_none() || again {
+            if !resting && (ready.is_none() || again) {
                 let (started_c, root_c) = (started.clone(), root.clone());
                 let found = tokio::task::spawn_blocking(move || check(started_c.as_deref(), &root_c, follow).0)
                     .await
@@ -560,6 +610,13 @@ pub(crate) fn update_state(server: &Server) -> Option<wire::Update> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_an_update_waits_for_is_counted_not_told_where_its_chat_is_hidden() {
+        let run = |session: &str, what: &str| wire::Running { session: session.into(), what: Some(what.into()) };
+        let shown = waiting_seen(vec![run("open", "make"), run("hidden", "deploy secret")], |r| r.session == "open");
+        assert_eq!(shown, [run("open", "make"), wire::Running { session: String::new(), what: None }]);
+    }
 
     #[test]
     fn an_update_waits_for_work_without_a_limit() {

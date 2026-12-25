@@ -80,6 +80,8 @@ struct Shared {
     file: Option<PathBuf>,
     readonly: bool,
     identity: Identity,
+    /// Where its connections run: hosts are added, removed and turned off from a window's own thread.
+    home: rt::Home,
     /// What hosts relay of the app's own tools (app_tools: Meta's), with the host's key: the app's to answer.
     app_tools: tokio::sync::broadcast::Sender<(String, crate::state::AppToolEvent)>,
     /// The chats picked in this machine's host's menu bar item: a window's to show.
@@ -153,6 +155,7 @@ impl Network {
             file,
             readonly: options.readonly,
             identity: options.identity,
+            home: rt::Home::here(),
             app_tools: tokio::sync::broadcast::channel(256).0,
             shown_chats: tokio::sync::broadcast::channel(16).0,
             me: me.clone(),
@@ -188,6 +191,7 @@ impl Network {
         if !valid_where(&address) {
             return None;
         }
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         let key = inner.state.hosts.add(address, by_hand);
         self.shared.reconcile(&mut inner);
@@ -209,6 +213,7 @@ impl Network {
 
     /// A host removed here: not reached, listed or kept from now on, until it is added again by hand.
     pub fn remove(&self, key: &str) {
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         let unlink = inner.state.hosts.remove(key);
         if let Some(unlink) = unlink {
@@ -219,9 +224,15 @@ impl Network {
         self.shared.changed(&mut inner);
     }
 
+    /// Whether a host was removed here (by remove, or in the other app): what was meant for it is dropped, not kept.
+    pub fn removed(&self, host: &str) -> bool {
+        self.read(|app| !app.hosts.remotes.contains_key(host) && app.hosts.is_removed(host, None))
+    }
+
     /// A host deactivated (off) or activated again. Deactivated, it isn't reached by this window or this
     /// machine's host process, which lets go of its links; its chats stay listed as they were last seen.
     pub fn deactivate(&self, key: &str, off: bool) {
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         inner.state.hosts.deactivate(key, off);
         self.shared.reconcile(&mut inner);
@@ -252,13 +263,13 @@ impl Network {
 
     /// The connection to a host, for requests.
     pub fn client(&self, key: &str) -> Option<Client> {
-        self.read(|state| state.hosts.remotes.get(key)?.client.clone())
+        self.read(|state| state.hosts.known(key)?.client.clone())
     }
 
     /// A host's client, and which connection it's of (Remote's connection).
     pub fn connected(&self, key: &str) -> Option<(u64, Client)> {
         self.read(|state| {
-            let remote = state.hosts.remotes.get(key)?;
+            let remote = state.hosts.known(key)?;
             Some((remote.connection, remote.client.clone()?))
         })
     }
@@ -301,7 +312,7 @@ impl Network {
         let mut asked = None;
         loop {
             let at = self.read(|state| {
-                let remote = state.hosts.remotes.get(key);
+                let remote = state.hosts.known(key);
                 if let Some(remote) = remote && let Some(client) = remote.client.clone() {
                     if let Some(session) = starting.started(&remote.chats).filter(|_| remote.chats_listed) {
                         return At::Started(Box::new(session.clone()));
@@ -1011,6 +1022,8 @@ mod save_tests {
     static AT_ONCE: AtomicUsize = AtomicUsize::new(0);
     static MOST: AtomicUsize = AtomicUsize::new(0);
     static THREADS: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+    /// (what's counted is every network's: one test at a time)
+    static SAVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// (a save's thread begun: how many at once, and on which thread)
     pub(super) fn began() {
@@ -1023,8 +1036,37 @@ mod save_tests {
         AT_ONCE.fetch_sub(1, Ordering::SeqCst);
     }
 
+    /// A window's thread isn't in the runtime: Baude and Record both went down as a host was removed (BaudeInternal#762).
+    #[test]
+    fn a_host_is_added_turned_off_and_removed_from_a_windows_own_thread_and_nothing_waits_for_it() {
+        let _alone = SAVES.blocking_lock();
+        let home = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let network = {
+            let _inside = runtime.enter();
+            Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap()
+        };
+        let path = Some(home.path().join("gone.sock").to_string_lossy().into_owned());
+        let host = network.add(Where { via: WhereVia::Unix, path, ..Where::default() }, true).expect("added");
+        network.deactivate(&host, true);
+        network.deactivate(&host, false);
+        let (net, to) = (network.clone(), host.clone());
+        let waiting = runtime.spawn(async move {
+            let sent = crate::resend::Sent { host: &to, id: "m1", again: true, needs_once: false };
+            net.answered(sent, |_, _| async { Ok(()) }).await
+        });
+        let unanswered = || network.read(|app| app.unanswered.contains("m1"));
+        for _ in 0..200 { if unanswered() { break; } std::thread::sleep(Duration::from_millis(10)); }
+        assert!(unanswered() && !network.removed(&host), "it waits for its host while that's only away");
+        network.remove(&host);
+        let ended = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("still waiting") }).unwrap();
+        assert!(ended.is_err() && network.removed(&host) && !unanswered());
+        while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn servers_json_is_saved_off_the_callers_thread_one_save_at_a_time() {
+        let _alone = SAVES.lock().await;
         let home = tempfile::tempdir().unwrap();
         let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
         let caller = std::thread::current().id();

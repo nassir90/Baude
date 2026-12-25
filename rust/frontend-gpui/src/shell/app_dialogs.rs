@@ -155,9 +155,13 @@ impl Shell {
         window.focus(&self.overlay_focus, cx);
     }
 
-    pub(super) fn toast_action(&mut self, action: ToastAction, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             ToastAction::OpenUrl(url) => cx.open_url(&url),
+            ToastAction::OpenDependencies => {
+                self.area.toasts.retain(|t| !matches!(t.button, Some((_, ToastAction::OpenDependencies))));
+                self.open_voice_dependencies(window, cx);
+            }
             ToastAction::OpenFolder(path) => cx.open_url(&format!("file://{}", path.display())),
             ToastAction::RestoreGroups(before, picked, used) => {
                 if used.replace(true) {
@@ -1091,7 +1095,7 @@ impl Shell {
         }
     }
 
-    fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
+    pub(super) fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
         if i >= self.area.overlays.len() {
             return;
         }
@@ -1220,12 +1224,7 @@ impl Shell {
                 self.ask_update(ready, cx)
             }
             "find" => {
-                self.on_open_find(&super::main_menu::OpenFind, window, cx);
-                if let Some(input) = self.find_input() {
-                    let words = arg.clone().unwrap_or_default();
-                    input.update(cx, |s, cx| s.set_value(words.clone(), window, cx));
-                    self.find_look(&words, cx);
-                }
+                self.find_words(arg.as_deref().unwrap_or_default(), window, cx);
             }
             "inbox" => {
                 self.inbox_inputs.scene_host_away = arg.as_deref() == Some("away");

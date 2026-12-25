@@ -78,6 +78,10 @@ mod model_palette;
 #[cfg(feature = "snapshot")]
 mod new_host_scene;
 #[cfg(feature = "snapshot")]
+mod names_scene;
+#[cfg(feature = "snapshot")]
+mod stream_scene;
+#[cfg(feature = "snapshot")]
 mod notes_scene;
 mod permission_mode;
 mod markdown_input;
@@ -242,6 +246,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (a file on this machine only if it's an Inbox ask's kept picture, whoever's text names it, as GTK's)
             gpui_kit::text::set_local_image_filter(client_core::inboxask::is_kept_picture);
             main_menu::bind_keys(cx);
+            frontend_gpui::chat_find::bind_keys(cx);
             let mode = launch.mode.unwrap_or_else(|| cx.theme().mode);
             if let Err(error) = frontend_gpui::theme::apply_with_code_font(&package, mode, None, cx) {
                 eprintln!("baude: the theme {}: {error}", package.name);
@@ -622,6 +627,8 @@ struct Shell {
     /// ⌘⇧F open (transcript_search.rs).
     transcript_search: Option<transcript_search::TranscriptSearch>,
     at_list: Option<palette::AtList>,
+    /// The open chat's folder's names, as @ and ⌘K list them.
+    folder_names: client_core::folder_names::FolderNames,
     /// The / list over the box (palette::SlashList).
     slash_list: Option<palette::SlashList>,
     at_last: Option<(String, usize)>,
@@ -964,7 +971,7 @@ struct Shell {
     line_ticking: std::cell::Cell<bool>,
     line_step: std::cell::Cell<usize>,
     /// Find in the chat, while its bar's open.
-    find: Option<find::Find>,
+    find: Option<Entity<frontend_gpui::chat_find::ChatFind>>,
     /// What's typed into the Inbox's asks.
     inbox_inputs: inbox::InboxInputs,
 }
@@ -1213,6 +1220,7 @@ impl Shell {
             palette: None,
             transcript_search: None,
             at_list: None,
+            folder_names: Default::default(),
             slash_list: None,
             at_last: None,
             scene_palette: launch.scene.iter().find_map(|s| s.strip_prefix("palette:").or((s == "palette").then_some(""))).map(str::to_owned),
@@ -1499,6 +1507,8 @@ impl Shell {
                 shell.scene_escape_media(None, window, cx);
             } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
                 shell.scene_escape_media(Some(path), window, cx);
+            } else if let Some(path) = scene.strip_prefix("voice:recording:") {
+                shell.scene_recording(path, window, cx);
             } else if scene == "voice:click-media" {
                 shell.scene_click_media(window, cx);
             } else if scene == "voice:attached" {
@@ -1532,8 +1542,16 @@ impl Shell {
             shell.scene_send_timing(chat, window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("stream:")) {
+            shell.scene_stream(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("new-host:")) {
             shell.scene_new_host(spec.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(step) = launch.scene.iter().find_map(|s| s.strip_prefix("names:")) {
+            shell.scene_names(step.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(steps) = launch.scene.iter().find_map(|s| s.strip_prefix("notes:")) {
@@ -1586,6 +1604,10 @@ impl Shell {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             shell.meta.journal.sample_turns();
         }
+        #[cfg(feature = "snapshot")]
+        {
+            shell.meta.scene_yes = launch.scene.iter().any(|s| s == "meta-yes");
+        }
         if launch.scene.iter().any(|s| s == "voice:meta-form") {
             shell.voice.drawer = true;
             shell.sidebar = false;
@@ -1613,6 +1635,10 @@ impl Shell {
         shell.disclosed.extend(disclosed_scene);
         #[cfg(feature = "snapshot")]
         disclosure_probe::of(&launch.scene, cx.entity().downgrade());
+        #[cfg(feature = "snapshot")]
+        if let Some(past) = launch.scene.iter().find_map(|s| s.strip_prefix("summary:")?.parse().ok()) {
+            Self::summary_scene(past, cx);
+        }
         // (open-tool:ID, a scene's: that call's Output open in the chat shown, as a click on its Output does)
         shell.disclosed.extend(
             launch.scene.iter().filter_map(|s| s.strip_prefix("open-tool:")).map(|id| (id.to_owned(), true)),
@@ -1629,6 +1655,9 @@ impl Shell {
             async move { timer.await }
         })
         .detach();
+        if client_core::unsaved_pages::any() {
+            side_panel::memory::pane(&mut shell, cx);
+        }
         // (the Memory and Shared pages' writing saved as the app quits, not left to their debounce)
         cx.on_app_quit(|this, cx| {
             if let Some(pane) = this.shared.clone() {
@@ -1696,7 +1725,7 @@ impl Shell {
         if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
-        // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)
+        // (the site looked at for a newer Baude, every 5 minutes; update-bar: one shown as ready, nothing downloaded)
         // (the Inbox's Dismissed section as it was left; inbox-dismissed:open: opened)
         shell.view.dismissed_inbox_open = shell.area.settings.inbox_dismissed_open.unwrap_or(false);
         // (inbox-search:WORDS: the Inbox searched for them, as if typed in its search)
@@ -1777,9 +1806,22 @@ impl Shell {
             shell.side.files.update(cx, |files, _| files.open_file(path));
         }
         // (as GTK's scene: Meta's page opened and TEXT asked of it, once its host's there)
-        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
-            shell.meta.scene_ask = Some(text.to_owned());
+        let scenes = |of: &str| launch.scene.iter().filter_map(|s| s.strip_prefix(of).map(str::to_owned)).collect::<Vec<_>>();
+        shell.meta.scene_ask = scenes("meta:");
+        shell.meta.scene_then = scenes("meta-then:");
+        if !shell.meta.scene_ask.is_empty() {
             shell.aside = Some(Aside::Meta);
+            // (looked at till they've all been done: nothing else may change once one's answered)
+            cx.spawn(async move |weak, cx| {
+                let left = |this: &mut Self, cx: &mut Context<Self>| {
+                    this.meta_refresh(cx);
+                    !(this.meta.scene_ask.is_empty() && this.meta.scene_then.is_empty())
+                };
+                while weak.update(cx, left).unwrap_or(false) {
+                    cx.background_executor().timer(Duration::from_millis(200)).await;
+                }
+            })
+            .detach();
         }
         // (meta-draft:TEXT: TEXT in Meta's box, not sent)
         if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta-draft:")) {
@@ -1841,6 +1883,7 @@ impl Shell {
         {
             self.network.scene_neon(chat);
         }
+        self.follow_host_ids(cx);
         let here = self.cwd.clone();
         let picked_new = self.picked_new_host();
         let scene_health = self.scene_health;
@@ -2660,9 +2703,10 @@ impl Shell {
 
     /// The name of a host as it's picked beside New session, one not known now by the name it was kept with.
     pub(super) fn new_host_name(&self, key: &str) -> String {
-        self.network.read(|app| app.hosts.remotes.get(key).and_then(|r| r.label().map(str::to_owned)))
-            .or_else(|| self.kept_host().filter(|(k, _)| k == key).map(|(_, n)| n))
-            .unwrap_or_else(|| key.to_owned())
+        self.network.read(|app| app.hosts.known(key).and_then(|r| r.label().map(str::to_owned)))
+            .or_else(|| self.kept_host().filter(|(k, n)| k == key && n != key).map(|(_, n)| n))
+            .or_else(|| self.network.read(|app| app.hosts.name_of(key).map(str::to_owned)))
+            .unwrap_or_else(|| say("hosts.picked", &[]))
     }
 
     /// A run with a picture opened by itself, once: closed after, it stays closed.
@@ -2823,6 +2867,9 @@ impl Shell {
                     let kept = this.with_chat_well(&item, |this| {
                         this.fetching_older.remove(&key);
                         this.failure = Some(why);
+                        if let Some(find) = this.find.clone() {
+                            find.update(cx, |find, cx| find.not_read(cx));
+                        }
                     });
                     // (no well shows it any more: let go of wherever it's held)
                     if kept.is_none() {
@@ -2874,8 +2921,16 @@ impl Shell {
         let unfilled = self.list.viewport_bounds().size.height > px(1.)
             && f32::from(self.list.max_offset_for_scrollbar().y) <= 1.;
         let near_top = !self.list.is_following_tail() && self.list.logical_scroll_top().item_ix <= 2;
-        if !self.shown.is_empty() && (unfilled || near_top) {
+        // (or its find's looking in it)
+        let wanted = self.find.clone().filter(|find| find.read(cx).wants_earlier());
+        if !self.shown.is_empty() && (unfilled || near_top || wanted.is_some()) {
             self.fetch_older(cx);
+        }
+        if let Some(find) = wanted {
+            let away = self.view.selected_chat.as_ref().is_none_or(|c| self.network.client(&c.host).is_none());
+            if away || self.older_failed.is_some_and(|at| at.elapsed() < Duration::from_secs(5)) {
+                find.update(cx, |find, cx| find.not_read(cx));
+            }
         }
     }
 
@@ -3479,6 +3534,8 @@ impl Shell {
         if self.view.selected_chat.as_ref() != Some(&chat) {
             // (a revert waiting in the chat left: let go, the chat as it was)
             self.reverting = None;
+            // (its find bar, the chat left's)
+            self.find = None;
             // (the chat left: its box saved to its host while it still holds its text)
             self.save_box_before_switch(cx);
             let draft = self.drafts.get(&chat).cloned().unwrap_or_default();
@@ -3542,7 +3599,7 @@ impl Shell {
         let Some(host) = self.host_for_new() else { return };
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
         if here.as_deref() != Some(host.as_str()) {
-            let name = self.frame.new_hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            let name = self.new_host_name(&host);
             if let Some(said) = self.network.read(|app| desktop::host_state(app, &host, &name)) {
                 return self.toast(said, cx);
             }
@@ -3591,7 +3648,7 @@ impl Shell {
         let host = item.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
         if let Some(host) = host.filter(|h| here.as_deref() != Some(h.as_str())) {
-            let name = self.frame.hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            let name = self.host_label(&host);
             self.failure = Some(say("slash_commands.cd_elsewhere", &[("host", name.into())]));
             cx.notify();
             return false;

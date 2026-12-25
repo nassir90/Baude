@@ -20,8 +20,9 @@ pub static HEADING_RE: LazyLock<Regex> =
 /// [label](address), not an image.
 pub static MD_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\(([^)\s]+)\)").unwrap());
+/// An address as it's written in a line: not the full stop, or the * of what's bold, after it.
 pub static URL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)]"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)*_~]"#).unwrap());
 /// + and what's typed after it, at the caret: +'s list of pages.
 pub static LINKING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|\s)\+([\w.\-:]*)$").unwrap());
@@ -671,8 +672,9 @@ pub fn notes_items(books: &[&super::store::Notebook], current: Option<&str>) -> 
         tip: None,
         at: None,
         faint: false,
+        label: None,
         host: String::new(),
-        target: RefTarget::Name { kind: kind.to_owned() },
+        target: RefTarget::Name { kind: kind.to_owned(), found: None },
     };
     let mine = |b: &&&super::store::Notebook| current.is_some_and(|c| b.id == c);
     let mut out = Vec::new();
@@ -700,7 +702,7 @@ pub enum NoteRef {
 
 /// Which notebook or page a notes_items item is (its notebook's id), or None if it's not one (or not there now).
 pub fn note_of(item: &crate::ref_search::RefItem, books: &[&super::store::Notebook], current: Option<&str>) -> Option<NoteRef> {
-    let crate::ref_search::RefTarget::Name { kind } = &item.target else { return None };
+    let crate::ref_search::RefTarget::Name { kind, .. } = &item.target else { return None };
     match kind.as_str() {
         "notebook" => books.iter().find(|b| b.full_name() == item.surface).map(|b| NoteRef::Notebook(b.id.clone())),
         "page" => {

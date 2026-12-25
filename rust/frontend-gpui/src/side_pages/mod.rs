@@ -266,7 +266,7 @@ pub fn set_open<T: PanelHost>(this: &mut T, show: bool, cx: &mut Context<T>) {
     } else {
         0.
     };
-    frame.slide = (!cx.reduce_motion()).then(|| Slide::new(from as f64, to as f64));
+    frame.slide = Some(Slide::new(from as f64, to as f64));
     cx.notify();
 }
 

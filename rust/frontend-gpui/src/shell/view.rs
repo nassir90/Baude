@@ -87,7 +87,7 @@ impl Shell {
         let from = self.sidebar_drawn();
         self.sidebar = show;
         let to = if show { self.sidebar_width } else { 0. };
-        self.sidebar_slide = (!cx.reduce_motion()).then(|| client_core::side_panel::slide::Slide::new(from.into(), to.into()));
+        self.sidebar_slide = Some(client_core::side_panel::slide::Slide::new(from.into(), to.into()));
         cx.notify();
     }
 
@@ -125,6 +125,10 @@ impl Shell {
         if !self.sidebar || (to - self.sidebar_width).abs() >= 0.5 {
             self.sidebar_width = to;
             self.set_sidebar(true, cx);
+            // (still sliding open: to where the pointer has it now)
+            if let Some(slide) = self.sidebar_slide.as_mut() {
+                slide.to = to.into();
+            }
             cx.notify();
         }
     }

@@ -3801,6 +3801,10 @@ impl Shell {
         if parent.is_none() && sent.is_none() && carries.is_none() {
             self.save_box_before_switch(cx);
             self.draft_put = Some(String::new());
+            // (New session pressed: its tab in front from the press, a failed start's reason with it)
+            if !launch {
+                self.chat_to_front(cx);
+            }
         }
         self.pending = true;
         self.failure = None;
@@ -3876,6 +3880,7 @@ impl Shell {
                                 });
                             }
                             this.pending_chat = Some(chat.clone());
+                            this.chat_to_front(cx);
                         }
                         if let Some(old) = carries.filter(|old| this.view.selected_chat.as_ref() == Some(old)) {
                             this.carry_box(&old, &chat, cx);
@@ -3889,7 +3894,6 @@ impl Shell {
                         this.focus_box = true;
                         if !launch {
                             this.aside = None;
-                            this.chat_to_front(cx);
                         }
                         this.history = Rc::new(ChatHistory::default());
                         this.history_key = None;

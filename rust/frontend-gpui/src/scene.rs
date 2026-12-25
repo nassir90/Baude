@@ -46,6 +46,9 @@ pub struct Dress {
     pub header_ink: Option<gpui::Hsla>,
     /// The skin's glass, where there's a scene: the panes it frosts and how much of the view colour they keep.
     pub glass: Option<baude_theme::Glass>,
+    /// The skin's own pictures for the address bar and the tabs, with a scene or without.
+    pub address: Option<crate::art::Bar>,
+    pub tabs: Option<crate::art::Tabs>,
 }
 
 pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mut gpui::App) -> Dress {
@@ -73,6 +76,8 @@ pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mu
         title_font: scene.as_ref().and(artwork.font("title")).and_then(|f| f.families.first().cloned()).map(Into::into),
         header_ink: scene.as_ref().and(ink),
         glass: scene.as_ref().and(theme.look().glass),
+        address: crate::art::address(theme),
+        tabs: crate::art::tabs(theme),
         scene,
     }
 }

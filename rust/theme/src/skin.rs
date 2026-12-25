@@ -171,6 +171,11 @@ pub(crate) fn luminance(rgb: [f64; 3]) -> f64 {
     0.2126 * lin[0] + 0.7152 * lin[1] + 0.0722 * lin[2]
 }
 
+/// How light a colour is, 0 to 1 (WCAG's relative luminance; its alpha left out).
+pub fn luminance_of(c: Color) -> f64 {
+    luminance(rgb_f(c))
+}
+
 /// fg as it reads on bg: itself if it's 4.5:1 against it, else moved toward ink only as far as that takes
 /// (a gold link on a cream postcard was all but invisible).
 pub fn readable(fg: Color, bg: Color, ink: Color) -> String {

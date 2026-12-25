@@ -1696,14 +1696,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 .justify_center()
                                 // (no room for a word of it: none, not a lone "…")
                                 .children((self.header_width.get() - title_left - title_right >= 40.).then(||
-                                    div()
-                                        .min_w_0()
-                                        .truncate()
+                                    skin.over_scene(title.into())
                                         .text_color(ink)
                                         .when_some(title_font, |el, font| {
                                             el.font_family(font).text_size(px(metrics.body * 1.5))
                                         })
-                                        .child(title)
                                 )),
                         )
                         // (a sidebar the window's whole height (the skin's): the start drawn at its top, the bar's own
@@ -1724,18 +1721,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
     /// Meta's or the Shared docs' page, as GTK's: its icon and its title, in the chat's place.
     fn aside_page(&mut self, aside: super::Aside, skin: &Rc<Skin>, metrics: Metrics, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        // (the Shared notebook, as a Bot's Memory page shows a Bot's (its own frame, the theme's glass, the full-width
-        // setting))
+        // (the Shared notebook, as a Bot's Memory page shows a Bot's (its own frame, the full-width setting))
         if aside == super::Aside::Shared
             && let Some(pane) = self.shared.clone()
         {
             let full = self.side.frame.settings.as_ref().is_none_or(|s| client_core::side_panel::memory::full_width(&s.current()));
-            let glass = skin.look.glass.filter(|_| skin.scened()).map(|g| (super::skin::hsla(g.edge), g.pane));
-            pane.update(cx, |p, _| {
-                p.set_full_width(full);
-                p.glass = glass;
-            });
-            return div().flex().flex_1().min_h_0().min_w_0().child(div().size_full().child(pane));
+            pane.update(cx, |p, _| p.set_full_width(full));
+            // (over a theme's scene, opaque: pages read and written, with nothing moving behind them)
+            return div().flex().flex_1().min_h_0().min_w_0().when(skin.scened(), |el| el.bg(theme.background)).child(div().size_full().child(pane));
         }
         if aside == super::Aside::Meta {
             return div().flex().flex_1().min_h_0().min_w_0().child(self.meta_view(metrics, window, cx));

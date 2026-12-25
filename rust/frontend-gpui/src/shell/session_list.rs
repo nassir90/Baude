@@ -738,7 +738,7 @@ impl Shell {
         let (colour, opacity) = if let Some(own) = own {
             (own, 1.)
         } else if group.current {
-            (if dressed { skin.gold() } else { theme.link }, 1.)
+            (if dressed { skin.look.gold.map(hsla).or(folder_ink).unwrap_or(theme.link) } else { theme.link }, 1.)
         } else {
             (folder_ink.unwrap_or(theme.foreground), if dressed { 1. } else { 0.6 })
         };
@@ -794,9 +794,7 @@ impl Shell {
             .pr(px(tree::PAD_H))
             .min_h(px(tree::ROW))
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
+                skin.over_scene(group.title.clone().into())
                     .text_color(colour)
                     .opacity(opacity)
                     .when(!dressed || skin.font("title").is_none(), |el| {
@@ -804,8 +802,7 @@ impl Shell {
                     })
                     .when_some(skin.font("title").filter(|_| dressed), |el, font| {
                         el.font_family(font).text_size(px(look.metrics.body * 1.45))
-                    })
-                    .child(group.title.clone()),
+                    }),
             )
             .child(arrow)
             .child(div().flex_1())

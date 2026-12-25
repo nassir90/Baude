@@ -299,6 +299,7 @@ impl Render for WindowView {
                 ink,
                 font: dress.title_font.clone(),
                 size: if dress.title_font.is_some() { px(16.25) } else { theme.font_size },
+                art: dress.tabs.clone(),
             },
             cx,
         );

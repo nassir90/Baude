@@ -57,6 +57,14 @@ pub struct Skin {
 const WIDEN_UNDER: i32 = 8;
 const WIDEN_TO: u32 = 256;
 
+/// The card an Inbox ask is on (Skin::ask_look): its kind, a drop's tint, and what's printed on it is in.
+#[derive(Clone, Debug)]
+pub struct AskLook {
+    pub kind: String,
+    pub tint: Option<Color>,
+    pub inks: crate::worn::Inks,
+}
+
 impl Skin {
     pub fn new(theme: &baude_theme::Theme, pages: &[gpui::SharedString]) -> Self {
         Self::new_picked(theme, pages, options_picked(theme))
@@ -153,6 +161,18 @@ impl Skin {
 
     pub fn header_ink(&self) -> Option<Hsla> {
         self.look.header_ink.map(hsla)
+    }
+
+    /// Words that stand on the scene itself (the header's, a folder's name): the skin's shadow under them, so they
+    /// read on a pale sky. Cut with an … where there's no room.
+    pub fn over_scene(&self, words: gpui::SharedString) -> Div {
+        // (a blurred shadow isn't drawn of text: a few copies under it, fainter the farther)
+        const COPIES: [(f32, f32, f32); 5] = [(0., 1., 0.6), (-1., 1., 0.3), (1., 1., 0.3), (0., 2., 0.3), (0., 3., 0.15)];
+        let shadow = self.look.header_shadow.filter(|_| self.scened()).map(hsla);
+        let copies = shadow.into_iter().flat_map(|c| COPIES.map(|(x, y, a)| (x, y, c.opacity(a)))).map(|(x, y, c)| {
+            div().absolute().left(px(x)).top(px(y)).w_full().truncate().text_color(c).child(words.clone())
+        });
+        div().relative().min_w_0().children(copies).child(div().relative().truncate().child(words.clone()))
     }
 
     pub fn font(&self, role: &str) -> Option<gpui::SharedString> {
@@ -636,12 +656,54 @@ impl Skin {
             .child(content.relative().flex_1().min_w_0().min_h(px(34.)))
     }
 
+    /// The card an Inbox ask's drawn on in the list under this skin, picked by key (its Bot's chat's id, else its own):
+    /// one of the sidebar's papers, or a drop of liquid glass. None: the list's own plain card.
+    pub fn ask_look(&self, key: &str) -> Option<AskLook> {
+        let (kind, tint) = self.look.ask_card_for(key)?;
+        if kind == "blob" {
+            let blob = self.look.blob.as_ref()?;
+            let [top, bottom] = blob.inbox.map(hsla);
+            let inks = crate::worn::Inks {
+                paper: gpui::white().blend(top.blend(bottom.opacity(0.5))),
+                ink: hsla(blob.inbox_ink),
+                dim: hsla(blob.dim),
+                button: None,
+            };
+            return Some(AskLook { kind, tint: tint.and_then(|n| blob.tints.get(n).copied()), inks });
+        }
+        let paper = self.look.paper_of(&kind)?;
+        let (sheet, ink) = (hsla(paper.paper), hsla(paper.ink));
+        // (its first button: the season's red with pale words, or gold on dark paper)
+        let button = if baude_theme::skin::luminance_of(paper.paper) < 0.2 {
+            (self.gold(), sheet)
+        } else {
+            (gpui::rgb(0xb81a22).into(), gpui::rgb(0xfff8ec).into())
+        };
+        let inks = crate::worn::Inks { paper: sheet, ink, dim: paper.dim.map_or(ink, hsla), button: Some(button) };
+        Some(AskLook { kind, tint: None, inks })
+    }
+
+    /// An ask's rows on its card; selected, ringed as the sidebar's chat is.
+    pub fn ask_card(&self, look: &AskLook, selected: bool, content: Div) -> Div {
+        let card = match (look.kind.as_str(), &self.look.blob) {
+            ("blob", Some(blob)) => self.drop_of(blob, blob.inbox, blob.inbox_ink, content.p(px(16.)), look.tint, true),
+            // (a postcard: its postmarked stamp, room at its right for it)
+            ("postcard", _) => self.bot_card(("postcard", "stamp", "none"), "", content.py(px(5.))),
+            (kind, _) => self.card(kind, "", false, content.py(px(5.))),
+        };
+        if selected { self.ringed(card) } else { card }
+    }
+
     /// Liquid glass: a gradient drop with a gloss over its top half and a rim (tint: the chat's, over it).
     pub fn blob(&self, content: Div, tint: Option<Color>, whole: bool) -> Div {
-        let Some(blob) = &self.look.blob else {
-            return content;
-        };
-        let [top, bottom] = blob.fill;
+        match &self.look.blob {
+            Some(blob) => self.drop_of(blob, blob.fill, blob.ink, content, tint, whole),
+            None => content,
+        }
+    }
+
+    fn drop_of(&self, blob: &baude_theme::Blob, fill: [Color; 2], ink: Color, content: Div, tint: Option<Color>, whole: bool) -> Div {
+        let [top, bottom] = fill;
         let content = content
             .relative()
             .bg(linear_gradient(
@@ -651,7 +713,7 @@ impl Skin {
             ))
             .border_1()
             .border_color(hsla(blob.rim).opacity(0.55))
-            .text_color(hsla(blob.ink))
+            .text_color(hsla(ink))
             .shadow(vec![BoxShadow {
                 inset: false,
                 color: hsla(blob.shadow),
@@ -762,7 +824,6 @@ impl Skin {
 
     /// A chat's row on its card (.card-<kind>): its paper and what's printed on it.
     pub fn card(&self, kind: &str, key: &str, selected: bool, content: Div) -> Div {
-        let gold = self.gold();
         let card = if kind == "blob" {
             let tint = self
                 .look
@@ -776,23 +837,26 @@ impl Skin {
         } else {
             content
         };
-        card.when(selected, |card| {
-            card.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(4.))
-                    .border_2()
-                    .border_color(gold),
-            )
-            .shadow(vec![BoxShadow {
-                inset: false,
-                color: gpui::black().opacity(0.5),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(6.),
-                spread_radius: px(0.),
-            }])
-        })
+        if selected { self.ringed(card) } else { card }
+    }
+
+    /// A card that's the one picked: a gold ring round it.
+    fn ringed(&self, card: Div) -> Div {
+        card.child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(4.))
+                .border_2()
+                .border_color(self.gold()),
+        )
+        .shadow(vec![BoxShadow {
+            inset: false,
+            color: gpui::black().opacity(0.5),
+            offset: point(px(0.), px(3.)),
+            blur_radius: px(6.),
+            spread_radius: px(0.),
+        }])
     }
 
     fn paper(&self, kind: &str, paper: &Paper, content: Div) -> Div {

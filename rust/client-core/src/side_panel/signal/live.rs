@@ -28,11 +28,11 @@ pub const TTL: Duration = Duration::from_secs(120);
 pub const PICK: Duration = Duration::from_secs(10);
 const LISTED: Duration = Duration::from_secs(3);
 
-/// The host a Signal asks: which it is, its connection, and the runtime that drives it.
+/// The host a Signal asks: which it is, its connection (None: it's away), and the runtime that drives it.
 #[derive(Clone)]
 pub struct Host {
     pub key: String,
-    pub client: Client,
+    pub client: Option<Client>,
     pub runtime: tokio::runtime::Handle,
 }
 
@@ -201,7 +201,7 @@ impl Signal {
 
     fn read_databases(&self) -> Arc<Scan> {
         let scan = self.live.lock().unwrap().databases.clone();
-        if let Some(host) = self.host.lock().unwrap().clone() {
+        if let Some(host) = self.host.lock().unwrap().clone().filter(|host| host.client.is_some()) {
             // (the names drawn meanwhile that turn out to be tables: linked once they're all here)
             let me = self.me.clone();
             let ask = Arc::new(move |request: &Databases, most| ask::<_, DatabasesReply>(&host, request, most));
@@ -504,7 +504,7 @@ pub fn catalogue_ref(surface: &str, entry: &Entry, table: Option<&Table>) -> Ref
 
 /// A question put to the host: its answer, waited for that long at most (on Signal's threads, never the main loop).
 fn ask<Q: baude_wire::Message + Sync, R: baude_wire::Message + Send>(host: &Host, request: &Q, most: Duration) -> Result<R, Error> {
-    let client = host.client.clone().answered_within(most);
+    let client = host.client.clone().ok_or(Error::Closed)?.answered_within(most);
     std::thread::scope(|s| s.spawn(|| host.runtime.block_on(client.call::<Q, R>(request))).join()).unwrap_or(Err(Error::Closed))
 }
 
@@ -659,7 +659,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let signal = Signal::for_folder(dir.path().to_str().unwrap(), true);
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        let host = |key: &str| Some(Host { key: key.into(), client: Client::to_nobody(), runtime: runtime.handle().clone() });
+        let host = |key: &str| Some(Host { key: key.into(), client: (key != "away").then(Client::to_nobody), runtime: runtime.handle().clone() });
         signal.set_host(host("shed"));
         let table = Table { container: "pg".into(), engine: "postgres".into(), database: "shop".into(), schema: "public".into(), name: "orders".into(), columns: Vec::new() };
         {
@@ -681,10 +681,12 @@ mod tests {
             st.looked.extend(["old_orders".to_owned(), "beds.rs".to_owned()]);
         });
         // (connected to again: another connection, the same host)
+        signal.set_host(Some(Host { client: None, ..host("shed").unwrap() }));
         signal.set_host(None);
         signal.set_host(host("shed"));
         assert_eq!(signal.catalogue_now().keys().collect::<Vec<_>>(), ["main", "orders"]);
-        signal.set_host(host("attic"));
+        signal.set_host(host("away"));
+        assert!(!signal.databases().coming, "out of reach, it isn't asked");
         assert!(signal.catalogue_now().is_empty());
         signal.with(|st| {
             assert_eq!(st.refs.keys().collect::<Vec<_>>(), ["beds.rs"], "looked up here, not there");

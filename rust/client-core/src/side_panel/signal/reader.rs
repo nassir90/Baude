@@ -11,7 +11,7 @@ use std::{
     collections::BTreeMap,
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{ChildStdin, Command, Stdio},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -585,14 +585,8 @@ fn money(x: f64) -> String {
 
 /// A running session: its stdin.
 pub struct Session {
-    child: Child,
+    _child: baude_children::Kept,
     stdin: ChildStdin,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-    }
 }
 
 /// A tool call relayed from the MCP server Claude Code runs to this process's socket.
@@ -1122,7 +1116,7 @@ impl Signal {
                 signal.update(|st| st.reader.part = None);
             }
         });
-        Some(Session { child, stdin })
+        Some(Session { _child: baude_children::Kept::new(child), stdin })
     }
 
     fn respond(&self, request_id: &str, response: PermissionResponse) {

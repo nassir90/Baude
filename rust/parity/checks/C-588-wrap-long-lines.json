@@ -1,0 +1,7 @@
+{
+ "id": "C-588-wrap-long-lines",
+ "rows": ["P791-1"],
+ "feature": "Settings → Wrap long lines wraps the code in chats, or leaves each line whole to scroll sideways",
+ "check": "Given settings where Wrap long lines was never switched, then it shows on, and chats' code and files' code wrap. Given a chat with a code block whose line is longer than the chat is wide, and a tool's card with a long command and its output open, when Wrap long lines is off, then each line stays on one line and the box scrolls sideways (a wheel turned sideways over it; turned up or down it scrolls the chat), its Copy staying in the corner. When it's turned on in Settings, then the same lines wrap at the box's width at once, in every open chat, with nothing left overlapping. Both in Baude's chats and in Record's; the one-line summaries of folded tool calls stay one line either way.",
+ "gpui": "bash frontend-gpui/tests/chat-marks.sh TARGET/debug PICTURES code code-wrapped cards cards-wrapped record-code record-code-wrapped; cargo test -p gpui-kit --lib code_tests"
+}

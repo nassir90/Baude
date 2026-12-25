@@ -66,6 +66,11 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<LiveMessage> {
     })
 }
 
+/// Whether a side question of any chat's is being typed or answered (ChatQuestions::unfinished).
+pub fn unfinished(shell: &Shell) -> bool {
+    shell.side.lists.chats.values().any(|chat| chat.questions.unfinished(|q| live_of(shell, q)))
+}
+
 fn question<'a>(shell: &'a mut Shell, item: &HostItem, key: u64) -> Option<&'a mut SideQuestion> {
     shell.side.lists.chats.get_mut(item)?.questions.get(key)
 }

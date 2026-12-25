@@ -243,6 +243,7 @@ async fn run() -> io::Result<Option<Options>> {
 
 /// The host served till it's stopped, then started again if that's to restart it.
 async fn host(options: Options) -> io::Result<()> {
+    baude_children::inherited();
     if serve(options).await? {
         // (the binary an update built, else this one: daemon_core::restart_exe)
         let exe = match daemon_core::restart_exe() {

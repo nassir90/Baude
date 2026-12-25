@@ -164,7 +164,11 @@ struct Frame {
 /// starts). A released Windows build's names are its public ones: one that isn't there gets the name before it.
 fn is_its_name(at: usize, named: Option<*mut std::ffi::c_void>) -> bool {
     #[cfg(all(windows, target_arch = "x86_64"))]
-    return crate::winsample::function_start(at).is_none_or(|start| named.is_some_and(|named| named as usize == start));
+    return named.is_some_and(|named| match crate::winsample::function_start(at) {
+        Some(start) => named as usize == start,
+        // (one the table hasn't got: at least not the name of one it has)
+        None => crate::winsample::function_start(named as usize).is_none(),
+    });
     #[cfg(not(all(windows, target_arch = "x86_64")))]
     {
         let _ = (at, named);
@@ -196,19 +200,31 @@ impl std::fmt::Display for Frame {
 /// This code's frames of the current stack, outermost first.
 fn stack() -> Vec<Frame> {
     let mut out = Vec::new();
-    for frame in backtrace::Backtrace::new().frames() {
-        for sym in frame.symbols() {
-            let name = sym.name().map(|n| format!("{n:#}")).unwrap_or_default();
-            // (a return address: the call's before it)
-            if (sym.lineno().is_some() || is_its_name((frame.ip() as usize).saturating_sub(1), sym.addr()))
-                && let Some(frame) = Frame::of(sym.filename(), sym.lineno(), &name)
-                && !frame.function.starts_with("daemon_core::ownwatch::")
-            {
-                out.push(frame);
-            }
-        }
+    for frame in backtrace::Backtrace::new_unresolved().frames() {
+        out.extend(frames_at(frame.ip()).into_iter().filter(|f| !f.function.starts_with("daemon_core::ownwatch::")));
     }
     out.reverse();
+    out
+}
+
+/// This code's frames at a return address, the innermost first (more than one where functions are inlined).
+fn frames_at(at: *mut std::ffi::c_void) -> Vec<Frame> {
+    let mut out = vec![];
+    backtrace::resolve(at, |sym| {
+        // (on Windows it looks two bytes before a return address, for the call before it)
+        if sym.lineno().is_none() && !is_its_name((at as usize).saturating_sub(2), sym.addr()) {
+            return;
+        }
+        let name = sym.name().map(|n| format!("{n:#}")).unwrap_or_default();
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        let name = match (sym.name(), sym.lineno(), sym.addr()) {
+            // SAFETY: this is backtrace::resolve's callback.
+            (Some(cut), None, Some(start)) if cut.as_bytes().len() >= 256 => unsafe { crate::winsample::whole_name(start as usize) }
+                .map_or(name, |whole| format!("{:#}", backtrace::SymbolName::new(whole.as_bytes()))),
+            _ => name,
+        };
+        out.extend(Frame::of(sym.filename(), sym.lineno(), &name));
+    });
     out
 }
 
@@ -522,20 +538,7 @@ impl Sampling {
     fn samples(&self) -> Vec<(Vec<Frame>, i64)> {
         // (each address looked up once: most stacks share most of theirs)
         let mut known: HashMap<usize, Vec<Frame>> = HashMap::new();
-        let mut ours = |at: usize| {
-            let look_up = || {
-                let mut found = vec![];
-                backtrace::resolve(at as *mut std::ffi::c_void, |sym| {
-                    let name = sym.name().map(|n| format!("{n:#}")).unwrap_or_default();
-                    if sym.lineno().is_none() && !is_its_name(at - 1, sym.addr()) {
-                        return;
-                    }
-                    found.extend(Frame::of(sym.filename(), sym.lineno(), &name));
-                });
-                found
-            };
-            known.entry(at).or_insert_with(look_up).clone()
-        };
+        let mut ours = |at: usize| known.entry(at).or_insert_with(|| frames_at(at as *mut std::ffi::c_void)).clone();
         self.0.samples().into_iter().map(|(stack, n)| (stack.into_iter().flat_map(&mut ours).collect(), n)).collect()
     }
 }
@@ -803,6 +806,45 @@ mod tests {
         assert!(hits > 60, "{:?}", row.lines);
         assert!(busy.iter().all(|l| l.file.is_empty() == (l.line.as_i64() == Some(0))));
         assert!(row.lines.iter().all(|l| l.file.is_empty() || l.file.starts_with("rust/")));
+    }
+
+    /// One that works 2 ms and waits 8 has its time where it works, not where it waits; its name's a long one.
+    #[test]
+    #[ignore = "run alone: it samples the whole process"]
+    fn a_busy_function_that_mostly_waits_is_in_the_profile() {
+        struct ATypeOfANameSoLongThatTheFunctionMadeWithItHasAMangledNameOfMoreThanTwoHundredAndFiftySixBytesWhichIsWhereTheLookupOfNamesOnWindowsCutsItOffSoThatItCannotBeDemangledUnlessItIsLookedUpAgainWithRoomForAllOfItAsTheProfilerDoes;
+        #[inline(never)]
+        fn busy_for_a_moment<T>() {
+            let until = Instant::now() + Duration::from_millis(2);
+            while Instant::now() < until {
+                for _ in 0..1000 {
+                    std::hint::black_box(size_of::<T>());
+                }
+            }
+        }
+        #[inline(never)]
+        fn works_and_waits(until: Instant) {
+            while Instant::now() < until {
+                busy_for_a_moment::<ATypeOfANameSoLongThatTheFunctionMadeWithItHasAMangledNameOfMoreThanTwoHundredAndFiftySixBytesWhichIsWhereTheLookupOfNamesOnWindowsCutsItOffSoThatItCannotBeDemangledUnlessItIsLookedUpAgainWithRoomForAllOfItAsTheProfilerDoes>();
+                std::thread::sleep(Duration::from_millis(8));
+            }
+        }
+        let sampling = Sampling::start().unwrap();
+        let end = Instant::now() + Duration::from_secs(60);
+        let (all, busy) = loop {
+            works_and_waits(Instant::now() + Duration::from_secs(1));
+            let row = profile_row(sampling.samples(), 1.0).unwrap_or_default();
+            // (a function has a row for each of its lines: at most as many hits as they add up to)
+            let hits = |name: &str| -> i64 {
+                row.lines.iter().filter(|l| l.function.ends_with(name)).map(|l| l.hits.as_i64().unwrap()).sum()
+            };
+            let (all, busy) = (hits("works_and_waits"), hits("busy_for_a_moment"));
+            if all > 40 || Instant::now() > end {
+                break (all, busy);
+            }
+        };
+        println!("{busy} of {all} hits where it works");
+        assert!(all > 40 && busy * 10 > all * 7, "{busy} of {all}");
     }
 
     /// The panic hook is global: the tests that set it or need it, one at a time.

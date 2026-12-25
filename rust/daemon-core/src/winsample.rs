@@ -2,7 +2,8 @@
 //!
 //! HZ times a second each thread that has used 1/HZ s of CPU since it was last sampled is suspended, its registers and
 //! stack copied into buffers made beforehand, and resumed; only then is the copy walked. So nothing's allocated and no
-//! lock's taken while a thread's stopped: one stopped holding the heap's or the loader's can't hold this up.
+//! lock's taken while a thread's stopped: one stopped holding the heap's or the loader's can't hold this up. One that's
+//! waiting by then is left till it's seen at work: its time went on what it did before, not on the wait.
 
 use std::{
     collections::HashMap,
@@ -15,20 +16,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-use windows_sys::Win32::{
-    Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
-    System::{
-        Diagnostics::{
-            Debug::{CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, UNW_FLAG_NHANDLER},
-            ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next},
+use windows_sys::{
+    Win32::{
+        Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE},
+        System::{
+            Diagnostics::{
+                Debug::{
+                    CONTEXT, CONTEXT_FULL_AMD64, GetThreadContext, RtlLookupFunctionEntry, RtlVirtualUnwind, SYMBOL_INFOW, SymFromAddrW,
+                    UNW_FLAG_NHANDLER,
+                },
+                ToolHelp::{CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next},
+            },
+            LibraryLoader::{GetModuleHandleW, GetProcAddress},
+            Memory::{MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery},
+            Threading::{
+                GetCurrentProcess, GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
+                THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
+            },
+            WindowsProgramming::QueryThreadCycleTime,
         },
-        Memory::{MEMORY_BASIC_INFORMATION, VirtualQuery},
-        Threading::{
-            GetCurrentProcessId, GetCurrentThreadId, OpenThread, ResumeThread, SuspendThread, THREAD_GET_CONTEXT,
-            THREAD_QUERY_INFORMATION, THREAD_SUSPEND_RESUME,
-        },
-        WindowsProgramming::QueryThreadCycleTime,
     },
+    core::{s, w},
 };
 
 /// How often the process's threads are listed again (the list is of the whole machine's).
@@ -50,6 +58,28 @@ pub(crate) fn function_start(at: usize) -> Option<usize> {
     unsafe {
         let function = RtlLookupFunctionEntry(at as u64, &mut image, std::ptr::null_mut());
         (!function.is_null()).then(|| image as usize + (*function).BeginAddress as usize)
+    }
+}
+
+/// The whole name of the function that starts at an address (backtrace cuts one at 256 bytes, and one cut can't be
+/// demangled: a third of this code's are longer).
+///
+/// # Safety
+/// Only in backtrace::resolve's callback: it has set dbghelp up by then, and holds its lock.
+pub(crate) unsafe fn whole_name(start: usize) -> Option<String> {
+    const NAME_MAX: usize = 16 * 1024;
+    let mut info = vec![0u64; (size_of::<SYMBOL_INFOW>() + NAME_MAX * size_of::<u16>()).div_ceil(size_of::<u64>())];
+    let symbol = info.as_mut_ptr().cast::<SYMBOL_INFOW>();
+    // SAFETY: the buffer has the struct and the NAME_MAX characters it's said to have after it; the name's read as far
+    // as was written.
+    unsafe {
+        (*symbol).SizeOfStruct = size_of::<SYMBOL_INFOW>() as u32;
+        (*symbol).MaxNameLen = NAME_MAX as u32;
+        if SymFromAddrW(GetCurrentProcess(), start as u64, std::ptr::null_mut(), symbol) == 0 {
+            return None;
+        }
+        let name = std::slice::from_raw_parts((&raw const (*symbol).Name).cast::<u16>(), ((*symbol).NameLen as usize).min(NAME_MAX - 1));
+        String::from_utf16(name).ok()
     }
 }
 
@@ -137,7 +167,11 @@ fn sample(period: Duration, samples: &Mutex<HashMap<Vec<usize>, i64>>, stop: &At
             listed = Some(Instant::now());
         }
         let now = (Instant::now(), tsc());
-        let (passed, ticks) = (now.0 - last.0, now.1.saturating_sub(last.1).max(1));
+        if now.1 <= last.1 {
+            last = now; // (the counter began again: the machine slept)
+            continue;
+        }
+        let (passed, ticks) = (now.0 - last.0, now.1 - last.1);
         last = now;
         for thread in threads.values_mut() {
             let cycles = thread.cycles_now();
@@ -147,9 +181,9 @@ fn sample(period: Duration, samples: &Mutex<HashMap<Vec<usize>, i64>>, stop: &At
             if used == 0 || thread.due < period {
                 continue;
             }
-            let hits = thread.due.as_nanos() / period.as_nanos();
-            thread.due -= period * u32::try_from(hits).unwrap_or(1);
             if copy.take(thread.handle) {
+                let hits = thread.due.as_nanos() / period.as_nanos();
+                thread.due -= period * u32::try_from(hits).unwrap_or(1);
                 let stack = copy.walk();
                 if !stack.is_empty() {
                     *samples.lock().unwrap_or_else(PoisonError::into_inner).entry(stack).or_default() += hits as i64;
@@ -206,6 +240,31 @@ struct Copy {
     stack: Vec<u128>,
     /// The bytes of it that are the thread's.
     len: usize,
+    /// Where the calls a thread waits in are (0: this Windows has no such one).
+    waits: [usize; 9],
+}
+
+/// How far into one of ntdll's calls a thread that's in it can be: each is a few instructions, the kernel's entry last.
+const CALL_BYTES: usize = 32;
+
+/// ntdll's calls that wait.
+fn waits() -> [usize; 9] {
+    // SAFETY: ntdll's in every process, for as long as it runs; the names are C strings.
+    unsafe {
+        let ntdll = GetModuleHandleW(w!("ntdll.dll"));
+        [
+            s!("NtWaitForSingleObject"),
+            s!("NtWaitForMultipleObjects"),
+            s!("NtWaitForAlertByThreadId"),
+            s!("NtWaitForKeyedEvent"),
+            s!("NtWaitForWorkViaWorkerFactory"),
+            s!("NtSignalAndWaitForSingleObject"),
+            s!("NtRemoveIoCompletion"),
+            s!("NtRemoveIoCompletionEx"),
+            s!("NtDelayExecution"),
+        ]
+        .map(|name| GetProcAddress(ntdll, name).map_or(0, |call| call as usize))
+    }
 }
 
 impl Copy {
@@ -214,11 +273,17 @@ impl Copy {
             registers: Registers(CONTEXT::default()),
             stack: vec![0; (STACK_BYTES + ROOM_BYTES) / size_of::<u128>()],
             len: 0,
+            waits: waits(),
         }
     }
 
-    /// A thread's taken, stopped while they are. Nothing between SuspendThread and ResumeThread may allocate, lock or
-    /// panic.
+    /// Whether a thread that's at an address is waiting.
+    fn waiting(&self, rip: usize) -> bool {
+        self.waits.iter().any(|call| *call != 0 && rip.wrapping_sub(*call) < CALL_BYTES)
+    }
+
+    /// A thread's taken, stopped while they are; false if it was waiting, or they can't be. Nothing between
+    /// SuspendThread and ResumeThread may allocate, lock or panic.
     fn take(&mut self, thread: HANDLE) -> bool {
         self.registers.0.ContextFlags = CONTEXT_FULL_AMD64;
         let to = self.stack.as_mut_ptr().cast::<u8>();
@@ -226,14 +291,18 @@ impl Copy {
         let mut from = 0;
         self.len = 0;
         // SAFETY: the thread's stopped once GetThreadContext answers, and its stack is there from its pointer to the
-        // end of the region that's in; no more is copied than the buffer has.
+        // end of the region that's in, if that can be read: a stack that's just grown can point into its guard page,
+        // and touching that would end the process. No more is copied than the buffer has.
         unsafe {
             if SuspendThread(thread) == u32::MAX {
                 return false;
             }
-            if GetThreadContext(thread, &mut self.registers.0) != 0 {
+            if GetThreadContext(thread, &mut self.registers.0) != 0 && !self.waiting(self.registers.0.Rip as usize) {
                 from = self.registers.0.Rsp as usize & !15;
-                if VirtualQuery(from as *const c_void, &mut region, size_of::<MEMORY_BASIC_INFORMATION>()) != 0 {
+                if VirtualQuery(from as *const c_void, &mut region, size_of::<MEMORY_BASIC_INFORMATION>()) != 0
+                    && region.State == MEM_COMMIT
+                    && region.Protect & (PAGE_GUARD | PAGE_NOACCESS) == 0
+                {
                     let end = (region.BaseAddress as usize).wrapping_add(region.RegionSize);
                     self.len = end.saturating_sub(from).min(STACK_BYTES);
                     std::ptr::copy_nonoverlapping(from as *const u8, to, self.len);
@@ -285,6 +354,12 @@ impl Copy {
             unsafe {
                 let function = RtlLookupFunctionEntry(at, &mut image, std::ptr::null_mut());
                 if function.is_null() {
+                    // (only the innermost can be such a one; further out it's code that says nothing of itself, and
+                    // what's above it on the stack may be anything)
+                    if out.len() > 1 {
+                        out.pop();
+                        break;
+                    }
                     // (a function that calls none and saves nothing: its return address is on top)
                     self.registers.0.Rip = *(rsp as *const u64);
                     self.registers.0.Rsp = rsp + 8;

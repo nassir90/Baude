@@ -45,13 +45,13 @@ jobs:
       - name: Its tests
         run: cargo test --locked -p daemon-core --lib ownwatch
       - name: A busy function, by line
-        run: cargo test --locked -p daemon-core --lib a_busy_function -- --ignored --nocapture
+        run: cargo test --locked -p daemon-core --lib a_busy_function -- --ignored --nocapture --test-threads=1
       - name: A busy function, as a package has it
         if: runner.os == 'Linux'
         run: |
           test=$(cargo test --locked -p daemon-core --lib --no-run --message-format json | jq -r 'select(.profile.test and .target.name == "daemon_core") | .executable')
           strip --strip-debug "$test"
-          "$test" a_busy_function --ignored --nocapture | tee out.txt
+          "$test" a_busy_function --ignored --nocapture --test-threads=1 | tee out.txt
           grep -q '^:' out.txt # (by its name: no file or line)
       # (packed as package.sh does: elsewhere than it was built, the names alone beside it)
       - name: A busy function, as a package has it
@@ -60,7 +60,7 @@ jobs:
           test=$(cargo test --locked -p daemon-core --lib --no-run --message-format json | jq -r 'select(.profile.test and .target.name == "daemon_core") | .executable' | tr -d '\r' | tr '\\' /)
           name=$(basename "$test" .exe) && mkdir packed && mv "$test" packed/ && mv names.pdb "packed/$name.pdb"
           find target -name "$name.pdb" -exec rm {} + && ls -l packed
-          "packed/$name.exe" a_busy_function --ignored --nocapture | tee out.txt
+          "packed/$name.exe" a_busy_function --ignored --nocapture --test-threads=1 | tee out.txt
           grep -q '^:' out.txt # (by its name: no file or line)
 
   # TEMPORARY (BaudeInternal#821): the daemon's Windows package made as a release's is, unpacked and run

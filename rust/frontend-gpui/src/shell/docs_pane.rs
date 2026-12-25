@@ -1278,6 +1278,52 @@ fn diff_bg(kind: &str, alpha: f32) -> Hsla {
 mod tests {
     use super::*;
 
+    /// The memory read as another device has just left it, and a key typed before the pane's drawn that.
+    #[gpui::test]
+    fn a_key_typed_as_anothers_words_come_in_loses_neither(cx: &mut gpui::TestAppContext) {
+        use client_core::docs::{Ask, DocsReply, DocsRequest};
+        use client_core::wire::types::{MemoryReply, MemoryReplyOp};
+        cx.executor().allow_parking();
+        cx.update(gpui_kit::init);
+        let home = tempfile::tempdir().unwrap();
+        let runtime = Arc::new(tokio::runtime::Runtime::new().unwrap());
+        let _inside = runtime.enter();
+        let options = client_core::network::NetworkOptions { home: Some(home.path().to_owned()), ..Default::default() };
+        let network = Network::start(options).unwrap();
+        let read = |asks: Vec<Ask>| asks.into_iter().find(|a| matches!(a.request, DocsRequest::Memory(_))).unwrap().token;
+        let memory = |text: &str| Ok(DocsReply::Memory(MemoryReply {
+            op: MemoryReplyOp::Value, req: None, session: "s".into(), path: None, mtime: None,
+            text: Some(text.into()), seen: Some(Some(text.into())),
+        }));
+        for (now, here, waiting) in [
+            ("a map\nTuesday\nnine\n", "a map\nTuesday!\nnine\n", "a map\nTuesday!\nnine\n"),
+            ("a map\nWednesday\nnine\n", "a map\nTuesday!\nnine\n", "a map\nWednesday\nnine\n"),
+        ] {
+            let (pane, cx) = cx.add_window_view(|_, cx| DocsPane::new(network.clone(), runtime.clone(), cx));
+            pane.update_in(cx, |pane, _, cx| {
+                let target = DocsTarget { host: "h".into(), session: "s".into() };
+                let token = read(pane.core.show(Some(target)));
+                pane.core.took(token, memory("a map\nTuesday\neight\n"), Instant::now());
+                pane.after(cx);
+            });
+            cx.run_until_parked();
+            pane.update_in(cx, |pane, window, cx| {
+                let editor = pane.editor(window, cx);
+                assert_eq!(editor.read(cx).value(), "a map\nTuesday\neight\n");
+                let token = read(pane.core.refresh());
+                pane.core.took(token, memory(now), Instant::now());
+                pane.after(cx);
+                editor.update(cx, |e, cx| e.replace_range(13..13, "!", window, cx));
+            });
+            cx.run_until_parked();
+            pane.update_in(cx, |pane, window, cx| {
+                assert_eq!(pane.core.tracked().kept, here);
+                assert_eq!(pane.core.tracked().written(), waiting, "another's words are there to accept or reject");
+                assert_eq!(pane.editor(window, cx).read(cx).value(), here);
+            });
+        }
+    }
+
     /// A pane whose window's closed with something in it its host doesn't have: tried till it has, and in the file for
     /// the next run meanwhile; one with nothing is just gone.
     #[gpui::test]

@@ -1121,10 +1121,24 @@ fn arango_normalize(raw: &ArangoRaw) -> Schema {
     (tables, links)
 }
 
+/// What's being read, by what it's of: asked for again meanwhile, it's the same read that's waited for.
+type Reading<T> = Mutex<HashMap<(String, String), Arc<OnceLock<R<T>>>>>;
+
+fn read_once<T: Clone>(reading: &Reading<T>, key: &(String, String), read: impl FnOnce() -> R<T>) -> R<T> {
+    let one = reading.lock().unwrap().entry(key.clone()).or_default().clone();
+    let got = one.get_or_init(|| {
+        let got = read();
+        reading.lock().unwrap().remove(key);
+        got
+    });
+    got.clone()
+}
+
 /// A database's schema, kept a minute (pg_schema).
 fn schema(server: &Server, database: &str) -> R<Arc<Schema>> {
     static KEPT: OnceLock<Mutex<HashMap<(String, String), (Instant, Arc<Schema>)>>> =
         OnceLock::new();
+    static READING: OnceLock<Reading<Arc<Schema>>> = OnceLock::new();
     let kept = KEPT.get_or_init(Default::default);
     let key = (server.container.clone(), database.to_owned());
     if let Some((at, schema)) = kept.lock().unwrap().get(&key)
@@ -1132,23 +1146,26 @@ fn schema(server: &Server, database: &str) -> R<Arc<Schema>> {
     {
         return Ok(schema.clone());
     }
-    let got = if server.arango() {
+    read_once(READING.get_or_init(Default::default), &key, || {
+        let got = Arc::new(schema_read(server, database)?);
+        kept.lock().unwrap().insert(key.clone(), (Instant::now(), got.clone()));
+        Ok(got)
+    })
+}
+
+fn schema_read(server: &Server, database: &str) -> R<Schema> {
+    if server.arango() {
         let js = format!(
             "var DATABASE = {};{ARANGO_SCHEMA_JS}",
             crate::text::json_str(&json!(database))
         );
-        arango_normalize(&arango_eval(server, &js, ARANGO_S)?)
+        Ok(arango_normalize(&arango_eval(server, &js, ARANGO_S)?))
     } else {
         let out = pg_query(server, database, PG_SCHEMA_SQL, POSTGRES_S)?;
         let raw: PgRaw = serde_json::from_str(if out.is_empty() { "{}" } else { &out })
             .map_err(|e| e.to_string())?;
-        pg_normalize(&raw)
-    };
-    let got = Arc::new(got);
-    kept.lock()
-        .unwrap()
-        .insert(key, (Instant::now(), got.clone()));
-    Ok(got)
+        Ok(pg_normalize(&raw))
+    }
 }
 
 /// A row of a database's own: its columns' values, whatever they are (free form, the database's data).
@@ -1340,6 +1357,25 @@ pub(crate) fn answer(_host: &Host, msg: &wire::Databases) -> wire::DatabasesRepl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_asked_for_while_its_read_is_read_once() {
+        let (reading, key, reads) = (Reading::<u32>::default(), ("pg".to_owned(), "shop".to_owned()), Mutex::new(0));
+        let read = || {
+            // (the other's asked by now: it holds what's being read too)
+            while reading.lock().unwrap().get(&key).is_none_or(|one| Arc::strong_count(one) < 3) {
+                std::thread::yield_now();
+            }
+            *reads.lock().unwrap() += 1;
+            Ok(*reads.lock().unwrap())
+        };
+        let got: Vec<_> = std::thread::scope(|scope| {
+            let each = [(); 2].map(|()| scope.spawn(|| read_once(&reading, &key, read)));
+            each.map(|one| one.join().unwrap()).into()
+        });
+        assert_eq!(got, [Ok(1), Ok(1)]);
+        assert_eq!(read_once(&reading, &key, || Err("gone".into())), Err("gone".into()), "read anew the next time");
+    }
 
     #[test]
     fn a_server_that_doesnt_answer_holds_up_no_others_list() {

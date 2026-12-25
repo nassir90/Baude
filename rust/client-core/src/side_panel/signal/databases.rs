@@ -145,9 +145,9 @@ pub struct Scan {
 }
 
 impl Scan {
-    /// Reads them if it's time to, on threads of its own (read: done, told whether any table's another; and again once
-    /// those that didn't answer in time have been given longer).
-    pub fn start(self: &Arc<Self>, ask: Ask, now: Instant, read: impl Fn(bool) + Send + 'static) {
+    /// Reads them if it's time to, on threads of its own (read: done, told whether any table's another; those that
+    /// didn't answer in time are given longer then, and it's told as each one's come, and once that's done).
+    pub fn start(self: &Arc<Self>, ask: Ask, now: Instant, read: impl Fn(bool) + Send + Sync + 'static) {
         let mut state = self.state.lock().unwrap();
         let Some(mut run) = state.due(now) else { return };
         state.run = Some(run);
@@ -158,9 +158,7 @@ impl Scan {
             // (what came when: the time it's asked again goes by that)
             let clock = || now + began.elapsed();
             loop {
-                let (changed, more) = me.read(&ask, run, &clock);
-                read(changed);
-                if !more {
+                if !me.read(&ask, run, &clock, &read) {
                     return;
                 }
                 run = Run::Unread;
@@ -197,10 +195,15 @@ impl Scan {
         then.into_iter().for_each(|what| what());
     }
 
-    /// The list, then each one's tables that are due: whether any table's another, and whether to go on to those that
-    /// didn't answer in time.
-    fn read(&self, ask: &Ask, run: Run, clock: &(impl Fn() -> Instant + Sync)) -> (bool, bool) {
-        let before = self.found();
+    /// The list, then each one's tables that are due: whether to go on to those that didn't answer in time.
+    fn read(&self, ask: &Ask, run: Run, clock: &(impl Fn() -> Instant + Sync), tell: &(impl Fn(bool) + Sync)) -> bool {
+        let told = Mutex::new(self.found());
+        let another = |found: Found| {
+            let mut told = told.lock().unwrap();
+            let another = !found.tables().eq(told.tables());
+            *told = found;
+            another
+        };
         // (nothing waits for a second read: it's given longer, and the next is a while on)
         let (each, late) = match run {
             Run::Whole => (EACH, None),
@@ -257,8 +260,12 @@ impl Scan {
                                 known.read = Some(read);
                             }
                         }
+                        let found = (run == Run::Unread).then(|| state.found());
                         drop(state);
                         self.came.notify_all();
+                        if found.is_some_and(another) {
+                            tell(true);
+                        }
                     }
                 });
             }
@@ -269,11 +276,12 @@ impl Scan {
         state.run = state.due(clock()).filter(|next| run == Run::Whole && *next == Run::Unread && state.unlisted.is_none());
         let more = state.run.is_some();
         let then = std::mem::take(&mut state.then);
-        let changed = !state.found().tables().eq(before.tables());
+        let changed = another(state.found());
         drop(state);
         self.came.notify_all();
         then.into_iter().for_each(|what| what());
-        (changed, more)
+        tell(changed);
+        more
     }
 }
 
@@ -487,6 +495,7 @@ pub(super) mod tests {
         host.list(&["shop"]);
         host.tables("shop", &["orders", "returns"]);
         assert!(rx.recv().unwrap(), "asked again half a minute on");
+        assert!(!rx.recv().unwrap(), "that was all");
         // (nor when its server can't say which it has)
         read(start + TTL * 2 + AGAIN + SOON * 3);
         for _ in 0..2 {

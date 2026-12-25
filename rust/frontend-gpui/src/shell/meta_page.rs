@@ -794,6 +794,7 @@ impl Shell {
     /// conversation read again if its transcript's grown.
     pub(super) fn meta_refresh(&mut self, cx: &mut Context<Self>) {
         self.refresh_meta_history(cx);
+        self.meta_forms_recheck();
         if !self.meta.pending.text().is_empty() && let Some(chat) = self.meta.chat() {
             let state = self.network.read(|app| app.session(&chat).and_then(|s| s.state));
             let replies = self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();

@@ -472,6 +472,7 @@ impl Shell {
             active: super::wells::MAIN,
             inbox: self.inbox_state(),
             dictation: None,
+            unfinished: self.kept_unfinished(cx),
         };
         window
     }

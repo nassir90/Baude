@@ -64,7 +64,7 @@ pub struct Field {
 
 /// Preserve a draft across reordering, but never reuse an old editor for a
 /// different field or a different kind in a revised ask.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd, serde::Deserialize, serde::Serialize)]
 pub struct AnswerKey(crate::state::HostItem, String, String);
 
 impl AnswerKey {
@@ -893,7 +893,7 @@ pub fn form_inputs(fields: &[Field], values: &[FormValue]) -> BTreeMap<String, T
     out
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize, serde::Serialize)]
 pub enum FormValue {
     Bool(bool),
     Choice(String),

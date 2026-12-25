@@ -4,7 +4,7 @@
 //! restart paused while it's open; Restart (once nothing's running), Force Restart (now). Restarting the app itself
 //! (☰ → Restart Baude) puts every window back as it was, drafts too.
 
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::{BTreeMap, BTreeSet}, path::PathBuf};
 
 use baude_wire::types::{
     Busy, Error as WireError, Quit, QuitOp, Quitting, Restart, RestartDo,
@@ -19,6 +19,7 @@ use crate::{
     host_ask,
     panes::{LayoutSpec, Node, PaneId, PaneSpec, Side},
     restart_status,
+    side_panel::tasks::{AnswerKey, FormValue},
     state::HostItem,
 };
 
@@ -227,6 +228,72 @@ pub struct WindowState {
     /// The dictation going into a chat's box in it (None: its microphone was off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dictation: Option<DictationState>,
+    /// What's written or picked in it and not sent, besides its chats' drafts.
+    #[serde(default)]
+    pub unfinished: Unfinished,
+}
+
+/// What a window has written or picked in it and not sent, besides its chats' drafts, which are every window's
+/// (BaudeInternal#778).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Unfinished {
+    /// Meta's box, where it was shown, and the forms Meta brought up, still open.
+    pub meta: String,
+    pub meta_shown: Option<MetaShown>,
+    pub meta_forms: Vec<MetaFormKept>,
+    /// The Inbox's replies, by ask, and what's attached to each.
+    pub replies: Vec<(HostItem, String)>,
+    pub reply_files: Vec<(HostItem, KeptFile)>,
+    /// The Inbox's asks' forms: each field's value.
+    pub answers: Vec<(AnswerKey, FormValue)>,
+    /// The proposal each ask's form was last filled from, by ask: not filled again, over what was changed since.
+    pub filled_from: BTreeMap<String, String>,
+    /// The agents' questions being answered in their chats.
+    pub questions: Vec<QuestionsKept>,
+}
+
+/// Where Meta was shown: over the window's foot, or on its page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetaShown {
+    Drawer,
+    Page,
+}
+
+/// A form of Meta's, as a restart found it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MetaFormKept {
+    pub id: String,
+    pub name: String,
+    pub values: crate::meta_forms::Values,
+}
+
+/// An agent's questions half answered: whose, the request that asked them, and each one's answer so far.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuestionsKept {
+    pub chat: HostItem,
+    pub request: String,
+    pub answers: Vec<QuestionKept>,
+}
+
+/// One question: its words, the places of the options picked, whether Other is, and what's written in Other's box.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct QuestionKept {
+    pub question: String,
+    pub picked: BTreeSet<usize>,
+    pub other: bool,
+    pub own: String,
+}
+
+impl Unfinished {
+    /// The answers kept for these questions of a request, taken. A request's ID may be used again by its agent started
+    /// over: other questions than those kept get none of it.
+    pub fn take_answers(&mut self, chat: &HostItem, request: &str, questions: &[String]) -> Option<Vec<QuestionKept>> {
+        let at = self.questions.iter().position(|q| q.chat == *chat && q.request == request)?;
+        let kept = self.questions.swap_remove(at).answers;
+        kept.iter().map(|a| &a.question).eq(questions).then_some(kept)
+    }
 }
 
 /// A dictation as a restart found it (BaudeInternal#773): the microphone was on, and comes back on by itself in the
@@ -738,6 +805,39 @@ fn a_dictation_comes_back_with_its_window_and_only_soon() {
     for (now, due) in [(999., false), (1000., true), (1600., true), (1601., false), (90_000., false)] {
         assert_eq!(dictation.due(now), due, "{now}");
     }
+}
+
+#[test]
+fn whats_unfinished_comes_back_with_its_window_and_only_for_the_same_questions() {
+    let chat = HostItem { host: "h".into(), id: "c".into() };
+    let field = crate::side_panel::tasks::Field { name: "when".into(), label: None, kind: "text".into(), choices: None, default: None, required: None };
+    let answer = |question: &str| QuestionKept { question: question.into(), picked: [1].into(), other: true, own: "both".into() };
+    let questions = |request: &str| QuestionsKept { chat: chat.clone(), request: request.into(), answers: vec![answer("Where?"), answer("When?")] };
+    let unfinished = Unfinished {
+        meta: "Which chats".into(),
+        meta_shown: Some(MetaShown::Drawer),
+        meta_forms: vec![MetaFormKept { id: "f1".into(), name: "new_group".into(), values: [("name".to_owned(), "Rel".to_owned())].into() }],
+        replies: vec![(chat.clone(), "Not yet".into())],
+        reply_files: vec![(chat.clone(), KeptFile::from(Attached::File(crate::filesend::GivenFile::new("a.mp4".into(), 5, "/films/a.mp4".into()))))],
+        answers: vec![(AnswerKey::new(&chat, &field), FormValue::Text("Monday".into()))],
+        filled_from: [("ask".to_owned(), "a model".to_owned())].into(),
+        questions: vec![questions("r1"), questions("r2")],
+    };
+    let state = RestartState { windows: vec![WindowState::default(), WindowState { unfinished: unfinished.clone(), ..Default::default() }], ..Default::default() };
+    let mut back: RestartState = serde_json::from_slice(&serde_json::to_vec(&state).unwrap()).unwrap();
+    assert_eq!(back.windows[0].unfinished, Unfinished::default());
+    let back = &mut back.windows[1].unfinished;
+    assert_eq!(*back, unfinished);
+    let asked = |q: &[&str]| q.iter().map(|q| (*q).to_owned()).collect::<Vec<_>>();
+    let other = HostItem { host: "h".into(), id: "d".into() };
+    assert_eq!(back.take_answers(&other, "r1", &asked(&["Where?", "When?"])), None);
+    assert_eq!(back.take_answers(&chat, "r1", &asked(&["Where?", "When?"])), Some(questions("r1").answers));
+    assert_eq!(back.take_answers(&chat, "r1", &asked(&["Where?", "When?"])), None);
+    assert_eq!(back.take_answers(&chat, "r2", &asked(&["Why?"])), None);
+    assert!(back.questions.is_empty());
+    // (kept by a version before this)
+    let old: WindowState = serde_json::from_str(r#"{"cwd":"/a","session":null,"size":null,"panel":false}"#).unwrap();
+    assert_eq!(old.unfinished, Unfinished::default());
 }
 
 #[test]

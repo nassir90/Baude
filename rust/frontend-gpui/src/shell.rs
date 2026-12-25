@@ -81,6 +81,9 @@ mod names_scene;
 mod stream_scene;
 #[cfg(feature = "snapshot")]
 mod dictation_restart_scene;
+mod unfinished;
+#[cfg(feature = "snapshot")]
+mod unfinished_scene;
 #[cfg(feature = "snapshot")]
 mod notes_scene;
 mod permission_mode;
@@ -160,6 +163,8 @@ struct Launch {
     inbox: Option<client_core::restart::InboxState>,
     /// A restart's dictation, begun again once its chat's box is back (voice_restart.rs).
     dictation: Option<client_core::restart::DictationState>,
+    /// What a restart found written or picked in it and not sent (unfinished.rs).
+    unfinished: client_core::restart::Unfinished,
 }
 
 impl Launch {
@@ -291,6 +296,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 launch.layout = first.layout();
                 launch.inbox = first.inbox;
                 launch.dictation = first.dictation;
+                launch.unfinished = first.unfinished;
             }
             let theme_path = launch.theme.clone();
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
@@ -315,6 +321,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     layout: other.layout(),
                     inbox: other.inbox.clone(),
                     dictation: other.dictation.clone(),
+                    unfinished: other.unfinished.clone(),
                     ..Launch::default()
                 };
                 let bounds = restored_bounds(&other, bounds, cx);
@@ -491,15 +498,15 @@ fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gp
     if kept.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
 }
 
-/// A Baude window: its shell over the network every window of the app shares.
-/// Whether this process is a dictation-restart scene's (dictation_restart_scene.rs).
+/// Whether this process is a scene's that restarts the app (dictation_restart_scene.rs, unfinished_scene.rs).
 fn scene_restarts() -> bool {
     #[cfg(feature = "snapshot")]
-    return dictation_restart_scene::going();
+    return dictation_restart_scene::going() || unfinished_scene::going();
     #[cfg(not(feature = "snapshot"))]
     false
 }
 
+/// A Baude window: its shell over the network every window of the app shares.
 fn open_shell(
     launch: Launch,
     package: Theme,
@@ -868,6 +875,8 @@ struct Shell {
     scene_asks: Vec<client_core::wire::types::Ask>,
     /// Claude's questions' forms, by their ask's request (make_question_forms): kept while they're asked.
     questions: std::collections::HashMap<String, Rc<tool_cards::QuestionForm>>,
+    /// What a restart kept that isn't back in its place yet: the questions of chats not opened since.
+    unfinished: client_core::restart::Unfinished,
     /// Folders a note's Trust This Folder asked Claude to trust, on the open chat's host: true once it has.
     trusted: std::collections::BTreeMap<String, bool>,
     /// The ask-tints scene: the Inbox shows a sample ask with a button in every style.
@@ -1445,6 +1454,7 @@ impl Shell {
                 asks
             },
             questions: Default::default(),
+            unfinished: Default::default(),
             trusted: Default::default(),
             picks: Default::default(),
             sidebar_dirs: Default::default(),
@@ -1576,6 +1586,8 @@ impl Shell {
         }
         #[cfg(feature = "snapshot")]
         shell.scene_dictation_restart(window, cx);
+        #[cfg(feature = "snapshot")]
+        shell.scene_unfinished(window, cx);
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
@@ -1760,6 +1772,7 @@ impl Shell {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
         shell.restored_drafts();
+        shell.put_unfinished(std::mem::take(&mut launch.unfinished), window, cx);
         shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
         if let Some(kept) = launch.dictation.clone() {
             shell.resume_dictation(kept, window, cx);
@@ -3029,7 +3042,7 @@ impl Shell {
         } else {
             self.scene_asks.clone()
         };
-        let mut wanted: Vec<(String, usize)> = Vec::new();
+        let mut wanted: Vec<(String, Vec<String>)> = Vec::new();
         for block in self.shown.iter() {
             let calls: Vec<&client_core::history::ToolCall> = match block.as_ref() {
                 client_core::history::ChatBlock::Tool(t) => vec![t],
@@ -3038,7 +3051,7 @@ impl Shell {
             };
             for t in calls {
                 if let Some(ask) = client_core::tool_view::question_ask_for(t, &asks) {
-                    wanted.push((ask.request_id.clone(), tool_cards::questions(&t.input).count()));
+                    wanted.push((ask.request_id.clone(), tool_cards::questions(&t.input).map(|q| q.0).collect()));
                 }
             }
         }
@@ -3050,23 +3063,27 @@ impl Shell {
         self.questions.retain(|id, _| {
             wanted.iter().any(|(w, _)| w == id) && !here.as_ref().is_some_and(|c| answered.contains(&(c.clone(), id.clone())))
         });
-        for (id, n) in wanted {
+        for (id, asked) in wanted {
             if self.questions.contains_key(&id) {
                 continue;
             }
-            let own: Vec<_> = (0..n)
+            // (as it was before the app restarted, if it was begun then)
+            let mut kept = here.as_ref().and_then(|c| self.unfinished.take_answers(c, &id, &asked)).unwrap_or_default().into_iter();
+            let (picks, own): (Vec<_>, Vec<_>) = asked
+                .iter()
                 .map(|_| {
-                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("asks.own_answer", &[])));
+                    let (picks, own) = kept.next().map(|a| ((a.picked, a.other), a.own)).unwrap_or_default();
+                    let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("asks.own_answer", &[])).default_value(own));
                     cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change) {
                             cx.notify();
                         }
                     })
                     .detach();
-                    input
+                    (picks, input)
                 })
-                .collect();
-            self.questions.insert(id, Rc::new(tool_cards::QuestionForm { picks: std::cell::RefCell::new(vec![Default::default(); n]), own }));
+                .unzip();
+            self.questions.insert(id, Rc::new(tool_cards::QuestionForm { asked, chat: here.clone(), picks: std::cell::RefCell::new(picks), own }));
         }
     }
 

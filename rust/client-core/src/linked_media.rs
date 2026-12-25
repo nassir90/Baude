@@ -399,6 +399,12 @@ mod tests {
     }
 
     #[test]
+    fn the_pictures_a_text_shows() {
+        let text = "One ![a](/g/a%20b.png) and [a link](/g/no.png).\n\n```\n![c](/g/code.png)\n```\n\n- ![w](https://trail.invalid/w.png \"W\")\n- `![q](/g/quoted.png)`\n- ![s](</g/a space.png>)";
+        assert_eq!(picture_sources(text), ["/g/a%20b.png", "https://trail.invalid/w.png", "/g/a space.png"]);
+    }
+
+    #[test]
     fn a_picture_embedded_goes_where_it_is_and_nowhere_else() {
         assert_eq!(plan("Of `dawn.jpg`:\n\n![dawn](dawn.jpg)\n\nThat's `dawn.jpg`, again: ![](dawn.jpg)"),
             [("![dawn](dawn.jpg)", vec!["dawn.jpg at /g/dawn.jpg".into()])]);

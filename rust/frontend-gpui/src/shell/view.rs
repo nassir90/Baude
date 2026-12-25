@@ -3823,7 +3823,11 @@ fn artifact_links<'a>(text: &'a str, publications: &client_core::history::Public
                 skip = skip.saturating_sub(1);
                 if let Some((url, named, words)) = link.take() {
                     match words.filter(|w| address(&text[w.clone()]) != Some(&url)) {
-                        Some(words) if named => replace(range, &format!("[{} ↗]({url})", &text[words])),
+                        // ("[words][]": its range may stop before the "[]")
+                        Some(words) if named => {
+                            let end = range.end + if text[range.clone()].ends_with("[]") || !text[range.end..].starts_with("[]") { 0 } else { 2 };
+                            replace(range.start..end, &format!("[{} ↗]({url})", &text[words]));
+                        }
                         Some(words) => replace(words.end..words.end, " ↗"),
                         None => replace(range, &titled(&url)),
                     }

@@ -98,13 +98,13 @@ pub fn inner_scroll(id: ElementId, most: Pixels, child: AnyElement, window: &mut
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{Context, IntoElement as _, Modifiers, Render, ScrollDelta, TestAppContext, TouchPhase, point};
+    use gpui::{Context, Modifiers, Render, ScrollDelta, TestAppContext, TouchPhase, point};
 
     /// A page that scrolls, with a box of code at its top: 300 px wide, at most 100 tall.
     struct Page { page: ScrollHandle, code: ScrollHandle, text: &'static str }
 
     impl Render for Page {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             let code = div().id("code").max_h(px(100.)).overflow_y_scroll().text_size(px(12.)).line_height(px(20.));
             div().id("page").w(px(300.)).h(px(400.)).overflow_y_scroll().track_scroll(&self.page)
                 .child(code_scroll(code, &self.code, gpui::StyledText::new(self.text)))
@@ -126,7 +126,7 @@ mod tests {
     fn turn(x: f32, y: f32, cx: &mut gpui::VisualTestContext) {
         cx.simulate_event(ScrollEvent {
             position: point(px(20.), px(10.)), delta: ScrollDelta::Pixels(point(px(x), px(y))),
-            modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved,
+            modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved, ..Default::default()
         });
         cx.run_until_parked();
     }

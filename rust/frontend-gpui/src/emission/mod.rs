@@ -12,7 +12,7 @@ pub mod host;
 mod profile_menu;
 mod asks;
 #[cfg(target_os = "macos")]
-mod unseen;
+pub(crate) mod unseen;
 #[cfg(target_os = "linux")]
 mod x11;
 

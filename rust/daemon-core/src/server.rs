@@ -1470,7 +1470,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         }
         _ if crate::terminal::takes(&request) => {
             let to = server.connections[&conn].tx.answerer();
-            crate::terminal::take(&server.terminals, &to, conn, &request).map(|bad| failed(req_of(&msg), bad).into())
+            crate::terminal::take(&server.terminals, &server.stopped, &to, conn, &request).map(|bad| failed(req_of(&msg), bad).into())
         }
         Request::Emission(_) | Request::BrowserOpen(_) | Request::EmissionWatch(_) | Request::EmissionWatchSay(_) => {
             crate::emission::take(&mut server, conn, &request)

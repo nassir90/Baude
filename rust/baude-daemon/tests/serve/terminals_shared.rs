@@ -118,6 +118,7 @@ fn what_an_app_opens_a_chats_own_tools_attach_to() {
     tools.types("four\n");
     tools.sees(3, "got four");
     tools.say(7, json!({"op": "terminal_close"}));
+    let end = Instant::now() + Duration::from_secs(10);
     while listed(&mut other) != json!([]) {
         assert!(Instant::now() < end, "closed, and still there");
         std::thread::sleep(Duration::from_millis(20));

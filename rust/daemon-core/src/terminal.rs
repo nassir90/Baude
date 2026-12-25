@@ -131,6 +131,8 @@ struct Open {
     terms: Vec<Terminal>,
     by_conn: BTreeMap<u64, String>,
     reaped: Option<Instant>,
+    /// Those whose program's being started, by the connection asking: a restart waits for them too.
+    starting: BTreeMap<u64, wire::RestartBlocker>,
 }
 
 impl Open {
@@ -257,7 +259,7 @@ pub(crate) fn own(host: &Host, to: &Answerer, conn: u64, msg: &serde_json::Value
     if !takes(&request) || host.fixed.stopped.is_set() {
         return false;
     }
-    if let Some(bad) = take(&host.fixed.terminals, to, conn, &request) {
+    if let Some(bad) = take(&host.fixed.terminals, &host.fixed.stopped, to, conn, &request) {
         let _ = to.send(crate::server::failed(Some(request.req().cloned()), bad));
     }
     true
@@ -278,7 +280,13 @@ pub(crate) fn takes(request: &baude_wire::Request) -> bool {
 
 /// A terminal request on conn (terminal, terminal_in, terminal_resize, terminal_close, terminals), answered to to:
 /// None, or the error said.
-pub(crate) fn take(terminals: &Arc<Terminals>, to: &Answerer, conn: u64, request: &baude_wire::Request) -> Option<String> {
+pub(crate) fn take(
+    terminals: &Arc<Terminals>,
+    stopped: &crate::flag::Flag,
+    to: &Answerer,
+    conn: u64,
+    request: &baude_wire::Request,
+) -> Option<String> {
     use baude_wire::Request;
     let nonzero = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(baude_wire::Integer::as_i64).filter(|n| *n != 0);
     let asked = match request {
@@ -308,17 +316,27 @@ pub(crate) fn take(terminals: &Arc<Terminals>, to: &Answerer, conn: u64, request
         attach(&mut open, conn, &tid, viewer);
         return None;
     }
-    // (a program's started with no lock held)
-    drop(open);
     let argv = match &asked.argv {
         Some(a) if a.is_empty() => return Some("argv is a list of strings".to_owned()),
         argv => argv.clone(),
     };
     let text = |t: &Option<String>| t.clone().filter(|t| !t.is_empty());
-    match started(argv, text(&asked.cwd), text(&asked.title), nonzero(&asked.columns), nonzero(&asked.rows)) {
+    // (a program's started with no lock held: a restart is told of it first, and one that's begun starts nothing)
+    let what = argv.as_ref().map(|a| a.join(" "));
+    let name = text(&asked.title).or_else(|| what.clone()).unwrap_or_default();
+    let starting = wire::RestartBlocker { kind: wire::RestartBlockerKind::Terminal, name, what, ..Default::default() };
+    open.starting.insert(conn, starting);
+    drop(open);
+    if stopped.is_set() {
+        terminals.open().starting.remove(&conn);
+        return None;
+    }
+    let made = started(argv, text(&asked.cwd), text(&asked.title), nonzero(&asked.columns), nonzero(&asked.rows));
+    let mut open = terminals.open();
+    open.starting.remove(&conn);
+    match made {
         Ok((term, pump)) => {
             let tid = term.id.clone();
-            let mut open = terminals.open();
             open.terms.push(term);
             attach(&mut open, conn, &tid, viewer);
             drop(open);
@@ -756,7 +774,9 @@ pub(crate) fn reap(terminals: &Terminals) {
 
 /// Each terminal running that someone's attached to, as a pending restart lists it (RestartBlocker).
 pub(crate) fn blocking(server: &Server) -> Vec<wire::RestartBlocker> {
-    listed(server, true)
+    let mut out = listed(server, true);
+    out.extend(server.terminals.open().starting.values().cloned());
+    out
 }
 
 /// Each terminal running that no one's attached to: a restart doesn't wait for it, and ends it.
@@ -783,7 +803,8 @@ fn listed(server: &Server, attached: bool) -> Vec<wire::RestartBlocker> {
 
 /// Is a terminal still running here?
 pub(crate) fn running(server: &Server) -> bool {
-    server.terminals.open().terms.iter().any(|t| t.status.is_none())
+    let open = server.terminals.open();
+    !open.starting.is_empty() || open.terms.iter().any(|t| t.status.is_none())
 }
 
 #[cfg(test)]

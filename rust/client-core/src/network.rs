@@ -80,6 +80,8 @@ struct Shared {
     file: Option<PathBuf>,
     readonly: bool,
     identity: Identity,
+    /// Where its connections run: hosts are added, removed and turned off from a window's own thread.
+    home: rt::Home,
     /// What hosts relay of the app's own tools (app_tools: Meta's), with the host's key: the app's to answer.
     app_tools: tokio::sync::broadcast::Sender<(String, crate::state::AppToolEvent)>,
     /// The chats picked in this machine's host's menu bar item: a window's to show.
@@ -153,6 +155,7 @@ impl Network {
             file,
             readonly: options.readonly,
             identity: options.identity,
+            home: rt::Home::here(),
             app_tools: tokio::sync::broadcast::channel(256).0,
             shown_chats: tokio::sync::broadcast::channel(16).0,
             me: me.clone(),
@@ -188,6 +191,7 @@ impl Network {
         if !valid_where(&address) {
             return None;
         }
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         let key = inner.state.hosts.add(address, by_hand);
         self.shared.reconcile(&mut inner);
@@ -209,6 +213,7 @@ impl Network {
 
     /// A host removed here: not reached, listed or kept from now on, until it is added again by hand.
     pub fn remove(&self, key: &str) {
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         let unlink = inner.state.hosts.remove(key);
         if let Some(unlink) = unlink {
@@ -219,9 +224,15 @@ impl Network {
         self.shared.changed(&mut inner);
     }
 
+    /// Whether a host was removed here (by remove, or in the other app): what was meant for it is dropped, not kept.
+    pub fn removed(&self, host: &str) -> bool {
+        self.read(|app| app.hosts.is_removed(host, None))
+    }
+
     /// A host deactivated (off) or activated again. Deactivated, it isn't reached by this window or this
     /// machine's host process, which lets go of its links; its chats stay listed as they were last seen.
     pub fn deactivate(&self, key: &str, off: bool) {
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         inner.state.hosts.deactivate(key, off);
         self.shared.reconcile(&mut inner);

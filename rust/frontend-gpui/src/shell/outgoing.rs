@@ -697,7 +697,9 @@ impl Shell {
     pub(super) fn refused(&mut self, id: &str, why: String, cx: &mut Context<Self>) {
         let Some(m) = self.outbox.take(id) else { return };
         let to = m.to.clone();
-        self.give_back(m, Some(why), cx);
+        // (its host removed here, and its chat with it: no box to have it back)
+        let removed = matches!(&to, To::Chat(HostItem { host, .. }) | To::Ask(HostItem { host, .. }) if self.network.removed(host));
+        if !removed { self.give_back(m, Some(why), cx); }
         self.pump(&to, cx);
     }
 
@@ -894,6 +896,7 @@ impl Shell {
 
     /// send_unsent, those for one chat, or one ask.
     fn leave_unsent(&self, to: HostItem, line: Vec<Message<Parts>>) {
+        if self.network.removed(&to.host) { return; }
         let there = self.network.client(&to.host).is_some();
         let once = self.takes_once(&to.host);
         let mut leaving = Vec::new();

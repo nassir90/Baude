@@ -65,6 +65,7 @@ impl Shell {
                 let host = owner.update(cx, |s, cx| {
                     let path = Some("/tmp/baude-scene-no-host.sock".into());
                     let nowhere = client_core::wire::types::Where { via: client_core::wire::types::WhereVia::Unix, path, ..Default::default() };
+                    let _inside = s.runtime.enter();
                     let host = s.network.add(nowhere, true).expect("listed");
                     let to = |chat: &str| SentTo::Chat(HostItem { host: host.clone(), id: chat.into() });
                     let kept = |id: &str, text: &str, cancelled| Unanswered { id: id.into(), to: to("chat"), text: text.into(), queued: cancelled, chat: None, files: Vec::new(), named: "den".into(), cancelled };

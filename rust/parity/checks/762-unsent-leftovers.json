@@ -1,0 +1,7 @@
+{
+ "id": "762-unsent-leftovers",
+ "rows": [],
+ "feature": "Nothing's kept for a host removed here, and one browser tab sees to each message",
+ "check": "Given messages, and the cancel of a queued one, kept for a host that's away, when the person removes the host, then the app goes on running, none is shown, sent or put in a box, and once it quits its folder of unsent messages holds none of them. Given a page's reply to an ask on a host too old to take a message once by its id, its answer slow, when another tab is opened on the page, then the reply comes back to no box in either tab and the agent has it once; when the first tab is shut before the answer, then the reply is back in a box of the other tab, with why.",
+ "gpui": "scene voice:lost-answer:removed; CASE=old-tabs and CASE=old-gone with scenes/web-lossy.sh"
+}

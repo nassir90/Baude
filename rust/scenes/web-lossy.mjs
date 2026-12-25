@@ -86,25 +86,28 @@ if (name.startsWith("old-")) {
     socket = await tab(await (await fetch(`http://${devtools}/json/new?http://127.0.0.1:${port}/`, { method: "PUT" })).json());
     await call("Runtime.enable");
     await call("Page.enable");
-    await openAsk();
+    // (opened on the ask, as the first one left it)
+    await till("the ask in the other tab", `!!document.querySelector(".ask-page .composer textarea")`);
     console.log(`${Date.now() - sent} ms: the other tab's there`);
-    await wait(1000);
-    // (a box anywhere in it: the ask's, or its chat's, which holds what came back as its draft)
-    const boxes = async () => JSON.parse(await look());
-    if (name === "old-gone") { await shot("before"); await fetch(`http://${devtools}/json/close/${id}`); }
-    let last = "", now;
-    for (const end = sent + 14000; Date.now() < end; await wait(50)) {
-        now = await boxes();
-        if (JSON.stringify(now) !== last) console.log(`${Date.now() - sent} ms: the other tab: ${last = JSON.stringify(now)}`);
-        if (now.box === WORDS) await shot("back");
-        if (now.box === WORDS && name === "old-gone") break;
-    }
+    if (name === "old-gone") await fetch(`http://${devtools}/json/close/${id}`);
+    // (what came back is in the ask's box, or, the ask answered by now, its chat's)
+    let last = "", held = "";
+    const see = async () => {
+        const now = await look();
+        if (now !== last) console.log(`${Date.now() - sent} ms: the other tab: ${last = now}`);
+        const { box } = JSON.parse(now);
+        if (box && !held) { held = box; await wait(300); await shot("back"); }
+    };
+    for (const end = sent + 9000; Date.now() < end; await wait(50)) await see();
+    await click(row("Release notes"));
+    await till("its chat", `!!document.querySelector(".composer textarea") && !document.querySelector(".ask-page")`);
+    for (const end = Date.now() + 1500; Date.now() < end; await wait(50)) await see();
     await shot("after");
     const unsent = await run(`Object.keys(localStorage).filter((k) => k.startsWith("baude.unsent.")).length`);
-    let firstBox = null;
-    if (name === "old-tabs") { socket = first; firstBox = JSON.parse(await look()).box; }
-    const got = [now.box, firstBox, unsent];
-    const wanted = name === "old-gone" ? [WORDS, null, 0] : [null, null, 0];
+    let firstBox = "";
+    if (name === "old-tabs") { socket = first; firstBox = JSON.parse(await look()).box ?? ""; }
+    const got = [held, firstBox, unsent];
+    const wanted = [name === "old-gone" ? WORDS : "", "", 0];
     console.log(`web ${name} ${JSON.stringify(got) === JSON.stringify(wanted) ? "passed" : `FAILED: ${JSON.stringify(got)}, not ${JSON.stringify(wanted)}`}`);
     browser.kill();
     process.exit(0);

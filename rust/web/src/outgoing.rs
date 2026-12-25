@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
+use futures_channel::oneshot;
 use client_core::{
     connection::Error,
     copy::say,
@@ -15,6 +16,7 @@ use client_core::{
     state::HostItem,
 };
 use leptos::prelude::*;
+use wasm_bindgen::prelude::*;
 
 use crate::{app::Shell, boxdraft::Whose};
 
@@ -51,11 +53,23 @@ pub struct Outgoing {
     boxes: StoredValue<Vec<Whose>>,
     /// Each line's message being sent, by where it goes: let go of, it's no longer sent.
     sending: StoredValue<Vec<(SentTo, rt::Task)>, LocalStorage>,
+    /// The messages that are this tab's to see to, each till it's let go of (claim).
+    claimed: StoredValue<Vec<(String, oneshot::Sender<()>)>>,
     /// Whose sign-in it is: another's messages aren't sent as theirs.
     account: StoredValue<String>,
 }
 
 const KEY: &str = "baude.unsent.";
+/// How long what another tab did with a message may take to be heard of here, once it's let go of it.
+const HEARD: std::time::Duration = std::time::Duration::from_millis(500);
+
+#[wasm_bindgen]
+extern "C" {
+    /// The browser's locks, which every tab of the page shares (navigator.locks; web-sys has it as unstable only).
+    type Locks;
+    #[wasm_bindgen(method, catch)]
+    fn request(this: &Locks, name: &str, held: &JsValue) -> Result<js_sys::Promise, JsValue>;
+}
 
 pub fn outgoing() -> Outgoing {
     expect_context::<Outgoing>()
@@ -79,6 +93,7 @@ impl Outgoing {
             back: RwSignal::new(Vec::new()),
             boxes: StoredValue::new(Vec::new()),
             sending: StoredValue::new_local(Vec::new()),
+            claimed: StoredValue::new(Vec::new()),
             account: StoredValue::new(account),
         };
         for (message, asked_by) in this.kept() {
@@ -105,7 +120,11 @@ impl Outgoing {
     /// Another tab's done with one kept here too (its host has it, it's cancelled there, or it's signed out; none: with
     /// all of them): not this tab's to send either.
     fn elsewhere(&self, shell: &Shell, id: Option<String>) {
-        let done = |m: &Unanswered| id.as_ref().is_none_or(|id| *id == m.id);
+        let is = |other: &str| id.as_deref().is_none_or(|id| id == other);
+        let done = |m: &Unanswered| is(&m.id);
+        // (come back here too, to a box not on the page: it's in the other tab's)
+        if self.back.with_untracked(|b| b.iter().any(|b| is(&b.id))) { self.back.update(|b| b.retain(|b| !is(&b.id))); }
+        self.claimed.update_value(|c| c.retain(|(id, _)| !is(id)));
         let gone: Vec<_> = self.going.with_untracked(|g| {
             let first = |m: &Unanswered| g.iter().find(|g| g.message.to == m.to).is_some_and(|g| g.message.id == m.id);
             g.iter().map(|g| &g.message).filter(|m| done(m)).map(|m| (m.to.clone(), first(m))).collect()
@@ -134,6 +153,7 @@ impl Outgoing {
             SentTo::Ask(ask) => app.hosts.remotes.get(&ask.host)?.inbox.iter().find(|a| a.id == ask.id).map(|a| a.session.clone()),
             SentTo::Chat(_) => None,
         });
+        drop(self.claim(&message.id));
         self.keep(&message, asked_by.as_deref());
         self.going.update(|g| g.push(Going { message, from, asked_by, again: false, done }));
         self.pump(shell, &to);
@@ -176,6 +196,11 @@ impl Outgoing {
                     }
                 }
             }).await;
+            // (a host too old to be sent it again: another tab may be sending it still, and is heard from first)
+            if next.again && matches!(&answer, Err(why) if why.unanswered()) {
+                let _ = this.claim(&next.message.id).await;
+                rt::sleep(HEARD).await;
+            }
             this.answered(&shell, next, given.1.clone(), answer, there);
         });
         self.sending.update_value(|s| s.push((line, task)));
@@ -200,7 +225,7 @@ impl Outgoing {
             }
             Err(why) => {
                 // (still kept in the browser: its box may not be on the page)
-                self.going.update(|g| g.retain(|g| g.message.id != m.id));
+                self.let_go(&m.id);
                 let to = self.home(shell, &sent);
                 let why = if there || sent.again { why.to_string() } else { say("server.host_offline", &[]) };
                 self.back.update(|b| b.push(Back { id: m.id.clone(), to, words: m.text.clone(), files, why: Some(why) }));
@@ -223,10 +248,37 @@ impl Outgoing {
 
     /// No longer on its way: neither shown nor kept.
     fn gone(&self, id: &str) {
-        self.going.update(|g| g.retain(|g| g.message.id != id));
         if let Some(storage) = crate::app::storage() {
             let _ = storage.remove_item(&self.key(id));
         }
+        self.let_go(id);
+    }
+
+    /// No longer on its way, nor this tab's to see to.
+    fn let_go(&self, id: &str) {
+        self.going.update(|g| g.retain(|g| g.message.id != id));
+        self.claimed.update_value(|c| c.retain(|(claimed, _)| claimed != id));
+    }
+
+    /// A message made this tab's to see to, till it's let go of or the tab's gone: told once no other's seeing to it (at
+    /// once where the browser has no locks: a page not over https).
+    fn claim(&self, id: &str) -> oneshot::Receiver<()> {
+        let (ours, granted) = oneshot::channel();
+        let (held, let_go) = oneshot::channel::<()>();
+        let locks = js_sys::Reflect::get(&window().navigator(), &"locks".into()).ok().filter(|l| l.is_object());
+        if let Some(locks) = locks {
+            // (the browser holds it till the promise it's given is done)
+            let hold = Closure::once_into_js(move |_: JsValue| {
+                let _ = ours.send(());
+                wasm_bindgen_futures::future_to_promise(async move {
+                    let _ = let_go.await;
+                    Ok(JsValue::UNDEFINED)
+                })
+            });
+            let _ = locks.unchecked_into::<Locks>().request(&self.key(id), &hold);
+            self.claimed.update_value(|c| c.push((id.to_owned(), held)));
+        }
+        granted
     }
 
     /// The line's message is done with: the one after it.

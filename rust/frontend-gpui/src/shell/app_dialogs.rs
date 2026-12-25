@@ -1328,7 +1328,15 @@ impl Shell {
                 self.show_aside(super::Aside::Meta, cx)
             }
             "changelog" => self.open_changelog(None, cx),
-            "mesh" => self.open_mesh(cx),
+            "mesh" => {
+                self.open_mesh(cx);
+                // (mesh:waits, a scene's: Update All pressed, every host's restart said to wait)
+                if arg.as_deref() == Some("waits") {
+                    for key in self.network.read(client_core::restart_status::askable) {
+                        frontend_gpui::app_dialogs_ui::update_waits(self, key, &frontend_gpui::app_dialogs_ui::RestartsShown::All, cx);
+                    }
+                }
+            }
             "feedback" => self.open_feedback(window, cx),
             // (☰ → Databases on this machine's host; databases:select, :rows, :find:TEXT once its cards are in)
             "databases" => {
@@ -1720,8 +1728,12 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         self.open_changelog(commit, cx);
     }
     fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let alias = self.network.read(|app| app.hosts.remotes.get(&key).and_then(|r| r.alias.clone())).unwrap_or_default();
-        let entry = self.rename_entry("", &alias, window, cx);
+        let (alias, own) = self.network.read(|app| {
+            let r = app.hosts.remotes.get(&key);
+            (r.and_then(|r| r.alias.clone()).unwrap_or_default(), r.and_then(|r| r.info.as_ref()?.name.clone()).unwrap_or_default())
+        });
+        // (left empty, its own name again)
+        let entry = self.rename_entry(&own, &alias, window, cx);
         self.area.overlays.push(Overlay::MeshRename { key, entry });
         cx.notify();
     }
@@ -1750,8 +1762,8 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         self.close_overlay(cx);
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
     }
-    fn ad_restarts_watch(&mut self) -> &mut u64 {
-        &mut self.area.restarts_watch
+    fn ad_restarts(&mut self) -> &mut frontend_gpui::app_dialogs_ui::Restarts {
+        &mut self.area.restarts
     }
     fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
         use frontend_gpui::app_dialogs_ui::RestartsShown;
@@ -1768,6 +1780,9 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
     }
     fn ad_sees_chats(&self) -> bool {
         true
+    }
+    fn ad_bot_picture(&self, bot: &client_core::state::HostItem, stamp: &str) -> Option<Arc<gpui::RenderImage>> {
+        self.bot_pictures.get(&(bot.host.clone(), bot.id.clone(), stamp.to_owned())).cloned()
     }
     fn ad_see_chat(&mut self, chat: client_core::state::HostItem, window: &mut Window, cx: &mut Context<Self>) {
         // (the restart paused still while the chat's looked at, as the toast says)

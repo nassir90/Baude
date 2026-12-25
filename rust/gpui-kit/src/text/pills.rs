@@ -336,9 +336,201 @@ pub(super) fn copied(text: &str, selected: Range<usize>, pills: &[Copies]) -> St
     out
 }
 
+/// Markdown that isn't drawn, as it's copied: as written, but each link a view would draw as a pill (hooks::set_link_pills)
+/// as what that stands for, as `copied` has it of one drawn. find: the links in its plain text (TextView::links_from);
+/// named: places in it, in order, the app has pills of its own for (TextView::names), and what they stand for. (Read as
+/// format::markdown and Paragraph::render have it; only a block of HTML's own elements is left as it's written.)
+pub fn copied_markdown(raw: &str, find: impl Fn(&str) -> Vec<(Range<usize>, String)>, named: Vec<(Range<usize>, String)>, cx: &App) -> String {
+    use super::format::{html, markdown::is_html};
+    use markdown::mdast::Node;
+
+    struct Pills<'a> {
+        raw: &'a str,
+        find: &'a dyn Fn(&str) -> Vec<(Range<usize>, String)>,
+        named: Vec<(Range<usize>, String)>,
+        /// The addresses links are written by name for: the last of a name's is it.
+        defined: Vec<(String, String)>,
+        /// The last link that's a pill: one written on from it to the same address is the same pill.
+        last: Option<String>,
+        out: Vec<(Range<usize>, String)>,
+    }
+
+    fn defined(node: &Node, out: &mut Vec<(String, String)>) {
+        if let Node::Definition(d) = node {
+            out.push((d.identifier.clone(), d.url.clone()));
+        }
+        node.children().into_iter().flatten().for_each(|n| defined(n, out));
+    }
+
+    /// The words in a link: none in one that's only a picture.
+    fn said(nodes: &[Node], out: &mut String) {
+        for node in nodes {
+            match node {
+                Node::Text(text) => out.push_str(&text.value),
+                Node::InlineCode(code) => out.push_str(&code.value),
+                _ => said(node.children().map_or(&[], |c| c), out),
+            }
+        }
+    }
+
+    fn at(node: &Node) -> Range<usize> {
+        node.position().map_or(0..0, |p| p.start.offset..p.end.offset)
+    }
+
+    impl Pills<'_> {
+        fn link(&mut self, at: Range<usize>, url: &str, inside: &[Node], cx: &App) {
+            let mut words = String::new();
+            said(inside, &mut words);
+            if words.is_empty() {
+                return;
+            }
+            let Some(pill) = super::hooks::link_pill(url, &words, false, cx) else { return };
+            match self.out.last_mut() {
+                Some((was, _)) if was.end == at.start && self.last.as_deref() == Some(url) => was.end = at.end,
+                _ => self.out.push((at, pill.copied.to_string())),
+            }
+            self.last = Some(url.to_owned());
+        }
+
+        /// The app's pills written at a place that reads as text or code.
+        fn named(&mut self, at: &Range<usize>) -> Vec<(Range<usize>, String)> {
+            let first = self.named.partition_point(|(n, _)| n.start < at.start);
+            self.named[first..].iter().take_while(|(n, _)| n.end <= at.end).cloned().collect()
+        }
+
+        /// Plain text, written at a place in the source.
+        fn plain(&mut self, text: &str, at: Range<usize>, mut pills: Vec<(Range<usize>, String)>, cx: &App) {
+            let Some(written) = self.raw.get(at.clone()) else { return };
+            for (range, url) in (self.find)(text) {
+                let Some(said) = text.get(range.clone()) else { continue };
+                // (as far into it as in the source; or, with a \* in it or a quote's next line, the one that has as many
+                // that read the same before it)
+                let start = if written == text {
+                    Some(range.start)
+                } else {
+                    written.match_indices(said).nth(text[..range.start].matches(said).count()).map(|(i, _)| i)
+                };
+                let Some(start) = start.map(|start| at.start + start) else { continue };
+                let here = start..start + said.len();
+                if pills.iter().any(|(p, _)| p.start < here.end && here.start < p.end) {
+                    continue;
+                }
+                if let Some(pill) = super::hooks::link_pill(&url, said, true, cx) {
+                    pills.push((here, pill.copied.to_string()));
+                }
+            }
+            pills.sort_by_key(|(at, _)| at.start);
+            self.out.extend(pills);
+        }
+
+        /// A line's parts, or blocks: those between an HTML tag and its end (<a>, </a>) with that tag's look.
+        fn all(&mut self, nodes: &[Node], in_code: bool, cx: &App) {
+            let tags: Vec<_> = nodes.iter().enumerate().filter_map(|(n, node)| match node {
+                Node::Html(html) => Some((n, html::tag(&html.value)?)),
+                _ => None,
+            }).collect();
+            let looks = if tags.is_empty() { Vec::new() } else { html::looks_between(tags) };
+            let mut n = 0;
+            while let Some(node) = nodes.get(n) {
+                if let Some((range, link)) = looks.iter().find_map(|(r, mark)| Some((r, mark.link.as_ref()?)).filter(|(r, _)| r.start == n)) {
+                    self.link(at(node).start..at(&nodes[range.end]).end, &link.url, &nodes[n + 1..range.end], cx);
+                    n = range.end + 1;
+                    continue;
+                }
+                self.one(node, in_code || looks.iter().any(|(r, mark)| mark.code && r.contains(&n)), cx);
+                n += 1;
+            }
+        }
+
+        fn one(&mut self, node: &Node, in_code: bool, cx: &App) {
+            let at = at(node);
+            match node {
+                Node::Link(link) => self.link(at, &link.url, &link.children, cx),
+                Node::LinkReference(link) => {
+                    let url = self.defined.iter().rfind(|(name, _)| *name == link.identifier).map(|(_, url)| url.clone());
+                    self.link(at, &url.unwrap_or_default(), &link.children, cx);
+                }
+                Node::Text(text) if !in_code => {
+                    let named = self.named(&at);
+                    self.plain(&text.value, at, named, cx);
+                }
+                Node::Text(_) | Node::InlineCode(_) => {
+                    let named = self.named(&at);
+                    self.out.extend(named);
+                }
+                // (<module>, Vec<String>: words)
+                Node::Html(html) if !in_code && !is_html(&html.value) => self.plain(&html.value, at, Vec::new(), cx),
+                _ => self.all(node.children().map_or(&[], |c| c), in_code, cx),
+            }
+        }
+    }
+
+    let Ok(root) = markdown::to_mdast(raw, &markdown::ParseOptions::gfm()) else { return raw.to_owned() };
+    let mut pills = Pills { raw, find: &find, named, defined: Vec::new(), last: None, out: Vec::new() };
+    defined(&root, &mut pills.defined);
+    pills.one(&root, false, cx);
+    let (mut text, mut at) = (String::with_capacity(raw.len()), 0);
+    for (range, copied) in pills.out {
+        let Some(before) = raw.get(at..range.start) else { continue };
+        text.push_str(before);
+        text.push_str(&copied);
+        at = range.end;
+    }
+    text.push_str(raw.get(at..).unwrap_or_default());
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Out of sight, a pill's link is copied as what it stands for, wherever it's written; all else as it's written.
+    #[gpui::test]
+    fn markdown_out_of_sight_has_its_pills_as_theyre_copied(cx: &mut gpui::TestAppContext) {
+        cx.update(crate::init);
+        // (each #N a link to /N; those of ten or more pills)
+        let find = |text: &str| -> Vec<(Range<usize>, String)> {
+            text.match_indices('#')
+                .map(|(i, _)| i..i + 1 + text[i + 1..].bytes().take_while(u8::is_ascii_digit).count())
+                .filter(|at| at.len() > 1)
+                .map(|at| (at.clone(), format!("/{}", &text[at.start + 1..at.end])))
+                .collect()
+        };
+        crate::text::set_link_pills(|url, said, found, _| {
+            let copied = if found { said[1..].to_owned() } else { format!("page{url}") };
+            url.strip_prefix('/')?.parse::<u32>().ok().filter(|n| *n > 9).map(|_| Pill { copied: copied.into(), ..pill(Vec::new()) })
+        });
+        cx.update(|cx| {
+            let copied = |raw: &str| copied_markdown(raw, find, Vec::new(), cx);
+            for (raw, want) in [
+                ("no links, *é*\n\n- a\n- b", "no links, *é*\n\n- a\n- b"),
+                ("é #12, #3 and **#14**", "é 12, #3 and **14**"),
+                ("`#12` and [*the* #12](/12)[x](/3)", "`#12` and page/12[x](/3)"),
+                ("```\n#12\n```\n> a\n> #12\n\n| a | #13 |\n|---|---|\n| #14 | b |", "```\n#12\n```\n> a\n> 12\n\n| a | 13 |\n|---|---|\n| 14 | b |"),
+                ("a\\* b #12", "a\\* b 12"),
+                ("[in][p]\n\n[p]: /15", "page/15\n\n[p]: /15"),
+                ("[in][p]\n\n[p]: /15\n\n[p]: /16", "page/16\n\n[p]: /15\n\n[p]: /16"),
+                // (a line read otherwise than it's written: each its own, though another is written like it)
+                ("- a#120 and #3#12 is\n  in, so #12", "- a120 and #312 is\n  in, so 12"),
+                ("- #1\n  and #12", "- #1\n  and 12"),
+                // (one address, written in two parts; a picture's; a blank one)
+                ("[a](/12)[b](/12) [c](/12)", "page/12 page/12"),
+                ("[![CI](x.png)](/12) #12", "[![CI](x.png)](/12) 12"),
+                // (HTML's tags in a line; what isn't one is words; a block of them as it's written)
+                ("in <a href=\"/12\">#12 <b>b</b></a>, <code>#12</code> and <b>#12</b>", "in page/12, <code>#12</code> and <b>12</b>"),
+                ("<result>\nMerged #12\n</result>", "<result>\nMerged 12\n</result>"),
+                ("<details>\n<summary>#12</summary>\n</details>", "<details>\n<summary>#12</summary>\n</details>"),
+            ] {
+                assert_eq!(copied(raw), want);
+            }
+            // (the app's own, over one found; not in a link)
+            let named = vec![(0..4, "one".to_owned()), (12..14, "two".to_owned())];
+            assert_eq!(copied_markdown("a #12 and [b #13](/13)", find, named, cx), "one2 and page/13");
+            // (in a line's code, not in a block of it)
+            let named = vec![(0..5, "one".to_owned()), (11..14, "two".to_owned())];
+            assert_eq!(copied_markdown("`abc`\n\n    abc", find, named, cx), "one\n\n    abc");
+        });
+    }
 
     fn pill(edits: Vec<(Range<usize>, String)>) -> Pill {
         let room = PillRoom { before: px(4.), gap: px(3.), after: px(5.), radius: px(4.) };

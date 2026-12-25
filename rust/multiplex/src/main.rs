@@ -97,6 +97,8 @@ fn main() -> ExitCode {
         eprintln!("{why}");
         return ExitCode::FAILURE;
     }
+    #[cfg(target_os = "linux")]
+    client_core::startup::graphics_can_draw();
     #[cfg(unix)]
     if !launch.empty {
         let argv = (!launch.command.is_empty()).then_some(launch.command.as_slice());

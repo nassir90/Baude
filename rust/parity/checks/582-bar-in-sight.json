@@ -1,0 +1,7 @@
+{
+ "id": "582-bar-in-sight",
+ "rows": [],
+ "feature": "The left bar costs the same to draw however many chats it lists",
+ "check": "Given over 1,000 chats over two hosts, in groups, one a Bot with children, when the left bar is drawn, scrolled, filtered or a group of it folded, then only the chats in sight (and at most a screenful past them) are laid out, and a frame takes about as long as with 20 chats. Given the bar scrolled partway, when a chat out of sight comes up to the top as it's written in, or a group above is folded, then the rows in sight stay where they are; at its very top it stays at the top. Folding a group whose heading is in sight leaves the heading where it is. A wheel goes all the way to the last chat and back to the first. Tab goes from one group's arrow to the next, scrolling to it if it's out of sight, and Shift+Tab back. Every row looks as it did: nested lines, the open chat, chats picked with Ctrl/⌘ or Shift, a drag's target, a theme's cards.",
+ "gpui": "scene bar-cost:PX (frames drawn and their work, at rest, scrolled, chats opened, filtered, folded), bar-scrolled:PX for a picture partway down; tests in shell/session_list.rs"
+}

@@ -501,26 +501,31 @@ fun MarkdownView(text: String, color: Color = LocalBaude.current.fg, under: Colo
     }
 }
 
+/** A block's words: its inline markdown, its pills, and what's being found in it shaded. */
+@Composable
+private fun Words(text: String, style: androidx.compose.ui.text.TextStyle, color: Color, modifier: Modifier = Modifier) =
+    Found(rememberInline(text, pills = true)) { shown, spot, laid -> PillText(shown, style, color, modifier.then(spot), onTextLayout = laid) }
+
 /** One of its blocks: on its own, so that one that's the same as it was isn't drawn again as the text grows. */
 @Composable
 private fun BlockView(b: Block, markerWidth: androidx.compose.ui.unit.Dp, color: Color, under: Color) {
     val c = LocalBaude.current
     when (b) {
-        is Block.Para -> PillText(rememberInline(remember(b) { b.lines.joinToString("\n") }, pills = true).found(), style = Type.body, color = color)
-        is Block.Heading -> PillText(rememberInline(b.text, pills = true).found(), color = color, style = Type.body.copy(
+        is Block.Para -> Words(remember(b) { b.lines.joinToString("\n") }, Type.body, color)
+        is Block.Heading -> Words(b.text, color = color, style = Type.body.copy(
             fontSize = Type.body.fontSize * when (b.level) { 1 -> Tokens.Markdown.h1.toFloat(); 2 -> Tokens.Markdown.h2.toFloat(); else -> 1f },
             fontWeight = FontWeight.Bold))
         is Block.Item -> Row(Modifier.padding(start = Tokens.Markdown.itemStart + Tokens.Markdown.indentStep * b.depth),
             horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(b.marker, style = Type.body.copy(fontWeight = FontWeight.Bold), color = color,
                 textAlign = TextAlign.End, modifier = Modifier.widthIn(min = markerWidth).alpha(Tokens.Markdown.markerOpacity.toFloat()))
-            PillText(rememberInline(b.text, pills = true).found(), style = Type.body, color = color, modifier = Modifier.weight(1f))
+            Words(b.text, Type.body, color, modifier = Modifier.weight(1f))
         }
         is Block.Quote -> Row(Modifier.height(IntrinsicSize.Min)) {
             Box(Modifier.width(Tokens.Markdown.quoteRule).fillMaxHeight()
                 .background(c.fg.copy(alpha = c.fg.alpha * Tokens.Markdown.quoteRuleOpacity.toFloat())))
             Spacer(Modifier.width(Tokens.Markdown.quotePad - Tokens.Markdown.quoteRule))
-            PillText(rememberInline(b.text, pills = true).found(), style = Type.body, color = color,
+            Words(b.text, Type.body, color,
                 modifier = Modifier.weight(1f).alpha(Tokens.Markdown.quoteOpacity.toFloat()))
         }
         Block.Rule -> Box(Modifier.padding(vertical = Tokens.Markdown.ruleGap).fillMaxWidth().height(1.dp).background(c.rule))

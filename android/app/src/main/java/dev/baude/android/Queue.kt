@@ -340,12 +340,20 @@ object Queue {
     /** The open chat's draft kept on disk, as it changes. */
     fun save(chat: Chat) {
         val d = draftOf(chat)
-        val key = "${chat.hostId}/${chat.sid}"
+        val key = keyOf(chat)
         io.execute { try { write(key, d) } catch (_: Exception) { } }
     }
 
     /** A chat left: its draft kept, as its box has it again. */
-    fun keepDraft(chat: Chat) = setDraft("${chat.hostId}/${chat.sid}", draftOf(chat))
+    fun keepDraft(chat: Chat) = setDraft(keyOf(chat), draftOf(chat))
+
+    /** What a chat's draft is kept under: Meta's its own, whatever host and session its conversation is on. */
+    private fun keyOf(chat: Chat) = if (chat.sender != null) META else "${chat.hostId}/${chat.sid}"
+
+    /** What Meta's box had, the app made again. */
+    fun takeMeta(): String? = Mesh.drafts.remove(META)?.text?.ifBlank { null }
+
+    private const val META = "meta"
 
     /** The draft kept for a chat opened: under its key, or its machine's as a member's. */
     fun takeDraft(hostId: String, sid: String, machine: String?): Mesh.Draft? {

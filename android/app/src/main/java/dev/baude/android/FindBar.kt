@@ -6,19 +6,27 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
@@ -26,9 +34,15 @@ import androidx.compose.ui.input.key.isShiftPressed
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 
 /** Find in a chat: its bar over the transcript, shown by a chat's ⋮ menu; its matches shaded. */
@@ -47,8 +61,8 @@ val LocalFind = compositionLocalOf { "" }
 val LocalFindCurrent = compositionLocalOf<Line?> { null }
 val LocalFindLine = compositionLocalOf<Line?> { null }
 
-/** Where a match is: the line it's in. */
-class Match(val line: Line, val lineIndex: Int)
+/** Where a match is: the line it's in, and which of its matches it is. */
+class Match(val line: Line, val lineIndex: Int, val nth: Int)
 
 private fun texts(chat: Chat, line: Line): List<String> = when (line.kind) {
     "you", "bot", "note", "error" -> listOf(line.text)
@@ -63,17 +77,19 @@ private fun texts(chat: Chat, line: Line): List<String> = when (line.kind) {
 fun findMatches(chat: Chat, query: String): List<Match> {
     if (query.isBlank()) return emptyList()
     val out = ArrayList<Match>()
-    for ((i, line) in chat.lines.withIndex()) for (t in texts(chat, line)) {
-        var from = 0
-        while (out.size < Find.MOST) {
-            val j = t.indexOf(query, from, ignoreCase = true)
-            if (j < 0) break
-            out.add(Match(line, i))
-            from = j + query.length
+    for ((i, line) in chat.lines.withIndex()) {
+        var nth = 0
+        for (t in texts(chat, line)) for (at in placesOf(query, t)) {
+            if (out.size == Find.MOST) return out
+            out.add(Match(line, i, nth++))
         }
     }
     return out
 }
+
+/** Where a query starts in a text, any case, one after another. */
+private fun placesOf(query: String, text: String) = generateSequence(text.indexOf(query, ignoreCase = true)) {
+    text.indexOf(query, it + query.length, ignoreCase = true) }.takeWhile { it >= 0 }
 
 /** The rows a chat's list has before its lines: the spinner, while there's more before them to read (Mesh.readEarlier). */
 fun earlierRows(chat: Chat): Int = if (chat.earlier.value) 1 else 0
@@ -85,22 +101,65 @@ fun itemIndex(chat: Chat, lineIndex: Int): Int {
     return items - 1
 }
 
-/** A text with what's being found in it shaded: every match, the stepped-to line's more. */
-@Composable
-fun AnnotatedString.found(): AnnotatedString {
-    val q = LocalFind.current
-    if (q.isBlank()) return this
-    val c = LocalBaude.current
-    val current = LocalFindCurrent.current != null && LocalFindCurrent.current === LocalFindLine.current
-    val b = AnnotatedString.Builder(this)
-    var from = 0
-    while (true) {
-        val j = text.indexOf(q, from, ignoreCase = true)
-        if (j < 0) break
-        b.addStyle(SpanStyle(background = c.accent.copy(alpha = if (current) 0.5f else 0.25f)), j, j + q.length)
-        from = j + q.length
+/** One text drawn in the line stepped to: where its matches start in it, and where it's drawn. */
+class FindSpot(val starts: List<Int>) {
+    val requester = BringIntoViewRequester()
+    var layout: TextLayoutResult? = null
+    var at: LayoutCoordinates? = null
+}
+
+/** The texts drawn in the line stepped to that have what's being found, and the match that's stepped to. */
+class FindSpots {
+    val spots = ArrayList<FindSpot>()
+    var current by mutableStateOf<Pair<FindSpot, Int>?>(null) // (its text, and which of that text's)
+
+    /** The line's nth match shaded as the one, and scrolled into view below what's covered at the top, a code block's
+     * own scrolling too. Is it drawn? */
+    suspend fun bring(nth: Int, covered: Float): Boolean {
+        repeat(FRAMES) {
+            withFrameNanos { }
+            val drawn = spots.filter { it.layout != null && it.at?.isAttached == true }
+                .sortedWith(compareBy({ it.at!!.positionInRoot().y }, { it.at!!.positionInRoot().x }))
+            if (drawn.isEmpty()) return@repeat
+            // (the message's own text may have some that aren't drawn, a link's address: the last there is)
+            val (spot, i) = drawn.flatMap { s -> s.starts.indices.map { s to it } }.let { it[nth.coerceAtMost(it.size - 1)] }
+            current = spot to i
+            val layout = spot.layout!!
+            val box = layout.getBoundingBox(spot.starts[i].coerceAtMost(layout.layoutInput.text.length - 1))
+            spot.requester.bringIntoView(Rect(box.left, box.top - covered - box.height, box.right, box.bottom + box.height))
+            return true
+        }
+        return false
     }
-    return b.toAnnotatedString()
+
+    private companion object {
+        const val FRAMES = 5
+    }
+}
+
+val LocalFindSpots = compositionLocalOf<FindSpots?> { null }
+
+/** A text drawn with what's being found in it shaded, the match stepped to more: draw, with it so, what's put on it
+ * (inside any padding) and what's told its layout. */
+@Composable
+fun Found(text: AnnotatedString, draw: @Composable (AnnotatedString, Modifier, (TextLayoutResult) -> Unit) -> Unit) {
+    val q = LocalFind.current
+    val starts = remember(q, text) { if (q.isBlank()) emptyList() else placesOf(q, text.text).toList() }
+    val line = LocalFindLine.current
+    val spots = LocalFindSpots.current?.takeIf { starts.isNotEmpty() && line != null && LocalFindCurrent.current === line }
+    val spot = remember(starts) { FindSpot(starts) }
+    DisposableEffect(spots, spot) {
+        spots?.spots?.add(spot)
+        onDispose { spots?.spots?.remove(spot) }
+    }
+    val accent = LocalBaude.current.accent
+    val current = spots?.current?.takeIf { it.first === spot }?.second
+    val shaded = remember(text, starts, current, accent) {
+        if (starts.isEmpty()) text else AnnotatedString.Builder(text).apply {
+            starts.forEachIndexed { i, at -> addStyle(SpanStyle(background = accent.copy(alpha = if (i == current) 0.5f else 0.25f)), at, at + q.length) }
+        }.toAnnotatedString()
+    }
+    draw(shaded, if (spots == null) Modifier else Modifier.bringIntoViewRequester(spot.requester).onGloballyPositioned { spot.at = it }) { spot.layout = it }
 }
 
 /** The bar: a field, how many and which, previous and next, and close. */
@@ -111,6 +170,8 @@ fun FindBar(chat: Chat, matches: List<Match>, modifier: Modifier = Modifier) {
     val q = Find.query[key].orEmpty()
     val at = (Find.at[key] ?: 0).coerceIn(0, maxOf(0, matches.size - 1))
     val focus = remember { FocusRequester() }
+    var field by remember { mutableStateOf(TextFieldValue(q, TextRange(0, q.length))) } // (opened: its text selected)
+    if (field.text != q) field = TextFieldValue(q, TextRange(q.length))
     LaunchedEffect(Unit) { focus.requestFocus() }
     fun step(d: Int) { if (matches.isNotEmpty()) Find.at[key] = (at + d + matches.size) % matches.size }
     fun close() { Find.open[key] = false }
@@ -120,7 +181,10 @@ fun FindBar(chat: Chat, matches: List<Match>, modifier: Modifier = Modifier) {
         Box(Modifier.weight(1f).background(c.fg.copy(alpha = 0.08f), androidx.compose.foundation.shape.RoundedCornerShape(8.dp))
             .padding(horizontal = 10.dp, vertical = 8.dp)) {
             if (q.isEmpty()) Text(Wording.Find.placeholder, style = Type.body, color = c.dim)
-            BasicTextField(q, { Find.query[key] = it; Find.at[key] = 0 }, singleLine = true, textStyle = Type.body.copy(color = c.fg),
+            BasicTextField(field, { now ->
+                field = now
+                if (now.text != q) { Find.query[key] = now.text; Find.at[key] = 0 }
+            }, singleLine = true, textStyle = Type.body.copy(color = c.fg),
                 cursorBrush = SolidColor(c.accentBg), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { step(1) }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus).onPreviewKeyEvent { e ->

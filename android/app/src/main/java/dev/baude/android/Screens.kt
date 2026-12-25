@@ -116,7 +116,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         session?.elsewhere == true || // (Claude Desktop's, Desktop writing it now: till it's done, ChatBanner says so)
         !chat.chrome.writes.value // (its host lets this phone only read it)
     // (the chat's own, whatever host or session it's on now: one moved to another host keeps what's written, #815)
-    var text by androidx.compose.runtime.saveable.rememberSaveable(chat) { mutableStateOf("") }
+    var text by chat::typed
     val files = chat.files
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         take(ctx, chat, uris)
@@ -126,7 +126,6 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         text = back + (if (text.isBlank()) "" else "\n\n" + text)
         chat.edit.value = null
     }
-    LaunchedEffect(text) { chat.typed = text }
     LaunchedEffect(text, chat.queued.size, files.size) { // (the draft kept on disk as it changes)
         kotlinx.coroutines.delay(400)
         Queue.save(chat)
@@ -140,8 +139,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         text = now
         chat.draft.value = null
     }
-    LaunchedEffect(chat, text) { // (its host's draft: dirty as it's written, saved a moment after typing stops, at
-        chat.typed = text          // once as the box empties)
+    LaunchedEffect(chat, text) { // (its host's draft: dirty as it's written, saved a moment after typing stops, at once
+        // as the box empties)
         val markdown = toMarkdown(text)
         if (chat.sender != null || chat.reverting != null) return@LaunchedEffect
         if (chat.boxText.value != null) return@LaunchedEffect // (its host's draft not in the box yet: what's there isn't it)
@@ -173,7 +172,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     var reverting by chat::reverting
     val canRevert = own?.can?.invoke() ?: (takes(at, "control") && chat.sender == null)
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
-    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text)) }
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text,
+        androidx.compose.ui.text.TextRange(text.length))) }
     if (field.text != text) { // (put in from outside: its bullets made as typed ones are)
         field = makeBullets(androidx.compose.ui.text.input.TextFieldValue(text, androidx.compose.ui.text.TextRange(text.length)))
         if (field.text != text) text = field.text
@@ -185,7 +185,6 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         field = makeBullets(androidx.compose.ui.text.input.TextFieldValue(put,
             androidx.compose.ui.text.TextRange(at(was.selection.start), at(was.selection.end)), null))
         text = field.text
-        chat.typed = field.text
         chat.putText = toMarkdown(field.text)
         chat.boxText.value = null
     }
@@ -342,19 +341,25 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val findKey = Find.key(chat)
     val finding = Find.open[findKey] == true && chat.sender == null
     val findQuery = if (finding) Find.query[findKey].orEmpty() else ""
-    var findBarHeight by remember { mutableStateOf(0.dp) } // (what the bar covers at the top: the match scrolled below it)
+    var findBarHeight by remember { mutableStateOf(0.dp) } // (what the bar covers at the top: the chat begins below it)
     val matches = remember(findQuery, chat.lines.size) { findMatches(chat, findQuery) }
     val findAt = (Find.at[findKey] ?: 0).coerceIn(0, maxOf(0, matches.size - 1))
-    LaunchedEffect(findQuery, findAt, matches.size) { // (stepped to: scrolled into view)
-        matches.getOrNull(findAt)?.let { follow = false; list.animateScrollToItem(itemIndex(chat, it.lineIndex) + earlierRows(chat), -with(density) { findBarHeight.toPx().toInt() }) }
+    val spots = remember(chat) { FindSpots() }
+    LaunchedEffect(findQuery, findAt, matches.size) { // (stepped to: its message in view, then the match itself in it)
+        spots.current = null
+        val match = matches.getOrNull(findAt) ?: return@LaunchedEffect
+        follow = false
+        val row = itemIndex(chat, match.lineIndex) + earlierRows(chat)
+        if (list.layoutInfo.visibleItemsInfo.none { it.index == row }) list.animateScrollToItem(row)
+        if (!spots.bring(match.nth, with(density) { findBarHeight.toPx() })) list.animateScrollToItem(row)
     }
     androidx.compose.runtime.CompositionLocalProvider(LocalImageOpener provides openImage,
         LocalImageItem provides { key: String -> Viewer.item(chat, key) }, LocalFind provides findQuery,
-        LocalFindCurrent provides matches.getOrNull(findAt)?.line) {
+        LocalFindCurrent provides matches.getOrNull(findAt)?.line, LocalFindSpots provides spots) {
     Column(Modifier.fillMaxSize().inside(c)) {
         BoxWithConstraints(Modifier.weight(1f).fillMaxWidth().onGloballyPositioned { boxX = it.positionInRoot().x }) {
         val side = if (Settings.fullWidth.value) 0.dp else (maxWidth - chatColumn(maxWidth)) / 2
-        Conversation(chat, name, session, working, list, side, Modifier.then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader),
+        Conversation(chat, name, session, working, list, side, if (finding) findBarHeight else 0.dp, Modifier.then(bench).alpha(if (placed) 1f else 0f).nestedScroll(reader),
             follow = { follow = it }, revealed = revealed, reveal = { revealed = it }, revert = if (!canRevert) null else { line ->
                 revealed = null
                 if (chat.reverting?.asked != true) {
@@ -459,7 +464,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             val reply = Replying.of(chat)
             val ordinary = host && reply == null && reverting == null
             val voice = rememberVoiceInput(reply ?: reverting ?: chat, chat, name, follows = ordinary,
-                text = { text }, write = { text = it; chat.typed = it }, restoreFocus = { keyboardBack() }) send@{ now ->
+                text = { text }, write = { text = it }, restoreFocus = { keyboardBack() }) send@{ now ->
                 if (text.isBlank() && files.isEmpty()) {
                     if (now && ordinary) chat.queued.lastOrNull()?.let { Queue.sendNow(chat, it) }
                     return@send
@@ -631,17 +636,17 @@ internal var conversationsDrawn = 0
 
 /** A chat's conversation: its lines, what's being said, what's asked and what's queued. On its own, so that a key pressed
  * in the box, which the page is composed again for, isn't a reason to compose this. revert: a message of yours taken
- * back, if it can be; revealed: the one whose button for it is shown. */
+ * back, if it can be; revealed: the one whose button for it is shown; top: what a bar covers of it. */
 @Composable
 private fun Conversation(chat: Chat, name: String, session: Msg.Session?, working: Boolean, list: androidx.compose.foundation.lazy.LazyListState,
-                         side: androidx.compose.ui.unit.Dp, modifier: Modifier, follow: (Boolean) -> Unit, revealed: String?,
+                         side: androidx.compose.ui.unit.Dp, top: androidx.compose.ui.unit.Dp, modifier: Modifier, follow: (Boolean) -> Unit, revealed: String?,
                          reveal: (String?) -> Unit, revert: ((Line) -> Unit)?) {
     androidx.compose.runtime.SideEffect { conversationsDrawn++ }
     val density = LocalDensity.current
     LazyColumn(modifier.fillMaxSize().selectionAutoScroll(list, follow).onSizeChanged {
         CodeBlocks.maxHeight = CodeBlocks.forChat(with(density) { it.height.toDp() })
     }, state = list,
-        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = Gap.chatH + side, vertical = Gap.chatV),
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(Gap.chatH + side, Gap.chatV + top, Gap.chatH + side, Gap.chatV),
         verticalArrangement = Arrangement.spacedBy(Gap.messageGap)) {
         val taken = chat.reverting?.let { r -> chat.lines.indexOfFirst { it.kind == "you" && it.uuid == r.uuid }.takeIf { it >= 0 } }
         val shown = if (taken != null) chat.lines.take(taken) else chat.lines

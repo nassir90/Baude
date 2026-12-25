@@ -138,7 +138,7 @@ class Chat(hostId: String, sid: String) {
     var queueRev = -1L                        // (its host's queue: the last revision it's said, Mesh.queueIn)
     var stopAsked = false                     // (the turn was stopped: its queue stays)
     val edit = mutableStateOf<String?>(null)  // (a queued message's revert: text for the box, before what's written)
-    var typed = ""                            // (what's in the box, kept as it's written)
+    var typed by mutableStateOf("")           // (what's in the box: the chat's, on every page that shows it, and as one's made anew)
     val boxText = mutableStateOf<String?>(null) // (text for the box in place of what's there: its host's draft)
     val sync = HostDraft("session") { this.sid } // (its box's draft, as its host keeps it: every box's rules, Mesh.bindDraft)
     val head get() = sync.head

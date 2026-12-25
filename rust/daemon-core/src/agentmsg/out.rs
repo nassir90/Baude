@@ -270,14 +270,13 @@ pub(crate) enum System {
     BaudeContext {
         usage: ContextUsage,
     },
-    /// What pi added to its session, for the host to keep (proxied.rs's PiSession): pi's own, passed on unread.
     /// A note the apps show in the chat.
     Informational { content: String },
-    BaudePiSession {
-        header: Value,
-        from: Value,
-        entries: Value,
-    },
+    /// What pi added to its session, for the host to keep.
+    BaudePiSession(crate::proxied::PiNotice),
+    /// The same, not as it's known: the host says it couldn't be kept.
+    #[serde(rename = "baude_pi_session")]
+    UnreadPiSession {},
     CodexTurnStarted {
         session_id: Option<String>,
     },

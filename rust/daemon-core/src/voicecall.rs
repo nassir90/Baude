@@ -10,13 +10,15 @@ use std::{
 };
 
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{ChildStdin, Command},
     sync::mpsc,
 };
 
+use crate::agentmsg::out::RpcId;
 use crate::given;
 use crate::server::{Sender, send_on};
 
@@ -25,9 +27,9 @@ use crate::server::{Sender, send_on};
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 struct Rpc {
-    /// Its number (Some(None): given as null), said back as it came when it's a request of Codex's.
-    #[serde(deserialize_with = "given::present")]
-    id: Option<Option<Value>>,
+    /// Its number (Some(None): given as null, or as neither a whole number nor text), said back as it came when it's a request of Codex's.
+    #[serde(deserialize_with = "id_given")]
+    id: Option<Option<RpcId>>,
     #[serde(deserialize_with = "given::string")]
     method: Option<String>,
     /// Whether it has a method at all (a string or not): a request or notice, not an answer.
@@ -39,6 +41,10 @@ struct Rpc {
     result: RpcResult,
     #[serde(deserialize_with = "given::object")]
     error: RpcError,
+}
+
+fn id_given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<RpcId>>, D::Error> {
+    given::lenient(d).map(Some)
 }
 
 impl Rpc {
@@ -55,7 +61,10 @@ impl Rpc {
 
     /// Its number, if it's a whole one.
     fn number(&self) -> Option<u64> {
-        self.id.clone().flatten().and_then(|id| id.as_u64())
+        match self.id {
+            Some(Some(RpcId::Num(n))) => n.try_into().ok(),
+            _ => None,
+        }
     }
 }
 
@@ -87,9 +96,9 @@ struct RpcResult {
     thread: Named,
     #[serde(deserialize_with = "given::string")]
     selected: Option<String>,
-    /// (None: not a list; its items read as Voices where they are)
+    /// (None: not a list)
     #[serde(deserialize_with = "given::lenient")]
-    voices: Option<Vec<Value>>,
+    voices: Option<Vec<given::Lenient<given::Object<Voice>>>>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -120,6 +129,95 @@ struct Voice {
 struct RpcError {
     #[serde(deserialize_with = "given::string")]
     message: Option<String>,
+}
+
+/// A line for Codex's app-server: a call (id) or a notice.
+#[derive(Serialize)]
+struct Line<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<u64>,
+    #[serde(flatten)]
+    asked: Asked<'a>,
+}
+
+impl<'a> Line<'a> {
+    fn call(id: u64, asked: Asked<'a>) -> Self {
+        Self { id: Some(id), asked }
+    }
+}
+
+/// What Codex's app-server is asked, by its method.
+#[derive(Serialize)]
+#[serde(tag = "method", content = "params", rename_all_fields = "camelCase")]
+enum Asked<'a> {
+    #[serde(rename = "initialize")]
+    Initialize { client_info: ClientInfo, capabilities: Capabilities },
+    #[serde(rename = "initialized")]
+    Initialized,
+    #[serde(rename = "account/read")]
+    Account {},
+    #[serde(rename = "account/voiceSettings/read")]
+    VoiceSettings {},
+    #[serde(rename = "account/voiceSettings/write")]
+    PickVoice { voice: &'a str },
+    #[serde(rename = "thread/start")]
+    StartThread {
+        ephemeral: bool,
+        sandbox: &'static str,
+        approval_policy: &'static str,
+        developer_instructions: &'static str,
+    },
+    #[serde(rename = "thread/realtime/start")]
+    StartVoice {
+        thread_id: &'a str,
+        version: &'static str,
+        output_modality: &'static str,
+        include_startup_context: bool,
+        client_managed_handoffs: bool,
+        prompt: &'static str,
+        transport: Transport<'a>,
+    },
+    #[serde(rename = "thread/realtime/appendSpeech")]
+    Speak { thread_id: &'a str, text: &'a str },
+    #[serde(rename = "thread/realtime/stop")]
+    StopVoice { thread_id: &'a str },
+}
+
+#[derive(Serialize)]
+struct ClientInfo {
+    name: &'static str,
+    version: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Capabilities {
+    experimental_api: bool,
+}
+
+#[derive(Serialize)]
+struct Transport<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    sdp: &'a str,
+}
+
+const INITIALIZE: Asked = Asked::Initialize {
+    client_info: ClientInfo { name: "baude_voice", version: "0.1.0" },
+    capabilities: Capabilities { experimental_api: true },
+};
+
+/// A request of Codex's own, refused.
+#[derive(Serialize)]
+struct Refused {
+    id: Option<RpcId>,
+    error: Refusal,
+}
+
+#[derive(Serialize)]
+struct Refusal {
+    code: i64,
+    message: &'static str,
 }
 
 /// What a call's asked for while it runs.
@@ -171,8 +269,10 @@ fn event(
     }
 }
 
-async fn write(pipe: &mut ChildStdin, msg: Value) -> std::io::Result<()> {
-    pipe.write_all(format!("{msg}\n").as_bytes()).await
+async fn write(pipe: &mut ChildStdin, line: impl Serialize) -> std::io::Result<()> {
+    let mut line = serde_json::to_vec(&line)?;
+    line.push(b'\n');
+    pipe.write_all(&line).await
 }
 
 /// voice_call: the call run till it closes, the head stops it or the connection goes.
@@ -330,7 +430,7 @@ async fn run(
     let mut input = child.stdin.take().ok_or("Codex has no input")?;
     let mut lines = BufReader::new(child.stdout.take().ok_or("Codex has no output")?).lines();
     let io = |e: std::io::Error| format!("Codex: {e}");
-    write(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"baude_voice","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).await.map_err(io)?;
+    write(&mut input, Line::call(1, INITIALIZE)).await.map_err(io)?;
     let (mut thread, mut id, mut ready) = (String::new(), 4u64, false);
     let mut partial = String::new();
     // (replies given it before the call's up: said once it is, as the desktop's voice keeps them)
@@ -340,7 +440,7 @@ async fn run(
     loop {
         if ready && let Some(text) = pending.pop_front() {
             id += 1;
-            write(&mut input, json!({"id":id,"method":"thread/realtime/appendSpeech","params":{"threadId":thread,"text":text}})).await.map_err(io)?;
+            write(&mut input, Line::call(id, Asked::Speak { thread_id: &thread, text: &text })).await.map_err(io)?;
             continue;
         }
         let line = tokio::select! {
@@ -351,7 +451,7 @@ async fn run(
                     Some(Ask::Say(_)) => {}
                     Some(Ask::Stop) | None => {
                         if !thread.is_empty() {
-                            let _ = write(&mut input, json!({"id":id + 1,"method":"thread/realtime/stop","params":{"threadId":thread}})).await;
+                            let _ = write(&mut input, Line::call(id + 1, Asked::StopVoice { thread_id: &thread })).await;
                         }
                         return Ok(());
                     }
@@ -404,33 +504,41 @@ async fn run(
             }
             // (Codex asking for something it may not do here: refused, as the desktop's voice refuses it)
             Some(_) if msg.id.is_some() => {
-                let error = json!({"code":-32601,"message":"Use the Baude chat for actions"});
-                write(&mut input, json!({"id":msg.id.clone().flatten(),"error":error}))
+                let error = Refusal { code: -32601, message: "Use the Baude chat for actions" };
+                write(&mut input, Refused { id: msg.id.clone().flatten(), error })
                     .await
                     .map_err(io)?;
             }
             Some(_) => {}
             None => match msg.number() {
                 Some(1) => {
-                    write(&mut input, json!({"method":"initialized"}))
-                        .await
-                        .map_err(io)?;
-                    write(
-                        &mut input,
-                        json!({"id":2,"method":"account/read","params":{}}),
-                    )
-                    .await
-                    .map_err(io)?;
+                    write(&mut input, Line { id: None, asked: Asked::Initialized }).await.map_err(io)?;
+                    write(&mut input, Line::call(2, Asked::Account {})).await.map_err(io)?;
                 }
                 Some(2) => {
                     if msg.result.account.kind.as_deref() != Some("chatgpt") {
                         return Err("Sign into Codex using ChatGPT on this host first".to_owned());
                     }
-                    write(&mut input, json!({"id":3,"method":"thread/start","params":{"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never","developerInstructions":INSTRUCTIONS}})).await.map_err(io)?;
+                    let start = Asked::StartThread {
+                        ephemeral: true,
+                        sandbox: "read-only",
+                        approval_policy: "never",
+                        developer_instructions: INSTRUCTIONS,
+                    };
+                    write(&mut input, Line::call(3, start)).await.map_err(io)?;
                 }
                 Some(3) => {
                     thread = msg.result.thread.id.clone().ok_or("Codex started no thread")?;
-                    write(&mut input, json!({"id":4,"method":"thread/realtime/start","params":{"threadId":thread,"version":"v3","outputModality":"audio","includeStartupContext":false,"clientManagedHandoffs":true,"prompt":PROMPT,"transport":{"type":"webrtc","sdp":asked.sdp}}})).await.map_err(io)?;
+                    let start = Asked::StartVoice {
+                        thread_id: &thread,
+                        version: "v3",
+                        output_modality: "audio",
+                        include_startup_context: false,
+                        client_managed_handoffs: true,
+                        prompt: PROMPT,
+                        transport: Transport { kind: "webrtc", sdp: &asked.sdp },
+                    };
+                    write(&mut input, Line::call(4, start)).await.map_err(io)?;
                 }
                 _ => {}
             },
@@ -462,7 +570,7 @@ pub(crate) async fn settings(
         let mut input = child.stdin.take().ok_or("Codex has no input")?;
         let mut lines = BufReader::new(child.stdout.take().ok_or("Codex has no output")?).lines();
         let io = |e: std::io::Error| format!("Codex: {e}");
-        write(&mut input, json!({"id":1,"method":"initialize","params":{"clientInfo":{"name":"baude_voice","version":"0.1.0"},"capabilities":{"experimentalApi":true}}})).await.map_err(io)?;
+        write(&mut input, Line::call(1, INITIALIZE)).await.map_err(io)?;
         let mut expected = 1;
         loop {
             let line = lines.next_line().await.map_err(io)?.ok_or("Codex disconnected")?;
@@ -470,17 +578,16 @@ pub(crate) async fn settings(
             if msg.number() != Some(expected) || msg.has_method { continue; }
             if let Some(error) = msg.error.message { return Err(error); }
             match expected {
-                1 => write(&mut input, json!({"method":"initialized"})).await.map_err(io)?,
+                1 => write(&mut input, Line { id: None, asked: Asked::Initialized }).await.map_err(io)?,
                 2 | 4 => {
                     let result = msg.result;
                     let selected = result.selected.ok_or("No selected Codex voice")?;
                     let (voices, names): (Vec<_>, Vec<_>) = result.voices.ok_or("No Codex voices")?.into_iter()
-                        .filter_map(|v| given::read_as::<Voice>(&v).ok().filter(|_| v.is_object()))
-                        .filter_map(|v| Some((v.voice?, v.name?))).unzip();
+                        .filter_map(|given::Lenient(given::Object(v))| Some((v.voice?, v.name?))).unzip();
                     if expected == 2 && let Some(pick) = &voice && pick != &selected {
                         if !voices.contains(pick) { return Err("Unknown Codex voice".into()); }
                         expected = 3;
-                        write(&mut input, json!({"id":3,"method":"account/voiceSettings/write","params":{"voice":pick}})).await.map_err(io)?;
+                        write(&mut input, Line::call(3, Asked::PickVoice { voice: pick })).await.map_err(io)?;
                         continue;
                     }
                     return Ok(wire::VoiceChoices { op: wire::VoiceChoicesOp::Value, req, selected, voices, names });
@@ -488,7 +595,7 @@ pub(crate) async fn settings(
                 _ => {}
             }
             expected += 1;
-            write(&mut input, json!({"id":expected,"method":"account/voiceSettings/read","params":{}})).await.map_err(io)?;
+            write(&mut input, Line::call(expected, Asked::VoiceSettings {})).await.map_err(io)?;
         }
     }).await.map_err(|_| "Codex voice settings timed out".to_string())?
 }
@@ -559,13 +666,50 @@ mod rpc_tests {
     use super::*;
 
     #[test]
+    fn codex_is_asked_in_its_own_words() {
+        let line = |line: Line| serde_json::to_string(&line).unwrap();
+        assert_eq!(
+            line(Line::call(1, INITIALIZE)),
+            r#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"baude_voice","version":"0.1.0"},"capabilities":{"experimentalApi":true}}}"#
+        );
+        assert_eq!(line(Line { id: None, asked: Asked::Initialized }), r#"{"method":"initialized"}"#);
+        assert_eq!(line(Line::call(2, Asked::Account {})), r#"{"id":2,"method":"account/read","params":{}}"#);
+        assert_eq!(
+            line(Line::call(5, Asked::Speak { thread_id: "t1", text: "hi" })),
+            r#"{"id":5,"method":"thread/realtime/appendSpeech","params":{"threadId":"t1","text":"hi"}}"#
+        );
+        let start = Asked::StartThread { ephemeral: true, sandbox: "read-only", approval_policy: "never", developer_instructions: "x" };
+        assert_eq!(
+            line(Line::call(3, start)),
+            r#"{"id":3,"method":"thread/start","params":{"ephemeral":true,"sandbox":"read-only","approvalPolicy":"never","developerInstructions":"x"}}"#
+        );
+        let start = Asked::StartVoice {
+            thread_id: "t1",
+            version: "v3",
+            output_modality: "audio",
+            include_startup_context: false,
+            client_managed_handoffs: true,
+            prompt: "p",
+            transport: Transport { kind: "webrtc", sdp: "v=0" },
+        };
+        assert_eq!(
+            line(Line::call(4, start)),
+            r#"{"id":4,"method":"thread/realtime/start","params":{"threadId":"t1","version":"v3","outputModality":"audio","includeStartupContext":false,"clientManagedHandoffs":true,"prompt":"p","transport":{"type":"webrtc","sdp":"v=0"}}}"#
+        );
+        let refused = Refused { id: None, error: Refusal { code: -32601, message: "no" } };
+        assert_eq!(serde_json::to_string(&refused).unwrap(), r#"{"id":null,"error":{"code":-32601,"message":"no"}}"#);
+    }
+
+    #[test]
     fn codex_app_server_lines_read_as_the_call_reads_them() {
         let sdp = Rpc::of(r#"{"method":"thread/realtime/sdp","params":{"sdp":"v=0"}}"#).unwrap();
         assert_eq!((sdp.method.as_deref(), sdp.params.sdp.as_deref(), sdp.id), (Some("thread/realtime/sdp"), Some("v=0"), None));
         // (a request of Codex's: its id said back as it came, null too)
         let asked = Rpc::of(r#"{"id":"x7","method":"tool/call","params":{}}"#).unwrap();
-        assert_eq!(asked.id, Some(Some(json!("x7"))));
+        assert_eq!(asked.id, Some(Some(RpcId::Text("x7".into()))));
         assert_eq!(Rpc::of(r#"{"id":null,"method":"m"}"#).unwrap().id, Some(None));
+        let odd = Rpc::of(r#"{"id":1.5,"method":"m"}"#).unwrap();
+        assert_eq!((odd.id, odd.method.as_deref()), (Some(None), Some("m")));
         let account = Rpc::of(r#"{"id":2,"result":{"account":{"type":"chatgpt"}}}"#).unwrap();
         assert_eq!((account.number(), account.result.account.kind.as_deref()), (Some(2), Some("chatgpt")));
         let thread = Rpc::of(r#"{"id":3,"result":{"thread":{"id":"t1"}}}"#).unwrap();

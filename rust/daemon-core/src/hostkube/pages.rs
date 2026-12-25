@@ -8,7 +8,7 @@ use baude_wire::types as wire;
 use regex::Regex;
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
     jsonpath::Path,
@@ -264,7 +264,7 @@ fn and_more(items: &[String]) -> String {
     if items.len() <= 6 {
         return items.join(", ");
     }
-    say("kube.list_and_more", &[("list", json!(items[..6].join(", "))), ("n", json!(items.len() - 6))])
+    say("kube.list_and_more", &[("list", items[..6].join(", ").into()), ("n", (items.len() - 6).into())])
 }
 
 fn endpoints(e: &Endpoints) -> String {

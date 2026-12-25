@@ -504,7 +504,7 @@ fn pg_query(server: &Server, database: &str, sql: &str, wait: u64) -> R<String> 
         .map_err(|e| {
             wording::say(
                 "kube.kubectl_error",
-                &[("error", json!(ran_said(&e, &argv[0])))],
+                &[("error", ran_said(&e, &argv[0]).into())],
             )
         })?;
         let stdout = crate::text::decode_text(&out.stdout)?;
@@ -512,7 +512,7 @@ fn pg_query(server: &Server, database: &str, sql: &str, wait: u64) -> R<String> 
             let stderr = crate::text::decode_text(&out.stderr)?;
             let said = if stderr.is_empty() { &stdout } else { &stderr };
             return Err(last_line(said).unwrap_or_else(|| {
-                wording::say("kube.kubectl_exited", &[("code", json!(out.returncode()))])
+                wording::say("kube.kubectl_exited", &[("code", out.returncode().into())])
             }));
         }
         return Ok(stdout);
@@ -672,7 +672,7 @@ fn servers_answer(reply: wire::DatabasesReply) -> wire::DatabasesReply {
         None => wire::DatabasesReply {
             error: Some(wording::say(
                 "databases.docker_unreachable",
-                &[("why", json!(e))],
+                &[("why", e.into())],
             )),
             ..reply.clone()
         },
@@ -1267,7 +1267,7 @@ fn query_refused(server: &Server, sql: &str) -> Option<String> {
     );
     refused
         .find(sql)
-        .map(|m| wording::say("databases.query_refused", &[("name", json!(m.as_str()))]))
+        .map(|m| wording::say("databases.query_refused", &[("name", m.as_str().into())]))
 }
 
 /// A query's rows, read-only, one statement that reads, run as a subquery (pg_select).

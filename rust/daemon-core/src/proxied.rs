@@ -233,8 +233,8 @@ impl PiHeader {
 }
 
 /// pi's session as pi-claude there says it's grown (baude_pi_session): the entries after its first `from`.
-#[derive(Deserialize)]
-struct PiNotice {
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub(crate) struct PiNotice {
     header: PiHeader,
     from: usize,
     // (pi's own, any JSON: kept unread)

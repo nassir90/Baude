@@ -389,10 +389,7 @@ fn add_cookies(pid: &str, bot_id: &str, cookies: Vec<Cookie>) -> Result<usize, S
     let ask = AddCookiesRequest { op: "add_cookies".into(), cookies };
     let call = || profiles::call::<_, AddCookiesReply>(pid, &ask, Duration::from_secs(30)).map(|r| r.added);
     // (started only if none's listening on its socket: a running one's errors said as they are)
-    #[cfg(unix)]
-    let listening = profile_socket(pid).is_ok_and(|p| std::os::unix::net::UnixStream::connect(p).is_ok());
-    #[cfg(not(unix))]
-    let listening = true;
+    let listening = profiles::listening(pid);
     let mut got = call();
     if got.is_ok() || listening {
         return got;

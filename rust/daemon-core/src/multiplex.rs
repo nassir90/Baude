@@ -9,11 +9,6 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
-#[cfg(unix)]
-use std::{
-    io::{BufRead, BufReader, Write},
-    os::unix::net::UnixStream,
-};
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
@@ -64,7 +59,6 @@ fn say(e: &io::Error) -> String {
 }
 
 /// A line of JSON to a process listening at path, its answer read (an object, its error said as one).
-#[cfg(unix)]
 pub(crate) fn line_call<A: DeserializeOwned>(
     path: &Path,
     msg: &impl Serialize,
@@ -72,19 +66,12 @@ pub(crate) fn line_call<A: DeserializeOwned>(
     gone: &str,
     what: &str,
 ) -> Result<A, Failed> {
-    let mut s = UnixStream::connect(path).map_err(|e| match e.kind() {
-        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Failed::Gone(e),
-        _ => Failed::Os(say(&e)),
-    })?;
-    let _ = s.set_read_timeout(Some(timeout));
-    let _ = s.set_write_timeout(Some(timeout));
     let mut out = crate::atomic::dumps(msg, None);
     out.push(b'\n');
-    s.write_all(&out).map_err(|e| Failed::Os(timed(&e)))?;
-    let mut raw = Vec::new();
-    BufReader::new(&s)
-        .read_until(b'\n', &mut raw)
-        .map_err(|e| Failed::Os(timed(&e)))?;
+    let raw = baude_pipe::ask_line(path, &out, timeout).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => Failed::Gone(e),
+        _ => Failed::Os(timed(&e)),
+    })?;
     if raw.is_empty() {
         return Err(Failed::Os(gone.to_owned()));
     }
@@ -99,17 +86,6 @@ pub(crate) fn line_call<A: DeserializeOwned>(
         }));
     }
     A::deserialize(got).map_err(|e| Failed::Value(e.to_string()))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn line_call<A: DeserializeOwned>(
-    _path: &Path,
-    _msg: &impl Serialize,
-    _timeout: Duration,
-    _gone: &str,
-    _what: &str,
-) -> Result<A, Failed> {
-    Err(Failed::Os("Multiplex isn't on Windows yet".into()))
 }
 
 fn timed(e: &io::Error) -> String {

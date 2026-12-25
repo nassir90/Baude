@@ -245,7 +245,7 @@ impl Held {
             #[serde(deserialize_with = "given::object")]
             request: ControlRequest,
         }
-        let given::Lenient(Read { request_id, request }) = given::read_as(&line).unwrap_or_default();
+        let given::Object(Read { request_id, request }) = given::read_as(&line).unwrap_or_default();
         Self { line, id: request_id, asked: request }
     }
 

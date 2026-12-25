@@ -581,7 +581,7 @@ pub(crate) fn stderr_notice(
                 "model",
                 say(
                     "model_providers.codex_unsupported",
-                    &[("model", json!(name))],
+                    &[("model", name.into())],
                 ),
             )),
             _ => None, // (another model's: one it tried ahead, say, not the one this chat asks for)

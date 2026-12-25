@@ -1063,7 +1063,7 @@ mod red_word_tests {
             let find: super::super::hooks::WordFinder = Arc::new(|text| text.match_indices("the job").map(|(at, s)| at..at + s.len()).collect());
             let node_cx = NodeContext { red_words: Some(find), ..Default::default() };
             let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
-            let link = (16..23, LinkMark { url: "https://example.org".into(), identifier: None, title: None });
+            let link = (16..23, LinkMark { url: "https://example.org".into(), ..Default::default() });
             let got = red_words(text, vec![(4..7, bold)], &[8..15], &[link], &node_cx, cx);
             let red = Some(cx.theme().danger);
             assert_eq!(got.iter().map(|(r, h)| (r.clone(), h.color, h.font_weight)).collect::<Vec<_>>(), [(0..4, red, None), (4..7, red, Some(FontWeight::BOLD))]);

@@ -1,0 +1,7 @@
+{
+ "id": "776-signal-names-everywhere",
+ "rows": [],
+ "feature": "A name Signal knows is linked wherever it's written in a reply",
+ "check": "Given Signal on and a file it knows, when a reply names the file in plain words, in bold, in `code`, in a quote, in a to-do, in a table's cell and in a heading, then each is linked, its logo before it, and keeps the look of the words round it (code's letters and background, bold's weight). Click any of them: what's clicked is opened. Right-click it: Copy's menu for that name. Point at it: its tooltip shows. The words of a link of the reply's own ([the file](https://…)) stay that link.",
+ "gpui": "cargo test -p gpui-kit --lib a_name_is_a_link_wherever_its_written"
+}

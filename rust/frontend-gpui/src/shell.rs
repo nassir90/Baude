@@ -2880,28 +2880,16 @@ impl Shell {
         self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
     }
 
-    /// The history read again from its start (an older page come): each block that's as it was kept as the same block
-    /// (matched from the end: what's new comes in front), the list told only what changed, at either end.
-    fn reshape_rebuilt(&mut self) {
-        use client_core::history;
-        use std::sync::Arc;
-        let blocks = &self.history.blocks;
-        let (n_new, n_old) = (blocks.len(), self.arcs.len());
-        let mut arcs: Vec<Arc<history::ChatBlock>> = Vec::with_capacity(n_new);
-        for (i, block) in blocks.iter().enumerate() {
-            // (its place counted from the end, in the blocks held before)
-            let from_end = n_new - i;
-            let kept = n_old.checked_sub(from_end).map(|j| &self.arcs[j]).filter(|a| a.as_ref() == block);
-            arcs.push(kept.cloned().unwrap_or_else(|| Arc::new(block.clone())));
-        }
-        self.arcs = arcs;
+    /// The blocks held as they're drawn, the list told only what changed (anew: all of it).
+    fn show_arcs(&mut self, anew: bool) {
         let old = Rc::clone(&self.shown);
-        let new = history::grouped(&self.arcs, &old);
+        let new = client_core::history::grouped(&self.arcs, &old);
         self.open_picture_runs(&new);
-        // (what's the same at the start, then at the end, by identity: the rest spliced)
-        let head = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-        let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-        wells::splice_rows(&self.list, old.len(), new.len(), head, tail);
+        if anew {
+            self.list.reset(new.len());
+        } else {
+            wells::splice_changed(&self.list, &old, &new);
+        }
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
             self.list.reset(blocks.len());
@@ -2911,40 +2899,21 @@ impl Shell {
         self.read_mesh_lines();
     }
 
+    /// The history read again from its start (an older page come): each block that's as it was kept as the same block
+    /// (matched from the end: what's new comes in front), the list told only what changed, at either end.
+    fn reshape_rebuilt(&mut self) {
+        client_core::history::share(&mut self.arcs, &self.history, None, |_| None);
+        self.show_arcs(false);
+    }
+
     /// The blocks as they're drawn made again from the history's, the list told what changed: keep, the blocks before
     /// it unchanged but for those the update touched; None, all of them anew (the list reset).
     fn reshape(&mut self, keep: Option<usize>) {
         if keep.is_none() {
             self.collapse_room = None;
         }
-        use client_core::history::{self, ChatBlock};
-        use std::sync::Arc;
-        let blocks = &self.history.blocks;
-        let anew = keep.is_none();
-        let keep = keep.unwrap_or(0).min(blocks.len()).min(self.arcs.len());
-        self.arcs.truncate(keep);
-        for &i in &self.history.touched {
-            if i < keep {
-                self.arcs[i] = Arc::new(blocks[i].clone());
-            }
-        }
-        self.arcs.extend(blocks[keep..].iter().cloned().map(Arc::new));
-        let old = Rc::clone(&self.shown);
-        let new = history::grouped(&self.arcs, &old);
-        self.open_picture_runs(&new);
-        if anew {
-            self.list.reset(new.len());
-        } else {
-            let same = old.iter().zip(&new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-            wells::splice_rows(&self.list, old.len(), new.len(), same, 0);
-        }
-        self.shown = Rc::new(new);
-        if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
-            self.list.reset(blocks.len());
-            self.shown = blocks;
-        }
-        self.rekey();
-        self.read_mesh_lines();
+        client_core::history::share(&mut self.arcs, &self.history, Some(keep.unwrap_or(0)), |_| None);
+        self.show_arcs(keep.is_none());
     }
 
     /// The chat scrolled to the tool call id (the Git page's "Made by this chat: show the command"); false if it isn't

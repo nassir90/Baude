@@ -14,7 +14,7 @@ use std::{
 
 use client_core::{
     copy::say,
-    history::{ChatBlock, ChatHistory},
+    history::ChatBlock,
     meta::{self, Journal, Link, LinkOut},
     panes::LayoutSpec,
     revert::{self, Reverting},
@@ -72,6 +72,8 @@ pub(super) struct MetaPage {
     pub(super) journal: Rc<Journal>,
     pub input: Entity<InputState>,
     list: ListState,
+    /// What's been read of it.
+    talk: client_core::meta_talk::Conversation,
     /// The conversation as last drawn (the index taken off the first message: said_of).
     pub(super) blocks: Rc<Vec<Arc<ChatBlock>>>,
     /// What it was last drawn from (its transcript's size): read again only as it grows.
@@ -168,6 +170,7 @@ impl MetaPage {
             },
             blocks: Rc::default(),
             drawn: u64::MAX,
+            talk: Default::default(),
             spent: None,
             call_running: false,
             resuming: false,
@@ -861,56 +864,22 @@ impl Shell {
             Some(t.size + t.live.len() as u64)
         });
         let Some(size) = size.filter(|s| *s != self.meta.drawn) else { return };
-        let Some(history) =
-            self.network.read(|app| Some(ChatHistory::read(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?)))
-        else {
+        if !self.meta.talk.read(&self.network, &chat, meta::said_of) {
             return;
-        };
-        self.meta.drawn = size;
-        self.meta.spent = history.cost;
-        self.meta.call_running = history.has_unanswered_call();
-        let uuids = history.user_uuids();
-        let ended = history.ended > 0;
-        // (the app's index Meta's first message carries isn't the user's to see: what they said, before it)
-        let blocks: Vec<Arc<ChatBlock>> = history
-            .blocks
-            .into_iter()
-            .map(|b| match b {
-                ChatBlock::User(t) => ChatBlock::User(meta::said_of(&t)),
-                other => other,
-            })
-            .map(Arc::new)
-            .collect();
-        let mut blocks = blocks;
-        // (its first message shown as said till the transcript has one of the user's)
-        if let Some(first) = self.meta.first_said.clone() {
-            // (that one itself: the next may be there before it)
-            if blocks.iter().any(|b| matches!(b.as_ref(), ChatBlock::User(t) if t.trim_start().starts_with(first.trim()))) {
-                self.meta.first_said = None;
-            } else {
-                blocks.insert(0, Arc::new(ChatBlock::User(first)));
-            }
         }
-        if ended && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) {
+        self.meta.drawn = size;
+        self.meta.spent = self.meta.talk.history().cost;
+        self.meta.call_running = self.meta.talk.history().has_unanswered_call();
+        let old = Rc::clone(&self.meta.blocks);
+        let shown = self.meta.talk.shown(&mut self.meta.first_said, &mut self.meta.gone, &old, true);
+        if self.meta.talk.history().ended > 0 && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) {
             let (network, chat) = (self.network.clone(), chat.clone());
             drop(self.runtime.spawn(async move { revert::read_on(&network, &chat, "\"user\"").await }));
         }
-        let old = Rc::clone(&self.meta.blocks);
-        let mut grouped = client_core::history::grouped(&blocks, &old);
-        // (none while the first's shown as said only: the transcript hasn't it, so they don't line up)
-        let mut own = match self.meta.first_said {
-            None => client_core::history::revert_targets(&uuids, grouped.iter().map(|b| b.as_ref())),
-            Some(_) => Default::default(),
-        };
-        // (one taken back, still in what's read of its transcript)
-        if !self.meta.gone.as_ref().is_some_and(|gone| gone.leave_out(&mut grouped, &mut own)) {
-            self.meta.gone = None;
-        }
-        self.meta.own = Rc::new(own);
+        self.meta.own = Rc::new(shown.own);
         // (what's as it was kept, so it isn't measured again and the place it's scrolled to stays: as the chat's)
-        let same = old.iter().zip(&grouped).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
-        self.meta.list.splice(same..old.len(), grouped.len() - same);
-        self.meta.blocks = Rc::new(grouped);
+        super::wells::splice_changed(&self.meta.list, &old, &shown.blocks);
+        self.meta.blocks = Rc::new(shown.blocks);
     }
 
     /// A start or a send that failed: said under the conversation; a start's first message not shown as said.

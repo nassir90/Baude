@@ -40,6 +40,14 @@ pub(super) fn splice_rows(list: &ListState, old: usize, new: usize, head: usize,
     }
 }
 
+/// The list told what differs of its rows, made of blocks: those that are the very same at its start, and at its end,
+/// keep what was measured of them, and what's scrolled to stays.
+pub(super) fn splice_changed(list: &ListState, old: &[Arc<ChatBlock>], new: &[Arc<ChatBlock>]) {
+    let head = old.iter().zip(new).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+    let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| Arc::ptr_eq(a, b)).count();
+    splice_rows(list, old.len(), new.len(), head, tail);
+}
+
 /// A well's own state: what the window's fields hold while it's the active one.
 pub(super) struct Well {
     /// Which well this is (MAIN, or a split's): moves with the slot, not the state.

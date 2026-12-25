@@ -128,6 +128,8 @@ class DocsTest {
         assertEquals("a\nB\nc", mergeDocument("a\nb", "a\nB", "a\nb\nc", true))
         assertEquals("a\nc\nB", mergeDocument("a\nb", "a\nB", "a\nc\nb", true))
         assertEquals("a\nmine\nhost", mergeDocument("a", "a\nmine", "a\nhost", true)) // (both added at the end)
+        assertEquals("a\nhello world", mergeDocument("a", "a\nhello world", "a\nhello", true)) // (half of it sent already)
+        assertEquals("a\nhello world", mergeDocument("a", "a\nhello", "a\nhello world", true))
         assertEquals("a\nmine", mergeDocument("a\nb", "a\nmine", "a\nhost", true)) // (the same line changed: yours)
     }
 

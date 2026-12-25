@@ -90,6 +90,13 @@ fun mergeDocument(base: String, mine: String, host: String, preferMine: Boolean 
         }
         if (touching.isNotEmpty() && !preferMine) return null
         // (lines one side only added, right beside what the other changed: both kept)
+        // (both added at one place, one the start or the end of the other, as a line half sent: only the longer)
+        val same = touching.singleOrNull()?.takeIf { o -> h.from == h.to && o.from == o.to }
+        if (same != null) {
+            val (yours, theirs) = same.lines.joinToString("\n") to h.lines.joinToString("\n")
+            if (yours.startsWith(theirs) || yours.endsWith(theirs)) continue
+            if (theirs.startsWith(yours) || theirs.endsWith(yours)) result.remove(same)
+        }
         if (touching.all { o -> (h.from == h.to || o.from == o.to) && (h.from >= o.to || h.to <= o.from) }) result.add(h)
     }
     // (lines added at a place go before what's changed from there; both sides' added there: yours first)
@@ -368,7 +375,7 @@ class DocsState(val hostId: String, val sid: String,
                     return@listingReply
                 }
                 // (never one the host had: a folder's page written here first, not one removed)
-                if (page.base.isEmpty() && page.baseSeen.isEmpty() && page.revision == null)
+                if (page.base.isEmpty() && page.baseSeen.isEmpty() && (page.revision == null || host != null && host.change == null))
                     return@listingReply got(host?.takeUnless { it.missing } ?: DocVersion("", "", null))
                 val missing = DocVersion("", "", null, "removed")
                 val changes = answer.optJSONObject("changes") ?: return@listingReply got(missing)
@@ -427,7 +434,8 @@ class DocsState(val hostId: String, val sid: String,
     fun decide(index: Int, accept: Boolean, all: Boolean, said: (String) -> Unit) {
         val page = current ?: return
         if (page.saving) return
-        if (page.structural != null) return save(said, accept)
+        // (accepted with something typed on it: write takes the change first, then what's typed)
+        if (page.structural != null) return if (accept && page.edits > 0) save(said) else save(said, accept)
         val pending = hunks(page.seen.split("\n"), page.text.split("\n"))
         if (index !in pending.indices) return
         val (seen, text) = decidedText(page.seen, page.text, pending, index, accept, all)

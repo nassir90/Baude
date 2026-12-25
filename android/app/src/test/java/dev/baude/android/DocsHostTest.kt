@@ -47,6 +47,7 @@ class DocsHostTest {
         val no = JSONObject().put("op", "error").put("error", "no")
         if (!up) return no
         val name = m.optString("path")
+        if (refuseWrites > 0 && m.getString("action") in listOf("write", "review")) { refuseWrites--; return no }
         when (m.getString("action")) {
             "list" -> {
                 val changes = JSONObject()
@@ -58,7 +59,6 @@ class DocsHostTest {
             "read" -> return if (m.optBoolean("review")) page(name)
                 else pages[name]?.let { JSONObject().put("op", "bot_docs").put("text", it) } ?: no
             "write" -> {
-                if (refuseWrites > 0) { refuseWrites--; return no }
                 val was = m.optString("was")
                 val now = pages[name]
                 if (now == null && was.isNotEmpty()) return no
@@ -163,6 +163,7 @@ class DocsHostTest {
         opened(d, "Work")
         refuseWrites = 1
         type(d, "# Work")
+        assertEquals(0, refuseWrites)
         assertNull(d.current?.conflict)
         assertEquals("# Work", pages["Work.md"])
         assertNull(change("Work.md"))
@@ -178,5 +179,19 @@ class DocsHostTest {
         pages["Work/Plan.md"] = "# Plan\none\ntwo\n3"
         type(d, "# Plan\none\ntwo\nthree\nmine")
         assertEquals("Work/Plan.md", d.current?.conflict?.movedTo)
+    }
+
+    @Test fun acceptingAnAddedPageKeepsWhatsTypedOnIt() {
+        pages["New.md"] = "the Bot's"
+        val d = state()
+        opened(d, "New")
+        val page = d.current!!
+        page.text = "the Bot's\nmine"
+        page.seen = page.text
+        page.edits++
+        d.decide(0, true, false) {}
+        settled(d)
+        assertEquals("the Bot's\nmine", pages["New.md"])
+        assertNull(change("New.md"))
     }
 }

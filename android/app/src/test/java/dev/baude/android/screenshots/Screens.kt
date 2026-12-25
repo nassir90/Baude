@@ -2743,6 +2743,7 @@ Which one leads the listing?
     @Test fun voiceStates() {
         org.robolectric.Shadows.shadowOf(activity.application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
         org.robolectric.shadows.ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        Mesh.sessions["h1"] = Mesh.sessions.getValue("h1").map { if (it.id == "a") Msg.Session.from(it.json().put("state", "idle")) else it }
         val chat = Mesh.openChat("h1", "a")
         fill(chat)
         show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }

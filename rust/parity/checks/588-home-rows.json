@@ -1,0 +1,11 @@
+{
+ "id": "588-home-rows",
+ "rows": [
+  "P351-1",
+  "P667-1",
+  "P812-1"
+ ],
+ "feature": "On the phone's home a Bot's row and a chat's say the same of their host and subscription, as the desktop's rows",
+ "check": "Given a Bot and a chat on a host, each cut short by a restart, when home lists them, then both have the yellow dot. When the host is deactivated, then both names are greyed with no dot and no crossed-out cloud, holding either offers only Move to Group and Delete with no rule over them, and a chat opened there says the host is deactivated, as home does. When their subscription is disabled, then both names and dots are greyed with a zzz saying so. When a name is too long for its row, then it's cut and fades out there, right-to-left names at the left, never ending in \"…\". When the host has warnings, then the light at the top left is a warning sign saying how many, and tapped it lists them over Recent.",
+ "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*HomeRowsTest'"
+}

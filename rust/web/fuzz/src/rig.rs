@@ -110,6 +110,7 @@ pub fn write_chats(
         ),
         ("0b1c2d3e-0000-4000-8000-000000000004", 1, "Long chat"),
         (crate::cards::CHAT, 0, crate::cards::TITLE),
+        (crate::panel::CHAT, 0, crate::panel::TITLE),
     ];
     let mut made = Vec::new();
     for (id, folder, title) in chats {
@@ -126,6 +127,8 @@ pub fn write_chats(
             }
         } else if id == crate::cards::CHAT {
             lines = crate::cards::transcript(&cwd);
+        } else if id == crate::panel::CHAT {
+            lines = crate::panel::transcript(&cwd);
         } else if title == "list the files" {
             lines = listing_turn(id, &cwd, 0);
         } else {

@@ -10,6 +10,7 @@
 mod cards;
 mod cdp;
 mod files;
+mod panel;
 mod rig;
 
 use std::{
@@ -179,14 +180,15 @@ async fn main() -> ExitCode {
     }
     let mut out = PathBuf::from("web-shots");
     let mut long_turns = 1500;
-    let (mut web, mut only_cards, mut only_files) = (None, false, false);
+    let (mut web, mut only_cards, mut only_files, mut only_panel) = (None, false, false, false);
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            // (another build of the page, to picture beside this one; only the chat's cards, or what's sent,
-            // walked)
+            // (another build of the page, to picture beside this one; only the chat's cards, what's sent, or
+            // the side panel, walked)
             "--web" => web = args.next().map(PathBuf::from),
             "--cards" => only_cards = true,
             "--files" => only_files = true,
+            "--panel" => only_panel = true,
             "--out" => out = args.next().map(PathBuf::from).unwrap_or(out),
             "--long" => {
                 long_turns = args
@@ -316,6 +318,12 @@ async fn main() -> ExitCode {
             if only_cards {
                 cards::walk(&mut walk, &rig, mobile).await;
                 walk.problems("cards");
+                failures.extend(walk.failures);
+                continue;
+            }
+            if only_panel {
+                panel::walk(&mut walk, &rig, mobile).await;
+                walk.problems("panel");
                 failures.extend(walk.failures);
                 continue;
             }
@@ -554,6 +562,12 @@ async fn main() -> ExitCode {
             }
             cards::walk(&mut walk, &rig, mobile).await;
             report.extend(files::walk(&mut walk, &rig, mobile).await);
+            if mobile {
+                let _ = chrome
+                    .eval("document.querySelector('.headerbar .start button')?.click()")
+                    .await;
+            }
+            panel::walk(&mut walk, &rig, mobile).await;
             if mobile {
                 let _ = chrome
                     .eval("document.querySelector('.headerbar .start button')?.click()")

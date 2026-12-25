@@ -3126,9 +3126,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 let tip = say("cut_short.tip", &[("message", message.as_str().into())]);
                                 let item = item.clone();
                                 line_row.child(said(say("cut_short.line", &[]))).child(
-                                    Button::new(("end-continue", n))
-                                        .small()
-                                        .label(say("common.continue", &[]))
+                                    super::chat_line::line_button(("end-continue", n), say("common.continue", &[]))
                                         .tooltip(tip)
                                         .on_click(cx.listener(move |this, _, _, cx| this.continue_cut(item.clone(), cx))),
                                 )
@@ -3136,9 +3134,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             client_core::chat::EndLine::Resume(text) => {
                                 let item = item.clone();
                                 line_row.child(said(text)).child(
-                                    Button::new(("end-cancel", n))
-                                        .small()
-                                        .label(say("common.cancel", &[]))
+                                    super::chat_line::line_button(("end-cancel", n), say("common.cancel", &[]))
                                         .map(|b| gpui_kit::Disableable::disabled(b, cancelling))
                                         .on_click(cx.listener(move |this, _, _, cx| this.cancel_resume(item.clone(), cx))),
                                 )

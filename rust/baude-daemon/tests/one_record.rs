@@ -65,17 +65,12 @@ fn here() -> Option<u32> {
     record_launch::hand_over(Open::Nothing)
 }
 
-/// A Record started by the one before it, ended.
+/// A Record started by the one before it, ended (on Windows).
 struct Started(u32);
 
 impl Drop for Started {
     fn drop(&mut self) {
-        let pid = self.0.to_string();
-        let _ = if cfg!(windows) {
-            Command::new("taskkill").args(["/F", "/PID", &pid]).status()
-        } else {
-            Command::new("kill").arg(&pid).status()
-        };
+        let _ = Command::new("taskkill").args(["/F", "/PID", &self.0.to_string()]).status();
     }
 }
 
@@ -116,6 +111,13 @@ fn one_program_at_a_time_has_the_notebooks() {
     println!("with one that doesn't answer: {refused}");
     assert_eq!(page(), "two");
     drop(place);
+
+    // (nor one that's stuck: its link's there, and nothing's said on it)
+    let (tx, _never_read) = tokio::sync::mpsc::unbounded_channel();
+    let stuck = client_core::lines::Server::listen(listen::socket_path(), "stuck", tx).unwrap();
+    println!("with a stuck one: {}", write("two", "lost").unwrap_err());
+    assert_eq!(page(), "two");
+    drop(stuck);
 
     // (one that's starting is waited for, and has the change)
     assert!(listen::take_place().unwrap());
@@ -169,19 +171,38 @@ fn with_record(record: &Path, home: &Path, plain: impl Fn(&mut Command), write: 
     assert!(!write("three", "four").unwrap(), "it's gone: the host writes it");
     assert_eq!(page(), "four");
 
-    // ☰ → Restart Record: the next is the Record here, with what the host wrote.
-    let mut before = start(&[], Some("restart"));
-    let was = before.0.id();
-    if cfg!(windows) {
-        let ended = until("the Record before went", || before.0.try_wait().unwrap());
-        assert!(ended.success(), "{ended:?}");
-    } else {
-        std::thread::sleep(Duration::from_secs(5));
+    // ☰ → Restart Record is a new process on Windows alone: one that waits for the next to be up.
+    if !cfg!(windows) {
+        return;
     }
+    // The next doesn't come up (where.exe ends at once): the one before goes on, with what's written meanwhile.
+    let where_is = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/where.exe");
+    let mut still = start(&[], Some(&format!("restart:{}", where_is.display())));
+    until("Record's running", here);
+    let (mut was, end, mut by_host) = ("four".to_owned(), Instant::now() + Duration::from_secs(8), 0);
+    for n in 0.. {
+        let next = format!("page {n}");
+        by_host += usize::from(!write(&was, &next).unwrap());
+        assert_eq!(page(), next);
+        was = next;
+        if Instant::now() > end {
+            break;
+        }
+    }
+    println!("as a restart failed, {by_host} written by the host");
+    assert_eq!(here(), Some(still.0.id()));
+    assert!(still.0.try_wait().unwrap().is_none());
+    drop(still);
+
+    // The next does: it's the Record here, with what the host wrote.
+    let mut before = start(&[], Some("restart"));
+    let pid = before.0.id();
+    let ended = until("the Record before went", || before.0.try_wait().unwrap());
+    assert!(ended.success(), "{ended:?}");
     let now = until("the next is running", here);
     let _next = Started(now);
-    println!("restarted: {was}, then {now}");
-    assert_eq!(cfg!(windows), was != now);
-    assert!(write("four", "five").unwrap());
-    assert_eq!(page(), "five");
+    println!("restarted: {pid}, then {now}");
+    assert_ne!(pid, now);
+    assert!(write(&was, "last").unwrap());
+    assert_eq!(page(), "last");
 }

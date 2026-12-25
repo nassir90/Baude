@@ -116,11 +116,13 @@ fn main() -> ExitCode {
         (None, Some(notebook)) => client_core::record_launch::Open::Notebook { host: launch.host.as_deref().unwrap_or_default(), notebook },
         (None, None) => client_core::record_launch::Open::Nothing,
     };
-    if launch.snapshot.is_some() && client_core::record_launch::running() {
+    if launch.snapshot.is_some()
+        && (client_core::record_launch::running() || matches!(client_core::record::listen::take_place(), Ok(false)))
+    {
         eprintln!("--snapshot: Record is open here: close it first, or give this run a home of its own.");
         return ExitCode::FAILURE;
     }
-    match client_core::record_launch::place_or_hand_over(open, std::time::Duration::from_secs(15)) {
+    match client_core::record_launch::place_or_hand_over(open, client_core::record_launch::ANSWERS_WITHIN) {
         client_core::record_launch::Start::Here => {}
         client_core::record_launch::Start::Handed => return ExitCode::SUCCESS,
         client_core::record_launch::Start::NoAnswer => {

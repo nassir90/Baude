@@ -3,7 +3,7 @@
 //! keeps its own file, and holds a lock beside it, so another started meanwhile leaves it be.
 
 use std::collections::BTreeMap;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};

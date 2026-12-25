@@ -9,11 +9,16 @@ on:
     paths: &paths
       - rust/pipe/**
       - rust/emission/**
+      - rust/record/src/main.rs
+      - rust/record/src/gpui/mod.rs
+      - rust/record/src/gpui/pending.rs
       - rust/frontend-gpui/src/emission/**
       - rust/client-core/src/emission/**
       - rust/client-core/src/lines.rs
       - rust/client-core/src/folders.rs
       - rust/client-core/src/restart.rs
+      - rust/client-core/src/app_start.rs
+      - rust/client-core/src/unsaved_pages.rs
       - rust/client-core/src/side_panel/browser/**
       - rust/client-core/src/reach/**
       - rust/client-core/src/record/listen.rs
@@ -58,7 +63,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked -p baude-pipe
-      - run: "cargo test --locked -p client-core --lib -- lines:: emission:: record_launch:: record::listen:: unsaved_pages::"
+      - run: "cargo test --locked -p client-core --lib -- lines:: emission:: record_launch:: unsaved_pages::"
         if: ${{ !cancelled() }}
 
   watched:

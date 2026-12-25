@@ -47,6 +47,10 @@ pub(crate) struct Notes {
 
 impl Notes {
     pub fn new() -> Self {
+        #[cfg(windows)]
+        if let Ok(Some(_place)) = baude_pipe::record_place(&data_dir()) {
+            from_before(&before(), &data_dir());
+        }
         Self {
             file: None,
             seen: stamp(),
@@ -71,22 +75,45 @@ fn records_dir() -> PathBuf {
 fn data_dir() -> PathBuf {
     let d = records_dir();
     let _ = fs::create_dir_all(&d);
-    #[cfg(windows)]
-    from_before(&crate::state::xdg("XDG_DATA_HOME", ".local/share").join("record"), &d);
     d
 }
 
-/// What the host kept in a folder of its own on Windows, where Record never looked, put in Record's: each file there's
-/// none of yet.
+/// Where the host kept Record's notebooks on Windows once: a folder of its own, where Record never looked.
+#[cfg(windows)]
+fn before() -> PathBuf {
+    crate::state::xdg("XDG_DATA_HOME", ".local/share").join("record")
+}
+
+/// What was kept in was put in Record's folder, by who has Record's place: the notebooks Record hasn't, and the edits
+/// if it has none. The file they were in stays, by another name.
 #[cfg(any(windows, test))]
 fn from_before(was: &Path, folder: &Path) {
-    for name in ["records.json", "edits.json"] {
-        let (from, to) = (was.join(name), folder.join(name));
-        if was != folder && from.exists() && !to.exists()
-            && let Err(e) = fs::rename(&from, &to)
-        {
-            eprintln!("notes: {}: {e}", from.display());
+    let (old, new) = (was.join("records.json"), folder.join("records.json"));
+    if was == folder {
+        return;
+    }
+    let moved = (|| {
+        if old.exists() {
+            let mut saved = read_at(&new)?;
+            let count = saved.records.len();
+            for book in read_at(&old)?.records {
+                if !saved.records.iter().any(|b| b.id == book.id) {
+                    saved.records.push(book);
+                }
+            }
+            if saved.records.len() > count {
+                save(&mut saved, &new)?;
+            }
+            fs::rename(&old, was.join("records-moved.json")).map_err(|e| e.to_string())?;
         }
+        let (old, new) = (was.join("edits.json"), folder.join("edits.json"));
+        if old.exists() && !new.exists() {
+            fs::rename(old, new).map_err(|e| e.to_string())?;
+        }
+        Ok::<_, String>(())
+    })();
+    if let Err(e) = moved {
+        eprintln!("notes: {}: {e}", was.display());
     }
 }
 
@@ -147,13 +174,17 @@ fn digest_of(shown: &impl Serialize) -> String {
 }
 
 fn read() -> Result<Saved, String> {
-    match fs::read(records_path()) {
+    read_at(&records_path())
+}
+
+fn read_at(path: &Path) -> Result<Saved, String> {
+    match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("records.json: {e}"))? {
             saved @ Value::Object(_) => serde_json::from_value(saved).map_err(|e| format!("records.json: {e}")),
             _ => Ok(Saved::default()),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
-        Err(e) => Err(format!("records.json: {}", crate::state::os_text(&e, Some(&records_path())))),
+        Err(e) => Err(format!("records.json: {}", crate::state::os_text(&e, Some(path)))),
     }
 }
 
@@ -351,6 +382,10 @@ fn write_changes(changes: &[Change]) -> Result<(Vec<String>, Option<&'static str
             Err(_) => break None,
         }
     };
+    #[cfg(windows)]
+    if _place.is_some() {
+        from_before(&before(), &data_dir());
+    }
     let path = records_path();
     let mut saved = read()?;
     let before = saved.records.clone();
@@ -707,16 +742,21 @@ mod hosted_tests {
     fn what_was_kept_elsewhere_comes_to_records_folder_and_nothing_there_is_replaced() {
         let temp = tempfile::tempdir().unwrap();
         let (was, folder) = (temp.path().join("was"), temp.path().join("record"));
-        for dir in [&was, &folder] {
+        let book = |id: &str, text: &str| json!({"id": id, "name": id, "pages": {"Home": text}});
+        for (dir, books) in [(&was, [book("trip", "old"), book("far", "sent here")].to_vec()), (&folder, [book("trip", "new")].to_vec())] {
             fs::create_dir(dir).unwrap();
-            fs::write(dir.join("records.json"), dir.file_name().unwrap().as_encoded_bytes()).unwrap();
+            fs::write(dir.join("records.json"), json!({"zoom": 1.5, "records": books}).to_string()).unwrap();
         }
         fs::write(was.join("edits.json"), "edits").unwrap();
-        from_before(&was, &folder);
-        assert_eq!(fs::read_to_string(folder.join("records.json")).unwrap(), "record");
-        assert_eq!(fs::read_to_string(was.join("records.json")).unwrap(), "was");
+        for _ in 0..2 {
+            from_before(&was, &folder);
+            let now = serde_json::to_value(read_at(&folder.join("records.json")).unwrap()).unwrap();
+            assert_eq!(now["zoom"], 1.5);
+            assert_eq!(now["records"], json!([book("trip", "new"), book("far", "sent here")]));
+        }
+        assert_eq!(read_at(&was.join("records-moved.json")).unwrap().records.len(), 2);
+        assert!(!was.join("records.json").exists());
         assert_eq!(fs::read_to_string(folder.join("edits.json")).unwrap(), "edits");
-        assert!(!was.join("edits.json").exists());
     }
 
     #[test]

@@ -15,6 +15,9 @@ use crate::{copy::say, folders, prefs};
 
 pub const RECORD_DIED_S: u64 = 8;
 
+/// How long a start waits for the Record running to take what it's for: it says so before it's no longer watched.
+pub const ANSWERS_WITHIN: Duration = Duration::from_secs(RECORD_DIED_S - 4);
+
 /// What Record's opened on: nothing in particular, a chat's file, or a host's notebook (a Bot's docs: bot:<id>).
 #[derive(Clone, Copy, Debug)]
 pub enum Open<'a> {

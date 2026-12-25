@@ -246,8 +246,10 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
     });
-    // (a window that stands still tells of itself: Settings → Telemetry)
-    client_core::freezes::install("baude");
+    // (a window that stands still tells of itself: Settings → Telemetry. Not a shot's or a scene's, but the one for it)
+    if (launch.snapshot.is_none() && launch.scene.is_empty()) || freeze_scene::each(&launch.scene).is_some() {
+        client_core::freezes::install("baude");
+    }
     // (before the window: a chat shown at once waits for as little of it as may be)
     client_core::warm::ahead();
     // (text drawn as GTK's is: not thickened)

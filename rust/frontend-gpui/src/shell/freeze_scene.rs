@@ -10,7 +10,7 @@ use gpui::Context;
 use super::Shell;
 
 /// How long the scene has the window work, then wait, if it's asked.
-pub fn each(scene: &[String]) -> Option<Duration> {
+pub(super) fn each(scene: &[String]) -> Option<Duration> {
     scene.iter().find_map(|s| s.strip_prefix("freeze:")?.parse().ok()).map(Duration::from_millis)
 }
 
@@ -29,6 +29,34 @@ fn scene_waits(long: Duration) {
     std::hint::black_box(());
 }
 
+#[cfg(target_os = "macos")]
+#[inline(never)]
+fn scene_handles(long: Duration) {
+    std::thread::sleep(long);
+    std::hint::black_box(());
+}
+
+/// An event of this app's own given to it, which it handles for so long.
+#[cfg(target_os = "macos")]
+fn in_an_event(long: Duration) {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::NSPoint;
+    const OWN: usize = 15;
+    let handled = block2::RcBlock::new(move |event: *mut AnyObject| -> *mut AnyObject {
+        scene_handles(long);
+        event
+    });
+    // SAFETY: AppKit's own calls as it documents them, on the window's thread; what listens is kept by AppKit.
+    unsafe {
+        let _: Option<Retained<AnyObject>> = msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: 1u64 << OWN, handler: &*handled];
+        let event: Option<Retained<AnyObject>> = msg_send![class!(NSEvent),
+            otherEventWithType: OWN, location: NSPoint::new(0., 0.), modifierFlags: 0usize, timestamp: 0f64, windowNumber: 0isize,
+            context: std::ptr::null_mut::<AnyObject>(), subtype: 0i16, data1: 0isize, data2: 0isize];
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let _: () = msg_send![&*app, postEvent: event.as_deref(), atStart: false];
+    }
+}
+
 impl Shell {
     pub(super) fn freeze_scene(each: Duration, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
@@ -37,7 +65,11 @@ impl Shell {
                 scene_works(each);
                 scene_waits(each);
             });
-            cx.background_executor().timer(Duration::from_secs(1)).await;
+            cx.background_executor().timer(Duration::from_millis(500)).await;
+            // (and as an event's handled, a click's or a key's: that's outside the loop the rest is done in)
+            #[cfg(target_os = "macos")]
+            in_an_event(each);
+            cx.background_executor().timer(Duration::from_secs(1) + each).await;
             let Some(path) = client_core::freezes::path("baude") else { return };
             let told = client_core::freezes::read(&path);
             for f in &told {

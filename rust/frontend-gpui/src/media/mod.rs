@@ -185,18 +185,20 @@ pub(crate) mod tests {
         pub(crate) asked: Arc<std::sync::Mutex<Vec<u64>>>,
         /// None given, once it's set, past the first quarter of it.
         pub(crate) held: Arc<std::sync::atomic::AtomicBool>,
-        /// Only its first START bytes and its last END are ever given: what's asked for between never comes.
-        only_ends: bool,
+        /// Only this many of its first bytes and its last END are ever given: what's asked for between never comes.
+        only_ends: Option<u64>,
     }
 
     const START: u64 = 4 << 20;
     const END: u64 = 1 << 20;
+    /// What the system's player may want of a film before it's open: what's fetched ahead of its first second.
+    const AHEAD: u64 = 46 << 20;
 
     impl client_core::host_stream::Source for Far {
         fn part(&self, offset: u64, most: u64) -> std::pin::Pin<Box<dyn Future<Output = Result<client_core::host_stream::Part, client_core::host_stream::Trouble>> + Send>> {
             self.asked.lock().unwrap().push(offset);
             let (bytes, held) = (Arc::clone(&self.bytes), Arc::clone(&self.held));
-            let never = self.only_ends && offset >= START && offset + most < bytes.len() as u64 - END;
+            let never = self.only_ends.is_some_and(|start| offset >= start) && offset + most < bytes.len() as u64 - END;
             Box::pin(async move {
                 if never {
                     std::future::pending::<()>().await;
@@ -248,7 +250,7 @@ pub(crate) mod tests {
             out.write_sample(1, &mp4::Mp4Sample { start_time: u64::from(n) * 100, duration: 100, rendering_offset: 0, is_sync, bytes: sample.into() }).unwrap();
         }
         out.write_end().unwrap();
-        Far { bytes: out.into_writer().into_inner().into(), asked: Arc::default(), held: Arc::default(), only_ends: false }
+        Far { bytes: out.into_writer().into_inner().into(), asked: Arc::default(), held: Arc::default(), only_ends: None }
     }
 
     /// It opened, on a runtime of its own (held for as long as it's used).
@@ -260,17 +262,7 @@ pub(crate) mod tests {
 
     /// Nothing in the middle was asked for: past what's fetched ahead of its first second, before to (a share of it).
     pub(crate) fn untouched(asked: &[u64], size: u64, to: f64) -> bool {
-        const AHEAD: u64 = 46 << 20;
         !asked.iter().any(|at| *at > AHEAD && (*at as f64) < size as f64 * to)
-    }
-
-    /// What needs more of a film than it's ever given (only_ends) fails, not waits for good.
-    fn fails_late(runtime: &tokio::runtime::Runtime, stream: &Stream) {
-        let late = stream.clone();
-        runtime.spawn(async move {
-            tokio::time::sleep(Duration::from_secs(120)).await;
-            late.close();
-        });
     }
 
     /// Its first frame and how long it is come of its start and its index at its end alone: it's made though nothing
@@ -278,11 +270,16 @@ pub(crate) mod tests {
     /// further on a busy machine.)
     #[test]
     fn a_far_films_preview_takes_little_of_it() {
-        let film = Far { only_ends: true, ..film() };
+        let film = Far { only_ends: Some(START), ..film() };
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let stream = runtime.block_on(Stream::peek(film, Path::new("/there/film.mp4"), "Desk")).unwrap();
         assert!(stream.size() > 10 * (START + END));
-        fails_late(&runtime, &stream);
+        // (one that needs more of it fails here, not waits for good)
+        let late = stream.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            late.close();
+        });
         let made = super::film(&Media::There(stream.clone()), 48).unwrap();
         stream.close();
         assert_eq!((made.size.0 as f32 / made.size.1 as f32 * 10.).round(), (160f32 / 96. * 10.).round());
@@ -292,15 +289,21 @@ pub(crate) mod tests {
         assert!(super::film(&Media::There(stream), 48).is_err());
     }
 
-    /// The system's own player opens a host's film by its start and its index, wherever that is: it's opened though
-    /// nothing between ever comes. (Not told by what it asked for: it reads on, as far as it gets till it's stopped.)
+    /// The system's own player opens a host's film by its start and its index, wherever that is: it's open though nothing
+    /// between ever comes. (Not told by what was asked for, as above.)
     #[cfg(target_os = "macos")]
     #[test]
     fn a_far_film_is_opened_by_its_ends() {
-        let (runtime, stream) = far(Far { only_ends: true, ..film() });
-        fails_late(&runtime, &stream);
-        if let Err(why) = video::open(&Media::There(stream)) {
+        let (runtime, stream) = far(Far { only_ends: Some(AHEAD), ..film() });
+        // (one that needs more of it fails here, not waits for good)
+        let late = stream.clone();
+        runtime.spawn(async move {
+            tokio::time::sleep(Duration::from_secs(120)).await;
+            late.close();
+        });
+        if let Err(why) = video::open(&Media::There(stream.clone())) {
             panic!("{why}");
         }
+        stream.close();
     }
 }

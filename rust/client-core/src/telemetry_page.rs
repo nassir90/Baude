@@ -1210,7 +1210,7 @@ impl Telemetry {
         self.group("local", title, rows);
     }
 
-    /// The times this app's own window stood still (freezes.rs), the newest first: for the page of the machine it's on.
+    /// The times Baude's window stood still on this machine (freezes), the newest first: for that machine's page.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn took_freezes(&mut self, freezes: &[crate::freezes::Freeze]) {
         let mut rows: Vec<Row> = freezes.iter().take(ERRORS_SHOWN).map(freeze_row).collect();
@@ -1685,16 +1685,12 @@ fn count_row(c: &TelemetryCount, slow: bool) -> Row {
 #[cfg(not(target_arch = "wasm32"))]
 fn freeze_row(f: &crate::freezes::Freeze) -> Row {
     let percent = |share: f64| format!("{:.0}", share * 100.);
-    let named = |title: String, value: Option<String>, tip: Option<String>| {
-        with(plain(title, value.into_iter().collect()), |mono, _, t, fit| {
-            *mono = true;
-            *t = tip;
-            *fit = true;
-        })
-    };
     let mut children = vec![plain(
         say("telemetry.freeze_time", &[]),
-        vec![say("telemetry.freeze_shares", &[("worked", percent(f.worked).into()), ("waited", percent(f.waited).into())])],
+        vec![say(
+            "telemetry.freeze_shares",
+            &[("worked", percent(f.worked).into()), ("waited", percent(f.waited).into()), ("held", percent((1. - f.worked - f.waited).max(0.)).into())],
+        )],
     )];
     if !f.ended {
         children.push(plain(say("telemetry.freeze_quit", &[]), vec![]));
@@ -1702,20 +1698,25 @@ fn freeze_row(f: &crate::freezes::Freeze) -> Row {
     if let Some(build) = &f.build {
         children.push(plain(say("telemetry.error_version", &[]), vec![build.clone()]));
     }
-    // (where it was most: every function; the others: Baude's own, the rest on the pointer over it)
-    for (n, p) in f.places.iter().enumerate() {
-        let share = Some(say("telemetry.freeze_share", &[("percent", percent(p.share).into())]));
-        if n == 0 {
-            children.extend(p.functions.iter().enumerate().map(|(i, name)| named(name.clone(), share.clone().filter(|_| i == 0), None)));
-        } else if let Some(function) = p.function() {
-            children.push(named(function.to_owned(), share, Some(p.functions.join("\n"))));
+    // (each place: Baude's own function it was in, and under it all it was in there, the innermost first)
+    for p in &f.places {
+        let mut row = with(
+            plain(p.function().unwrap_or_default(), vec![say("telemetry.freeze_share", &[("percent", percent(p.share).into())])]),
+            |mono, _, tip, _| {
+                *mono = true;
+                *tip = Some(p.functions.join("\n"));
+            },
+        );
+        if let Row::Plain { subtitle, .. } = &mut row {
+            *subtitle = Some(p.functions.join(" ← "));
         }
+        children.push(row);
     }
     Row::Expander {
         key: format!("freeze:{}", f.at),
         title: say("telemetry.frozen_for", &[("seconds", format!("{:.1}", f.seconds).into())]),
         subtitle: f.places.first().and_then(|p| p.function()).map(str::to_owned),
-        logo: None,
+        logo: Some(logo("baude")),
         suffix: vec![when::time_ago(f.at)],
         tip: None,
         children,

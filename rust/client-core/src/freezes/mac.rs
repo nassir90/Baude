@@ -56,7 +56,8 @@ impl Window {
         unsafe extern "C-unwind" fn told(_: *mut CFRunLoopObserver, activity: CFRunLoopActivity, beats: *mut c_void) {
             // SAFETY: the Beats given with it below, never let go of.
             let beats = unsafe { &*beats.cast::<Beats>() };
-            beats.beat(activity.contains(CFRunLoopActivity::BeforeWaiting) || activity.contains(CFRunLoopActivity::Exit));
+            // (left: with an event, a click or a key, which AppKit gives the window outside of any loop)
+            beats.beat(activity.contains(CFRunLoopActivity::BeforeWaiting));
         }
         let mut context = CFRunLoopObserverContext {
             version: 0,
@@ -147,6 +148,11 @@ impl Looked for Window {
             Some(std::ffi::CStr::from_ptr(info.dli_sname).to_string_lossy().into_owned())
         }
     }
+}
+
+/// Whether another process with that number is there.
+pub(super) fn lives(pid: i32) -> bool {
+    pid != std::process::id() as i32 && rustix::process::Pid::from_raw(pid).is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
 }
 
 /// The thread that asks runs when it's due, on a busy machine too: that's when the window freezes.

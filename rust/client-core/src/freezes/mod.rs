@@ -13,7 +13,7 @@ use std::{
     io::Write,
     path::{Path, PathBuf},
     sync::{
-        Arc, OnceLock,
+        OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering::SeqCst},
     },
     thread::Thread,
@@ -77,8 +77,11 @@ impl Place {
 /// When the window's thread last took something up, or went to wait for more.
 struct Beats {
     since: Instant,
-    /// Nanoseconds since then, twice over; one more: it's waiting for something to do.
+    /// Nanoseconds since then, twice over (now); one more: it's waiting for something to do.
     last: AtomicU64,
+    /// The last time it was at one thing for LONG: when it took that up, and was done with it (as last).
+    long: AtomicU64,
+    till: AtomicU64,
     /// The thread that looks has nothing to look at: it's woken.
     resting: AtomicBool,
     looks: OnceLock<Thread>,
@@ -86,21 +89,35 @@ struct Beats {
 
 impl Beats {
     fn new() -> Self {
-        Self { since: Instant::now(), last: AtomicU64::new(1), resting: AtomicBool::new(false), looks: OnceLock::new() }
+        Self { since: Instant::now(), last: AtomicU64::new(1), long: AtomicU64::new(0), till: AtomicU64::new(0), resting: AtomicBool::new(false), looks: OnceLock::new() }
     }
 
+    /// (never 0, which long starts as)
     fn now(&self) -> u64 {
-        (self.since.elapsed().as_nanos() as u64) << 1
+        (self.since.elapsed().as_nanos() as u64 + 1) << 1
     }
 
     /// The window's thread has done what it was at. waits: nothing else is there for it to do.
     fn beat(&self, waits: bool) {
-        self.last.store(self.now() | u64::from(waits), SeqCst);
+        let (now, last) = (self.now(), self.last.load(SeqCst));
+        if last & 1 == 0 && Duration::from_nanos(now.saturating_sub(last) >> 1) >= LONG {
+            self.till.store(now, SeqCst);
+            self.long.store(last, SeqCst);
+        }
+        self.last.store(now | u64::from(waits), SeqCst);
         if !waits && self.resting.load(SeqCst) && self.resting.swap(false, SeqCst)
             && let Some(looks) = self.looks.get()
         {
             looks.unpark();
         }
+    }
+
+    /// When it was done with what it took up then: as it said itself, not as it was noticed. None: it wasn't at it for
+    /// LONG after all (this thread was held up as it looked).
+    fn done(&self, began: u64) -> Option<u64> {
+        let (long, till) = (self.long.load(SeqCst), self.till.load(SeqCst));
+        // (frozen again since, before that was looked at: about when)
+        if long == began { Some(till) } else { (long > began).then(|| self.last.load(SeqCst)) }
     }
 
     /// Till it's been at one thing for LONG: when it took that up. None: it's over (stop).
@@ -147,23 +164,24 @@ fn watch<L: Looked>(beats: &Beats, thread: &L, stop: &AtomicBool, mut tell: impl
     while let Some(began) = beats.frozen(stop) {
         let at = crate::when::now() - Duration::from_nanos(beats.now().saturating_sub(began) >> 1).as_secs_f64();
         let mut found: HashMap<Vec<usize>, u32> = HashMap::new();
+        let mut names = HashMap::new();
         let mut buffer = [0usize; 192];
         let (mut looks, mut waits) = (0u32, 0u32);
         let (mut first, mut worked) = (None, 0.);
         let mut told = Duration::from_secs(1);
         loop {
-            let last = beats.last.load(SeqCst);
-            let ended = last != began;
-            let lasted = Duration::from_nanos((if ended { last } else { beats.now() }).saturating_sub(began) >> 1);
+            let ended = beats.last.load(SeqCst) != began;
+            let Some(till) = (if ended { beats.done(began) } else { Some(beats.now()) }) else { break };
+            let lasted = Duration::from_nanos(till.saturating_sub(began) >> 1);
             if ended || lasted >= told {
                 tell(Freeze {
                     at,
                     seconds: lasted.as_secs_f64(),
                     worked,
-                    waited: f64::from(waits) / f64::from(looks.max(1)),
+                    waited: (f64::from(waits) / f64::from(looks.max(1))).min(1. - worked),
                     ended,
                     build: None,
-                    places: places::<L>(&found, looks),
+                    places: places::<L>(&found, looks, &mut names),
                 });
                 told *= 2;
             }
@@ -185,10 +203,10 @@ fn watch<L: Looked>(beats: &Beats, thread: &L, stop: &AtomicBool, mut tell: impl
     }
 }
 
-/// Where it was found, by its functions' names, the most first.
-fn places<L: Looked>(found: &HashMap<Vec<usize>, u32>, looks: u32) -> Vec<Place> {
-    let mut names: HashMap<usize, Option<String>> = HashMap::new();
-    let mut by: HashMap<Vec<String>, u32> = HashMap::new();
+/// Where it was found, by its functions' names, the most first: the same functions of Baude's are one place, whatever of
+/// a library's or the system's was found further in (the most of them kept).
+fn places<L: Looked>(found: &HashMap<Vec<usize>, u32>, looks: u32, names: &mut HashMap<usize, Option<String>>) -> Vec<Place> {
+    let mut by: HashMap<Vec<String>, HashMap<Vec<String>, u32>> = HashMap::new();
     for (at, n) in found {
         let mut functions: Vec<String> = Vec::new();
         for (i, a) in at.iter().enumerate() {
@@ -199,11 +217,17 @@ fn places<L: Looked>(found: &HashMap<Vec<usize>, u32>, looks: u32) -> Vec<Place>
             }
         }
         functions.truncate(FUNCTIONS);
-        *by.entry(functions).or_default() += n;
+        let own: Vec<String> = functions.iter().filter(|f| ours(f)).cloned().collect();
+        let place = if own.is_empty() { functions.clone() } else { own };
+        *by.entry(place).or_default().entry(functions).or_default() += n;
     }
     let mut all: Vec<Place> = by
-        .into_iter()
-        .map(|(functions, n)| Place { share: f64::from(n) / f64::from(looks.max(1)), functions })
+        .into_values()
+        .filter_map(|further| {
+            let n: u32 = further.values().sum();
+            let (functions, _) = further.into_iter().max_by(|a, b| a.1.cmp(&b.1).then_with(|| b.0.cmp(&a.0)))?;
+            Some(Place { share: f64::from(n) / f64::from(looks.max(1)), functions })
+        })
         .collect();
     all.sort_by(|a, b| b.share.total_cmp(&a.share).then_with(|| a.functions.cmp(&b.functions)));
     all.truncate(PLACES);
@@ -263,9 +287,17 @@ pub fn path(app: &str) -> Option<PathBuf> {
     Some(crate::crash::log_path(app)?.with_file_name(format!("{app}-freezes.jsonl")))
 }
 
-/// The one that's going on, there till it ends.
+/// The one that's going on in this process, there till it ends: <app>-freezes.<pid>.now.
 fn going_on(path: &Path) -> PathBuf {
-    path.with_extension("now")
+    path.with_extension(format!("{}.now", std::process::id()))
+}
+
+/// What a file is now: another once something's written in it.
+pub type Seen = Option<(std::time::SystemTime, u64)>;
+
+pub fn seen(path: &Path) -> Seen {
+    let is = std::fs::metadata(path).ok()?;
+    Some((is.modified().ok()?, is.len()))
 }
 
 fn read_lines(text: &str) -> Vec<Freeze> {
@@ -294,23 +326,35 @@ fn keep(path: &Path, freeze: &Freeze) -> std::io::Result<()> {
 }
 
 fn append(path: &Path, line: &str) -> std::io::Result<()> {
-    if std::fs::metadata(path).is_ok_and(|m| m.len() + line.len() as u64 > MOST) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() + line.len() as u64 >= MOST) {
         let text = std::fs::read_to_string(path)?;
         let from = text[..].char_indices().map(|(i, _)| i).find(|i| *i >= text.len() / 2).unwrap_or(0);
         let from = text[from..].find('\n').map_or(text.len(), |i| from + i + 1);
-        std::fs::write(path, &text[from..])?;
+        let half = path.with_extension(format!("{}.half", std::process::id()));
+        std::fs::write(&half, &text[from..])?;
+        std::fs::rename(half, path)?;
     }
-    std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(line.as_bytes())
+    // (on a line of its own, though the last was cut short)
+    std::fs::OpenOptions::new().create(true).append(true).open(path)?.write_all(format!("\n{line}").as_bytes())
 }
 
-/// One that was going on as the app last went (quit while it was frozen): kept with the others.
-fn keep_last(path: &Path) -> std::io::Result<()> {
-    let now = going_on(path);
-    let Ok(text) = std::fs::read_to_string(&now) else { return Ok(()) };
-    if let Some(freeze) = read_lines(&text).pop() {
-        append(path, &(serde_json::to_string(&freeze)? + "\n"))?;
+/// Those that were going on as the app went (quit while it was frozen): kept with the others. (Not another of it that's
+/// open still: lives says.)
+fn keep_last(path: &Path, lives: impl Fn(i32) -> bool) -> std::io::Result<()> {
+    let (Some(dir), Some(start)) = (path.parent(), path.file_stem().and_then(|s| s.to_str())) else { return Ok(()) };
+    let Ok(all) = std::fs::read_dir(dir) else { return Ok(()) };
+    for file in all.flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let Some(pid) = name.strip_prefix(start).and_then(|n| n.strip_prefix('.')?.strip_suffix(".now")?.parse().ok()) else { continue };
+        if lives(pid) {
+            continue;
+        }
+        if let Some(freeze) = std::fs::read_to_string(file.path()).ok().and_then(|t| read_lines(&t).pop()) {
+            append(path, &(serde_json::to_string(&freeze)? + "\n"))?;
+        }
+        std::fs::remove_file(file.path())?;
     }
-    std::fs::remove_file(now)
+    Ok(())
 }
 
 /// This app's freezes kept from here on: called once, on the window's thread, before its window opens. (On macOS: no
@@ -319,14 +363,14 @@ pub fn install(app: &'static str) {
     #[cfg(target_os = "macos")]
     {
         let Some(path) = path(app) else { return };
-        let beats = Arc::new(Beats::new());
+        let beats = std::sync::Arc::new(Beats::new());
         let Some(thread) = mac::Window::here(&beats) else { return };
-        let looks = Arc::clone(&beats);
+        let looks = std::sync::Arc::clone(&beats);
         let spawned = std::thread::Builder::new().name("freezes".into()).spawn(move || {
             let _ = looks.looks.set(std::thread::current());
             mac::hurried();
             let said = |r: std::io::Result<()>| if let Err(e) = r { eprintln!("baude: a freeze wasn't written: {e}") };
-            said(keep_last(&path));
+            said(keep_last(&path, mac::lives));
             watch(&looks, &thread, &AtomicBool::new(false), |mut freeze| {
                 freeze.build = Some(crate::app_update::running_build().label());
                 said(keep(&path, &freeze));

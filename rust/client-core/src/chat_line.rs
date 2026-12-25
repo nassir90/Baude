@@ -78,10 +78,11 @@ pub fn no_such_chat(error: &ChatOpenError) -> bool {
 }
 
 pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<ChatLine> {
-    let remote = app.hosts.remotes.get(&item.host);
+    let remote = app.hosts.known(&item.host);
     let mine = remote.is_some_and(|r| r.mine());
     // (this machine's host process is the daemon wherever it's named)
-    let label = remote.and_then(|r| r.label()).unwrap_or(&item.host);
+    let nameless = say("hosts.this_chats", &[]);
+    let label = app.hosts.name_of(&item.host).unwrap_or(&nameless);
     let (name, start) = if mine { ("daemon", "Daemon") } else { (label, label) };
     let there = remote.is_some_and(|r| r.alive());
     let wedged = remote.filter(|r| !r.alive() && !r.deactivated).and_then(|r| r.wedged.as_ref());
@@ -161,8 +162,9 @@ pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<
 /// Why the chat's earlier messages couldn't be read, though it can be written to: said with the window's other failures.
 pub fn unread(app: &AppState, item: &HostItem, error: Option<&ChatOpenError>) -> Option<String> {
     let Some(ChatOpenError::History(why)) = error else { return None };
-    let remote = app.hosts.remotes.get(&item.host).filter(|r| r.alive())?;
-    let name = if remote.mine() { "daemon" } else { remote.label().unwrap_or(&item.host) };
+    let remote = app.hosts.known(&item.host).filter(|r| r.alive())?;
+    let nameless = say("hosts.this_chats", &[]);
+    let name = if remote.mine() { "daemon" } else { app.hosts.name_of(&item.host).unwrap_or(&nameless) };
     Some(say("chat_banner.unread", &[("name", name.into()), ("why", why.to_string().into())]))
 }
 

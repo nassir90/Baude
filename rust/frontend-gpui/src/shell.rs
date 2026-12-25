@@ -1847,6 +1847,7 @@ impl Shell {
         {
             self.network.scene_neon(chat);
         }
+        self.follow_host_ids(cx);
         let here = self.cwd.clone();
         let picked_new = self.picked_new_host();
         let scene_health = self.scene_health;
@@ -2677,7 +2678,7 @@ impl Shell {
 
     /// The name of a host as it's picked beside New session, one not known now by the name it was kept with.
     pub(super) fn new_host_name(&self, key: &str) -> String {
-        self.network.read(|app| app.hosts.remotes.get(key).and_then(|r| r.label().map(str::to_owned)))
+        self.network.read(|app| app.hosts.known(key).and_then(|r| r.label().map(str::to_owned)))
             .or_else(|| self.kept_host().filter(|(k, _)| k == key).map(|(_, n)| n))
             .unwrap_or_else(|| key.to_owned())
     }

@@ -308,6 +308,52 @@ impl Shell {
         .detach();
     }
 
+    /// A chat shown whose host came back with another id (its data made again, at the same place): it's that chat still,
+    /// on the host as it's known now. What's shown and what's written in its box stay; it's attached again as any is
+    /// whose host is back.
+    pub(super) fn follow_host_ids(&mut self, cx: &mut Context<Self>) {
+        let moved: std::collections::BTreeMap<HostItem, HostItem> = self.network.read(|app| {
+            let shown = self.wells.iter().filter_map(|w| self.well_chat(w.id)).chain(self.view.selected_chat.clone());
+            let written = self.drafts.iter().map(|(chat, _)| chat.clone());
+            shown.chain(written)
+                .filter(|chat| !chat.host.is_empty() && !app.hosts.remotes.contains_key(&chat.host))
+                .filter_map(|chat| {
+                    let host = app.hosts.known(&chat.host)?.key.clone();
+                    Some((chat.clone(), HostItem { host, id: chat.id }))
+                })
+                .collect()
+        });
+        if moved.is_empty() {
+            return;
+        }
+        let wells: Vec<_> = self.wells.iter().map(|w| w.id).chain([self.active_well()]).collect();
+        for well in wells {
+            self.with_well(well, |this| {
+                let Some(old) = this.view.selected_chat.clone() else { return };
+                let Some(new) = moved.get(&old) else { return };
+                if !this.composer.read(cx).value().is_empty() || this.draft_put.is_some() {
+                    this.carry_box(&old, new, cx);
+                }
+                this.view.selected_chat = Some(new.clone());
+                this.history_key.take_if(|key| *key == old).is_some().then(|| this.history_key = Some(new.clone()));
+                this.reading_pages = None;
+                if this.attached.take_if(|chat| *chat == old).is_some() {
+                    super::held_attach(&old, -1);
+                }
+                if let Some(was) = this.showing.take().filter(|s| s.chat == old) {
+                    let mut showing = super::showing::Showing::new(new.clone(), &this.network);
+                    showing.was = was.was.clone();
+                    this.showing = Some(showing);
+                }
+            });
+        }
+        for (old, new) in moved {
+            if let Some(text) = self.drafts.get(&old).cloned() {
+                client_core::chat::transfer_draft(&mut self.drafts, &mut self.attachments, &old, &new, text);
+            }
+        }
+    }
+
     /// What's written for the open chat, its files with it, made new's: saved on its host as it opens.
     pub(super) fn carry_box(&mut self, old: &HostItem, new: &HostItem, cx: &mut Context<Self>) {
         let text = self.draft_put.clone().map(Into::into).unwrap_or_else(|| self.composer.read(cx).value());

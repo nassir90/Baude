@@ -267,6 +267,18 @@ impl DocsPane {
         self.after(cx);
     }
 
+    /// The same notebook, shown from another host: on the page it was on.
+    pub fn move_to(&mut self, target: DocsTarget, cx: &mut Context<Self>) {
+        let page = self.core.shown_page().to_owned();
+        self.show(Some(target), cx);
+        self.pick(page, cx);
+    }
+
+    /// Whether everything written in the page shown is on its host.
+    pub fn saved(&self) -> bool {
+        self.core.settled()
+    }
+
     /// Read again, its host's reach looked at again (the page opened once more).
     pub fn recheck(&mut self, cx: &mut Context<Self>) {
         self.look();
@@ -467,6 +479,7 @@ impl DocsPane {
                     seen: text.clone(),
                     text,
                     base_mtime,
+                    copy: None,
                 })
             };
             let runtime = this.read_with(cx, |pane, _| pane.runtime.clone()).unwrap();
@@ -1191,7 +1204,8 @@ impl Render for DocsPane {
                     .when_some(why, |el, why| el.tooltip(move |w, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(w, cx))),
             );
         }
-        let sensitive = self.core.sensitive;
+        // (a copy isn't faded, though it's only read: it may be all there is for days)
+        let faded = !self.core.sensitive && !self.core.is_copy();
         if let Some(status) = self.core.status.clone() {
             inside = inside.child(
                 column()
@@ -1223,7 +1237,7 @@ impl Render for DocsPane {
                     .min_h_0()
                     .min_w_0()
                     .flex()
-                    .when(!sensitive, |el| el.opacity(0.5))
+                    .when(faded, |el| el.opacity(0.5))
                     .child(page),
             );
         }
@@ -1334,7 +1348,7 @@ mod tests {
         let network = Network::start(options).unwrap();
         let read = |asks: Vec<Ask>| asks.into_iter().find(|a| matches!(a.request, DocsRequest::Memory(_))).unwrap().token;
         let memory = |text: &str| Ok(DocsReply::Memory(MemoryReply {
-            op: MemoryReplyOp::Value, req: None, session: "s".into(), path: None, mtime: None,
+            op: MemoryReplyOp::Value, req: None, session: "s".into(), path: None, mtime: None, copy_of: None,
             text: Some(text.into()), seen: Some(Some(text.into())),
         }));
         for (now, here, waiting) in [

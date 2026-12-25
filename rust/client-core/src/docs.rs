@@ -179,6 +179,9 @@ pub struct DocsView {
     failed: bool,
     /// Its host not reached after a read: the line above it, and why (its tooltip).
     pub offline: Option<(String, Option<String>)>,
+    /// What's shown is its host's last copy of the Shared docs, to read only: the name of the host that keeps them, out
+    /// of reach.
+    copy_of: Option<String>,
     /// In the editor's place (nothing read yet, or the first read failed).
     pub status: Option<Status>,
     entries: Vec<(String, bool)>,
@@ -360,7 +363,14 @@ impl DocsView {
             .clone()
     }
 
-    fn ask(&self, request: DocsRequest, kind: Kind) -> Ask {
+    fn ask(&self, mut request: DocsRequest, kind: Kind) -> Ask {
+        // (the Shared docs' host out of reach: another's last copy of them, to read)
+        if self.target_session() == SHARED {
+            match &mut request {
+                DocsRequest::Memory(m) => m.copy = m.text.is_none().then_some(true),
+                DocsRequest::BotDocs(d) => d.copy = matches!(d.action, BotDocsAction::List | BotDocsAction::Read).then_some(true),
+            }
+        }
         let target = self.target.as_ref().expect("a notebook shown");
         Ask {
             host: target.host.clone(),
@@ -404,6 +414,7 @@ impl DocsView {
         self.listed = false;
         self.index = 0;
         self.offline = None;
+        self.copy_of = None;
         self.base = None;
         self.again = false;
         self.sending = 0;
@@ -432,7 +443,7 @@ impl DocsView {
     }
 
     /// Whether its host has all that's written and decided in the page shown.
-    fn settled(&self) -> bool {
+    pub fn settled(&self) -> bool {
         !self.dirty
             && self.save_due.is_none()
             && self.sending == 0
@@ -545,6 +556,7 @@ impl DocsView {
                 text: None,
                 seen: None,
                 base_mtime: None,
+                copy: None,
             }),
             Kind::ReadMemory,
         )
@@ -565,6 +577,7 @@ impl DocsView {
                 revision: None,
                 was: None,
                 decision: None,
+                copy: None,
             }),
             Kind::List {
                 review: true,
@@ -696,6 +709,7 @@ impl DocsView {
             text: Some(text),
             seen: Some(seen.clone()),
             base_mtime: Some(base.mtime.clone()),
+            copy: None,
         });
         self.ask(
             request,
@@ -743,10 +757,35 @@ impl DocsView {
 
     /// A reply to an ask (Err: its host not reached, or gone before it answered: the transport's words).
     pub fn took(&mut self, token: Token, reply: Result<DocsReply, String>, now: Instant) -> Vec<Ask> {
+        let copy_of = match &reply {
+            Ok(DocsReply::Memory(r)) => Some(r.copy_of.clone()),
+            Ok(DocsReply::BotDocs(r)) => Some(r.copy_of.clone()),
+            _ => None,
+        }
+        .filter(|_| token.round == self.round);
         let asks = self.answered(token, reply, now);
+        if let Some(copy_of) = copy_of {
+            if copy_of.is_none() && self.copy_of.is_some() {
+                self.offline = None;
+            }
+            self.copy_of = copy_of;
+        }
+        self.read_only();
         self.follow_move();
         self.wait(now);
         asks
+    }
+
+    /// Whether what's shown is a copy of the Shared docs, the host that keeps them out of reach.
+    pub fn is_copy(&self) -> bool {
+        self.copy_of.is_some()
+    }
+
+    /// A copy: not to be written in, and the line saying so.
+    fn read_only(&mut self) {
+        let Some(host) = &self.copy_of else { return };
+        self.offline = Some((say("bot_memory.shared_copy", &[("host", host.as_str().into())]), None));
+        (self.sensitive, self.editable) = (false, false);
     }
 
     /// The page the Bot moved to be the one shown, if it did.
@@ -915,6 +954,7 @@ impl DocsView {
                                 revision: None,
                                 was: None,
                                 decision: None,
+                                copy: None,
                             }),
                             Kind::List {
                                 review: false,
@@ -978,6 +1018,7 @@ impl DocsView {
                                 revision: None,
                                 was: None,
                                 decision: None,
+                                copy: None,
                             }),
                             Kind::ReadDoc {
                                 page,
@@ -1191,11 +1232,14 @@ impl DocsView {
                     seen: Some(Some(base.seen)),
                     mtime: Some(base.mtime.clone()),
                     path: None,
+                    copy_of: self.copy_of.clone(),
                 });
             }
+            self.read_only();
             asks.push(self.read_memory());
             return asks;
         }
+        self.read_only();
         asks.push(self.load_doc(page));
         asks
     }
@@ -1217,6 +1261,7 @@ impl DocsView {
                 revision: None,
                 was: None,
                 decision: None,
+                copy: None,
             }),
             Kind::ReadDoc {
                 page: page.to_owned(),
@@ -1344,6 +1389,7 @@ impl DocsView {
                 revision: Some(revision),
                 was: None,
                 decision,
+                copy: None,
             })
         } else {
             DocsRequest::BotDocs(BotDocs {
@@ -1360,6 +1406,7 @@ impl DocsView {
                 // (its host puts it with what's been written there since, or says it can't)
                 was: Some(base_text.to_owned()),
                 decision: None,
+                copy: None,
             })
         };
         self.doc_sending = true;
@@ -1564,6 +1611,7 @@ mod tests {
                 seen: Some(Some("a\nb\n".into())),
                 mtime: None,
                 path: None,
+                copy_of: None,
             })),
             now,
         );
@@ -1609,6 +1657,48 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_of_the_shared_docs_is_only_read_till_their_host_answers() {
+        let now = Instant::now();
+        let mut view = DocsView::new();
+        let asks = view.show(Some(DocsTarget { host: "h".into(), session: SHARED.into() }));
+        assert!(matches!(&asks[0].request, DocsRequest::Memory(m) if m.copy == Some(true)));
+        assert!(matches!(&asks[1].request, DocsRequest::BotDocs(d) if d.copy == Some(true)));
+        let home = |copy_of: Option<&str>| Ok(DocsReply::Memory(MemoryReply {
+            text: Some("Plans".into()), copy_of: copy_of.map(str::to_owned), ..Default::default()
+        }));
+        view.took(asks[0].token.clone(), home(Some("Attic")), now);
+        assert!(view.is_copy() && view.offline.as_ref().unwrap().0.contains("Attic"));
+        assert_eq!(view.tracked().written(), "Plans");
+        assert!(!view.typed("Plans", "Plans!", now) && view.due().is_none());
+        // (a page the copy hasn't got isn't one to begin)
+        let read = view.pick("Gone").pop().unwrap().token;
+        assert!(view.offline.is_some());
+        let none = WireError { error: "Gone.md: not found".into(), ..Default::default() };
+        view.took(read, Ok(DocsReply::Error(Box::new(none))), now);
+        assert!(!view.typed("", "mine", now) && view.due().is_none());
+        let read = view.pick(HOME).pop().unwrap().token;
+        assert!(!view.sensitive && view.offline.is_some());
+        view.took(read, home(None), now);
+        assert!(!view.is_copy() && view.offline.is_none() && view.typed("Plans", "Plans!", now));
+    }
+
+    #[test]
+    fn the_host_that_keeps_the_shared_docs_comes_before_one_with_a_copy() {
+        use SharedAt::{Copy, Kept, Nothing, Unknown};
+        let hosts: Vec<String> = ["mine", "b", "c"].map(str::to_owned).to_vec();
+        let keeper = |has: [SharedAt; 3], shown: Option<&str>| {
+            shared_keeper(&hosts, &has, shown.map(str::to_owned).as_ref()).unwrap().clone()
+        };
+        assert_eq!(keeper([Copy, Nothing, Kept], Some("mine")), "c");
+        assert_eq!(keeper([Nothing, Copy, Copy], Some("gone")), "b");
+        assert_eq!(keeper([Nothing; 3], None), "mine");
+        // (the one shown gone, and no copy of it: its last read stays, no empty notebook in its place)
+        assert_eq!(keeper([Nothing, Unknown, Nothing], Some("gone")), "gone");
+        // (there, but slow to answer)
+        assert_eq!(keeper([Copy, Unknown, Nothing], Some("b")), "b");
+    }
+
+    #[test]
     fn unreachable_first_read() {
         let mut view = DocsView::new();
         let asks = view.show(target());
@@ -1630,6 +1720,7 @@ mod tests {
             revision: Some(revision.into()),
             change: None,
             from: None,
+            copy_of: None,
         }))
     }
 
@@ -1678,6 +1769,7 @@ mod tests {
             seen: Some(Some(seen.into())),
             mtime: Some(Some(mtime.into())),
             path: None,
+            copy_of: None,
         }))
     }
 
@@ -2380,40 +2472,52 @@ mod tests {
     }
 }
 
-/// Whether a host's Shared notebook has pages, as the host itself judges it (shared.rs has_pages): a page besides
-/// Home.md, or a Home.md with something written in it.
-pub async fn shared_has_pages(client: &Client) -> bool {
-    let ask = |action: BotDocsAction, path: Option<String>| {
-        DocsRequest::BotDocs(BotDocs {
-            op: BotDocsOp::Value,
-            req: None,
-            trace: None,
-            session: SHARED.to_owned(),
-            action,
-            path,
-            text: None,
-            review: None,
-            seen: None,
-            revision: None,
-            was: None,
-            decision: None,
-        })
-    };
-    let Ok(DocsReply::BotDocs(listed)) = ask(BotDocsAction::List, None).send(client).await else { return false };
-    let entries = listed.entries.unwrap_or_default();
-    if entries.iter().any(|e| !e.directory && e.path != "Home.md" && e.path.ends_with(".md")) {
-        return true;
-    }
-    if !entries.iter().any(|e| e.path == "Home.md") {
-        return false;
-    }
-    matches!(ask(BotDocsAction::Read, Some("Home.md".into())).send(client).await,
-        Ok(DocsReply::BotDocs(home)) if home.text.as_deref().is_some_and(|t| !t.trim().is_empty()))
+/// What a host has of the Shared docs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SharedAt {
+    /// It didn't answer.
+    #[default]
+    Unknown,
+    Nothing,
+    /// Its last copy of what another host keeps.
+    Copy,
+    /// Pages of its own: it keeps them.
+    Kept,
 }
 
-/// The host whose Shared notebook to show: this machine's if its own has pages, else the
-/// first host's that has, else this machine's (where what's written starts it). hosts: the hosts there, this
-/// machine's first; has: which of them have pages.
-pub fn shared_keeper<'a>(hosts: &'a [String], has: &[bool]) -> Option<&'a String> {
-    hosts.iter().zip(has).find(|(_, h)| **h).map(|(k, _)| k).or_else(|| hosts.first())
+/// What a host has of the Shared docs, as the host itself judges it (shared.rs has_pages): pages are any besides
+/// Home.md, or a Home.md with something written in it.
+pub async fn shared_at(client: &Client) -> SharedAt {
+    let ask = |action: BotDocsAction, path: Option<String>| {
+        DocsRequest::BotDocs(BotDocs { session: SHARED.to_owned(), action, path, copy: Some(true), ..Default::default() })
+    };
+    let listed = match ask(BotDocsAction::List, None).send(client).await {
+        Ok(DocsReply::BotDocs(listed)) => listed,
+        Ok(_) => return SharedAt::Nothing,
+        Err(_) => return SharedAt::Unknown,
+    };
+    let has = if listed.copy_of.is_some() { SharedAt::Copy } else { SharedAt::Kept };
+    let entries = listed.entries.unwrap_or_default();
+    if entries.iter().any(|e| !e.directory && e.path != "Home.md" && e.path.ends_with(".md")) {
+        return has;
+    }
+    if !entries.iter().any(|e| e.path == "Home.md") {
+        return SharedAt::Nothing;
+    }
+    match ask(BotDocsAction::Read, Some("Home.md".into())).send(client).await {
+        Ok(DocsReply::BotDocs(home)) if home.text.as_deref().is_some_and(|t| !t.trim().is_empty()) => has,
+        Ok(_) => SharedAt::Nothing,
+        Err(_) => SharedAt::Unknown,
+    }
+}
+
+/// The host whose Shared notebook to show: this machine's if its own has pages, else the first host's that has, else
+/// (the host that keeps them out of reach) the first with a copy. With none, the one shown already, never another's
+/// empty one in its place; none shown: this machine's (where what's written starts it). hosts: the hosts reached, this
+/// machine's first; has: what each has; shown: the host whose is shown now. One shown that's there but hasn't answered
+/// is waited for.
+pub fn shared_keeper<'a>(hosts: &'a [String], has: &[SharedAt], shown: Option<&'a String>) -> Option<&'a String> {
+    let first = |what: SharedAt| hosts.iter().zip(has).find(|(_, h)| **h == what).map(|(k, _)| k);
+    let waited = shown.filter(|s| hosts.iter().zip(has).any(|(k, h)| k == *s && *h == SharedAt::Unknown));
+    first(SharedAt::Kept).or(waited).or_else(|| first(SharedAt::Copy)).or(shown).or_else(|| hosts.first())
 }

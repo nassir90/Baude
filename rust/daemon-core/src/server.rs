@@ -1884,7 +1884,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         access: Access::load(&options.state),
         sessions,
         inbox,
-        shared: Arc::default(),
+        shared: Arc::new(crate::shared::Shared::load(&options.state)),
         notes: crate::notes::Notes::new(),
         peeked: std::collections::HashMap::new(),
         prefetched: None,

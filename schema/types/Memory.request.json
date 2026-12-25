@@ -30,6 +30,10 @@
     "base_mtime": {
       "type": ["number", "null"],
       "description": "The mtime the text was written against, as memory gave it."
+    },
+    "copy": {
+      "type": "boolean",
+      "description": "Shared docs, read: where another host keeps them, answer from this host's last copy (the reply's copy_of says whose)."
     }
   },
   "required": ["op", "session"],

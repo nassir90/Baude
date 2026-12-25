@@ -82,7 +82,7 @@ fun merge3(base: String, ours: String, theirs: String): String? {
     return applied(b, all).joinToString("\n")
 }
 
-private val UNREACHED = setOf(Wording.Hosts.notThere, Wording.Hosts.noAnswer, Wording.Hosts.gone, "not connected",
+internal val UNREACHED = setOf(Wording.Hosts.notThere, Wording.Hosts.noAnswer, Wording.Hosts.gone, "not connected",
     "the connection went")
 
 /** Do two changes (of the same text) touch the same lines? One going in at another's edge (a line added just above
@@ -100,6 +100,8 @@ class MemoryState(val hostId: String, val sid: String) {
     var mtime: Long? = null
     var failed by mutableStateOf<String?>(null)  // (why it couldn't be read, or saved, last)
     var edits by mutableIntStateOf(0)            // (changes made here not saved yet: 0 when it's as saved)
+    /** The host that keeps the Shared docs, when this is another's copy of them (that one's out of reach): only read. */
+    var copyOf by mutableStateOf<String?>(null)
     private var saving = false
     private var retrying = false // (a try again waiting: one at a time)
     private var wait = 5_000L
@@ -115,9 +117,10 @@ class MemoryState(val hostId: String, val sid: String) {
     }
 
     /** Read from its host: as it is there, or (changed here meanwhile) the Bot's changes since merged into yours. */
-    fun load() = Mesh.ask(hostId, Msg.Memory(session = sid).json()) { r ->
+    fun load() = Mesh.ask(hostId, Msg.Memory(session = sid, copy = if (sid == SHARED_SESSION) true else null).json()) { r ->
         if (r.optString("op") != Op.MEMORY) { failed = Msg.Error.from(r).said.orEmpty().ifBlank { Wording.BotMemory.noReason }; return@ask }
         val got = Msg.MemoryReply.from(r)
+        copyOf = got.copyOf
         if (edits == 0 || base == null) return@ask took(got)
         val theirs = got.text.orEmpty()
         if (theirs != base) text = merge3(base!!, text, theirs) ?: text
@@ -226,9 +229,11 @@ fun MemoryText(m: MemoryState) {
         return
     }
     Column(Modifier.fillMaxSize()) {
-        if (offline != null) GreyBanner(if (m.edits > 0) Wording.BotMemory.savedOnceBack(offline = offline)
+        val keeper = m.copyOf
+        if (keeper != null) GreyBanner(Wording.BotMemory.sharedCopy(host = keeper))
+        else if (offline != null) GreyBanner(if (m.edits > 0) Wording.BotMemory.savedOnceBack(offline = offline)
             else Wording.BotMemory.lastSaved(said = offline))
-        ReviewText(m, m.seen, m.text, enabled = failed == null, edit = m::edit, decide = m::decide)
+        ReviewText(m, m.seen, m.text, enabled = failed == null && keeper == null, edit = m::edit, decide = m::decide)
     }
 }
 

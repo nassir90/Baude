@@ -712,24 +712,33 @@ pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
     }
 }
 
-/// ☰ → Quit Baude's last step: every Emission running here asked to quit (Baude's own socket left alone).
+/// ☰ → Quit Baude's last step: every Emission running here asked to quit, all at once, a second at most waited for
+/// their answers. Not what this Baude serves itself (its home socket, the browsers in its own windows): they go with it.
 pub fn quit_emissions() {
-    let home = baude_pipe::profile_key(&crate::folders::data().join("baude/emission"), "home");
+    let data = crate::folders::data().join("baude/emission");
+    let own: Vec<String> = crate::emission::profiles::held()
+        .iter()
+        .map(String::as_str)
+        .chain(["home"])
+        .map(|pid| baude_pipe::profile_key(&data, pid))
+        .collect();
     #[cfg(windows)]
-    let sockets = baude_pipe::profile_pipes().unwrap_or_default().into_iter().filter(|p| !p.to_string_lossy().ends_with(&home));
+    let sockets = baude_pipe::profile_pipes().unwrap_or_default().into_iter();
     #[cfg(unix)]
     let sockets = {
         let Ok(entries) = crate::connection::runtime_dir().and_then(|runtime| std::fs::read_dir(runtime.join("emission"))) else {
             return;
         };
-        let home = format!("{home}.sock");
-        entries.flatten().map(|entry| entry.path()).filter(move |p| {
-            p.extension().is_some_and(|x| x == "sock") && p.file_name().is_some_and(|name| *name != *home)
-        })
+        entries.flatten().map(|entry| entry.path()).filter(|p| p.extension().is_some_and(|x| x == "sock"))
     };
-    for socket in sockets {
-        let _ = baude_pipe::ask_line(&socket, b"{\"op\": \"quit\"}\n", std::time::Duration::from_secs(1));
-    }
+    let others: Vec<PathBuf> = sockets
+        .filter(|p| !p.file_stem().is_some_and(|name| own.iter().any(|key| name.to_string_lossy().ends_with(key))))
+        .collect();
+    std::thread::scope(|threads| {
+        for socket in &others {
+            threads.spawn(|| baude_pipe::ask_line(socket, b"{\"op\": \"quit\"}\n", std::time::Duration::from_secs(1)));
+        }
+    });
 }
 
 /// Quit's ask of this machine's host: stop once idle, or now (confirmed).

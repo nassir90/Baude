@@ -27,6 +27,16 @@ use super::{
     prefs_kit::{self as kit, Look, Response},
 };
 
+/// Every Emission asked to quit, then Baude's own end. (Not on this thread: one that's stuck is waited for)
+fn quit_with_emissions(cx: &mut Context<Shell>) {
+    let asked = cx.background_executor().spawn(async { restart::quit_emissions() });
+    cx.spawn(async move |_, cx| {
+        asked.await;
+        cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 impl Shell {
     /// What's over the window, drawn (the Settings dialog first, others over it), then the toasts.
     pub(super) fn area_overlays(
@@ -561,8 +571,7 @@ impl Shell {
                 .find(|r| r.mine())
                 .map(|r| r.key.clone())
         }) else {
-            restart::quit_emissions();
-            cx.quit();
+            quit_with_emissions(cx);
             return;
         };
         let client = self.client_for(&key);
@@ -573,10 +582,7 @@ impl Shell {
             let reply = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = weak.update(cx, |this, cx| {
                 match reply {
-                    Ok(restart::QuitReply::Quitting(_)) => {
-                        restart::quit_emissions();
-                        cx.quit();
-                    }
+                    Ok(restart::QuitReply::Quitting(_)) => quit_with_emissions(cx),
                     Ok(restart::QuitReply::Busy(busy)) if !confirmed => {
                         let why = restart::quit_blockers(&busy, &host_filter::this_machine());
                         this.area.overlays.push(Overlay::Alert {

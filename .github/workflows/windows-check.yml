@@ -12,8 +12,12 @@ on:
       - rust/frontend-gpui/src/emission/**
       - rust/client-core/src/emission/**
       - rust/client-core/src/lines.rs
+      - rust/client-core/src/folders.rs
+      - rust/client-core/src/restart.rs
+      - rust/client-core/src/side_panel/browser/**
       - rust/client-core/src/reach/**
       - rust/daemon-core/src/emission.rs
+      - rust/daemon-core/src/multiplex.rs
       - rust/daemon-core/src/platform.rs
       - rust/baude-daemon/tests/watched_browser.rs
       - .github/workflows/windows-check.yml

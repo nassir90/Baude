@@ -131,8 +131,7 @@ impl PipeListener {
     }
 
     /// The pipe path stands for, also while this user's last listener there is going: a pipe has its name as long as
-    /// anyone's still connected to it. Both are connected to till then, so this is for who holds the place already (a
-    /// lock).
+    /// its listener still has its end of a connection. This is for who holds the place already (a lock).
     pub fn bind_beside(path: &Path) -> io::Result<Self> {
         match Self::bind(path) {
             Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {}
@@ -195,7 +194,7 @@ mod tests {
         assert_eq!(run(connect(&path)).unwrap_err().kind(), io::ErrorKind::ConnectionRefused);
     }
 
-    /// Clients one after another and at once; its name taken till it and all it let in are gone; what's written just
+    /// Clients one after another and at once; its name taken till it and its ends of them are gone; what's written just
     /// before an end is let go of still read by the other.
     #[cfg(windows)]
     #[test]
@@ -217,12 +216,16 @@ mod tests {
                 assert_eq!(got, vec![n; 200_000]);
                 held.push(client);
             }
+            // (one it's still talking to)
+            let (_client, _server) = tokio::join!(connect(&path), listener.accept());
             drop(listener);
-            assert!(!answers(&path), "no one's let in any more");
-            assert!(PipeListener::bind(&path).is_err(), "its name's held by those still there");
+            assert!(PipeListener::bind(&path).is_err(), "its name's held by its end of that");
             let mut beside = PipeListener::bind_beside(&path).unwrap();
             let (client, server) = tokio::join!(connect(&path), beside.accept());
             assert!(crate::owned_by_me(&client.unwrap()).unwrap() && server.is_ok());
+            drop((_client, _server, server, beside));
+            assert!(!answers(&path), "no one's let in any more");
+            assert!(PipeListener::bind(&path).is_ok(), "clients that haven't closed theirs don't hold it");
         });
         assert!(!answers(&path));
     }

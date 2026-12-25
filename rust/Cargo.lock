@@ -1097,7 +1097,6 @@ dependencies = [
  "client-core",
  "daemon-core",
  "image",
- "rustix 1.1.6",
  "serde_json",
  "tempfile",
  "tokio",

@@ -201,6 +201,11 @@ pub fn lock_profile(pid: &str) -> bool {
     true
 }
 
+/// The profiles this process has the locks of.
+pub fn held() -> Vec<String> {
+    HELD.lock().expect("locks").iter().flatten().map(|(pid, _)| pid.clone()).collect()
+}
+
 /// The file, locked for as long as it's open; None: it's locked already, or can't be made.
 fn locked(path: &Path) -> Option<fs::File> {
     let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()?;
@@ -220,7 +225,12 @@ impl AtHome {
     /// Served at path, unless another live Baude has it (Ok(None)). One from before its place was held has no lock: its
     /// socket's answered to.
     fn take(path: &Path, asked: &UnboundedSender<Asked>) -> std::io::Result<Option<Self>> {
-        let Some(place) = locked(&path.with_extension("lock")) else { return Ok(None) };
+        // (nothing's beside a pipe: with the profiles)
+        #[cfg(windows)]
+        let beside = if path.starts_with(r"\\.\pipe") { data_home().join("home.lock") } else { path.with_extension("lock") };
+        #[cfg(unix)]
+        let beside = path.with_extension("lock");
+        let Some(place) = locked(&beside) else { return Ok(None) };
         if baude_pipe::answers(path) {
             return Ok(None);
         }

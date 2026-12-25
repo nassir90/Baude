@@ -164,6 +164,8 @@ pub struct HostPages {
     /// A Telemetry switch's change asked, its answer not in yet: its row greyed meanwhile (GTK's).
     pub telemetry_pending: Option<&'static str>,
     pub telemetry_host: Option<HostChoice>,
+    /// The file of freezes as it was when it was last read; None: not yet.
+    freezes_seen: Option<client_core::freezes::Seen>,
     /// Telemetry's expanders opened or closed from how they start.
     pub expanded: BTreeSet<String>,
     /// Every host whose rules are drawn, on Settings' page or a row Meta showed.
@@ -262,6 +264,7 @@ impl Default for HostPages {
             telemetry: Telemetry::new(),
             telemetry_pending: None,
             telemetry_host: None,
+            freezes_seen: None,
             expanded: BTreeSet::new(),
             access: vec![],
             access_listed: vec![],
@@ -2303,10 +2306,35 @@ pub trait HostPagesOps: HostPagesHost {
                     .unwrap_or_default()
             });
             self.hp_mut().telemetry_host = Some(host);
+            self.hp_mut().freezes_seen = None;
             for msg in tp::Telemetry::first_reads() {
                 self.telemetry_read(msg, cx);
             }
         }
+        self.freezes_read(cx);
+    }
+
+    /// Baude's freezes on this machine, on its page (no other's are known here), if there's been one since last read.
+    fn freezes_read(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.hp().telemetry_host.clone() else { return };
+        let here = self.res_network().read(|app| app.hosts.remotes.get(&host.remote).is_some_and(|r| r.mine()));
+        let Some(path) = client_core::freezes::path("baude").filter(|_| here && cfg!(target_os = "macos")) else { return };
+        let was = self.hp().freezes_seen;
+        let task = self.res_runtime().spawn_blocking(move || {
+            let seen = client_core::freezes::seen(&path);
+            (Some(seen) != was).then(|| (seen, client_core::freezes::read(&path)))
+        });
+        cx.spawn(async move |weak, cx| {
+            let Ok(Some((seen, freezes))) = task.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                if this.hp().telemetry_host.as_ref() == Some(&host) {
+                    this.hp_mut().freezes_seen = Some(seen);
+                    this.hp_mut().telemetry.took_freezes(&freezes);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn telemetry_tick(&mut self, cx: &mut Context<Self>) {
@@ -2314,6 +2342,7 @@ pub trait HostPagesOps: HostPagesHost {
         for msg in reads {
             self.telemetry_read(msg, cx);
         }
+        self.freezes_read(cx);
     }
 
     /// A Telemetry switch turned: its row greyed till this change (not any other read) is answered, or fails.

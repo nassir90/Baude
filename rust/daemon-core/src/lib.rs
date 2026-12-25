@@ -112,6 +112,8 @@ mod uiindex;
 mod usagealerts;
 mod wording;
 mod worktree;
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod winsample;
 
 pub use baude_wire as wire;
 pub use mcprelay::relay_client as mcp_relay;

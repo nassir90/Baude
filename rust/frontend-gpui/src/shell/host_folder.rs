@@ -42,7 +42,7 @@ impl Shell {
             None => self.remote_cwd.get(&host).cloned(),
         }
         .unwrap_or_else(|| home.clone());
-        let text = format!("{}/", start.trim_end_matches('/'));
+        let text = fb::Chooser::first(&start);
         let entry = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
             s.set_value(text, window, cx);
@@ -61,12 +61,7 @@ impl Shell {
             item,
             new_chat,
             entry,
-            home,
-            dir: String::new(),
-            part: String::new(),
-            rows: Vec::new(),
-            picked: None,
-            hidden: false,
+            folder: fb::Chooser::new(home),
             asked: 0,
         });
         self.host_folder_list(cx);
@@ -75,9 +70,8 @@ impl Shell {
 
     /// The open dialog's listing asked for anew, for what's typed now (an answer to an older one dropped).
     fn host_folder_list(&mut self, cx: &mut Context<Self>) {
-        let Some(Overlay::HostFolder { host, entry, home, asked, hidden, .. }) = self.area.overlays.iter_mut().rev().find(|o| matches!(o, Overlay::HostFolder { .. })) else { return };
-        let hidden = *hidden;
-        let (dir, part) = fb::listing_for(entry.read(cx).value().as_ref(), home);
+        let Some(Overlay::HostFolder { host, entry, folder, asked, .. }) = self.area.overlays.iter_mut().rev().find(|o| matches!(o, Overlay::HostFolder { .. })) else { return };
+        let (dir, part) = folder.listing(entry.read(cx).value().as_ref());
         *asked += 1;
         let (n, host) = (*asked, host.clone());
         let for_host = host.clone();
@@ -87,23 +81,15 @@ impl Shell {
         cx.spawn(async move |weak, cx| {
             let got = task.await.ok().flatten();
             let _ = weak.update(cx, |this, cx| {
-                let Some(Overlay::HostFolder { host, asked, dir: shown_dir, part: shown_part, rows, picked, .. }) = this.area.overlays.iter_mut().rev().find(|o| matches!(o, Overlay::HostFolder { .. })) else { return };
+                let Some(Overlay::HostFolder { host, asked, folder, .. }) = this.area.overlays.iter_mut().rev().find(|o| matches!(o, Overlay::HostFolder { .. })) else { return };
                 // (an answer to an older listing, or to another dialog's, dropped)
                 if *asked != n || *host != for_host {
                     return;
                 }
-                // (none: nothing listed, as GTK's)
-                *rows = match got {
-                    Some(listed) => {
-                        let entries: Vec<(String, bool)> =
-                            listed.entries.iter().flatten().filter_map(|e| Some((e.name.clone()?, e.dir.unwrap_or(false)))).collect();
-                        fb::shown(&dir, &part, &entries, hidden)
-                    }
-                    None => Vec::new(),
-                };
-                *picked = None;
-                *shown_dir = dir;
-                *shown_part = part;
+                let entries = got.map(|listed| -> Vec<(String, bool)> {
+                    listed.entries.iter().flatten().filter_map(|e| Some((e.name.clone()?, e.dir.unwrap_or(false)))).collect()
+                });
+                folder.listed(dir, part, entries.as_deref());
                 cx.notify();
             });
         })
@@ -115,8 +101,8 @@ impl Shell {
         if !matches!(self.area.overlays.get(i), Some(Overlay::HostFolder { .. })) {
             return;
         }
-        let Overlay::HostFolder { host, item, new_chat, entry, home, .. } = self.area.overlays.remove(i) else { return };
-        let path = fb::opened(entry.read(cx).value().as_ref(), &home);
+        let Overlay::HostFolder { host, item, new_chat, entry, folder, .. } = self.area.overlays.remove(i) else { return };
+        let path = fb::opened(entry.read(cx).value().as_ref(), &folder.home);
         // (a new chat there, on that host, the folder kept as the one last used there)
         if new_chat {
             self.remote_cwd.insert(host.clone(), path);
@@ -136,98 +122,47 @@ impl Shell {
         cx.notify();
     }
 
-    /// The path field's keys, as file choosers have them: Tab completes it; Up and Down
-    /// pick in the list and Enter goes into the one picked (else opens); Alt+Up (⌘↑) goes to the folder above,
-    /// Alt+Down (⌘↓) into the one picked or the only one; Alt+Home (⌘⇧H) home; Ctrl+H, Alt+. (⌘⇧.) shows or hides
-    /// hidden folders. True: taken.
+    /// The path field's keys (folder_browser::Key says which do what). True: taken.
     fn host_folder_key(&mut self, i: usize, key: &gpui::Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(Overlay::HostFolder { entry, home, dir, part, rows, picked, hidden, .. }) = self.area.overlays.get_mut(i) else { return false };
+        let Some(Overlay::HostFolder { entry, folder, .. }) = self.area.overlays.get_mut(i) else { return false };
         let m = key.modifiers;
-        let plain = !m.shift && !m.control && !m.alt && !m.platform;
         let only = |alt: bool, ctrl: bool, cmd: bool, shift: bool| m.alt == alt && m.control == ctrl && m.platform == cmd && m.shift == shift;
-        let went = |path: String, entry: &gpui::Entity<InputState>, window: &mut Window, cx: &mut Context<Self>| {
-            entry.update(cx, |s, cx| {
-                s.set_value(path, window, cx);
-                s.focus(window, cx);
-            });
-        };
-        // (the one picked, else the only folder listed)
-        let target = picked.and_then(|p| rows.get(p)).or_else(|| {
-            let real: Vec<&String> = rows.iter().filter(|n| *n != "..").collect();
-            (real.len() == 1).then(|| real[0])
-        });
-        match key.key.as_str() {
-            "tab" if plain => {
-                let typed = entry.read(cx).value().to_string();
-                // (only from the listing for what's typed now, not an older one still on its way)
-                let current = fb::listing_for(&typed, home) == (dir.clone(), part.clone());
-                if current && let Some(done) = fb::completion(&typed, part, rows) {
-                    went(done, &entry.clone(), window, cx);
-                }
-                true
-            }
-            "up" | "down" if plain => {
-                let n = rows.len();
-                if n > 0 {
-                    let down = key.key == "down";
-                    *picked = Some(match *picked {
-                        Some(p) if down => (p + 1).min(n - 1),
-                        Some(p) => p.saturating_sub(1),
-                        // (the first folder past "..", else the last)
-                        None if down => usize::from(rows[0] == ".." && n > 1),
-                        None => n - 1,
-                    });
-                    cx.notify();
-                }
-                true
-            }
-            "enter" if plain && picked.is_some() => {
-                if let Some(name) = target {
-                    went(fb::into(dir, name), &entry.clone(), window, cx);
-                }
-                true
-            }
+        let plain = only(false, false, false, false);
+        let aside = only(true, false, false, false) || only(false, false, true, false);
+        let pressed = match key.key.as_str() {
+            "tab" if plain => fb::Key::Complete,
+            "up" if plain => fb::Key::Up,
+            "down" if plain => fb::Key::Down,
+            "enter" if plain => fb::Key::Enter,
             "enter" if !m.shift => {
                 self.host_folder_open(i, cx);
-                true
+                return true;
             }
-            "up" if only(true, false, false, false) || only(false, false, true, false) => {
-                let above = fb::into(dir, "..");
-                went(above, &entry.clone(), window, cx);
-                true
-            }
-            "down" if only(true, false, false, false) || only(false, false, true, false) => {
-                if let Some(name) = target {
-                    went(fb::into(dir, name), &entry.clone(), window, cx);
-                }
-                true
-            }
-            "home" if only(true, false, false, false) => {
-                went(format!("{}/", home.trim_end_matches('/')), &entry.clone(), window, cx);
-                true
-            }
-            "h" if only(false, false, true, true) => {
-                went(format!("{}/", home.trim_end_matches('/')), &entry.clone(), window, cx);
-                true
-            }
-            "h" if only(false, true, false, false) => {
-                *hidden = !*hidden;
-                self.host_folder_list(cx);
-                true
-            }
-            "." if only(true, false, false, false) || only(false, false, true, true) => {
-                *hidden = !*hidden;
-                self.host_folder_list(cx);
-                true
-            }
-            _ => false,
+            "up" if aside => fb::Key::Above,
+            "down" if aside => fb::Key::Into,
+            "home" if only(true, false, false, false) => fb::Key::Home,
+            "h" if only(false, false, true, true) => fb::Key::Home,
+            "h" if only(false, true, false, false) => fb::Key::Hidden,
+            "." if only(true, false, false, false) || only(false, false, true, true) => fb::Key::Hidden,
+            _ => return false,
+        };
+        let entry = entry.clone();
+        match folder.key(entry.read(cx).value().as_ref(), pressed) {
+            fb::Did::Stay => cx.notify(),
+            fb::Did::Go(path) => entry.update(cx, |s, cx| {
+                s.set_value(path, window, cx);
+                s.focus(window, cx);
+            }),
+            fb::Did::List => self.host_folder_list(cx),
+            fb::Did::Open => self.host_folder_open(i, cx),
         }
+        true
     }
 
     pub(super) fn host_folder_view(&mut self, i: usize, look: Look, cx: &mut Context<Self>) -> AnyElement {
-        let Some(Overlay::HostFolder { host, entry, dir, rows, picked, .. }) = self.area.overlays.get(i) else { return div().into_any_element() };
+        let Some(Overlay::HostFolder { host, entry, folder, .. }) = self.area.overlays.get(i) else { return div().into_any_element() };
         let theme = cx.theme().clone();
-        let (entry, dir, rows, picked) = (entry.clone(), dir.clone(), rows.clone(), *picked);
+        let (entry, dir, rows, picked) = (entry.clone(), folder.dir.clone(), folder.rows.clone(), folder.picked);
         let heading = say("sidebar.open_folder_on", &[("host", self.res_host_name(host).as_str().into())]);
         let list = div()
             .id("host-folder-rows")

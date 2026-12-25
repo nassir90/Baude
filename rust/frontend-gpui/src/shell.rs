@@ -1616,6 +1616,7 @@ impl Shell {
         shell.scene_dictation_restart(window, cx);
         #[cfg(feature = "snapshot")]
         shell.scene_unfinished(window, cx);
+        #[cfg(feature = "snapshot")]
         shell.scene_update_start(window, cx);
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {

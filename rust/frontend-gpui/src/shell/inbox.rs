@@ -1624,12 +1624,17 @@ impl Shell {
         }
     }
 
+    /// Whether an ask still has its boxes: not one known to be answered or gone.
+    fn ask_waits(&self, ask: &HostItem) -> bool {
+        self.network.read(|app| app.hosts.remotes.get(&ask.host).is_none_or(|r| {
+            !r.inbox_listed || r.inbox.iter().any(|a| a.id == ask.id && matches!(a.status, InboxAskStatus::Waiting | InboxAskStatus::Stopped))
+        }))
+    }
+
     /// What's written and picked in the asks and not sent, for a restart; not in those known to be answered or gone.
     pub(super) fn keep_inbox_inputs(&self, kept: &mut Unfinished, cx: &gpui::App) {
         let inputs = &self.inbox_inputs;
-        let waits = |ask: &HostItem| self.network.read(|app| app.hosts.remotes.get(&ask.host).is_none_or(|r| {
-            !r.inbox_listed || r.inbox.iter().any(|a| a.id == ask.id && matches!(a.status, InboxAskStatus::Waiting | InboxAskStatus::Stopped))
-        }));
+        let waits = |ask: &HostItem| self.ask_waits(ask);
         let said = |input: &Entity<InputState>| input.read(cx).value().to_string();
         kept.replies.extend(inputs.writes.iter().map(|(ask, input)| (ask.clone(), said(input))).filter(|(_, text)| !text.trim().is_empty()));
         kept.reply_files.extend(self.ask_attachments.iter().flat_map(|(ask, held)| held.iter().map(|h| (ask.clone(), h.attached().into()))));
@@ -1648,7 +1653,7 @@ impl Shell {
         for (ask, text) in std::mem::take(&mut kept.replies) {
             // (one that couldn't be sent, then what was written since)
             self.ask_box(ask, window, cx).update(cx, |input, cx| {
-                let text = if input.value().is_empty() { text } else { format!("{}\n\n{text}", input.value()) };
+                let text = client_core::revert::joined([&*input.value(), &text]);
                 input.set_value(text, window, cx);
             });
         }
@@ -1679,7 +1684,7 @@ impl Shell {
 
     /// An ask's Forward… open, a message to go with it maybe written.
     pub(super) fn forwarding_ask(&self) -> bool {
-        self.inbox_inputs.forward_open.is_some()
+        self.inbox_inputs.forward_open.as_ref().is_some_and(|ask| self.ask_waits(ask))
     }
 
     /// An ask's form's values as they're sent with a press.

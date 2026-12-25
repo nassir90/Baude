@@ -919,7 +919,7 @@ impl Shell {
 
     /// What's not been taken by its host yet as the app restarts: one given to it, for the next process to send again
     /// as itself (it may have it: resume_unanswered); one that isn't, for its box to hold, as nothing's left here to
-    /// send it. (Meta's box and an ask's own aren't kept over a restart.)
+    /// send it. (Those for Meta's box or an ask's own: keep_unsent_elsewhere.)
     pub(super) fn keep_unsent(&self, drafts: &mut client_core::restart::RestartDrafts) {
         let back = self.coming_back.iter().map(|b| &b.message);
         for m in back.chain(self.outbox.iter().filter(|m| !m.arrived())) {
@@ -953,9 +953,7 @@ impl Shell {
                 _ => {}
             }
         }
-        meta.push(std::mem::take(&mut kept.meta));
-        meta.retain(|text| !text.trim().is_empty());
-        kept.meta = meta.join("\n\n");
+        kept.meta = client_core::revert::joined(meta.iter().chain([&kept.meta]).map(String::as_str));
     }
 
     fn takes_once(&self, host: &str) -> bool {

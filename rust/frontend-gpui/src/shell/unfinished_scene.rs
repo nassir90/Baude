@@ -110,7 +110,7 @@ fn answers(shell: &Shell) -> usize {
 }
 
 async fn fill_and_restart(asked: Asked, ask: HostItem, fields: Vec<Field>, owner: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
-    // (one asked on the side and answered, and what's typed under it and over it: an automatic restart waits for those)
+    // (one asked on the side and answered, and what's typed under it and over it)
     let _ = owner.update(cx, |s, cx| {
         s.view.inbox_open = false;
         side_questions::ask(s, "Which session has waited longest?", cx);
@@ -119,13 +119,10 @@ async fn fill_and_restart(asked: Asked, ask: HostItem, fields: Vec<Field>, owner
         (answers(s) == 1).then_some(())
     })
     .await;
-    let typing = !asked.by_itself;
     let _ = owner.update(cx, |s, cx| {
         super::side_panel::lists::with(s, cx, |chat, _, _| {
-            if typing {
-                chat.questions.list[0].draft = "And the one after it?".into();
-                chat.questions.draft = "Did the nightly build pass?".into();
-            }
+            chat.questions.list[0].draft = "And the one after it?".into();
+            chat.questions.draft = "Did the nightly build pass?".into();
         });
     });
     let page = ask.clone();

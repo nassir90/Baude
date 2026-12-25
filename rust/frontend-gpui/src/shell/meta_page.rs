@@ -420,6 +420,16 @@ impl Shell {
         !self.meta.asks.is_empty()
     }
 
+    /// Whether a message to Meta is being reverted, and not sent.
+    pub(super) fn meta_reverting(&self) -> bool {
+        self.meta.reverting.is_some()
+    }
+
+    /// What's in Meta's box, for a restart.
+    pub(super) fn meta_typed(&self, cx: &gpui::App) -> String {
+        revert::kept(&self.meta.reverting, &self.meta.input.read(cx).value())
+    }
+
     /// Whether Meta's at a turn (one with no conversation of its own, a scene's calls, counts as at one).
     fn meta_working(&self) -> bool {
         let Some(chat) = self.meta.chat() else { return true };

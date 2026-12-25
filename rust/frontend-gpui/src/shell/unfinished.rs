@@ -11,7 +11,7 @@ use super::{Aside, Shell};
 impl Shell {
     pub(super) fn kept_unfinished(&self, cx: &App) -> Unfinished {
         let mut kept = Unfinished {
-            meta: self.meta.input.read(cx).value().to_string(),
+            meta: self.meta_typed(cx),
             meta_shown: match self.aside {
                 Some(Aside::Meta) => Some(MetaShown::Page),
                 _ => self.voice.drawer.then_some(MetaShown::Drawer),

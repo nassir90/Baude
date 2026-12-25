@@ -23,7 +23,7 @@ one() (
     cp "$app" "$dir/app"
     case $1 in
         idle) want=restarted; more= ;;
-        typed) more="--scene 'type:Why is it slow?' --page btw" ;;
+        typed) want=restarted; more="--scene 'type:Why is it slow?' --page btw" ;;
         answered) want=restarted; more="--scene 'ask:Why is it slow?' --page btw" ;;
         asking) more="--scene 'ask:Why is it slow?' --page btw"; export FAKE_SIDE_S=300 ;;
         *) more="--open $1" ;;

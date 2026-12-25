@@ -59,14 +59,17 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<LiveMessage> {
     })
 }
 
-/// Whether a side question of any chat's is being typed or answered (ChatQuestions::unfinished).
+/// Whether a side question of any chat's is being answered (ChatQuestions::unfinished).
 pub fn unfinished(shell: &Shell) -> bool {
     shell.side.lists.chats.values().any(|chat| chat.questions.unfinished(|q| live_of(shell, q)))
 }
 
-/// Every chat's here, as a restart keeps them.
+/// Every chat's here, as a restart keeps them, but those of a chat its host has no more.
 pub fn kept(shell: &Shell) -> Vec<(HostItem, core::KeptQuestions)> {
-    shell.side.lists.chats.iter().filter_map(|(item, chat)| Some((item.clone(), chat.questions.kept(|q| live_of(shell, q))?))).collect()
+    let gone = |item: &HostItem| shell.network.read(|app| {
+        app.hosts.remotes.get(&item.host).is_some_and(|r| r.chats_listed) && app.session(item).is_none()
+    });
+    shell.side.lists.chats.iter().filter(|(item, _)| !gone(item)).filter_map(|(item, chat)| Some((item.clone(), chat.questions.kept(|q| live_of(shell, q))?))).collect()
 }
 
 /// Put back after it.
@@ -185,8 +188,11 @@ fn start(
     cx: &mut Context<Shell>,
 ) {
     let Some(client) = shell.network.client(&item.host) else {
-        return;
+        return refused(shell, &item, key, text, from_box, client_core::copy::say("host_status.connection_dropped", &[]));
     };
+    if let Some(q) = question(shell, &item, key) {
+        q.starting = Some(text.clone());
+    }
     let chat = shell.current().cloned();
     let model = chat.as_ref().and_then(|c| c.model.clone().flatten());
     let rewinds = client_core::models::runs_on(model.as_deref().unwrap_or_default()) != "codex";
@@ -205,6 +211,7 @@ fn start(
                             host: item.host.clone(),
                             id: session,
                         });
+                        q.starting = None;
                         q.refused = None;
                         q.rewinds = rewinds;
                     }
@@ -234,6 +241,7 @@ fn refused(
                 chat.questions.draft = client_core::markdown_box::with_bullets(&text);
             }
         } else if let Some(q) = chat.questions.get(key) {
+            q.starting = None;
             q.refused = Some(why.clone());
             q.draft = client_core::markdown_box::with_bullets(&text);
         }

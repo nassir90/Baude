@@ -233,11 +233,17 @@ pub struct WindowState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dictation: Option<DictationState>,
     /// What's written or picked in it and not sent, besides its chats' drafts.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "or_none")]
     pub unfinished: Unfinished,
     /// What's written in its box where that's a new session's: no chat's draft, so only this has it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_session: Option<String>,
+}
+
+/// Nothing where it can't be read (another version's): the rest of what's kept isn't lost with it.
+fn or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Unfinished, D::Error> {
+    let read = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(read).unwrap_or_default())
 }
 
 /// What a window has written or picked in it and not sent, besides its chats' drafts, which are every window's
@@ -886,6 +892,9 @@ fn whats_unfinished_comes_back_with_its_window_and_only_for_the_same_questions()
     // (kept by a version before this)
     let old: WindowState = serde_json::from_str(r#"{"cwd":"/a","session":null,"size":null,"panel":false}"#).unwrap();
     assert_eq!(old.unfinished, Unfinished::default());
+    // (another version's, with something here this one can't read: only that's lost)
+    let other: WindowState = serde_json::from_str(r#"{"cwd": "/a", "session": null, "size": null, "panel": false, "unfinished": {"meta": "x", "meta_shown": "corner"}}"#).unwrap();
+    assert_eq!((other.cwd.as_str(), other.unfinished), ("/a", Unfinished::default()));
 }
 
 #[test]

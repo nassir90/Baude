@@ -51,6 +51,8 @@ pub struct SideQuestion {
     pub past: Vec<LiveMessage>,
     /// Its session on the chat's host, once it's started.
     pub session: Option<HostItem>,
+    /// What it's to be asked first, while its session is being started.
+    pub starting: Option<String>,
     /// What was asked of it (the first is its question, sent after PREFACE; its row's title says it, so its thread
     /// doesn't).
     pub asks: Vec<Asked>,
@@ -186,7 +188,7 @@ impl SideQuestion {
             .collect();
         let last_ask = self.asks.last().map(|a| a.at);
         let answered = last_ask.is_none_or(|at| results.iter().any(|(i, _)| *i >= at));
-        let busy = self.session.is_some() && !answered;
+        let busy = self.starting.is_some() || self.session.is_some() && !answered;
         // (not the answer to one that's been taken back)
         let cut = self.asks.last().and_then(|a| a.end).unwrap_or(usize::MAX);
         let last = results.iter().rfind(|(i, _)| *i < cut).map(|(_, f)| *f);
@@ -364,18 +366,16 @@ impl SideQuestion {
     /// its box, to ask again.
     fn kept(&self, live: &[LiveMessage]) -> KeptQuestion {
         let said = self.said(live);
-        let starting = self.session.is_none() && self.past.is_empty() && self.refused.is_none();
         let mut past: Vec<_> = said.thread.live.into_iter().filter(|f| f.kind == LiveKind::Other).collect();
-        let unanswered = (said.busy || starting).then(|| self.asks.last().map_or(&self.question, |a| &a.text));
-        let draft = match unanswered {
-            Some(text) if self.draft.trim().is_empty() => {
-                // (its turn, and what had come of it, go with it)
-                let turn = past.iter().rposition(|f| yours(f).is_some()).unwrap_or(0);
-                past.truncate(turn.max(self.past.len()));
-                crate::markdown_box::with_bullets(text)
-            }
-            _ => self.draft.clone(),
-        };
+        let mut unanswered = self.starting.as_deref();
+        if unanswered.is_none() && said.busy {
+            // (its turn, and what had come of it, go with it)
+            let turn = past.iter().rposition(|f| yours(f).is_some()).unwrap_or(0);
+            past.truncate(turn.max(self.past.len()));
+            unanswered = Some(self.asks.last().map_or(&self.question, |a| &a.text));
+        }
+        let unanswered = unanswered.map(crate::markdown_box::with_bullets).unwrap_or_default();
+        let draft = revert::joined([&*unanswered, &revert::kept(&self.reverting, &self.draft)]);
         let past = past.iter().map(|f| f.json().to_owned()).collect();
         KeptQuestion { question: self.question.clone(), past, draft, expanded: self.expanded }
     }
@@ -415,16 +415,16 @@ impl ChatQuestions {
         Self { shown: kept.shown.and_then(|at| list.get(at)).map(|q| q.key), list, draft: kept.draft, next }
     }
 
-    /// Whether an automatic restart waits for something here: words typed and not asked, or an answer still coming.
+    /// Whether an automatic restart waits for something here: an answer still coming, or a revert not sent (words typed
+    /// are kept over it).
     /// live: a question's session's messages, none left once its host's connection is lost: that answer isn't coming
     /// any more.
     pub fn unfinished(&self, live: impl Fn(&SideQuestion) -> Vec<LiveMessage>) -> bool {
-        let typed = |text: &str| !text.trim().is_empty();
         let answering = |q: &SideQuestion| {
             let live = live(q);
             live.iter().any(|f| f.kind != LiveKind::Said && !f.starts_new()) && q.said(&live).busy
         };
-        typed(&self.draft) || self.list.iter().any(|q| typed(&q.draft) || answering(q))
+        self.list.iter().any(|q| q.starting.is_some() || q.reverting.is_some() || answering(q))
     }
 
     /// A new one at the top, open under its line (add_side_question); its key.
@@ -569,23 +569,31 @@ mod tests {
     }
 
     #[test]
-    fn unfinished_while_typed_or_answering() {
+    fn unfinished_while_starting_or_answering() {
         let echo = || LiveMessage::from(&serde_json::json!({"type": "user", "message": {"content": "why?"}}));
         let result = || vec![echo(), LiveMessage::from(&serde_json::json!({"type": "result", "result": "because"}))];
         let mut list = ChatQuestions::default();
         assert!(!list.unfinished(|_| vec![]));
         list.draft = "wh".into();
-        assert!(list.unfinished(|_| vec![]));
-        list.draft = " \n".into();
+        assert!(!list.unfinished(|_| vec![]), "kept over a restart");
         let key = list.add("why?");
+        list.get(key).unwrap().starting = Some("why?".into());
+        assert!(list.unfinished(|_| vec![]));
+        assert_eq!(list.kept(|_| vec![]).unwrap().list[0].draft, "why?");
         let q = list.get(key).unwrap();
+        q.starting = None;
         q.session = Some(HostItem { host: "h".into(), id: "s".into() });
         q.asks.push(Asked::new("why?".into(), 0));
         assert!(list.unfinished(|_| vec![echo()]));
         assert!(!list.unfinished(|_| result()));
         assert!(!list.unfinished(|_| vec![]), "its host's connection lost");
         list.get(key).unwrap().draft = "and then?".into();
+        assert!(!list.unfinished(|_| result()));
+        // (what hadn't been answered, then what's typed under it)
+        assert_eq!(list.kept(|_| vec![echo()]).unwrap().list[0].draft, "why?\n\nand then?");
+        revert::begin(&mut list.get(key).unwrap().reverting, "u", "before".into());
         assert!(list.unfinished(|_| result()));
+        assert_eq!(list.kept(|_| result()).unwrap().list[0].draft, "and then?\n\nbefore");
     }
 
     #[test]

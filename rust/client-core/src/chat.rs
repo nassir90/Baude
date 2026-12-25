@@ -1079,6 +1079,16 @@ pub fn end_lines(chat: &crate::wire::types::Session) -> Vec<EndLine> {
     out
 }
 
+fn account_resets(chat: &crate::wire::types::Session) -> Option<f64> {
+    chat.account_resets.as_ref()?.as_ref()?.as_f64()
+}
+
+/// Whether the subscription a chat runs on is used up, as its host says: till its reset, and not once that's passed
+/// (as the phone's subscriptionExhausted).
+pub fn exhausted(chat: &crate::wire::types::Session) -> bool {
+    chat.account_exhausted == Some(true) && !account_resets(chat).is_some_and(|at| at <= crate::when::now())
+}
+
 /// What's said of the subscription a chat runs on while it's out on its host (P765, P805): disabled, or exhausted
 /// (with when its limit resets, while that's ahead); None while it's usable. What's sent meanwhile waits in the
 /// chat's queue on its host and goes once it's back.
@@ -1091,10 +1101,8 @@ pub fn subscription_out(chat: &crate::wire::types::Session) -> Option<String> {
         .map(|a| a.name)
         .filter(|n| !n.is_empty())
         .unwrap_or_else(|| say("subscriptions.cli_default", &[]));
-    let resets = chat.account_resets.clone().flatten().and_then(|n| n.as_f64());
-    // (exhausted till its reset; that passed, not (the phone's subscriptionExhausted), and only disabled if it is)
-    if chat.account_exhausted == Some(true) && !resets.is_some_and(|at| at <= crate::when::now()) {
-        return Some(match crate::when::resets_in(resets) {
+    if exhausted(chat) {
+        return Some(match crate::when::resets_in(account_resets(chat)) {
             Some(resets) => say("subscriptions.exhausted_chat", &[("name", name.into()), ("resets", resets.into())]),
             None => say("subscriptions.exhausted_chat_open", &[("name", name.into())]),
         });

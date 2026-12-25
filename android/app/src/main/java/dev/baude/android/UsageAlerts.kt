@@ -53,7 +53,7 @@ fun UsageAlertRow(hostId: String, a: Msg.UsageAlert) {
     val c = LocalBaude.current
     Row(Modifier.padding(start = Gap.inside + 8.dp, end = Gap.inside, top = 2.dp, bottom = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(Adwaita.DialogWarning, null, tint = c.fg, modifier = Modifier.size(16.dp))
+        Icon(Adwaita.DialogWarning, null, tint = c.warning, modifier = Modifier.size(16.dp.icon))
         Text(UsageAlerts.line(a), style = Type.body, color = c.fg, modifier = Modifier.weight(1f))
         Button(Wording.CodeApart.dismiss) { UsageAlerts.dismiss(hostId, a) }
     }

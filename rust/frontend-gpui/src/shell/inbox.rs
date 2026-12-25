@@ -5,6 +5,7 @@
 //! (BaudeInternal#631).
 
 use super::lightbox::LargeView as _;
+use frontend_gpui::worn;
 use std::{collections::BTreeMap, future::Future};
 
 use client_core::{
@@ -29,6 +30,8 @@ use gpui_kit::{
 };
 
 use super::Shell;
+use super::view::FRAME;
+use baude_theme::stylesheet::Node;
 
 const FACE: f32 = 20.;
 const DOT: f32 = 12.;
@@ -252,6 +255,11 @@ enum PictureLabel {
     Gallery(String),
 }
 
+/// The Inbox's pane, its page and an ask's card in its list, as a theme package's CSS names them.
+const INBOX_PANE: Node = Node::new("box", &["baude-inside", "inbox-tabs"]);
+const INBOX_PAGE: Node = Node::new("box", &["inbox-page"]);
+const ASK_CARD: Node = Node::new("box", &["ask-card", "card"]);
+
 impl Shell {
     fn inbox_text_down(&mut self, ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let sel = &mut self.inbox_inputs.selection;
@@ -355,7 +363,21 @@ impl Shell {
             None => self.inbox_list(&inbox, now, window, cx),
         };
         let bar = self.inbox_tab_bar(&inbox, cx);
-        div().flex().flex_col().flex_1().min_h_0().w_full()
+        // (over a theme's scene, on a pane of its glass, as the chat is)
+        let glass = self.skin.look.glass.filter(|_| self.skin.scened());
+        // (no scene's glass: its pane as the package's own CSS has it, .baude-inside.inbox-tabs with .inbox-page on it)
+        let css = [&[FRAME, INBOX_PANE][..], &[FRAME, INBOX_PANE, INBOX_PAGE]].map(|path| self.skin.css(path));
+        let pane = div().flex().flex_col().flex_1().min_h_0().w_full();
+        let pane = match glass {
+            Some(_) => pane,
+            None => css.iter().filter(|css| !css.is_empty()).fold(pane, |pane, css| self.skin.dress(pane, css)),
+        };
+        pane
+            .when_some(glass, |el, glass| {
+                el.rounded(px(4.)).border_1().overflow_hidden()
+                    .border_color(super::skin::hsla(glass.edge))
+                    .bg(cx.theme().list.opacity(glass.pane))
+            })
             .child(div().px(px(8.)).pt(px(6.)).child(bar))
             .child(div().flex().flex_col().flex_1().min_h_0().w_full().child(page))
             .into_any_element()
@@ -821,7 +843,40 @@ impl Shell {
     /// under it. full: on its own page; in the list, its title row opens it there.
     /// in_chat: in its chat, in the call's card that's its fill and edge (C-571): none of its own.
     fn ask_card(&mut self, ask: &AskRef, full: bool, in_chat: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // (in the list under a theme's skin: on one of its cards, the same for a Bot's every ask, all of it in what
+        // reads on that paper)
+        let by_bot = [&ask.ask.bot, &ask.ask.run].into_iter().any(|of| of.as_ref().is_some_and(Option::is_some)) && !ask.ask.session.is_empty();
+        let key = if by_bot { &ask.ask.session } else { &ask.ask.id };
+        let listed = !full && !in_chat;
+        let Some(look) = listed.then(|| self.skin.ask_look(key)).flatten() else {
+            // (no cards of the skin's: the list's own card, as the package's CSS dresses it (.inbox-page .ask-card))
+            let css = self.skin.css(&[FRAME, INBOX_PANE, INBOX_PAGE, ASK_CARD]);
+            let picked = self.inbox_inputs.picked.contains(&ask.item());
+            if !listed || !css.has_background() {
+                return self.ask_rows(ask, full, in_chat, false, window, cx);
+            }
+            let ring = cx.theme().primary;
+            let rows = self.ask_rows(ask, full, in_chat, true, window, cx);
+            let radius = css.radius.unwrap_or_default()[0];
+            return self.skin.dress(super::view::column().relative().p(px(14.)), &css)
+                .child(rows)
+                // (over its border, which may be strips of its own along each side)
+                .when(picked, |el| el.child(div().absolute().inset_0().rounded(px(radius)).border_2().border_color(ring)))
+                .into_any_element();
+        };
+        let (skin, picked) = (self.skin.clone(), self.inbox_inputs.picked.contains(&ask.item()));
+        let theme = worn::theme(cx.theme(), look.inks);
+        let was = worn::put_on(&theme, cx);
+        let rows = self.ask_rows(ask, full, in_chat, true, window, cx);
+        worn::put_back(was, cx);
+        worn::worn(theme, skin.ask_card(&look, picked, super::view::column().child(rows))).into_any_element()
+    }
+
+    /// An ask's rows (ask_card); on_paper: a theme's card is under them, so none of the list's own.
+    fn ask_rows(&mut self, ask: &AskRef, full: bool, in_chat: bool, on_paper: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let title_font = on_paper.then(|| self.skin.font("title")).flatten();
+        let heading = on_paper.then(|| self.skin.css(&[FRAME, INBOX_PANE, INBOX_PAGE, ASK_CARD, Node::new("label", &["heading"])]).color).flatten();
         let id = ask.ask.id.clone();
         // (its elements' ids: the chat's copy of an ask apart from the list's, both on screen at once)
         let eid = if in_chat { format!("chat-{id}") } else { id.clone() };
@@ -840,9 +895,9 @@ impl Shell {
         // (only a waiting one: an answered one whose words are yet to be taken has nothing to dismiss)
         let pickable = listed && !historic && !ask.stopped() && matches!(ask.ask.status, InboxAskStatus::Waiting);
         let mut card = div().flex().flex_col().gap(px(8.))
-            .when(listed, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
+            .when(listed && !on_paper, |d| d.p(px(14.)).rounded(px(12.)).bg(theme.foreground.opacity(0.05)))
             // (selected: lit in the accent, as the sidebar's selected rows)
-            .when(picked, |d| d.bg(theme.primary.opacity(0.14)).border_1().border_color(theme.primary.opacity(0.6)))
+            .when(picked && !on_paper, |d| d.bg(theme.primary.opacity(0.14)).border_1().border_color(theme.primary.opacity(0.6)))
             .child(div().id(gpui::SharedString::from(format!("ask-head-{eid}"))).flex().items_center().gap(px(8.))
                 .when(listed, |d| d.min_h(px(tree::ROW)).gap(px(tree::GAP)))
                 .when(!full, |d| d.cursor_pointer().on_click(cx.listener(move |this, ev: &gpui::ClickEvent, _, cx| {
@@ -858,6 +913,9 @@ impl Shell {
                     this.open_ask(opens.clone(), cx);
                 })))
                 .child(div().id(gpui::SharedString::from(format!("ask-title-{eid}"))).flex_1().min_w_0().flex().items_center().font_weight(FontWeight::BOLD).when(ask.stopped(), |d| d.text_color(theme.muted_foreground))
+                    .when_some(heading.filter(|_| !ask.stopped()), |d, ink| d.text_color(super::skin::hsla(ink)))
+                    // (on a theme's card, in its title font)
+                    .when_some(title_font, |d, font| d.font_family(font).font_weight(FontWeight::NORMAL).text_size(theme.font_size * 1.3))
                     // (its whole title on hover, cut as it may be (AskCard.draw_title's tooltip))
                     .when(!full, |d| { let whole = inbox::title_of(&version); d.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(whole.clone()).build(window, cx)) })
                     // (one line, faded where it's cut, what's searched for shaded in it (AskCard.title_label: a FadeLabel, #471))
@@ -972,7 +1030,7 @@ impl Shell {
                 body_view.select_across_scroll(px(if cut { CUT } else { 1e7 }))
             } else { body_view };
             // (faded into the card it's on: the list's, or in its chat the call's (tool_cards' plain card, on the chat's well))
-            let card_bg = if in_chat { theme.list.blend(theme.foreground.opacity(0.08)) } else { theme.background.blend(theme.foreground.opacity(0.05)) };
+            let card_bg = if in_chat { theme.list.blend(theme.foreground.opacity(0.08)) } else if on_paper { theme.background } else { theme.background.blend(theme.foreground.opacity(0.05)) };
             let (heights, key, opens) = (std::rc::Rc::clone(&self.inbox_inputs.body_heights), cut_key.clone(), item.clone());
             card = card.child(
                 div()
@@ -1512,7 +1570,11 @@ impl Shell {
                                 cx.notify();
                             }
                         }))
-                        .child(frontend_gpui::host_list::dropdown("forward", div().text_size(px(13.)).child(list), super::prefs_kit::Look::of(cx), 320.)),
+                        // (drawn after the card it hangs from, which has taken its colours off by then)
+                        .child(worn::worn(
+                            cx.theme().clone(),
+                            frontend_gpui::host_list::dropdown("forward", div().text_size(px(13.)).child(list), super::prefs_kit::Look::of(cx), 320.),
+                        )),
                 ),
             )
             .with_priority(2)
@@ -2288,8 +2350,9 @@ impl Shell {
         let row = super::view::row().relative().w_full().px(px(8.)).py(px(4.))
             .rounded(px(frontend_gpui::theme::number_or("radius.composer", 12., cx)))
             .border_1()
-            .border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx))
-            .bg(frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx))
+            // (on a theme's paper, a field of the paper's)
+            .border_color(if theme.table_fill.is_some() { theme.border } else { frontend_gpui::theme::token_or("baude.rule", theme.input, cx) })
+            .bg(theme.table_fill.unwrap_or_else(|| frontend_gpui::theme::token_or("libadwaita.card_bg_color", theme.list, cx)))
             .items_end()
             .when(takes_files, |r| r.child(attach))
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new

@@ -151,7 +151,13 @@ pub mod page_looks;
 #[cfg(feature = "gpui")]
 pub mod ui;
 #[cfg(feature = "gpui")]
+pub mod art;
+#[cfg(feature = "gpui")]
 pub mod skin;
+#[cfg(feature = "gpui")]
+pub mod working;
+#[cfg(feature = "gpui")]
+pub mod worn;
 #[cfg(feature = "gpui")]
 pub mod side_pages;
 

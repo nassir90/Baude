@@ -197,8 +197,37 @@ private fun put(c: Chrome, id: String, t: JSONObject) {
     c.tasks[id] = t
 }
 
-/** The tasks that run now: (processes, subagents). */
-fun runningTasks(c: Chrome): List<JSONObject> = c.tasks.values.filter { it.optString("status") == "running" }
+/** A task known already, its start read since: the call that started it, and where it writes. */
+fun startedAs(c: Chrome, id: String, start: JSONObject) {
+    val known = c.tasks[id] ?: return
+    val more = listOf("tool_use_id", "output_file").filter { known.optString(it).isBlank() && start.optString(it).isNotBlank() }
+    if (more.isNotEmpty()) c.tasks[id] = JSONObject(known.toString()).also { t -> for (k in more) t.put(k, start.getString(k)) }
+}
+
+/** What chat's host lists as running that nothing read of the chat has told of (started before what's read, or by a
+ * subagent): on its pages, and counted, too. */
+fun runningListed(chat: Chat, listed: Msg.Session?) {
+    if (listed == null || listed.state == "stopped") return
+    val later = chat.loaded.value // (else it's just been read to its end: older than what's read)
+    var at = if (later) 0 else chat.agents.size
+    for (s in listed.runningSubagents.orEmpty()) { // (oldest first; the page's the other way round)
+        val i = chat.agents.indexOfFirst { it.toolUseId == s.id || s.task != null && it.agentId.value == s.task }
+        if (i >= 0) at = i
+        else chat.agents.add(at, Subagent(s.id.orEmpty(), s.what?.ifBlank { null } ?: Wording.SidePanel.subagent, s.kind.orEmpty(), ""))
+        val a = chat.agents[at]
+        if (a.agentId.value == null) a.agentId.value = s.task
+        if (a.parent.value == null) a.parent.value = s.parent
+    }
+    val c = chat.chrome
+    val unheard = listed.commands.orEmpty().filter { it.background == true && it.id != null && it.id !in c.tasks }
+    for (t in unheard) taskEvent(c, "task_started", JSONObject().put("task_id", t.id).put("task_type", "local_bash")
+        .put("description", t.what.orEmpty()).put("is_backgrounded", true))
+    if (!later && unheard.isNotEmpty()) {
+        val ids = unheard.map { it.id!! }
+        c.taskOrder.removeAll(ids)
+        c.taskOrder.addAll(0, ids)
+    }
+}
 
 // ---- context
 

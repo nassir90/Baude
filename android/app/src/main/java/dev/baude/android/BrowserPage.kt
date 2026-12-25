@@ -368,9 +368,9 @@ private class Calls(val hostId: String, val bot: Msg.BotRef?, val went: (String)
                     chosen = result.optString("exit_node")
                 } else if (op == "exit_nodes") exits = emptyList()
             }
-            if (error != null && op != "exit_nodes") failed(if (error in setOf(Wording.Hosts.notThere, Wording.Hosts.gone, "not connected"))
-                Wording.BotBrowser.cantConnect else c.optString("op").let {
-                    if (it == "resize") Wording.BotBrowser.couldntResize else Wording.BotBrowser.couldntDo(op = it) })
+            // (a page not fitted to the screen isn't said, as Baude's browser pane doesn't)
+            if (error != null && op != "exit_nodes" && op != "resize") failed(if (error in setOf(Wording.Hosts.notThere, Wording.Hosts.gone, "not connected"))
+                Wording.BotBrowser.cantConnect else Wording.BotBrowser.couldntDo(op = op))
             else if (error == null) went(op)
             next()
         }
@@ -478,8 +478,8 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
             }
             if (calls.exits.isNotEmpty()) Box {
                 var open by remember { mutableStateOf(false) }
-                val selected = calls.exits.find { it.key == calls.chosen }?.name.orEmpty()
-                IconButton(Adwaita.NetworkServer, Wording.Emission.exitNodeNamed(name = selected), enabled = on) { open = true }
+                val selected = calls.exits.find { it.key == calls.chosen }?.name
+                IconButton(Adwaita.NetworkServer, selected?.let { Wording.Emission.exitNodeNamed(name = it) } ?: Wording.Emission.exitNode, enabled = on) { open = true }
                 Popover(open, { open = false }) {
                     Text(Wording.Emission.exitNode, style = Type.bold, modifier = Modifier.padding(10.dp))
                     HostList(calls.exits, setOf(calls.chosen), several = false) { key, _ ->

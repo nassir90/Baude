@@ -273,7 +273,7 @@ class ChatBoxTest {
         chat.calls.byId["behind"]!!.state = "background"
         settle(chat.calls, "stopped")
         listed(chat.calls, chat.lines, working = true)
-        assertEquals("one in the background isn't taken for one running", "interrupted", state("behind"))
+        assertEquals("one in the background isn't taken for one running", "background", state("behind"))
     }
 
     private companion object {

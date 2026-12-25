@@ -57,6 +57,14 @@ pub struct Skin {
 const WIDEN_UNDER: i32 = 8;
 const WIDEN_TO: u32 = 256;
 
+/// The card an Inbox ask is on (Skin::ask_look): its kind, a drop's tint, and what's printed on it is in.
+#[derive(Clone, Debug)]
+pub struct AskLook {
+    pub kind: String,
+    pub tint: Option<Color>,
+    pub inks: crate::worn::Inks,
+}
+
 impl Skin {
     pub fn new(theme: &baude_theme::Theme, pages: &[gpui::SharedString]) -> Self {
         Self::new_picked(theme, pages, options_picked(theme))
@@ -72,7 +80,7 @@ impl Skin {
         let textures = look
             .papers
             .iter()
-            .filter_map(|(name, paper)| Some((name.clone(), decode(paper.texture.as_deref()?)?)))
+            .filter_map(|(name, paper)| Some((name.clone(), decode_edged(paper.texture.as_deref()?)?)))
             .collect();
         // (a Bot card's trims: drawn as GTK's skin draws them, once, into a folder of this skin's own)
         let sk = theme.artwork().and_then(|a| a.skin.as_ref()).map(|s| s.properties.clone()).unwrap_or_default();
@@ -116,7 +124,7 @@ impl Skin {
                     .collect()
             })
             .unwrap_or_default();
-        let wood = shelf.and_then(|shelf| decode(shelf.wood.as_deref()?));
+        let wood = shelf.and_then(|shelf| decode_edged(shelf.wood.as_deref()?));
         let welcome = look
             .welcome
             .as_ref()
@@ -153,6 +161,16 @@ impl Skin {
 
     pub fn header_ink(&self) -> Option<Hsla> {
         self.look.header_ink.map(hsla)
+    }
+
+    /// Words that stand on the scene itself (the header's, a folder's name), the skin's shadow under them.
+    pub fn over_scene(&self, words: gpui::SharedString) -> Div {
+        crate::scene::shadowed(words, self.header_shadow())
+    }
+
+    /// What words and icons standing on the scene cast on it.
+    pub fn header_shadow(&self) -> Option<Hsla> {
+        self.look.header_shadow.filter(|_| self.scened()).map(hsla)
     }
 
     pub fn font(&self, role: &str) -> Option<gpui::SharedString> {
@@ -510,27 +528,7 @@ impl Skin {
         if let Some(image) = self.widened.borrow().get(&key) {
             return image.clone();
         }
-        let made = decode_rgba(&picture.bytes).and_then(|rgba| {
-            let (w, h) = rgba.dimensions();
-            // (only along an axis it's the same all along (a 3-slice's middle): a narrow gradient or bevel strip, which
-            // differs along it, is stretched as CSS says)
-            // (near enough the same: rendered art's few levels of noise don't count)
-            let near = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| a.0.iter().zip(b.0).all(|(p, q)| p.abs_diff(q) <= 12);
-            let wide = wide && (0..h).all(|y| (1..w).all(|x| near(rgba.get_pixel(x, y), rgba.get_pixel(0, y))));
-            let tall = tall && (0..w).all(|x| (1..h).all(|y| near(rgba.get_pixel(x, y), rgba.get_pixel(x, 0))));
-            if !wide && !tall {
-                return None;
-            }
-            let times = |n: u32, on: bool| if on { WIDEN_TO.div_ceil(n.max(1)).max(1) } else { 1 };
-            let (tw, th) = (times(w, wide), times(h, tall));
-            let mut out = RgbaImage::new(w * tw, h * th);
-            for ty in 0..th {
-                for tx in 0..tw {
-                    image::imageops::replace(&mut out, &rgba, i64::from(tx * w), i64::from(ty * h));
-                }
-            }
-            Some(render_image(edged(&out)))
-        });
+        let made = decode_rgba(&picture.bytes).and_then(|rgba| Some(render_image(edged(&repeated(&rgba, wide, tall)?))));
         self.widened.borrow_mut().insert(key, made.clone());
         made
     }
@@ -636,13 +634,55 @@ impl Skin {
             .child(content.relative().flex_1().min_w_0().min_h(px(34.)))
     }
 
+    /// The card an Inbox ask's drawn on in the list under this skin, picked by key (its Bot's chat's id, else its own):
+    /// one of the sidebar's papers, or a drop of liquid glass. None: the list's own plain card.
+    pub fn ask_look(&self, key: &str) -> Option<AskLook> {
+        let (kind, tint) = self.look.ask_card_for(key)?;
+        if kind == "blob" {
+            let blob = self.look.blob.as_ref()?;
+            let [top, bottom] = blob.inbox.map(hsla);
+            let inks = crate::worn::Inks {
+                paper: gpui::white().blend(top.blend(bottom.opacity(0.5))),
+                ink: hsla(blob.inbox_ink),
+                dim: hsla(blob.dim),
+                button: None,
+            };
+            return Some(AskLook { kind, tint: tint.and_then(|n| blob.tints.get(n).copied()), inks });
+        }
+        let paper = self.look.paper_of(&kind)?;
+        let (sheet, ink) = (hsla(paper.paper), hsla(paper.ink));
+        // (its first button: the season's red with pale words, or gold on dark paper)
+        let button = if baude_theme::skin::luminance_of(paper.paper) < 0.2 {
+            (self.gold(), sheet)
+        } else {
+            (gpui::rgb(0xb81a22).into(), gpui::rgb(0xfff8ec).into())
+        };
+        let inks = crate::worn::Inks { paper: sheet, ink, dim: paper.dim.map_or(ink, hsla), button: Some(button) };
+        Some(AskLook { kind, tint: None, inks })
+    }
+
+    /// An ask's rows on its card; selected, ringed as the sidebar's chat is.
+    pub fn ask_card(&self, look: &AskLook, selected: bool, content: Div) -> Div {
+        let card = match (look.kind.as_str(), &self.look.blob) {
+            ("blob", Some(blob)) => self.drop_of(blob, blob.inbox, blob.inbox_ink, content.p(px(16.)), look.tint, true),
+            // (a postcard: its postmarked stamp, room at its right for it)
+            ("postcard", _) => self.bot_card(("postcard", "stamp", "none"), "", content.py(px(5.))),
+            (kind, _) => self.card(kind, "", false, content.py(px(5.))),
+        };
+        if selected { self.ringed(card) } else { card }
+    }
+
     /// Liquid glass: a gradient drop with a gloss over its top half and a rim (tint: the chat's, over it).
     pub fn blob(&self, content: Div, tint: Option<Color>, whole: bool) -> Div {
-        let Some(blob) = &self.look.blob else {
-            return content;
-        };
-        let [top, bottom] = blob.fill;
-        let content = content
+        match &self.look.blob {
+            Some(blob) => self.drop_of(blob, blob.fill, blob.ink, content, tint, whole),
+            None => content,
+        }
+    }
+
+    fn drop_of(&self, blob: &baude_theme::Blob, fill: [Color; 2], ink: Color, content: Div, tint: Option<Color>, whole: bool) -> Div {
+        let [top, bottom] = fill;
+        let drop = div()
             .relative()
             .bg(linear_gradient(
                 180.,
@@ -651,7 +691,7 @@ impl Skin {
             ))
             .border_1()
             .border_color(hsla(blob.rim).opacity(0.55))
-            .text_color(hsla(blob.ink))
+            .text_color(hsla(ink))
             .shadow(vec![BoxShadow {
                 inset: false,
                 color: hsla(blob.shadow),
@@ -665,25 +705,18 @@ impl Skin {
             blob.radius.min(20.)
         });
         let gloss = hsla(blob.gloss);
-        content
-            .rounded(radius)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .right_0()
-                    .h(gpui::relative(0.45))
-                    .rounded_t(radius)
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(gloss, 0.),
-                        linear_color_stop(gloss.opacity(0.), 1.),
-                    )),
-            )
+        // (the gloss and the tint under the words, as a background is; the gloss the drop's whole shape, so its top
+        // corners are the drop's own)
+        drop.rounded(radius)
+            .child(div().absolute().inset_0().rounded(radius).bg(linear_gradient(
+                180.,
+                linear_color_stop(gloss, 0.),
+                linear_color_stop(gloss.opacity(0.), 0.45),
+            )))
             .when_some(tint.filter(|tint| tint.0[3] > 0), |el, tint| {
                 el.child(div().absolute().inset_0().rounded(radius).bg(hsla(tint)))
             })
+            .child(content.relative())
     }
 
     /// A Bot's card: its paper, its trim (a gold rule just inside its edge; a ribbon down its right
@@ -762,7 +795,6 @@ impl Skin {
 
     /// A chat's row on its card (.card-<kind>): its paper and what's printed on it.
     pub fn card(&self, kind: &str, key: &str, selected: bool, content: Div) -> Div {
-        let gold = self.gold();
         let card = if kind == "blob" {
             let tint = self
                 .look
@@ -776,23 +808,26 @@ impl Skin {
         } else {
             content
         };
-        card.when(selected, |card| {
-            card.child(
-                div()
-                    .absolute()
-                    .inset_0()
-                    .rounded(px(4.))
-                    .border_2()
-                    .border_color(gold),
-            )
-            .shadow(vec![BoxShadow {
-                inset: false,
-                color: gpui::black().opacity(0.5),
-                offset: point(px(0.), px(3.)),
-                blur_radius: px(6.),
-                spread_radius: px(0.),
-            }])
-        })
+        if selected { self.ringed(card) } else { card }
+    }
+
+    /// A card that's the one picked: a gold ring round it.
+    fn ringed(&self, card: Div) -> Div {
+        card.child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(px(4.))
+                .border_2()
+                .border_color(self.gold()),
+        )
+        .shadow(vec![BoxShadow {
+            inset: false,
+            color: gpui::black().opacity(0.5),
+            offset: point(px(0.), px(3.)),
+            blur_radius: px(6.),
+            spread_radius: px(0.),
+        }])
     }
 
     fn paper(&self, kind: &str, paper: &Paper, content: Div) -> Div {
@@ -991,13 +1026,13 @@ impl Skin {
     }
 }
 
-/// A picture repeated over its box (a paper's texture, the shelf's wood).
+/// A picture (decode_edged's) repeated over its box (a paper's texture, the shelf's wood).
 fn tile(image: Arc<RenderImage>, radius: f32) -> impl IntoElement {
     canvas(
         |_, _, _| {},
         move |bounds, (), window, _| {
             let size_px = image.size(0);
-            let (w, h) = (size_px.width.0 as f32, size_px.height.0 as f32);
+            let (w, h) = (size_px.width.0 as f32 - 2., size_px.height.0 as f32 - 2.);
             if w < 1. || h < 1. {
                 return;
             }
@@ -1006,11 +1041,11 @@ fn tile(image: Arc<RenderImage>, radius: f32) -> impl IntoElement {
                 while y < f32::from(bounds.size.height) {
                     let mut x = 0.;
                     while x < f32::from(bounds.size.width) {
-                        let frame =
-                            Bounds::new(bounds.origin + point(px(x), px(y)), size(px(w), px(h)));
+                        let at = bounds.origin + point(px(x), px(y));
+                        // (its own edge round it, cut: no line where two meet)
                         let _ = window.paint_image(
-                            frame,
-                            frame,
+                            Bounds::new(at, size(px(w), px(h))),
+                            Bounds::new(at - point(px(1.), px(1.)), size(px(w + 2.), px(h + 2.))),
                             Corners::all(px(0.)),
                             image.clone(),
                             0,
@@ -1082,12 +1117,40 @@ pub fn decode(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     decode_rgba(bytes).map(render_image)
 }
 
+/// decode, with its edge once more round it (edged): for tile.
+fn decode_edged(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    decode_rgba(bytes).map(|rgba| render_image(edged(&rgba)))
+}
+
 pub use crate::scene::render_image;
+
+/// A picture repeated till it's WIDEN_TO px along an axis it's the same all along; None if it's so along neither asked.
+pub(crate) fn repeated(rgba: &RgbaImage, wide: bool, tall: bool) -> Option<RgbaImage> {
+    let (w, h) = rgba.dimensions();
+    // (only along an axis it's the same all along (a 3-slice's middle): a narrow gradient or bevel strip, which
+    // differs along it, is stretched as CSS says)
+    // (near enough the same: rendered art's few levels of noise don't count)
+    let near = |a: &image::Rgba<u8>, b: &image::Rgba<u8>| a.0.iter().zip(b.0).all(|(p, q)| p.abs_diff(q) <= 12);
+    let wide = wide && (0..h).all(|y| (1..w).all(|x| near(rgba.get_pixel(x, y), rgba.get_pixel(0, y))));
+    let tall = tall && (0..w).all(|x| (1..h).all(|y| near(rgba.get_pixel(x, y), rgba.get_pixel(x, 0))));
+    if !wide && !tall {
+        return None;
+    }
+    let times = |n: u32, on: bool| if on { WIDEN_TO.div_ceil(n.max(1)).max(1) } else { 1 };
+    let (tw, th) = (times(w, wide), times(h, tall));
+    let mut out = RgbaImage::new(w * tw, h * th);
+    for ty in 0..th {
+        for tx in 0..tw {
+            image::imageops::replace(&mut out, rgba, i64::from(tx * w), i64::from(ty * h));
+        }
+    }
+    Some(out)
+}
 
 /// A picture with each edge pixel once more around it. Drawn larger than it is, a picture's outermost pixels are mixed
 /// with whatever lies beside it in the texture (other pictures): thin lines where two pieces of a slab meet. Drawn with
 /// this edge outside its box (placed), what's mixed in is its own.
-fn edged(rgba: &RgbaImage) -> RgbaImage {
+pub(crate) fn edged(rgba: &RgbaImage) -> RgbaImage {
     let (w, h) = rgba.dimensions();
     if w == 0 || h == 0 {
         return rgba.clone();
@@ -1098,7 +1161,7 @@ fn edged(rgba: &RgbaImage) -> RgbaImage {
 /// A picture layer (edged) sized and placed in its box as CSS's background-size and -position say (a part of the box
 /// less px: inset from both sides, as `calc(100% - 40px)` at `20px` is). The box placed holds the picture
 /// stretched over it (a picture on its own keeps its own size whatever its insets).
-fn placed(
+pub(crate) fn placed(
     image: Arc<RenderImage>,
     (sx, sy): (Span, Span),
     (px_, py): (Place, Place),

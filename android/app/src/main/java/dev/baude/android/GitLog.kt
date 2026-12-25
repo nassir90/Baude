@@ -333,7 +333,7 @@ fun PullsList(rows: List<Msg.PullInfo>, cols: Int, resetKey: Any) {
                 Box(Modifier.width(laneWidth(cols) + Tokens.Git.rowGap + Tokens.Git.avatar.icon), contentAlignment = Alignment.TopEnd) {
                     PullPill(p)
                 }
-                Text(p.title.orEmpty(), style = Type.body, color = c.fg, maxLines = 2, overflow = TextOverflow.Ellipsis,
+                Text(p.title.orEmpty(), style = Type.body, color = c.fg, maxLines = 3, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f))
             }
         }

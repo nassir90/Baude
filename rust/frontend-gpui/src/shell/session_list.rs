@@ -738,7 +738,7 @@ impl Shell {
         let (colour, opacity) = if let Some(own) = own {
             (own, 1.)
         } else if group.current {
-            (if dressed { skin.gold() } else { theme.link }, 1.)
+            (if dressed { skin.look.gold.map(hsla).or(folder_ink).unwrap_or(theme.link) } else { theme.link }, 1.)
         } else {
             (folder_ink.unwrap_or(theme.foreground), if dressed { 1. } else { 0.6 })
         };
@@ -771,7 +771,7 @@ impl Shell {
                     .opacity(0.75)
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                    .child(tinted("adwaita/list-add-symbolic.svg", folder_ink.unwrap_or(theme.foreground)))
+                    .child(frontend_gpui::scene::shadowed_icon("adwaita/list-add-symbolic.svg", folder_ink.unwrap_or(theme.foreground), skin.header_shadow().filter(|_| dressed)))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.new_host = Some(host.clone());
@@ -794,9 +794,7 @@ impl Shell {
             .pr(px(tree::PAD_H))
             .min_h(px(tree::ROW))
             .child(
-                div()
-                    .min_w_0()
-                    .truncate()
+                skin.over_scene(group.title.clone().into())
                     .text_color(colour)
                     .opacity(opacity)
                     .when(!dressed || skin.font("title").is_none(), |el| {
@@ -804,8 +802,7 @@ impl Shell {
                     })
                     .when_some(skin.font("title").filter(|_| dressed), |el, font| {
                         el.font_family(font).text_size(px(look.metrics.body * 1.45))
-                    })
-                    .child(group.title.clone()),
+                    }),
             )
             .child(arrow)
             .child(div().flex_1())

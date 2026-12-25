@@ -179,6 +179,12 @@ pub fn caret_list(
 
 /// The working dots (client_core::dots), all three laid out, the rest see-through, so what's after them doesn't move.
 pub fn dots_row(shown: client_core::dots::Dots, cx: &gpui::App) -> Div {
+    // (a theme's own mark while something's at work)
+    if matches!(shown, client_core::dots::Dots::Working(_))
+        && let Some(mark) = crate::working::mark(14., cx)
+    {
+        return row().w(px(22.)).items_center().child(mark);
+    }
     let theme = gpui_kit::ActiveTheme::theme(cx);
     let dot_colour = match shown {
         client_core::dots::Dots::Asking => theme.warning,

@@ -235,7 +235,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             gpui_kit::init(cx);
             frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
-            cx.set_http_client(crate::http::Client::new());
+            cx.set_http_client(frontend_gpui::http::Client::new());
             gpui_kit::text::set_web_image_filter(client_core::links::web_image_ok);
             // (a file on this machine only if it's an Inbox ask's kept picture, whoever's text names it, as GTK's)
             gpui_kit::text::set_local_image_filter(client_core::inboxask::is_kept_picture);
@@ -862,8 +862,9 @@ struct Shell {
     scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
     lightbox: Option<lightbox::Lightbox>,
-    /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn.
-    scene_lightbox: bool,
+    /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn (0); `lightbox:ZOOM`: its
+    /// oldest, zoomed so far.
+    scene_lightbox: Option<f32>,
     /// The `busy` scene: the box drawn as while its chat works (Stop in Send's place).
     scene_busy: bool,
     #[cfg(feature = "snapshot")]
@@ -1419,7 +1420,7 @@ impl Shell {
                 (s == "row-menu").then_some(usize::MAX).or_else(|| s.strip_prefix("row-menu:")?.parse().ok())
             }),
             lightbox: None,
-            scene_lightbox: launch.scene.iter().any(|s| s == "lightbox"),
+            scene_lightbox: launch.scene.iter().find_map(|s| s.strip_prefix("lightbox:").map_or_else(|| (s == "lightbox").then_some(0.), |z| z.parse().ok())),
             scene_busy: launch.scene.iter().any(|s| s == "busy"),
             #[cfg(feature = "snapshot")]
             scene_next_turn: launch.scene.iter().any(|s| s == "next-turn"),

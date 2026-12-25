@@ -428,7 +428,21 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
             el.child(pill(say(if tool.failed { "meta.error" } else { "meta.output" }, &[]), true, output_open))
         })
         .when(!tool.description.is_empty(), |el| {
-            el.child(div().flex_1().min_w_0().truncate().child(tool.description.clone()))
+            // (a picture's Read: its path the link that opens it, with the picture's own menu)
+            let read = tool.images.first().filter(|_| tool.name == "Read").map(|image| super::lightbox::shown_of(tool, image));
+            match read.filter(|s| s.path.is_some()) {
+                Some(shown) => {
+                    let (opened, shell) = (shown.clone(), c.shell.clone());
+                    let id = SharedString::from(format!("read-path:{}", tool.id));
+                    let line = frontend_gpui::picture_links::line(id, &tool.description, say("images.open_with_default_app", &[]), cx)
+                        .on_click(move |_, _, cx| {
+                            cx.stop_propagation();
+                            super::lightbox::open_outside(&opened, &shell, cx);
+                        });
+                    el.child(div().flex_1().min_w_0().child(super::lightbox::with_menu(line, shown, None, None, c.shell.clone())))
+                }
+                None => el.child(div().flex_1().min_w_0().truncate().child(tool.description.clone())),
+            }
         })
         .when(output.is_none() && interrupted, |el| {
             el.child(
@@ -1017,10 +1031,16 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .border_1()
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
-        .h(px(h * scale))
-        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).size_full());
+        .max_w_full()
+        .child(shaped(image, w / h, PICTURE_MAX_H));
     // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
+}
+
+/// A picture as wide as what it's in, and as tall as its shape makes that (a narrow chat's smaller, never cut off).
+fn shaped(image: &ToolImage, shape: f32, tall: f32) -> impl IntoElement + use<> {
+    div().relative().w_full().child(div().w_full().aspect_ratio(shape))
+        .child(frontend_gpui::picture::thumbnail(&image.data, px(tall)).absolute().inset_0().size_full())
 }
 
 /// The pictures sent with a message: each as a tool's picture is drawn (at most PICTURE_MAX_H tall, the chat's width),
@@ -1048,8 +1068,8 @@ pub(super) fn sent_each(images: &[ToolImage], wide: f32, tall: f32, c: &Ctx, cx:
                     .border_1()
                     .border_color(edge)
                     .w(px(w * scale))
-                    .h(px(h * scale))
-                    .child(frontend_gpui::picture::thumbnail(&image.data, px(tall)).size_full());
+                    .max_w_full()
+                    .child(shaped(image, w / h, tall));
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
         })
         .collect()

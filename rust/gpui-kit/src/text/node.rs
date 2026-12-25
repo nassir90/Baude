@@ -488,6 +488,8 @@ pub(crate) struct NodeContext {
     pub(crate) red_words: Option<super::hooks::WordFinder>,
     /// (Baude) TextView::links_from of the view drawing it now.
     pub(crate) links_from: Option<LinksFrom>,
+    /// (Baude) TextView::picture_lines of the view drawing it now.
+    pub(crate) picture_lines: bool,
 }
 
 #[derive(Clone)]
@@ -683,6 +685,8 @@ impl Paragraph {
     ) -> impl IntoElement {
         let span = self.span;
         let children = &self.children;
+        // (Baude) a picture on its own line, or with others: where it's from over it (TextView::picture_lines)
+        let lines = node_cx.picture_lines && !in_table && children.iter().all(|c| c.image.is_some() || c.text.trim().is_empty());
 
         let mut child_nodes: Vec<AnyElement> = vec![];
         let mut probes = Vec::new();
@@ -784,10 +788,18 @@ impl Paragraph {
                 flush_empty_probes(&mut child_nodes, &mut probes);
                 let src = url.clone();
                 let known = remembered_size(&src);
-                child_nodes.push(
-                    div()
+                let line = (lines && image.link.is_none()).then(|| super::hooks::picture_line(&url, cx)).flatten();
+                let menu = node_cx.picture_lines && image.link.is_none();
+                let corner = if node_cx.picture_lines { 6. } else { 0. };
+                // (such a view's pictures are at most this on their longer side)
+                const LONGEST: f32 = 480.;
+                let shrink = |size: gpui::Size<gpui::Pixels>| {
+                    let long = f32::from(size.width.max(size.height));
+                    if node_cx.picture_lines && long > LONGEST { LONGEST / long } else { 1. }
+                };
+                let picture = div()
                         .id(ix)
-                        .when_some(known, |d, size| d.w(size.width).aspect_ratio(size.width / size.height))
+                        .when_some(known, |d, size| d.w(size.width * shrink(size)).aspect_ratio(size.width / size.height))
                         .when(known.is_none(), |d| d.w_full().h(px(20.)))
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
@@ -809,7 +821,7 @@ impl Paragraph {
                                             let view = window.current_view();
                                             cx.defer(move |cx| cx.notify(view));
                                         }
-                                        gpui::img(data).id("markdown-thumbnail").size_full().object_fit(ObjectFit::Contain).into_any_element()
+                                        gpui::img(data).id("markdown-thumbnail").size_full().object_fit(ObjectFit::Contain).rounded(px(corner)).into_any_element()
                                     }
                                 }
                             }).size_full(),
@@ -834,8 +846,19 @@ impl Paragraph {
                                     cx.open_url(&link.url);
                                 })
                         })
-                        .into_any_element(),
-                );
+                        .when(menu, |this| {
+                            let url = url.clone();
+                            this.on_mouse_down(gpui::MouseButton::Right, move |event, window, cx| {
+                                if super::hooks::picture_menu(&url, event.position, window, cx) {
+                                    cx.stop_propagation();
+                                }
+                            })
+                        });
+                child_nodes.push(match line {
+                    // (an id of its own: with two in a paragraph, each line is told from the other)
+                    Some(line) => div().id(("picture-with-line", ix as usize)).child(div().flex().w_full().pb(px(4.)).child(line)).child(picture).into_any_element(),
+                    None => picture.into_any_element(),
+                });
 
                 text.clear();
                 links.clear();
@@ -1921,6 +1944,60 @@ mod picture_tests {
         });
         cx.run_until_parked();
         assert!(calls.take().contains(&0));
+    }
+
+    #[gpui::test]
+    fn a_picture_on_its_own_says_where_its_from_and_has_the_apps_menu(cx: &mut TestAppContext) {
+        struct Page { text: String, lines: bool }
+        impl Render for Page {
+            fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                let id = window.window_handle().window_id();
+                crate::thumbnail::frame(id, &[id], cx);
+                div().w(px(700.)).child(crate::text::TextView::markdown(SharedString::from(self.text.clone()), self.text.clone(), window, cx).picture_lines(self.lines))
+            }
+        }
+        cx.update(crate::init);
+        crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
+        let asked = Rc::new(RefCell::new(Vec::new()));
+        let heard = asked.clone();
+        crate::text::set_picture_menu(move |url, _, _, _| { heard.borrow_mut().push(url.to_owned()); true });
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("wide.ppm");
+        std::fs::write(&path, [b"P6 960 480 255\n".as_slice(), &[90; 960 * 480 * 3]].concat()).unwrap();
+        let url = path.to_str().unwrap();
+        let (page, cx) = cx.add_window_view(|_, _| Page { text: String::new(), lines: true });
+        let show = |text: String, lines: bool, cx: &mut gpui::VisualTestContext| {
+            page.update(cx, |page, cx| { (page.text, page.lines) = (text, lines); cx.notify(); });
+            cx.run_until_parked();
+        };
+        show(format!("![wide]({url})"), true, cx);
+        let line = cx.debug_bounds("from").expect("a line over it");
+        // (under its line, 480 wide and half as tall: a right-click just inside its far corner is on it, one past it isn't)
+        let at = |x: f32, y: f32| gpui::point(line.left() + px(x), line.bottom() + px(4. + y));
+        for (x, y) in [(470., 230.), (490., 230.), (470., 250.)] {
+            cx.simulate_mouse_down(at(x, y), gpui::MouseButton::Right, gpui::Modifiers::default());
+        }
+        assert_eq!(asked.take(), [url]);
+        // (two in one paragraph: each line's click its own)
+        thread_local!(static CLICKS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) });
+        crate::text::set_picture_line(|url, _| {
+            let (url, name) = (url.to_owned(), if url.ends_with("wide.ppm") { "first" } else { "second" });
+            Some(div().id("line").debug_selector(move || name.into()).w(px(50.)).h(px(10.)).on_click(move |_, _, _| CLICKS.with_borrow_mut(|c| c.push(url.clone()))).into_any_element())
+        });
+        let other = dir.path().join("other.ppm");
+        std::fs::copy(&path, &other).unwrap();
+        show(format!("![wide]({url})\n![other]({})", other.display()), true, cx);
+        for line in ["first", "second"] {
+            let at = cx.debug_bounds(line).expect("its line").center();
+            cx.simulate_click(at, gpui::Modifiers::default());
+        }
+        assert_eq!(CLICKS.take(), [url, other.to_str().unwrap()]);
+        crate::text::set_picture_line(|_, _| Some(div().debug_selector(|| "from".into()).w(px(50.)).h(px(10.)).into_any_element()));
+        // (among words, or in a view that isn't a chat: none)
+        for (text, lines) in [(format!("See ![wide]({url}) there"), true), (format!("![wide]({url})"), false)] {
+            show(text, lines, cx);
+            assert!(cx.debug_bounds("from").is_none());
+        }
     }
 
     #[gpui::test]

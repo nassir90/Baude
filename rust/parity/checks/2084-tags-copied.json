@@ -1,0 +1,7 @@
+{
+ "id": "2084-tags-copied",
+ "rows": [],
+ "feature": "A pull request's tag is copied the same on screen and scrolled out of sight",
+ "check": "In a chat several windows long whose folder's repository has pull requests, with tags written each way (#12, PR #14, a whole address, a link with words of its own, another repository's), select everything and copy, once at each of several places down the chat. Each time the copied text is the same: a tag's address, or its number where only #12 was written; an issue's #40, and #12 in code, as written. The rest of a message out of sight is copied as its Markdown is written. Then drag from partway through one message to partway through another, copy, scroll both out of sight and copy again: the same text. The same in a detached chat window, on Meta's page, and in replies with Signal on, whose owner/name#9 is a tag too.",
+ "gpui": "scenes copy-tags, copy-tags:frame, copy-tags:meta and copy-tools:meta, SHOT=chat and chat-dark; with Signal on, SCENE_SETUP=rust/scenes/tags.sh"
+}

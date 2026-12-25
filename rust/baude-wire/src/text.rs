@@ -34,9 +34,23 @@ pub fn unescape(text: &str) -> String {
         .replace("&amp;", "&")
 }
 
+/// What a message says of a file sent with it: a link to where it is on its chat's host, for its agent to open and for
+/// the apps to show, and its size. copied_from: where the one it's a copy of is, if that's on the same machine.
+pub fn attached_file(path: &str, size: &str, copied_from: Option<&str>) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or(path);
+    let from = copied_from.map(|from| format!(", copied from `{from}`")).unwrap_or_default();
+    format!("Attached file: [{name}](<{path}>) ({size}{from})")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_attached_file_is_said_with_where_it_is() {
+        assert_eq!(attached_file("/a b/room.mp4", "12 MB", None), "Attached file: [room.mp4](</a b/room.mp4>) (12 MB)");
+        assert_eq!(attached_file("C:\\x\\a.txt", "1 kB", Some("D:\\a.txt")), "Attached file: [a.txt](<C:\\x\\a.txt>) (1 kB, copied from `D:\\a.txt`)");
+    }
 
     #[test]
     fn ids_and_ssh_destinations_are_known() {

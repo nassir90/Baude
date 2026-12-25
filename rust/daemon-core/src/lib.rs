@@ -12,6 +12,7 @@ mod agenttools;
 mod antigravity;
 mod antigravityquota;
 mod atomic;
+mod attached;
 mod autofix;
 mod backoff;
 mod bot;

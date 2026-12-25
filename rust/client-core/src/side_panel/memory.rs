@@ -7,42 +7,9 @@ use crate::{
     wire::types::Session,
 };
 
-/// Whose docs the open chat (item, its listing chat) shows on its Memory page: a Bot's own; a Bot's chat's, its Bot's
-/// (bot_of), on the Bot's host (another host of the network's, by its id; none named: the chat's own) (P687); None for
-/// a chat of no Bot's, or one whose Bot's host isn't known here.
+/// Whose docs the open chat (item, its listing chat) shows on its Memory page: its Bot's (hosts' bot_behind).
 pub fn memory_of(app: &AppState, item: &HostItem, chat: &Session) -> Option<DocsTarget> {
-    if matches!(chat.bot, Some(Some(_))) {
-        return Some(DocsTarget {
-            host: item.host.clone(),
-            session: item.id.clone(),
-        });
-    }
-    let Some(Some(of)) = &chat.bot_of else {
-        return None;
-    };
-    if of.id.is_empty() {
-        return None;
-    }
-    let host = match of.host.as_ref().and_then(Option::as_deref) {
-        None => item.host.clone(),
-        Some(id) => {
-            let own = app.hosts.remotes.get(&item.host);
-            if own.is_some_and(|r| r.key == id || r.id() == Some(id)) {
-                item.host.clone()
-            } else {
-                app.hosts
-                    .remotes
-                    .values()
-                    .find(|r| r.key == id || r.id() == Some(id))?
-                    .key
-                    .clone()
-            }
-        }
-    };
-    Some(DocsTarget {
-        host,
-        session: of.id.clone(),
-    })
+    app.hosts.bot_behind(item, chat).map(|bot| DocsTarget { host: bot.host, session: bot.id })
 }
 
 /// Whether a host is reached now (its memory read again; a gone one's kept greyed).

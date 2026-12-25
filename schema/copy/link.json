@@ -8,6 +8,11 @@
     "command_ended": "the host's command ended (status {$status})",
     "key_not_signed": "this phone's key couldn't sign: {$why}",
     "lost": "lost the connection to the host",
-    "lost_before_answer": "lost the connection before the host answered"
+    "lost_before_answer": "lost the connection before the host answered",
+    "its_host": "its host",
+    "route_went": "{$host} went",
+    "key_not_listed": "this phone's key isn't in the host's authorized_keys",
+    "no_answer": "the host didn't answer",
+    "refused": "the host refused the connection"
   }
 }

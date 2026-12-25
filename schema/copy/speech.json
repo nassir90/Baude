@@ -70,6 +70,12 @@
     "line_reconnecting": "Reconnecting WebRTC…",
     "line_waiting": "Waiting for reply audio…",
     "line_retrying": "Retrying reply audio…",
-    "line_no_audio": "No reply audio"
+    "line_no_audio": "No reply audio",
+    "no_microphone": "No microphone",
+    "starting_mlx": "Starting MLX…",
+    "no_output_device": "No audio output",
+    "output_not_float": "Select a floating-point audio output",
+    "mlx_not_run": "Could not start MLX Audio ({$program})",
+    "sample_unread": "Could not read the voice sample {$sample}"
   }
 }

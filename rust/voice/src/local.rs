@@ -173,7 +173,7 @@ fn voice_prompt(voice: &str) -> Result<GenerationConfig> {
     if !std::path::Path::new(&sample).is_file() {
         bail!(dependencies::POCKET);
     }
-    let wave = Wave::read(&sample).with_context(|| format!("Could not read the voice sample {sample}"))?;
+    let wave = Wave::read(&sample).with_context(|| say("speech.sample_unread", &[("sample", sample.as_str().into())]))?;
     let prompt = GenerationConfig {
         speed: 1.,
         reference_audio: Some(wave.samples().to_vec()),

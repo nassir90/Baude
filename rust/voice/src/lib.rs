@@ -129,7 +129,7 @@ impl Call {
                     call_ready(settings)?;
                     let service =
                         if engine != Engine::Codex && settings.input.mlx() {
-                            let _ = tx.send(Event::Status("Starting MLX…".into()));
+                            let _ = tx.send(Event::Status(client_core::copy::say("speech.starting_mlx", &[])));
                             Some(mlx::Service::start(&tx)?)
                         } else {
                             None
@@ -407,10 +407,10 @@ fn devices(
     let capture = microphone(mic, events.clone(), output.received.clone(), output.mic_muted.clone(), output.mic_level.clone())?;
     let speaker = cpal::default_host()
         .default_output_device()
-        .context("No audio output")?;
+        .with_context(|| client_core::copy::say("speech.no_output_device", &[]))?;
     let oc = speaker.default_output_config()?;
     if oc.sample_format() != cpal::SampleFormat::F32 {
-        bail!("Select a floating-point audio output")
+        bail!(client_core::copy::say("speech.output_not_float", &[]))
     }
     let or = oc.sample_rate().0;
     let outch = oc.channels() as usize;

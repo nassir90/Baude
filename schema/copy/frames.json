@@ -17,6 +17,9 @@
     "window_closed": "Baude window closed",
     "terminal_n": "Terminal {$n}",
     "add_terminal": "+ Terminal",
-    "add_tab": "+ Tab"
+    "add_tab": "+ Tab",
+    "own_window": "Use a separate window for this view",
+    "no_host": "Choose a connected host first",
+    "own_chat_stays": "The window's own chat stays: close the others"
   }
 }

@@ -55,7 +55,7 @@ impl Service {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .with_context(|| format!("Could not start MLX Audio ({})", program.display()))?;
+            .with_context(|| say("speech.mlx_not_run", &[("program", program.display().to_string().into())]))?;
         let mut service = Self {
             child,
             said: Default::default(),

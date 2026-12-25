@@ -7,6 +7,8 @@
     "restore": "Restore",
     "trash_body": "Its transcript, its memory and the files in its folder will be moved to this phone's trash, where you can restore it.",
     "no_take_up": "a chat on {$phone} can't take up a conversation it doesn't have",
-    "no_rewind": "a chat on this phone can't be taken back to an earlier message yet"
+    "no_rewind": "a chat on this phone can't be taken back to an earlier message yet",
+    "cant_run": "{$phone} can't run {$model}: its chats run the models the mesh's machines serve over an API, and none does now",
+    "cant_run_any": "{$phone} can't run a model: its chats run the models the mesh's machines serve over an API, and none does now"
   }
 }

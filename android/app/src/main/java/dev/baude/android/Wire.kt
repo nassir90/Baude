@@ -474,7 +474,7 @@ open class Connection(
                 v.exec()
             } catch (_: Exception) {
                 null
-            } ?: throw NoRoute("${v.host?.label ?: "its host"} went")
+            } ?: throw NoRoute(Wording.Link.routeWent(host = v.host?.label ?: Wording.Link.itsHost))
             end = { ch.disconnect() }
             ExecPipe(ch)
         }
@@ -546,7 +546,7 @@ open class Connection(
         else ask(Msg.Relay(to = member).json()) { reply ->
             if (reply.optString("op") == Op.RELAYED) hello()
             else {
-                said = Msg.Error.from(reply).said ?: Wording.Link.viaFailed(host = via?.host?.label ?: "its host")
+                said = Msg.Error.from(reply).said ?: Wording.Link.viaFailed(host = via?.host?.label ?: Wording.Link.itsHost)
                 seen = seen.copy(noRoute = true)
                 end()
             }
@@ -702,10 +702,10 @@ open class Connection(
         val m = e.message ?: e.javaClass.simpleName
         return when {
             signError != null -> Wording.Link.keyNotSigned(why = signError.toString())
-            m.contains("Auth fail", true) -> "this phone's key isn't in the host's authorized_keys"
-            m.contains("timeout", true) || m.contains("timed out", true) -> "the host didn't answer"
-            m.contains("UnknownHost", true) || e is java.net.UnknownHostException -> "no such host"
-            m.contains("Connection refused", true) -> "the host refused the connection"
+            m.contains("Auth fail", true) -> Wording.Link.keyNotListed
+            m.contains("timeout", true) || m.contains("timed out", true) -> Wording.Link.noAnswer
+            m.contains("UnknownHost", true) || e is java.net.UnknownHostException -> Wording.HostStatus.noSuchHost
+            m.contains("Connection refused", true) -> Wording.Link.refused
             else -> m
         }
     }

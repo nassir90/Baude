@@ -92,7 +92,7 @@ class BrowserActivity : ComponentActivity() {
             val saved = runCatching { passwords.accounts(site) }.getOrNull()
             main.post {
                 if (isFinishing || isDestroyed || browser.current !== tab) return@post
-                if (saved == null) return@post toast(Wording.Emission.vaultLocked)
+                if (saved == null) return@post toast(Wording.Emission.vaultLockedPhone)
                 if (saved.isEmpty()) return@post toast(Wording.Emission.fillNone)
                 val users = saved.keys.toList()
                 android.app.AlertDialog.Builder(this).setTitle(Wording.Emission.fillAskPhone(site = site))
@@ -228,7 +228,7 @@ class BrowserActivity : ComponentActivity() {
         if (urls.isEmpty()) browser.open("about:blank")
         else browser.tabs.values.elementAtOrNull(had.optInt("selected"))?.let(browser::select)
         connect(intent.getStringExtra("socket") ?: "", intent.getStringExtra("host") ?: "", bot, name)
-        val where = intent.getStringExtra("where") ?: "its host"
+        val where = intent.getStringExtra("where") ?: Wording.Link.itsHost
         setContent {
             BaudeTheme {
                 val c = LocalBaude.current

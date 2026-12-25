@@ -635,8 +635,8 @@ object PhoneHost {
         }
         val served = (if (model.isNotBlank()) Inference.of(model)
             else src?.meta?.optJSONObject("infer")?.let { Served.of(it) } ?: Inference.found().firstOrNull())
-            ?: return reply(Op.ERROR, arrayOf("error" to "$name can't run ${model.ifBlank { "a model" }}: its chats " +
-                "run the models the mesh's machines serve over an API, and none does now", "plain" to true))
+            ?: return reply(Op.ERROR, arrayOf("error" to if (model.isBlank()) Wording.ThisPhone.cantRunAny(phone = name)
+                else Wording.ThisPhone.cantRun(phone = name, model = model), "plain" to true))
         val sid = UUID.randomUUID().toString()
         val botName = r.bot?.let { it.name.orEmpty() }?.trim()?.take(64)?.ifBlank { null }?.takeIf { !ephemeral }
         val slug = (botName ?: if (src != null) "fork" else "chat").lowercase().replace(Regex("[^a-z0-9]+"), "-")

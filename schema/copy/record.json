@@ -15,7 +15,7 @@
     "open_chat_menu": "Open a Chat…",
     "rename_chat": "Rename chat",
     "couldnt_rename_chat": "Couldn't rename the chat: {$why}",
-    "no_program": "Record's own program can't be found",
+    "no_program": "no executable",
     "citation_copied": "Citation link copied",
     "cite_first": "Select a passage to cite first",
     "bookmark_where": "Pick a notebook to keep the bookmark in first",

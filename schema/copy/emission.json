@@ -144,6 +144,13 @@
     "profile_on": "Profile · {$host}",
     "default_on": "Default · {$host}",
     "profile": "Profile",
-    "sign_in": "Sign In"
+    "sign_in": "Sign In",
+    "vault_locked_phone": "Cannot unlock this profile’s passwords",
+    "file_no_https": "No HTTPS passwords found",
+    "exit_node_missing": "Missing Exit Node",
+    "exit_node_busy": "Already connecting",
+    "no_session": "No active browser session",
+    "no_pdf": "no PDF came back",
+    "profile_named": "Profile: {$name}"
   }
 }

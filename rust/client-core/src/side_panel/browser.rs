@@ -43,8 +43,6 @@ pub const ADDRESS_PX: i32 = 74;
 pub const IDLE_S: u64 = 5;
 /// A window's browser that stopped, the window in front: watched again after this long.
 pub const RETRY_S: u64 = 3;
-/// What the bar says where schema/copy has no words for it.
-pub const HOST: &str = "Profile";
 
 /// The settings key read-only is kept under, for each browser's id.
 
@@ -534,8 +532,8 @@ impl Pane {
             .and_then(|r| self.hosts.iter().find(|(k, _)| k == r))
             .map(|(_, n)| n.clone());
         match name {
-            Some(name) => format!("{HOST}: {name}"),
-            None => HOST.into(),
+            Some(name) => say("emission.profile_named", &[("name", name.into())]),
+            None => say("emission.profile", &[]),
         }
     }
 
@@ -1222,7 +1220,7 @@ impl Pane {
             if let Ok(reply) = &got {
                 self.exit_nodes = reply.exit_nodes.clone().unwrap_or_default();
                 if let Some((_,name)) = self.exit_nodes.first_mut() {
-                    *name = "Profile host".into();
+                    *name = say("emission.profile_host", &[]);
                 }
                 self.exit_node = reply.exit_node.clone().unwrap_or_default();
             } else if op == "exit_nodes" {
@@ -1258,7 +1256,7 @@ impl Pane {
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             use base64::Engine as _;
             let written = got.as_ref().map_err(Clone::clone)
-                .and_then(|r| r.data.as_deref().ok_or_else(|| "no PDF came back".to_owned()))
+                .and_then(|r| r.data.as_deref().ok_or_else(|| say("emission.no_pdf", &[])))
                 .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).map_err(|e| e.to_string()))
                 .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
             if self.capture_delay != 0 {

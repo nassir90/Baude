@@ -398,10 +398,12 @@ mod tests {
         let word = regex::Regex::new(r"\p{Alphabetic}{2,}").unwrap();
         // (what's put in a text, not typed in it: {name}, ${name}, $name, escapes, and a shortcut's keys)
         let put = regex::Regex::new(r"\$?\{[^}]*(?:\}|$)|\$\w+|\\u\{\w+\}|\\.|(?:Ctrl|Alt|Shift)\+[\w+]+").unwrap();
+        let test_modules = regex::Regex::new(r"(?ms)^#\[cfg\(test\)\]\nmod \w+ \{\n.*?^\}\n").unwrap();
         let mut typed = vec![];
         for (folder, pattern) in places {
             let pattern = regex::Regex::new(pattern).unwrap();
-            let mut folders = vec![repo.join(folder)];
+            // (a checkout without one of them, as a sparse one is, has nothing there to look at)
+            let mut folders: Vec<_> = Some(repo.join(folder)).filter(|f| f.is_dir()).into_iter().collect();
             while let Some(at) = folders.pop() {
                 for entry in std::fs::read_dir(&at).unwrap() {
                     let path = entry.unwrap().path();
@@ -413,9 +415,10 @@ mod tests {
                     if !(name.ends_with(".rs") || name.ends_with(".kt")) || ["scene", "Scene", "test", "sample"].iter().any(|s| name.contains(s)) {
                         continue;
                     }
-                    let text = std::fs::read_to_string(&path).unwrap();
-                    let text = text.split("#[cfg(test)]\nmod tests {").next().unwrap();
-                    for found in pattern.captures_iter(text) {
+                    // (each test module blanked, its lines kept so that a place is still named by its line)
+                    let text = std::fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
+                    let text = test_modules.replace_all(&text, |m: &regex::Captures| "\n".repeat(m[0].matches('\n').count()));
+                    for found in pattern.captures_iter(&text) {
                         let said = &found[1];
                         if word.is_match(&put.replace_all(said, " ")) && !NAMES.contains(&said) {
                             let line = text[..found.get(0).unwrap().start()].matches('\n').count() + 1;

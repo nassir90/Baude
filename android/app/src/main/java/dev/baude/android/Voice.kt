@@ -239,7 +239,8 @@ class VoiceCall(private val ctx: Context, val chat: Chat, private val hostId: St
         when (e.kind) {
             "call" -> { id = e.call; asked = 0; follow() }
             "sdp" -> web?.evaluateJavascript("answer(${JSONObject.quote(text)})", null)
-            "status" -> state = text
+            // (the host's own word for it, which isn't the copy's: shown as this app says it)
+            "status" -> state = if (text == "Listening") Wording.Voice.widgetListening else text
             "partial" -> { heard = text; if (text.isNotBlank()) wait++ }
             "speech_started" -> speechStarted()
             "said" -> said(text)

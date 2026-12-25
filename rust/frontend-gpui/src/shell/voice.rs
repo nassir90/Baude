@@ -2552,7 +2552,7 @@ impl Shell {
             self.voice.scene_caption = Some("Could you also group the fixes by area and then put the ones about sync at the top?".into());
         }
         if state == "error" {
-            self.toast("No microphone", cx);
+            self.toast(say("speech.no_microphone", &[]), cx);
         }
     }
 
@@ -2645,7 +2645,7 @@ impl Shell {
             let mut list = view::column().id("draft-models").w(px(288.)).p(px(8.))
                 .bg(cx.theme().popover).rounded(px(12.)).shadow_lg().occlude()
                 .on_mouse_down_out(cx.listener(|this,_,_,cx| { this.voice.draft_menu = None; cx.notify(); }))
-                .child(div().p(px(6.)).text_sm().child("Input Model"));
+                .child(div().p(px(6.)).text_sm().child(say("speech.input_model", &[])));
             for (i,r) in Settings::load(preference()).input_rows().into_iter().enumerate() {
                 let Some(Choice::Input(model)) = r.choice else { continue };
                 let mark = prefs_kit::icon(prefs_kit::icon_path(r.icon), 16.).text_color(fg);

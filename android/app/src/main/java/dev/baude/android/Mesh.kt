@@ -319,7 +319,7 @@ object Mesh {
 
     /** Is why a reason a link goes and comes back (the network, the host's machine asleep or restarting), not one that
      * needs you (null: none said yet)? */
-    private fun passing(why: String?): Boolean = why == null || listOf("authorized_keys", "couldn't sign", "Baude commands",
+    private fun passing(why: String?): Boolean = why == null || listOf(Wording.Link.keyNotListed, Wording.Link.keyNotSigned(why = ""), "authorized_keys", "Baude commands",
         "key").none { why.contains(it) }
 
     // ---- hosts

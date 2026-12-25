@@ -206,7 +206,7 @@ impl Frame {
                 })?;
                 self.panes.push(Pane::Chat(n))
             }
-            _ => return Err("Use a separate window for this view".into()),
+            _ => return Err(say("frames.own_window", &[])),
         }
         let n = self.panes.len() as f32;
         for fraction in &mut self.shares {
@@ -1050,7 +1050,7 @@ impl Shell {
     /// A host by its name (none: this machine's).
     fn pane_host(&self, name: Option<&str>) -> Result<String, String> {
         let Some(name) = name else {
-            return self.frame.local.clone().or_else(|| self.host_for_new()).ok_or_else(|| "Choose a connected host first".into());
+            return self.frame.local.clone().or_else(|| self.host_for_new()).ok_or_else(|| say("frames.no_host", &[]));
         };
         let hosts = self.pane_hosts();
         // (by the name a pane's said with, or the key the app knows it by: this machine's is "local")
@@ -1408,7 +1408,7 @@ impl Shell {
     pub(super) fn close_pane(&mut self, pane: &str, cx: &mut Context<Self>) -> Result<(), String> {
         let id = self.pane_named(pane)?;
         if id == PaneId::MAIN {
-            return Err("The window's own chat stays: close the others".into());
+            return Err(say("frames.own_chat_stays", &[]));
         }
         if let Some(q) = self.quad.as_mut()
             && let Some(rest) = q.tree.clone().without(id)

@@ -387,7 +387,7 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
     var shared by remember(hostId, sid, profile?.id) { mutableStateOf(false) }
     val bot = remember(sid, name, profile?.id) { profile ?: Msg.BotRef(id = sid, name = name) }
     androidx.compose.runtime.key(owner, shared, bot.id, sid) {
-        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { "Chat" }, connect) { node, default ->
+        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { Wording.Chats.chat }, connect) { node, default ->
             owner = node
             shared = default
         }

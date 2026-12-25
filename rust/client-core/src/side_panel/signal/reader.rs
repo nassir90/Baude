@@ -5,8 +5,8 @@
 //! checked (the reply writes the name; a linked path exists) and kept per reply; links follow them. Its spending is
 //! capped.
 
-#[cfg(unix)]
 use crate::copy::say;
+#[cfg(unix)]
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::{
     collections::BTreeMap,

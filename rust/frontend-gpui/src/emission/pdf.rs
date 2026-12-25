@@ -120,7 +120,7 @@ fn tab_for(view: &WebView) -> Option<Rc<Tab>> {
 fn missing(r: &URISchemeRequest) {
     r.finish_error(&mut glib::Error::new(
         gio::IOErrorEnum::NotFound,
-        say("emission.pdf_unavailable", &[]),
+        &say("emission.pdf_unavailable", &[]),
     ))
 }
 fn serve(r: &URISchemeRequest) {

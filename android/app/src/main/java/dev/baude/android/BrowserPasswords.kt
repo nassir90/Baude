@@ -67,7 +67,7 @@ internal class BrowserPasswords(private val ctx: Context, profile: String) {
                     if (!seen.add(site to user)) skipped++
                 }
             }
-        if (seen.isEmpty()) return Wording.Emission.fileNoPasswords
+        if (seen.isEmpty()) return Wording.Emission.fileNoHttps
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, key())
         val encrypted = cipher.doFinal(vault.toString().toByteArray())

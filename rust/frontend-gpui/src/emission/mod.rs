@@ -441,8 +441,8 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                         if head.op == "exit_node" {
                             let key = asked.parse::<serde_json::Value>().ok()
                                 .and_then(|v| v.get("node")?.as_str().map(str::to_owned));
-                            let Some(key) = key else { asked.fail("Missing Exit Node"); continue };
-                            if model.routing.borrow().pending { asked.fail("Already connecting"); continue; }
+                            let Some(key) = key else { asked.fail(say("emission.exit_node_missing", &[])); continue };
+                            if model.routing.borrow().pending { asked.fail(say("emission.exit_node_busy", &[])); continue; }
                             model.routing.borrow_mut().pending = true;
                             let worker = cx.background_spawn(async move { route::Route::connect(key) });
                             let target = model.clone();
@@ -611,7 +611,7 @@ impl Model {
                             .and_then(|t| t.web.view())
                             .and_then(|v| v.webview().context())
                             .and_then(|c| c.website_data_manager())
-                            .ok_or("No active browser session")?;
+                            .ok_or_else(|| say("emission.no_session", &[]))?;
                         if let Some(port) = port {
                             let mut config =
                                 NetworkProxySettings::new(Some(&format!("socks5://127.0.0.1:{port}")), &[]);

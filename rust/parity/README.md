@@ -74,9 +74,11 @@ python3 rust/parity/coverage.py --web --summary
 
 ## Checks
 
-`checks.jsonl` says, for each feature or fix, how to tell it works, written for any head (GPUI, web, iOS):
-one JSON object per line with `id` (`C-<n>`, never reused), `rows` (the ledger rows it covers, may be empty for a fix
-no row names), `feature` (one line), `check` (given / when / then, in what a person sees and does, never in a head's
-widget names), and `gpui` (the scene, test or command that shows it in frontend-gpui, or `""`). Older lines also have a `gtk`
-field, from when Baude had a GTK desktop; it's kept as history. Every PR that fixes
-or adds something adds or updates its check in the same PR.
+A check says, for one feature or fix, how to tell it works, written for any head (GPUI, web, iOS). Each new one is a file
+of its own, `checks/<id>.json`, so two PRs that each add one never conflict. It holds one JSON object: `id` (`C-` and the
+issue or PR number with a word or two, `C-756-copy-while-scrolled`: never reused, and the file's name), `rows` (the ledger
+rows it covers, may be empty for a fix no row names), `feature` (one line), `check` (given / when / then, in what a person
+sees and does, never in a head's widget names), and `gpui` (the scene, test or command that shows it in frontend-gpui, or
+`""`). The checks from before 25 December 2026 are in `checks.jsonl`, one to a line: change one there, and add none. Some
+have a `gtk` field, from when Baude had a GTK desktop; it's kept as history. Every PR that fixes or adds something adds or
+updates its check in the same PR.

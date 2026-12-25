@@ -267,7 +267,7 @@ fn send(shell: &mut Shell, item: &HostItem, key: u64, text: String, first: bool)
 
 /// What's in its box asked (nothing while it answers, or its box is empty): a follow-up being reverted taken back
 /// first.
-fn follow_up(shell: &mut Shell, item: &HostItem, key: u64, cx: &mut Context<Shell>) {
+pub fn follow_up(shell: &mut Shell, item: &HostItem, key: u64, cx: &mut Context<Shell>) {
     let Some(q) = question(shell, item, key).cloned() else {
         return;
     };

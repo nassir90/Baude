@@ -15,7 +15,7 @@ use client_core::{
 use frontend_gpui::meta_forms::MetaFormsOps as _;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
 
-use super::{Shell, side_panel::side_questions};
+use super::{Shell, attachments::Tray, side_panel::side_questions};
 
 const ASKED: &str = "BAUDE_SCENE_UNFINISHED";
 /// What the first process had, as JSON: set for the next one.
@@ -89,32 +89,43 @@ async fn shots(name: String, ask: &HostItem, owner: &WeakEntity<Shell>, cx: &mut
             cx.notify();
         });
         cx.background_executor().timer(Duration::from_secs(2)).await;
-        let path = format!("{name}-{page}.png");
-        let _ = cx.update(|window, cx| {
-            let mode = if std::env::var_os("BAUDE_SCENE_DARK").is_some() { gpui_kit::ThemeMode::Dark } else { gpui_kit::ThemeMode::Light };
-            let package = frontend_gpui::theme::load(None).expect("the theme");
-            let _ = frontend_gpui::theme::apply_with_code_font(&package, mode, None, cx);
-            window.refresh();
-            window.draw(cx).clear(cx);
-            frontend_gpui::snapshot::image(window).expect("a picture").save(&path).expect("the picture");
-        });
+        shot(format!("{name}-{page}.png"), cx);
     }
 }
 
+fn shot(path: String, cx: &mut AsyncWindowContext) {
+    let _ = cx.update(|window, cx| {
+        let mode = if std::env::var_os("BAUDE_SCENE_DARK").is_some() { gpui_kit::ThemeMode::Dark } else { gpui_kit::ThemeMode::Light };
+        let package = frontend_gpui::theme::load(None).expect("the theme");
+        let _ = frontend_gpui::theme::apply_with_code_font(&package, mode, None, cx);
+        window.refresh();
+        window.draw(cx).clear(cx);
+        frontend_gpui::snapshot::image(window).expect("a picture").save(&path).expect("the picture");
+    });
+}
+
+/// How many answers the first side question has had.
+fn answers(shell: &Shell) -> usize {
+    side_questions::kept(shell).first().map_or(0, |(_, kept)| kept.list[0].past.iter().filter(|frame| frame.contains(r#""type":"assistant""#)).count())
+}
+
 async fn fill_and_restart(asked: Asked, ask: HostItem, fields: Vec<Field>, owner: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
-    // (one asked on the side and answered, and one being typed)
+    // (one asked on the side and answered, and what's typed under it and over it: an automatic restart waits for those)
     let _ = owner.update(cx, |s, cx| {
         s.view.inbox_open = false;
         side_questions::ask(s, "Which session has waited longest?", cx);
     });
     wait_for(owner, cx, "the side question's answer", |s| {
-        side_questions::kept(s).iter().any(|(_, q)| q.list.iter().any(|q| !q.past.is_empty() && q.draft.is_empty())).then_some(())
+        (answers(s) == 1).then_some(())
     })
     .await;
+    let typing = !asked.by_itself;
     let _ = owner.update(cx, |s, cx| {
         super::side_panel::lists::with(s, cx, |chat, _, _| {
-            chat.questions.list[0].draft = "And the one after it?".into();
-            chat.questions.draft = "Did the nightly build pass?".into();
+            if typing {
+                chat.questions.list[0].draft = "And the one after it?".into();
+                chat.questions.draft = "Did the nightly build pass?".into();
+            }
         });
     });
     let page = ask.clone();
@@ -126,7 +137,8 @@ async fn fill_and_restart(asked: Asked, ask: HostItem, fields: Vec<Field>, owner
     let _ = owner.update_in(cx, |s, window, cx| {
         let write = s.inbox_inputs.writes.get(&ask).cloned().expect("its box");
         write.update(cx, |input, cx| input.set_value("Not before the tests pass on both.", window, cx));
-        s.scene_attach(ask.clone());
+        s.scene_attach(&Tray::Ask(ask.clone()));
+        s.scene_attach(&Tray::Chat(s.box_key()));
         for field in &fields {
             let value = match field.kind.as_str() {
                 "bool" => FormValue::Bool(field.name == "publish"),
@@ -168,17 +180,35 @@ fn short(kept: &Unfinished) -> String {
 }
 
 async fn came_back(asked: Asked, had: Unfinished, ask: HostItem, owner: &WeakEntity<Shell>, cx: &mut AsyncWindowContext) {
-    let (now, waiting) = owner.update(cx, |s, cx| (s.kept_unfinished(cx), s.unfinished.questions.len())).expect("the window");
+    let (now, waiting, files) = owner.update(cx, |s, cx| {
+        let files = s.attachments.get(&s.box_key()).map_or(0, Vec::len);
+        (s.kept_unfinished(cx), s.unfinished.questions.len(), files)
+    }).expect("the window");
     eprintln!("unfinished-scene after: {}", short(&now));
     let said = |what: &str, same: bool| eprintln!("unfinished-scene {what}: {}", if same { "back" } else { "LOST" });
     said("Meta's box", now.meta == had.meta && now.meta_shown == had.meta_shown);
     said("Meta's form", now.meta_forms == had.meta_forms);
     said("the Inbox reply", now.replies == had.replies);
     said("the files on it", now.reply_files == had.reply_files);
+    said("the files in the chat's box", files == 2);
     said("the side questions", !had.side_questions.is_empty() && now.side_questions == had.side_questions);
     said("the ask's form", now.answers == had.answers);
     // (in their form, not only kept for it)
     said("the questions", now.questions == had.questions && waiting == 0);
     shots(format!("{}-after", asked.shots), &ask, owner, cx).await;
+    // (what's asked under the side question now is of a new session)
+    let _ = owner.update(cx, |s, cx| {
+        s.voice.drawer = false;
+        let item = s.box_key().expect("its chat");
+        let key = super::side_panel::lists::with(s, cx, |chat, _, _| {
+            let q = &mut chat.questions.list[0];
+            q.draft = "And the one after it?".into();
+            q.key
+        }).expect("its chat");
+        side_questions::follow_up(s, &item, key, cx);
+    });
+    wait_for(owner, cx, "the follow-up's answer", |s| (answers(s) == 2).then_some(())).await;
+    said("its side question's follow-ups", true);
+    shot(format!("{}-after-asked.png", asked.shots), cx);
     let _ = cx.update(|_, cx| cx.quit());
 }

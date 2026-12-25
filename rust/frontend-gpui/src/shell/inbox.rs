@@ -337,7 +337,7 @@ impl Shell {
                 }
                 self.inbox_inputs.focus_write = true;
                 if std::mem::take(&mut self.inbox_inputs.attach_scene) {
-                    self.scene_attach(first.item());
+                    self.scene_attach(&super::attachments::Tray::Ask(first.item()));
                 }
             }
         }

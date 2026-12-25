@@ -29,6 +29,6 @@ for case in ${CASES:-menu itself}; do
     wait "$app" 2>/dev/null || status=1
     echo "== $case"
     grep "unfinished-scene\|panicked" "$out/$case.log" || true
-    [ "$(grep -c "unfinished-scene.*: back$" "$out/$case.log")" = 7 ] || status=1
+    [ "$(grep -c "unfinished-scene.*: back$" "$out/$case.log")" = 9 ] || status=1
 done
 exit $status

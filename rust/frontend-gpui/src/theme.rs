@@ -492,6 +492,30 @@ mod tests {
         }).unwrap();
     }
 
+    #[gpui::test]
+    fn a_terminal_takes_the_themes_colours_but_not_defaults(cx: &mut gpui::TestAppContext) {
+        use super::{Theme, ThemeMode, apply, load, shown_name, terminal};
+
+        let paper = |css| baude_theme::Theme::from_files("Paper", Some(css), None).unwrap();
+        let plain = paper("@define-color window_bg_color #ffeedd;");
+        let named = paper("@define-color terminal_bg_color #102030;");
+        cx.update(|cx| {
+            gpui_kit::theme::init(cx);
+            apply(&load(None).unwrap(), ThemeMode::Light, None, cx).unwrap();
+            assert_eq!((terminal(cx), shown_name(cx)), (None, None));
+            for mode in [ThemeMode::Light, ThemeMode::Dark] {
+                apply(&plain, mode, None, cx).unwrap();
+                let theme = Theme::global(cx);
+                assert_eq!(terminal(cx), Some((theme.foreground, theme.background)));
+                assert_eq!(shown_name(cx).as_deref(), Some("Paper"));
+                // (the ground it names; its words still the window's)
+                apply(&named, mode, None, cx).unwrap();
+                let ground = crate::skin::hsla(baude_theme::Color([0x10, 0x20, 0x30, 0xff]));
+                assert_eq!(terminal(cx), Some((Theme::global(cx).foreground, ground)));
+            }
+        });
+    }
+
     #[test]
     fn a_length_is_read_from_the_tokens() {
         assert_eq!((super::px("gap.inside"), super::px("no.such")), (6., 0.));

@@ -96,8 +96,9 @@ impl BrowserPane {
                         p.ticking = false;
                         return false;
                     }
-                    p.pane.presence_check();
-                    cx.notify();
+                    if p.pane.presence_check() {
+                        cx.notify();
+                    }
                     true
                 });
                 if !matches!(going, Ok(true)) {

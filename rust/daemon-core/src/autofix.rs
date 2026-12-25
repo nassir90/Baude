@@ -259,6 +259,13 @@ fn github_repo(top: &Path) -> Option<String> {
     (ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
+impl Kept {
+    /// Whether it has something still to send its chat.
+    pub(crate) fn owes(&self) -> bool {
+        !self.waiting.is_empty()
+    }
+}
+
 /// What Auto-fix keeps in a chat's file: the pull request it follows, and what it's seen and is to send of it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Kept {
@@ -710,7 +717,8 @@ fn send(server: &mut Server, sid: &str) {
     let Some(af) = server.sessions.get(sid).and_then(|s| s.meta.autofix.clone()) else {
         return;
     };
-    if af.waiting.is_empty() {
+    // (its subscription out: kept till it's back, as its own queue is)
+    if af.waiting.is_empty() || server.sessions.get(sid).is_some_and(|s| crate::sessions::queue_paused(&server.dir, s)) {
         return;
     }
     let message = json!({"type": "user", "uuid": uuid::Uuid::new_v4().to_string(),

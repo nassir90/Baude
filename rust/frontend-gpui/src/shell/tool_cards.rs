@@ -6,7 +6,9 @@ use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 use client_core::{
     copy::say,
     history::{self, ToolCall, ToolImage, ToolRun},
+    restart::{QuestionKept, QuestionsKept},
     side_panel::code,
+    state::HostItem,
     tool_view::{self, InputView, KvRow, OutputView, TodoState},
 };
 use gpui::{
@@ -91,11 +93,26 @@ pub(super) enum AskHow {
 
 /// An AskUserQuestion's form as it's being filled: each question's picks, and Other's box for one's own answer.
 pub(super) struct QuestionForm {
+    /// The questions, and the chat that asks them (None: a scene's).
+    pub asked: Vec<String>,
+    pub chat: Option<HostItem>,
     pub picks: RefCell<Vec<tool_view::Picked>>,
     pub own: Vec<gpui::Entity<gpui_kit::input::InputState>>,
 }
 
 impl QuestionForm {
+    /// What's picked and written in it, for a restart (request: the one that asks). None: nothing yet.
+    pub fn kept(&self, request: &str, cx: &App) -> Option<QuestionsKept> {
+        let picks = self.picks.borrow();
+        let answers: Vec<_> = self.asked.iter().enumerate().map(|(i, question)| {
+            let tool_view::Picked { chosen: picked, other } = picks.get(i).cloned().unwrap_or_default();
+            let own = self.own.get(i).map(|o| o.read(cx).value().to_string()).unwrap_or_default();
+            QuestionKept { question: question.clone(), picked, other, own }
+        }).collect();
+        let begun = answers.iter().any(|a| !a.picked.is_empty() || a.other || !a.own.is_empty());
+        Some(QuestionsKept { chat: self.chat.clone().filter(|_| begun)?, request: request.to_owned(), answers })
+    }
+
     /// The call's input with its answers, once every question has one.
     fn answered(&self, input: &serde_json::Value, cx: &App) -> Option<serde_json::Value> {
         let own: Vec<String> = self.own.iter().map(|o| o.read(cx).value().to_string()).collect();
@@ -127,14 +144,15 @@ const UNDER_LINE: f32 = CARD_H;
 
 /// The pill on a call's line that opens what went in (out false) or came out (true) under it: word, pressed while open.
 /// Its own click: not the line's under it.
-fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx, ink: gpui::Hsla) -> gpui::Stateful<gpui::Div> {
+fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx, theme: &gpui_kit::Theme) -> gpui::Stateful<gpui::Div> {
+    let ink = theme.foreground;
     let (shell, index, key) = (c.shell.clone(), c.index, (tool.id.clone(), out));
     div()
         .id(SharedString::from(format!("toggle:{}:{out}", tool.id)))
         .flex_shrink_0()
         .px(px(7.))
         .py(px(1.))
-        .rounded(px(4.))
+        .rounded(px(4.).min(theme.radius))
         .text_size(px(c.metrics.body * 0.85))
         .font_weight(FontWeight::BOLD)
         .cursor_pointer()
@@ -173,7 +191,8 @@ pub(super) fn ask_button(
         .items_center()
         .min_w_0()
         .max_w(px(320.))
-        .rounded(px(6.))
+        // (square in a theme whose controls are)
+        .rounded(px(6.).min(theme.radius))
         .map(|el| match look {
             Some(true) => el.bg(theme.primary).text_color(theme.primary_foreground).font_weight(FontWeight::BOLD),
             // (Adwaita's destructive-action: its red filled, white words; the theme's danger is the paler text red)
@@ -347,7 +366,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
     let has_input = !tool_view::input_redundant(tool);
     let input_open = has_input && c.disclosed.contains(&(tool.id.clone(), false));
     let output_open = output.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
-    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, theme.foreground);
+    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, &theme);
     let label = history::tool_label(&tool.name);
     let line = row()
         .gap(px(8.))
@@ -365,7 +384,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
                     .flex_shrink_0()
                     .px(px(7.))
                     .py(px(1.))
-                    .rounded(px(4.))
+                    .rounded(px(4.).min(theme.radius))
                     .text_size(px(m.body * 0.85))
                     .font_weight(FontWeight::BOLD)
                     .bg(theme.foreground.opacity(0.1))
@@ -390,7 +409,7 @@ pub(super) fn tool_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut 
                     .flex_shrink_0()
                     .px(px(7.))
                     .py(px(1.))
-                    .rounded(px(4.))
+                    .rounded(px(4.).min(theme.radius))
                     .text_size(px(m.body * 0.85))
                     .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
@@ -566,7 +585,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                 .border_color(if on { theme.primary } else { theme.muted_foreground })
                 .when(on, |el| el.bg(theme.primary));
             if multi {
-                ring.rounded(px(4.)).when(on, |el| {
+                ring.rounded(px(4.).min(theme.radius)).when(on, |el| {
                     el.child(icon("adwaita/object-select-symbolic.svg").size(px(12.)).text_color(theme.primary_foreground))
                 })
             } else {
@@ -582,7 +601,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                     .gap(px(8.))
                     .px(px(6.))
                     .py(px(4.))
-                    .rounded(px(6.))
+                    .rounded(px(6.).min(theme.radius))
                     .when(!answered, |el| el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.05))).on_click(pick(Some(i))))
                     .child(mark(on))
                     .child(
@@ -601,7 +620,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                 .gap(px(8.))
                 .px(px(6.))
                 .py(px(4.))
-                .rounded(px(6.))
+                .rounded(px(6.).min(theme.radius))
                 .when(!answered, |el| el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.05))).on_click(pick(None)))
                 .child(mark(other))
                 .child(say("common.other", &[])),
@@ -624,7 +643,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(px(6.).min(theme.radius))
                     .bg(theme.primary)
                     .text_color(theme.primary_foreground)
                     .font_weight(FontWeight::BOLD)
@@ -646,7 +665,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                     .px(px(12.))
                     .flex()
                     .items_center()
-                    .rounded(px(6.))
+                    .rounded(px(6.).min(theme.radius))
                     .when(answered, |el| el.opacity(0.5))
                     .when(!answered, |el| {
                         el.cursor_pointer().hover(|s| s.bg(theme.foreground.opacity(0.08))).on_click(move |_, _, cx| {
@@ -755,7 +774,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                             div()
                                 .px(px(6.))
                                 .py(px(1.))
-                                .rounded(px(6.))
+                                .rounded(px(6.).min(theme.radius))
                                 .text_size(px(m.body * 0.9))
                                 .bg(theme.foreground.opacity(0.08))
                                 .child(t.label)
@@ -1406,11 +1425,12 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         Mark::Interrupted => icon("adwaita/process-stop-symbolic.svg").text_color(theme.muted_foreground).into_any_element(),
         Mark::Error => icon("adwaita/window-close-symbolic.svg").text_color(theme.danger).into_any_element(),
         Mark::Done => icon("adwaita/object-select-symbolic.svg").text_color(theme.success).into_any_element(),
+        Mark::Asleep => icon("baude/baude-sleeping-symbolic.svg").text_color(theme.muted_foreground).into_any_element(),
     };
     let prompt_open = c.disclosed.contains(&(tool.id.clone(), false));
     let unread = mesh_unread(tool);
     let output_open = unread.is_some() && c.disclosed.contains(&(tool.id.clone(), true));
-    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, theme.foreground);
+    let pill = |word: String, out: bool, open: bool| disclosure_pill(word, out, open, tool, c, &theme);
     let openable = line.tip.is_some();
     let head = row()
         .id(SharedString::from(format!("mesh-head:{}", tool.id)))

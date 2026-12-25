@@ -1700,6 +1700,7 @@ pub fn items(chat: &[Entry]) -> Vec<Item> {
                                 failed,
                                 ended: false,
                                 interrupted: false,
+                                background: None,
                             }));
                         }
                         AssistantBlock::Text(_) => {}

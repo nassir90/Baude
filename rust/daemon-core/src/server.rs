@@ -1297,6 +1297,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 ..Default::default()
             }))
         }
+        Request::RestartStatus(_) => Some(Outgoing::from(crate::selfupdate::restart_status(&server, conn, req))),
         Request::Restart(restart) if restart.r#do != wire::RestartDo::Now => {
             if restart.r#do == wire::RestartDo::Free {
                 server.restart_holds.remove(&conn);

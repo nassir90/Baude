@@ -16,6 +16,12 @@ pub fn hidden(shot: bool) -> bool {
     shot && cfg!(target_os = "macos") && std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_some()
 }
 
+/// Whether window is the one in front. A shot's always counts as it (BAUDE_SNAPSHOT_RENDER=1): off the screen, or on one
+/// with no window manager (scenes.sh's Xvfb), nothing ever brings it there.
+pub fn in_front(window: &gpui::Window) -> bool {
+    window.is_window_active() || std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_some()
+}
+
 /// window's frame saved to path once it's settled (app: whose, for what's said if it can't be), then the app quit.
 pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, cx: &mut AsyncApp) {
     cx.spawn(async move |cx| {

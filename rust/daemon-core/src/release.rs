@@ -6,7 +6,7 @@
 //! that size and sha256, unpacked, tried (it must run `--version`, then `serve` in a sandbox till it listens), then put
 //! in place of the installed binary for the restart to start, the one it replaces kept beside it
 //! (baude-daemon.previous) to roll back to. One that won't run, or isn't the size and sha256 the feed says, is never
-//! tried again. Looked at as the daemon starts and every hour (selfupdate.rs's updater, while Settings → Auto restart
+//! tried again. Looked at as the daemon starts and every 5 minutes (selfupdate.rs's updater, while Settings → Auto restart
 //! on update is on), and when a head's Update asks. The restart waits till nothing's running here, which can be hours
 //! on a busy host: the feed's looked at all the same, and a newer version takes the waiting one's place, so the
 //! restart lands on the newest (BaudeInternal#752).
@@ -32,12 +32,17 @@ use serde_json::Value;
 use crate::install;
 
 const FEED: &str = "https://mpts.ie/apps/baude/baude-daemon.json";
-/// How often the feed is looked at (as the Android app does: Update.kt's hourly look).
-const CHECK_S: u64 = 60 * 60;
+/// How often the feed is looked at (a few KB: a fix was waiting up to an hour here after it was out).
+const CHECK_S: u64 = 5 * 60;
 
 /// CHECK_S, or a test's own (BAUDE_DAEMON_LOOK_S, as BAUDE_DAEMON_FEED's its feed).
 pub(crate) fn look_s() -> u64 {
     std::env::var("BAUDE_DAEMON_LOOK_S").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_S)
+}
+
+/// Is a look nobody asked for left for now (the last updates downloaded couldn't be used)?
+pub(crate) fn resting() -> bool {
+    baude_sitefeed::resting(Duration::from_secs(look_s()))
 }
 
 static BROKEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
@@ -410,9 +415,11 @@ fn look() -> (Option<String>, Option<&'static str>) {
     let unproven = install::installed().is_some_and(|i| i.pending.is_some());
     if !unproven
         && to.is_file() && install::put(&to, &previous()).is_err() {
+        baude_sitefeed::note(false);
         return (None, None);
     }
     if install::put(&exe, &to).is_err() {
+        baude_sitefeed::note(false);
         return (None, None);
     }
     let _ = std::fs::remove_dir_all(&new);

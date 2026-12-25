@@ -152,7 +152,7 @@ mod tests {
         let tool = |id: &str, images| Arc::new(ChatBlock::Tool(ToolCall {
             id: id.into(), name: "Read".into(), input: serde_json::json!({}),
             description: String::new(), body: String::new(), output: None,
-            images, failed: false, ended: true, interrupted: false,
+            images, failed: false, ended: true, interrupted: false, background: None,
         }));
         let sent = image();
         let repeated = image();

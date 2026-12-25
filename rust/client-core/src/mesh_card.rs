@@ -279,6 +279,7 @@ mod tests {
             failed: false,
             ended: output.is_some(),
             interrupted: false,
+            background: None,
         }
     }
 

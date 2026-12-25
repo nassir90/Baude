@@ -339,6 +339,41 @@ pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
     })
 }
 
+/// restart_status: where the restart stands, and what one forced would stop, as conn may see it.
+pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req) -> wire::RestartStatusReply {
+    // (a chat's, a task's by its Bot's chat, and a terminal's name and command are theirs who may read them; that
+    // there's one is said to anybody reached)
+    let sees = |b: &wire::RestartBlocker| match b.kind {
+        wire::RestartBlockerKind::Terminal => server.allowed(conn, "shell", None),
+        wire::RestartBlockerKind::Chat | wire::RestartBlockerKind::Task => {
+            server.allowed(conn, "manage_read", b.session.as_ref().and_then(|s| server.sessions.get(s)))
+        }
+        wire::RestartBlockerKind::Agent => server.allowed(conn, "manage_read", None),
+    };
+    let shown = |all: Vec<wire::RestartBlocker>| -> Vec<wire::RestartBlocker> {
+        all.into_iter()
+            .map(|b| if sees(&b) { b } else { wire::RestartBlocker { kind: b.kind, name: String::new(), ..Default::default() } })
+            .collect()
+    };
+    let cuts = server
+        .sessions
+        .values()
+        .filter(|s| s.process.is_some() && (s.busy || !s.asks.is_empty()))
+        .count();
+    wire::RestartStatusReply {
+        req,
+        commit: server.commit.clone(),
+        to: server.restart_requested().then(|| server.setup.restart_to.clone()).flatten(),
+        pending: server.restart_requested(),
+        paused: server.restart_paused(),
+        blockers: shown(server.restart_blockers()),
+        left: shown(crate::terminal::left(server)),
+        cuts: (cuts as i64).into(),
+        may_restart: server.allowed(conn, "access_write", None),
+        ..Default::default()
+    }
+}
+
 /// update: the checkout brought up to date, and restarted onto once nothing blocks it; the apps on this machine told
 /// to, once they're idle. On a thread: it fetches (and builds).
 pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::server::Req) {
@@ -377,7 +412,7 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::serve
 }
 
 /// The host kept up to date (once it's asked for: --auto-update, or Baude's setting): every CHECK_S a look at its
-/// checkout (installed from the site: a look at the site's feed as it starts, then hourly, an update waiting or not;
+/// checkout (installed from the site: a look at the site's feed as it starts, then every 5 minutes, an update waiting or not;
 /// release.rs), and a new commit that builds restarted onto once nothing blocks it; info's update says what it waits
 /// for.
 pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
@@ -392,7 +427,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
         let mut first = true;
         loop {
             // (following the site: a look as it starts, once it's served long enough to be kept (release.rs's
-            // CONFIRM_S), then every hour, as the Android app looks at its feed)
+            // CONFIRM_S), then every 5 minutes)
             let site = crate::install::follows_site();
             let wait = match (ready.is_some(), site, first) {
                 (true, _, _) => READY_S,
@@ -442,8 +477,10 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                 }
             }
             // (following the site, looked at again as the restart waits: a newer version takes this one's place)
+            // (after downloads that failed, less often: they'd start over)
+            let resting = site && crate::release::resting();
             let again = site && looked.is_some_and(|l| l.elapsed().as_secs() >= crate::release::look_s());
-            if ready.is_none() || again {
+            if !resting && (ready.is_none() || again) {
                 let (started_c, root_c) = (started.clone(), root.clone());
                 let found = tokio::task::spawn_blocking(move || check(started_c.as_deref(), &root_c, follow).0)
                     .await

@@ -1945,8 +1945,10 @@ abstract class Screens(private val theme: String) {
     }
 
     /** A frame for the fixture's clip, as MediaMetadataRetriever gives it (Robolectric's, fed): the coffee app's Menu. */
-    private fun posterFor(clip: ByteArray) {
-        val path = dev.baude.android.mediaFile(activity.cacheDir, clip).path
+    private fun posterFor(key: String) {
+        val path = dev.baude.android.clipFile(activity.cacheDir, key).path
+        for ((k, v) in listOf(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH to "720", android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT to "1480"))
+            org.robolectric.shadows.ShadowMediaMetadataRetriever.addMetadata(path, k, v)
         val b = android.graphics.Bitmap.createBitmap(360, 740, android.graphics.Bitmap.Config.ARGB_8888)
         val cv = android.graphics.Canvas(b)
         val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
@@ -2128,10 +2130,8 @@ abstract class Screens(private val theme: String) {
                 updated = now - 20, said = now - 20, created = now - 9_000, state = "idle", model = "opus", effort = "high",
                 mode = "default")) else emptyList())
         Mesh.pictures["h1/j/null"] = Pictures.portrait(0xFFFFFFFF.toInt(), 0xFFC68B59.toInt(), 0xFF8DE6B1.toInt(), 0xFF5A3A22.toInt())
-        posterFor(bytes("app-tour.mp4"))
-        // (a clip listed without its size, as a host from before mp4_size lists one: its bytes say it)
-        fun pic(name: String) = if (name.endsWith(".mp4")) Msg.InboxPicture(name = name, mime = mime(name), size = 1000)
-            else Msg.InboxPicture(name = name, mime = mime(name), size = 1000,
+        posterFor("h1/tour/1/app-tour.mp4")
+        fun pic(name: String) = Msg.InboxPicture(name = name, mime = mime(name), size = 1000,
                 width = sizes.getValue(name).first, height = sizes.getValue(name).second)
         fun field(name: String, type: String, label: String, default: Any? = null) =
             Msg.TaskField(name = name, label = label, type = type, default = default)

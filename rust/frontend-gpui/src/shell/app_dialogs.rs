@@ -261,7 +261,7 @@ impl Shell {
     ) -> AnyElement {
         let mut end = end;
         end.push(
-            kit::round_button(SharedString::from(format!("{id}-close")), "✕")
+            kit::close_button(SharedString::from(format!("{id}-close")))
                 .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
                 .into_any_element(),
         );
@@ -443,7 +443,7 @@ impl Shell {
     }
 
     /// Capture pending host text before flushing the composer for restart.
-    fn restart_part(&self, kept: Kept, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
+    fn restart_part(&self, place: restart::Place, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
         let typed = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
         self.keep_unsent(drafts);
         drafts.attached.extend(self.attachments.iter().flat_map(|(chat, held)| held.iter().map(|h| (chat.clone(), h.attached().into()))));
@@ -452,11 +452,9 @@ impl Shell {
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
         let window = restart::WindowState {
+            place,
             cwd: self.cwd.clone().unwrap_or_default(),
             session: self.well_chat(super::wells::MAIN).map(|c| c.id),
-            size: kept.map(|k| k.0),
-            position: kept.map(|k| k.1),
-            maximized: kept.is_some_and(|k| k.2),
             panel: self.view.side_panel_open,
             // (its panes: chats, terminals and browsers opened again where they were, the one with the keys said)
             layout: self.kept_layout(cx),
@@ -464,6 +462,7 @@ impl Shell {
             active: super::wells::MAIN,
             inbox: self.inbox_state(),
             dictation: None,
+            unfinished: self.kept_unfinished(cx),
             new_session: (self.view.selected_chat.is_none() && self.active_well() == super::wells::MAIN && !typed.trim().is_empty())
                 .then_some(typed),
         };
@@ -485,7 +484,7 @@ impl Shell {
         let mut drafts = restart::RestartDrafts::default();
         // (first: its last words are the draft's)
         let mut dictations = vec![self.hold_dictation(window, cx)];
-        let mut windows = vec![restart::WindowState { dictation: dictations[0].kept.clone(), ..self.restart_part(kept(window), &mut drafts, cx) }];
+        let mut windows = vec![restart::WindowState { dictation: dictations[0].kept.clone(), ..self.restart_part(frontend_gpui::app_window::kept(window), &mut drafts, cx) }];
         self.leave_draft(cx);
         self.stop_pages(cx);
         let me = cx.entity_id();
@@ -493,7 +492,7 @@ impl Shell {
         for other in &others {
             let handle = other.read(cx).window;
             let (place, held) = handle
-                .update(cx, |_, w, cx| (kept(w), other.update(cx, |s, cx| s.hold_dictation(w, cx))))
+                .update(cx, |_, w, cx| (frontend_gpui::app_window::kept(w), other.update(cx, |s, cx| s.hold_dictation(w, cx))))
                 .unwrap_or_default();
             windows.push(restart::WindowState { dictation: held.kept.clone(), ..other.read(cx).restart_part(place, &mut drafts, cx) });
             dictations.push(held);
@@ -1619,21 +1618,6 @@ pub(super) fn launch_record<T: 'static>(
             .detach();
         }
     }
-}
-
-/// A window's place as a restart keeps it: its size and top-left (the main screen's top-left, y down: gpui's window
-/// points), and whether it's maximized or full screen (BaudeInternal#708).
-type Kept = Option<((i32, i32), (i32, i32), bool)>;
-
-fn kept(window: &Window) -> Kept {
-    // (full screen: the bounds it comes out to; zoomed, as gpui 0.3's macOS window says only by is_maximized (its
-    // window_bounds is Windowed then): its zoomed bounds, the size it had before not told)
-    let (b, maximized) = match window.window_bounds() {
-        gpui::WindowBounds::Fullscreen(b) | gpui::WindowBounds::Maximized(b) => (b, true),
-        gpui::WindowBounds::Windowed(b) => (b, window.is_maximized()),
-    };
-    let n = |p: gpui::Pixels| f32::from(p) as i32;
-    Some(((n(b.size.width), n(b.size.height)), (n(b.origin.x), n(b.origin.y)), maximized))
 }
 
 thread_local! {

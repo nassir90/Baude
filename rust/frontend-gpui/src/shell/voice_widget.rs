@@ -111,7 +111,7 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
     let button = |id: &'static str, tip: &'static str, color: gpui::Hsla, hover: gpui::Hsla| {
         view::row().id(id).role(gpui::Role::Button).aria_label(tip)
             .size(px(28.)).justify_center().rounded(px(7.))
-            .cursor_pointer().bg(color)
+            .cursor_pointer().bg(color).children(gpui_kit::scene::named(id))
             .hover(move |el| el.bg(hover))
             .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip).build(window, cx))
     };
@@ -147,7 +147,7 @@ pub(super) fn card(look: Look, theme: &gpui_kit::Theme, acts: Option<Rc<dyn Act>
             row.child(div().flex_1()).child(send)
         });
     let switch = |id: &'static str| {
-        view::row().id(id).w_full().when(look.status.is_none(), |row| {
+        view::row().id(id).w_full().children(gpui_kit::scene::named(id)).when(look.status.is_none(), |row| {
             row.cursor_pointer().hover(|el| el.text_color(theme.primary))
                 .when_some(acts.clone(), |el, a| el.on_click(move |_, window, cx| a.choose(window, cx)))
         })

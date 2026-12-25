@@ -152,6 +152,10 @@ impl Outgoing {
             files: files.into_iter().map(Into::into).collect(),
             named,
             cancelled: false,
+            after: match &to {
+                SentTo::Chat(chat) => Some(shell.network.length(&chat.host, &chat.id)),
+                SentTo::Ask(_) => None,
+            },
         };
         let asked_by = shell.network.read(|app| match &to {
             SentTo::Ask(ask) => app.hosts.remotes.get(&ask.host)?.inbox.iter().find(|a| a.id == ask.id).map(|a| a.session.clone()),
@@ -253,7 +257,8 @@ impl Outgoing {
                     let held = shell.network.read(|app| app.session(chat).is_some_and(|c| client_core::account_picker::asleep(c, None)));
                     if !held {
                         let inline: Vec<_> = files.iter().filter_map(inline).collect();
-                        shell.network.said_with(&chat.host, &chat.id, &m.id, text, &inline);
+                        let after = m.after.unwrap_or_else(|| shell.network.length(&chat.host, &chat.id));
+                        shell.network.said_with(&chat.host, &chat.id, &m.id, text, &inline, after);
                     }
                 }
                 files.iter().for_each(crate::picked::let_go);

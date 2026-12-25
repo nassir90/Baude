@@ -422,7 +422,14 @@ impl Dictation {
             .spawn(move || {
                 let record = || -> Result<()> {
                     let (mic, frames) = mpsc::channel(64);
-                    let _capture = microphone(mic, errors.clone(), received, muted, Default::default())?;
+                    let _capture = match RECORDING.get() {
+                        Some(samples) => {
+                            received.store(true, Ordering::Relaxed);
+                            std::thread::spawn(move || play(samples, mic));
+                            None
+                        }
+                        None => Some(microphone(mic, errors.clone(), received, muted, Default::default())?),
+                    };
                     transcribe(input, end, tx, &errors, frames)
                 };
                 if let Err(e) = record() {
@@ -859,11 +866,20 @@ fn decode(
     // Warm the selected offline model on this decoder thread while the mic
     // and VAD continue. No dependency on Whisper for Parakeet captions.
     let mut model = input.transducer().map(|_| local::asr(input)).transpose()?;
-    let mut mlx = if input == picker::Input::ParakeetMlx {
-        Some(mlx::Service::start(errors)?)
+    // Started as dictation is, beside the captions: a failure is told at once, not as the first phrase ends.
+    let mut starting = if input.mlx() {
+        let errors = errors.clone();
+        Some(std::thread::Builder::new().name("dictation-mlx".into()).spawn(move || {
+            mlx::Service::start(&errors)
+                .map_err(|e| {
+                    let _ = errors.send(Event::Failed(format!("{e:#}")));
+                })
+                .ok()
+        })?)
     } else {
         None
     };
+    let mut mlx = None;
     let mut audio = Vec::new();
     let mut preview_at = 0;
     while let Some(frame) = frames.blocking_recv() {
@@ -899,10 +915,12 @@ fn decode(
             preview_at = audio.len();
         }
         let text = if done && input.mlx() {
-            if mlx.is_none() {
-                mlx = Some(mlx::Service::start(errors)?);
+            if let Some(starting) = starting.take() {
+                mlx = starting.join().ok().flatten();
             }
-            mlx.as_ref().unwrap().endpoint.transcribe(input, &audio)?
+            // (it said why as it failed)
+            let Some(mlx) = &mut mlx else { return Ok(()) };
+            mlx.transcribe(input, &audio)?
         } else {
             if model.is_none() {
                 model = Some(local::asr(input)?);
@@ -1023,7 +1041,31 @@ impl Speaker {
     }
 }
 
+/// What dictation hears in place of the microphone, for scenes and checks: 48 kHz mono samples.
+static RECORDING: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+
+/// A recording heard as if it were being said, then silence until the dictation's let go of.
+fn play(samples: &[f32], mic: mpsc::Sender<Vec<f32>>) {
+    const FRAME: usize = 1440;
+    let start = Instant::now();
+    for (n, frame) in samples.chunks_exact(FRAME).chain(std::iter::repeat(&[0.; FRAME][..])).enumerate() {
+        if mic.blocking_send(frame.to_vec()).is_err() {
+            return;
+        }
+        std::thread::sleep((Duration::from_millis(30) * (n as u32 + 1)).saturating_sub(start.elapsed()));
+    }
+}
+
 impl Dictation {
+    /// Every dictation from here on hears `file` (48 kHz mono, 16-bit samples) and never opens the microphone; all
+    /// else about it is as a person's is: its check, detector, captions and recogniser.
+    pub fn hear(file: &std::path::Path) -> Result<()> {
+        let pcm = std::fs::read(file).with_context(|| file.display().to_string())?;
+        let samples = pcm.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.).collect();
+        let _ = RECORDING.set(samples);
+        Ok(())
+    }
+
     pub fn scripted(draft: &str, decode: Duration) -> (Self, Speaker) {
         let mut gesture = Self::gesture(draft);
         let (release, control) = channel::channel();
@@ -1988,4 +2030,61 @@ fn pause_suppresses_hands_free_sends_and_survives_switches() {
     assert_eq!(d.poll_editor("other"), None);
     waited(&mut d);
     assert_eq!(d.poll_editor("other words"), SENT);
+}
+
+/// Dictates a recording (BAUDE_VOICE_TEST_PCM, as Dictation::hear takes) with the real models, no microphone.
+/// BAUDE_VOICE_TEST_MID is run in a shell halfway through, to take a file away or put another in its place under a
+/// dictation that's going.
+#[test]
+#[ignore = "uses the local speech models and a recording"]
+fn dictates_a_recording() {
+    let input = match std::env::var("BAUDE_VOICE_TEST_INPUT").as_deref() {
+        Ok("parakeet-mlx") => picker::Input::ParakeetMlx,
+        Ok("whisper") => picker::Input::Whisper,
+        Ok("streaming") => picker::Input::Streaming,
+        _ => picker::Input::WhisperMlx,
+    };
+    if let Err(why) = local::check_input(picker::Settings { input, ..Default::default() }) {
+        return eprintln!("REFUSED before recording: {why}");
+    }
+    let file = std::path::PathBuf::from(std::env::var_os("BAUDE_VOICE_TEST_PCM").unwrap());
+    let length = Duration::from_secs_f32(file.metadata().unwrap().len() as f32 / 96000. + 1.);
+    Dictation::hear(&file).unwrap();
+    let mut mid = std::env::var("BAUDE_VOICE_TEST_MID").ok();
+    let mut d = Dictation::gesture("");
+    d.released = Some(Tier::Dictate);
+    d.set_input(input);
+    let start = Instant::now();
+    let mut text = String::new();
+    loop {
+        if start.elapsed() > length / 2 && let Some(run) = mid.take() {
+            std::process::Command::new("sh").args(["-c", &run]).status().unwrap();
+        }
+        if start.elapsed() > length && d.listening() {
+            d.release();
+        }
+        let done = d.poll_editor(&text);
+        if done.is_none() && d.rendered() != text {
+            text = d.rendered().to_owned();
+            eprintln!("{:6.2}s {text}", start.elapsed().as_secs_f32());
+        }
+        match done {
+            Some(Ok(SpaceAction::Draft(text))) => return eprintln!("DONE {:6.2}s {text}", start.elapsed().as_secs_f32()),
+            Some(Err(why)) => return eprintln!("FAILED {:6.2}s {why}\nKEPT {}", start.elapsed().as_secs_f32(), d.recovery_draft()),
+            _ => std::thread::sleep(Duration::from_millis(16)),
+        }
+    }
+}
+
+#[test]
+fn a_failure_keeps_every_word_heard() {
+    let (mut d, tx) = recording(Dictation::gesture("Typed"));
+    let (errors, failures) = mpsc::unbounded_channel();
+    d.errors = Some(failures);
+    tx.send(Event::Said("The first phrase.".into())).unwrap();
+    tx.send(Event::Partial("and a caption still being drawn".into())).unwrap();
+    errors.send(Event::Failed("MLX Audio stopped: killed".into())).unwrap();
+    assert_eq!(d.poll_editor("Typed"), Some(Err("MLX Audio stopped: killed".into())));
+    assert_eq!(d.recovery_draft(), "Typed The first phrase. and a caption still being drawn");
+    assert!(d.recording() && d.listening());
 }

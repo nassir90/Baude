@@ -15,32 +15,28 @@ pub(super) fn root() -> PathBuf {
         })
 }
 /// Whether what hearing needs is installed: the speech detector and the input's model.
-pub fn check_input(settings: picker::Settings) -> Result<()> {
-    let dir = root();
-    if !dir.join("silero_vad.onnx").is_file()
-        || (settings.input == picker::Input::Streaming && !streaming::installed())
-        || (settings.input == picker::Input::Whisper && !dependencies::whisper(&dir))
-        || settings.input.transducer().is_some_and(|model| !dependencies::transducer(&dir, model))
-        || (settings.input == picker::Input::ParakeetMlx && dependencies::mlx_parakeet(&dir).is_none())
-    {
-        bail!(MISSING)
-    }
-    Ok(())
+pub fn check_input(settings: picker::Settings) -> std::result::Result<(), Missing> {
+    dependencies::hearing(&root(), &dependencies::hub(), settings.input).map_or(Ok(()), Err)
 }
-pub fn check(settings: picker::Settings) -> Result<()> {
-    check_input(settings.clone())?;
-    let dir = root();
-    if (settings.output == Engine::Pocket
-            && (!dir.join(format!("{}.wav", settings.voice)).is_file()
-                || !dependencies::pocket(&dir)))
-    {
-        bail!(MISSING)
-    }
-    Ok(())
+pub fn check(settings: picker::Settings) -> std::result::Result<(), Missing> {
+    check_input(settings)?;
+    dependencies::speaking(&root(), &dependencies::hub(), settings.output, settings.voice).map_or(Ok(()), Err)
 }
 
-/// What's said when a local model a voice needs isn't installed (its files not in root()): where to install them.
-pub const MISSING: &str = "Install local speech models in Settings → Dependencies → Voice";
+/// Something voice needs whose files were looked for and aren't here, by the name Settings → Dependencies lists it
+/// under. Only ever made from that look: any other failure says what it was.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Missing {
+    pub name: &'static str,
+    /// It's the model the voice settings pick (else what every one of them needs: the speech detector).
+    pub picked: bool,
+}
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(f, "{} isn't installed. Install it in Settings → Dependencies → Voice", self.name)
+    }
+}
+impl std::error::Error for Missing {}
 pub(super) fn path(folder: &str, name: &str) -> Option<String> {
     Some(
         root()
@@ -66,8 +62,8 @@ fn parakeet(model: &str) -> Result<Arc<Offline>> {
     }
     static CACHE: Mutex<Option<Cached>> = Mutex::new(None);
     let path_key = root().join(model);
-    if !dependencies::transducer(&root(), model) {
-        bail!(MISSING);
+    if let Some(missing) = dependencies::offline(&root(), model) {
+        bail!(missing);
     }
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(old) = cache.as_mut().filter(|c| c.path == path_key) {
@@ -111,8 +107,8 @@ pub(super) fn asr(input: picker::Input) -> Result<Arc<Offline>> {
     if let Some(model) = input.transducer() {
         return parakeet(model);
     }
-    if !dependencies::whisper(&root()) {
-        bail!(MISSING);
+    if let Some(missing) = dependencies::offline(&root(), ASR) {
+        bail!(missing);
     }
     let mut cfg = OfflineRecognizerConfig::default();
     let m = &mut cfg.model_config;
@@ -135,8 +131,8 @@ pub(super) fn pause(fast: bool) -> std::time::Duration {
 
 pub(super) fn vad(fast: bool) -> Result<VoiceActivityDetector> {
     // (said plainly, not as sherpa's "Errors in config" printed to the terminal: dictation and calls say where to go)
-    if !root().join("silero_vad.onnx").is_file() {
-        bail!(MISSING);
+    if let Some(missing) = dependencies::detector(&root()) {
+        bail!(missing);
     }
     let cfg = VadModelConfig {
         silero_vad: SileroVadModelConfig {
@@ -172,8 +168,11 @@ pub(super) fn tts(voice: &str) -> Result<(OfflineTts, GenerationConfig)> {
     ))
 }
 fn voice_prompt(voice: &str) -> Result<GenerationConfig> {
-    let wave = Wave::read(&path("", &format!("{voice}.wav")).unwrap())
-        .context("Missing voice sample. See Settings → Dependencies → Voice")?;
+    let sample = path("", &format!("{voice}.wav")).unwrap();
+    if !std::path::Path::new(&sample).is_file() {
+        bail!(dependencies::POCKET);
+    }
+    let wave = Wave::read(&sample).with_context(|| format!("Could not read the voice sample {sample}"))?;
     let prompt = GenerationConfig {
         speed: 1.,
         reference_audio: Some(wave.samples().to_vec()),
@@ -239,7 +238,7 @@ pub async fn run(
                 match super::mlx::Service::start(&errors) {
                     Ok(service) => Some(service),
                     Err(e) => {
-                        let _ = errors.send(Event::Failed(e.to_string()));
+                        let _ = errors.send(Event::Failed(format!("{e:#}")));
                         return;
                     }
                 }
@@ -261,7 +260,7 @@ pub async fn run(
                     if let Err(e) =
                         engine.speak(voice, &text, |chunk| speaker.push(id, chunk, 24000))
                     {
-                        let _ = errors.send(Event::Failed(format!("MLX speech: {e}")));
+                        let _ = errors.send(Event::Failed(format!("MLX speech: {e:#}")));
                         break;
                     }
                 }
@@ -271,7 +270,7 @@ pub async fn run(
             let (model, mut config) = match tts(settings.voice) {
                 Ok(v) => v,
                 Err(e) => {
-                    let _ = errors.send(Event::Failed(e.to_string()));
+                    let _ = errors.send(Event::Failed(format!("{e:#}")));
                     return;
                 }
             };
@@ -288,7 +287,7 @@ pub async fn run(
                             voice = next;
                         }
                         Err(e) => {
-                            let _ = errors.send(Event::Failed(e.to_string()));
+                            let _ = errors.send(Event::Failed(format!("{e:#}")));
                             return;
                         }
                     }
@@ -307,14 +306,14 @@ pub async fn run(
         .spawn(move || {
             if fast {
                 if let Err(e) = streaming::listen(live_rx, &out) {
-                    let _ = out.send(Event::Failed(e.to_string()));
+                    let _ = out.send(Event::Failed(format!("{e:#}")));
                 }
                 return;
             }
             let model = match mlx.as_ref().map_or_else(|| asr(settings.input).map(Some), |_| Ok(None)) {
                 Ok(m) => m,
                 Err(e) => {
-                    let _ = out.send(Event::Failed(e.to_string()));
+                    let _ = out.send(Event::Failed(format!("{e:#}")));
                     return;
                 }
             };
@@ -327,7 +326,7 @@ pub async fn run(
                     match engine.transcribe(settings.input, &samples) {
                         Ok(text) => text,
                         Err(e) => {
-                            let _ = out.send(Event::Failed(format!("MLX recognition: {e}")));
+                            let _ = out.send(Event::Failed(format!("MLX recognition: {e:#}")));
                             break;
                         }
                     }

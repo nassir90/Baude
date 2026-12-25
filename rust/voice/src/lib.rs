@@ -34,11 +34,11 @@ mod local;
 /// Whether dictation's local models (the speech detector, the input's model) are installed: why not (where to install
 /// them), if they aren't. Its voice's (output) aren't asked about.
 #[cfg(feature = "desktop")]
-pub fn models_ready(settings: picker::Settings) -> Result<()> {
+pub fn models_ready(settings: picker::Settings) -> std::result::Result<(), Missing> {
     local::check_input(settings)
 }
 #[cfg(feature = "desktop")]
-pub use local::MISSING as MODELS_MISSING;
+pub use local::Missing;
 #[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod microphone_macos;

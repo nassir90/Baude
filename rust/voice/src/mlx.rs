@@ -7,9 +7,12 @@ use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 pub(super) const PARAKEET: &str = "parakeet-tdt-0.6b-v3";
+pub(super) const WHISPER: &str = "whisper-base.en-asr-8bit";
 
 pub struct Service {
     child: Child,
+    /// The last line it wrote of what went wrong.
+    said: Arc<Mutex<String>>,
     pub endpoint: Endpoint,
 }
 impl Drop for Service {
@@ -25,11 +28,18 @@ pub struct Endpoint {
 }
 impl Service {
     pub fn start(events: &Events) -> Result<Self> {
+        Self::start_in(&local::root(), events)
+    }
+    fn start_in(dir: &std::path::Path, events: &Events) -> Result<Self> {
+        // (looked for, never taken from a failure to run it: BaudeInternal#764)
+        if let Some(missing) = dependencies::mlx(dir) {
+            bail!(missing);
+        }
         let listener = TcpListener::bind("127.0.0.1:0")?;
         let addr = listener.local_addr()?;
-        let program = local::root().join("mlx/bin/mlx_audio.server");
+        let program = dir.join("mlx/bin/mlx_audio.server");
         drop(listener);
-        let child = Command::new(program)
+        let child = Command::new(&program)
             .args([
                 "--host",
                 "127.0.0.1",
@@ -38,23 +48,37 @@ impl Service {
                 "--allowed-origins",
                 "http://127.0.0.1.invalid",
             ])
-            .current_dir(local::root())
+            .current_dir(dir)
             .env("HF_HUB_OFFLINE", "1")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
-            .context("Install MLX Audio in Settings → Dependencies → Voice")?;
+            .with_context(|| format!("Could not start MLX Audio ({})", program.display()))?;
         let mut service = Self {
             child,
+            said: Default::default(),
             endpoint: Endpoint::new(addr.port()),
         };
+        // (read for as long as it runs: a full pipe would stop it)
+        let (errors, said) = (service.child.stderr.take().context("No error output")?, service.said.clone());
+        std::thread::Builder::new().name("mlx-errors".into()).spawn(move || {
+            let mut lines = std::io::BufReader::new(errors);
+            let mut line = Vec::new();
+            while std::io::BufRead::read_until(&mut lines, b'\n', &mut line).is_ok_and(|n| n > 0) {
+                let text = String::from_utf8_lossy(&line).trim().to_owned();
+                if !text.is_empty() {
+                    *said.lock().unwrap_or_else(|e| e.into_inner()) = text;
+                }
+                line.clear();
+            }
+        })?;
         for _ in 0..600 {
             if events.is_closed() {
                 bail!("Call ended")
             }
-            if service.child.try_wait()?.is_some() {
-                bail!("MLX Audio could not start")
+            if let Some(why) = service.stopped() {
+                bail!("MLX Audio could not start: {why}")
             }
             if TcpStream::connect_timeout(&addr, Duration::from_millis(100)).is_ok() {
                 return Ok(service);
@@ -62,6 +86,20 @@ impl Service {
             std::thread::sleep(Duration::from_millis(100));
         }
         bail!("Timed out starting MLX Audio")
+    }
+    /// Why it's not running any more, if it isn't: its last words, else how it ended.
+    fn stopped(&mut self) -> Option<String> {
+        let status = self.child.try_wait().ok()??;
+        // (its last words may still be on their way from the pipe)
+        std::thread::sleep(Duration::from_millis(100));
+        let said = self.said.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        Some(if said.is_empty() { status.to_string() } else { said })
+    }
+    pub fn transcribe(&mut self, input: picker::Input, samples: &[f32]) -> Result<String> {
+        self.endpoint.transcribe(input, samples).map_err(|e| match self.stopped() {
+            Some(why) => anyhow::anyhow!("MLX Audio stopped: {why}"),
+            None => e.context("MLX Audio could not write this phrase"),
+        })
     }
 }
 impl Endpoint {
@@ -117,7 +155,7 @@ impl Endpoint {
     pub fn transcribe(&self, input: picker::Input, samples: &[f32]) -> Result<String> {
         let model = match input {
             picker::Input::ParakeetMlx => PARAKEET,
-            picker::Input::WhisperMlx => "whisper-base.en-asr-8bit",
+            picker::Input::WhisperMlx => WHISPER,
             _ => bail!("Expected an MLX input model"),
         };
         let mut body = format!("--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmlx-community/{model}\r\n--BaudeVoiceBoundary\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\njson\r\n").into_bytes();
@@ -158,7 +196,7 @@ impl Endpoint {
 #[ignore = "requires Apple Silicon and models.sh --mlx"]
 fn mlx_roundtrip() {
     let (events, _rx) = mpsc::unbounded_channel();
-    let service = Service::start(&events).unwrap();
+    let mut service = Service::start(&events).unwrap();
     let mut pcm = Vec::new();
     service
         .endpoint
@@ -173,7 +211,7 @@ fn mlx_roundtrip() {
         .unwrap();
     let mut input = Vec::new();
     resample(&pcm, 24000, 16000, &mut 0, |x| input.push(x));
-    let text = service.endpoint.transcribe(picker::Input::WhisperMlx, &input).unwrap();
+    let text = service.transcribe(picker::Input::WhisperMlx, &input).unwrap();
     println!("{text}");
     assert!(text.to_lowercase().contains("hello"));
 }
@@ -182,12 +220,47 @@ fn mlx_roundtrip() {
 #[ignore = "requires MLX Parakeet v3 and the CPU v3 reference audio"]
 fn parakeet_mlx_audio() {
     let (events, _rx) = mpsc::unbounded_channel();
-    let service = Service::start(&events).unwrap();
+    let mut service = Service::start(&events).unwrap();
     let wave = local::parakeet_sample();
     for _ in 0..3 {
         let start = std::time::Instant::now();
-        let text = service.endpoint.transcribe(picker::Input::ParakeetMlx, &wave).unwrap();
+        let text = service.transcribe(picker::Input::ParakeetMlx, &wave).unwrap();
         eprintln!("MLX Parakeet {:?}: {text}", start.elapsed());
         local::check_parakeet_text(&text);
+    }
+}
+
+/// Only the look for its files says it isn't installed; each other failure is told as what it was.
+#[cfg(all(test, unix))]
+mod starting {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn failure(server: Option<&str>) -> (String, bool) {
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("mlx/bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        std::fs::write(bin.join("python"), "data").unwrap();
+        if let Some(text) = server {
+            std::fs::write(bin.join("mlx_audio.server"), text).unwrap();
+            std::fs::set_permissions(bin.join("mlx_audio.server"), PermissionsExt::from_mode(0o755)).unwrap();
+        }
+        let (events, _kept) = mpsc::unbounded_channel();
+        let why = Service::start_in(dir.path(), &events).err().expect("it can't start");
+        (format!("{why:#}"), why.is::<Missing>())
+    }
+
+    #[test]
+    fn missing_only_when_its_files_are() {
+        assert_eq!(failure(None), ("MLX Audio isn't installed. Install it in Settings → Dependencies → Voice".into(), true));
+        // (there, and still "No such file or directory": the program it's a script for isn't)
+        let (why, missing) = failure(Some("#!/nowhere/python\n"));
+        assert!(!missing && !why.contains("nstall"), "{why}");
+        assert!(why.starts_with("Could not start MLX Audio (") && why.contains("mlx/bin/mlx_audio.server"), "{why}");
+        assert!(why.ends_with("No such file or directory (os error 2)"), "{why}");
+        let (why, missing) = failure(Some("#!/bin/sh\necho 'No module named mlx' >&2\nexit 1\n"));
+        assert_eq!((why.as_str(), missing), ("MLX Audio could not start: No module named mlx", false));
+        let (why, _) = failure(Some("#!/bin/sh\nexit 3\n"));
+        assert_eq!(why, "MLX Audio could not start: exit status: 3");
     }
 }

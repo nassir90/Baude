@@ -5,9 +5,9 @@
 //! drawn as Baude's: owner, 2026-12-16).
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement, Window,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
-    svg, Window,
+    svg,
 };
 use gpui_kit::press::PicksOnRelease as _;
 use gpui_kit::{

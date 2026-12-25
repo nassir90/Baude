@@ -91,7 +91,7 @@ pub(super) struct MetaPanel {
     reverting: Option<Reverting>,
     held: record_meta::Passages,
     /// The message taken back last, till its transcript hasn't it either.
-    gone: Option<String>,
+    gone: Option<revert::Gone>,
     /// The first message was taken back, and what it told of the notebook with it: told again with the next.
     untold: bool,
     /// What each message sent asked, and the passages quoted with it, by its uuid (the first's: none), to put back.
@@ -526,6 +526,7 @@ impl Record {
             self.meta.own.clear();
             self.meta.sent.clear();
             self.meta.untold = false;
+            self.meta.gone = None;
             self.meta.link.chat.borrow_mut().take();
             self.meta.blocks.clear();
             self.meta.drawn = u64::MAX;
@@ -602,6 +603,12 @@ impl Record {
         let was_undone = std::mem::take(&mut self.meta.undone);
         self.meta.starting = true;
         if start.is_some() {
+            // (a revert waiting was in the last conversation, which is as it was)
+            self.meta.reverting = None;
+            self.meta.held = Default::default();
+            self.meta.gone = None;
+            self.meta.untold = false;
+            self.meta.sent.clear();
             self.meta.about = Some(self.store.host.clone());
             self.meta.first_said = Some(record_meta::said_of(&text));
             self.meta.read_back = false;
@@ -611,9 +618,10 @@ impl Record {
         }
         let id = client_core::meta::new_id();
         self.meta.sent.insert(start.is_none().then(|| id.clone()), (question.clone(), passages.clone()));
-        let untold = std::mem::take(&mut self.meta.untold);
         let previous_notebook = self.meta.notebook.clone();
         let same_host = self.meta.about.as_ref() == Some(&self.store.host);
+        // (another host's notebooks open: told once it's back on this one's)
+        let untold = same_host && std::mem::take(&mut self.meta.untold);
         let mut outgoing = text;
         if same_host && start.is_some() {
             self.meta.notebook.sent(self.current.clone());
@@ -715,7 +723,7 @@ impl Record {
             let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
             let _ = weak.update_in(cx, |this, window, cx| {
                 if this.meta.chat().as_ref() != Some(&chat) {
-                    this.meta.reverting = None;
+                    this.meta.reverting.take_if(|r| r.uuid == uuid);
                     return cx.notify();
                 }
                 if let Err(why) = done {
@@ -727,13 +735,15 @@ impl Record {
                 this.meta.held = Default::default();
                 if let Some(from) = this.meta.own.iter().find(|(_, u)| **u == uuid).map(|(i, _)| *i) {
                     this.meta.untold |= this.meta.own.keys().next() == Some(&from);
+                    this.meta.gone = Some(revert::Gone::of(uuid, &this.meta.blocks, from));
                     let gone = this.meta.blocks.split_off(from.min(this.meta.blocks.len()));
                     this.meta.own.retain(|i, _| *i < from);
+                    // (one proposed before it and only revised since stays)
+                    let kept = record_meta::EditCards::for_blocks(&this.meta.blocks);
                     let cards = record_meta::EditCards::for_blocks(&gone);
-                    let proposed: Vec<_> = this.edits.iter().filter(|e| cards.proposed().any(|id| id == e.id)).cloned().collect();
-                    for edit in proposed { this.decide_edit(&edit, false, window, cx); }
+                    let ids = cards.proposed().filter(|id| !kept.proposed().any(|k| k == *id)).map(str::to_owned).collect();
+                    this.take_back_edits(ids, window, cx);
                 }
-                this.meta.gone = Some(uuid);
                 this.meta_send(window, cx);
                 cx.notify();
             });
@@ -825,12 +835,8 @@ impl Record {
             Some(_) => Default::default(),
         };
         // (one taken back, still in what's read of its transcript)
-        match own.iter().find(|(_, u)| Some(*u) == self.meta.gone.as_ref()).map(|(i, _)| *i) {
-            Some(from) => {
-                blocks.truncate(from);
-                own.retain(|i, _| *i < from);
-            }
-            None => self.meta.gone = None,
+        if !self.meta.gone.as_ref().is_some_and(|gone| gone.leave_out(&mut blocks, &mut own)) {
+            self.meta.gone = None;
         }
         self.meta.own = own;
         self.meta.blocks = blocks;

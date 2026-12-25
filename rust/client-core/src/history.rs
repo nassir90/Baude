@@ -875,6 +875,9 @@ pub struct ChatHistory {
     tools: BTreeMap<String, usize>,
     /// Where each record's blocks end (its uuid's): a revert keeping it cuts the chat back to there.
     ends: std::collections::HashMap<String, usize>,
+    /// Where the transcript's last record read ends: a record of its this window was never told live, showing nothing,
+    /// ends there too, not after the live messages already shown.
+    written: Option<usize>,
     /// Your messages' records: each User block's index, the uuid of the user record that put it there (a revert names it).
     user_marks: std::collections::HashMap<usize, String>,
     /// The calls of the turn going on (their blocks), till it ends: what a turn's end, or a stop, ends.
@@ -1439,9 +1442,16 @@ impl ChatHistory {
         }
         // (where it was first taken: a copy of it later (a message shown as sent, then its transcript's) doesn't move it
         // past what came between)
+        let end = self.blocks.len();
+        let shows = end != before;
         if let Some(id) = id {
-            let end = self.blocks.len();
-            self.ends.entry(id).or_insert(end);
+            let end = if live || shows { end } else { self.written.unwrap_or(end) };
+            let end = *self.ends.entry(id).or_insert(end);
+            if !live {
+                self.written = Some(end);
+            }
+        } else if !live && shows {
+            self.written = Some(end);
         }
     }
 
@@ -1465,6 +1475,7 @@ impl ChatHistory {
         self.tools.retain(|_, at| *at < to);
         self.open.retain(|&at| at < to);
         self.ends.retain(|_, end| *end <= to);
+        self.written = self.written.map(|end| end.min(to));
         self.user_marks.retain(|at, _| *at < to);
         self.said_at.retain(|_, at| *at < to);
         self.local_said.retain(|(_, at)| at.is_none_or(|at| at < to));
@@ -2746,6 +2757,33 @@ mod turn_tests {
         let history = ChatHistory::read(&transcript);
         let said: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::User(t) | ChatBlock::Reply(t) => Some(t.as_str()), _ => None }).collect();
         assert_eq!(said, ["first", "one", "third"]);
+    }
+
+    #[test]
+    fn a_revert_to_a_record_never_told_live_cuts_where_its_written() {
+        let mut transcript = Transcript::default();
+        let first = [
+            r#"{"type":"user","uuid":"u1","message":{"role":"user","content":"first"}}"#,
+            r#"{"type":"assistant","uuid":"a1","message":{"role":"assistant","id":"m1","content":[{"type":"text","text":"one"}]}}"#,
+        ];
+        let second = [
+            r#"{"type":"user","uuid":"u2","message":{"role":"user","content":"second"}}"#,
+            r#"{"type":"assistant","uuid":"a2","message":{"role":"assistant","id":"m2","content":[{"type":"text","text":"two"}]}}"#,
+        ];
+        for row in first.iter().chain(&second) {
+            transcript.push_live(serde_json::from_str(row).unwrap());
+        }
+        let mut history = ChatHistory::default();
+        history.update(&transcript);
+        // (then its transcript: a record of the turn's own between the two, and the revert back to it)
+        let written = [&first[..], &[r#"{"type":"system","subtype":"turn_duration","uuid":"s1"}"#], &second[..],
+            &[r#"{"type":"last-prompt","rewound":true,"leafUuid":"s1"}"#]].concat().join("\n") + "\n";
+        let size = written.len() as u64;
+        transcript.size = size;
+        transcript.chunks.insert(0, crate::state::TranscriptChunk { offset: 0, next: size, size, bytes: written.into_bytes().into() });
+        history.update(&transcript);
+        let said: Vec<&str> = history.blocks.iter().filter_map(|b| match b { ChatBlock::User(t) | ChatBlock::Reply(t) => Some(t.as_str()), _ => None }).collect();
+        assert_eq!(said, ["first", "one"]);
     }
 
     #[test]

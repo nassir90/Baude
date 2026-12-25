@@ -102,7 +102,7 @@ pub(super) struct MetaPage {
     own: Rc<std::collections::BTreeMap<usize, String>>,
     reverting: Option<Reverting>,
     /// The message taken back last, till its transcript hasn't it either.
-    gone: Option<String>,
+    gone: Option<revert::Gone>,
     /// Its first message was taken back, and what the app told Meta of itself with it: told again with the next.
     untold: bool,
 }
@@ -410,6 +410,8 @@ impl Shell {
         self.meta.untold = false;
         // (a revert not made: the box as it was before it)
         if let Some(draft) = revert::cancel(&mut self.meta.reverting) { self.meta_box(draft, cx); }
+        // (one asked for: the last conversation's, nothing of this one waits for it)
+        (self.meta.reverting, self.meta.gone) = (None, None);
         self.meta_forms_drop_open();
         cx.notify();
     }
@@ -502,7 +504,7 @@ impl Shell {
             let _ = weak.update(cx, |this, cx| {
                 // (rotated meanwhile: another conversation's)
                 if this.meta.chat().as_ref() != Some(&chat) {
-                    this.meta.reverting = None;
+                    this.meta.reverting.take_if(|r| r.uuid == uuid);
                 } else if let Err(why) = done {
                     if let Some(rev) = this.meta.reverting.as_mut() { rev.asked = false; }
                     this.meta.note = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
@@ -512,7 +514,7 @@ impl Shell {
                     let from = this.meta.own.iter().find(|(_, u)| **u == uuid).map_or(this.meta.blocks.len(), |(i, _)| *i);
                     this.meta.reverting = None;
                     this.meta.untold |= first.as_ref() == Some(&uuid);
-                    this.meta.gone = Some(uuid);
+                    this.meta.gone = Some(revert::Gone::of(uuid, &this.meta.blocks, from));
                     this.meta_cut(from);
                 }
                 this.pump(&client_core::outbox::To::Meta, cx);
@@ -589,7 +591,8 @@ impl Shell {
             None => None,
         };
         // (its first message taken back, the app's index with it: this one's its first now)
-        let untold = chat.is_some() && std::mem::take(&mut self.meta.untold);
+        // (a new conversation's told it anyway)
+        let untold = std::mem::take(&mut self.meta.untold) && chat.is_some();
         let replies = self.meta.blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();
         let sequence = self.meta.pending.begin(&text, replies);
         // (an agent that never starts: looked at again once it's been given up on, so the message waiting in the box
@@ -785,12 +788,8 @@ impl Shell {
             Some(_) => Default::default(),
         };
         // (one taken back, still in what's read of its transcript)
-        match own.iter().find(|(_, u)| Some(*u) == self.meta.gone.as_ref()).map(|(i, _)| *i) {
-            Some(from) => {
-                grouped.truncate(from);
-                own.retain(|i, _| *i < from);
-            }
-            None => self.meta.gone = None,
+        if !self.meta.gone.as_ref().is_some_and(|gone| gone.leave_out(&mut grouped, &mut own)) {
+            self.meta.gone = None;
         }
         self.meta.own = Rc::new(own);
         // (what's as it was kept, so it isn't measured again and the place it's scrolled to stays: as the chat's)

@@ -72,6 +72,20 @@ pub(super) fn said<'a>(block: &'a ChatBlock, disclosed: &std::collections::BTree
         ChatBlock::User(text) => Cow::Borrowed(client_core::sender::said_by(text).map_or(text.as_str(), |(_, said)| said)),
         ChatBlock::Compaction(c) if c.summary.is_none() || !open(super::copied_text::compaction_key(c)) => Cow::Borrowed(""),
         ChatBlock::Fold { title, text } if !open(super::copied_text::fold_key(title, text)) => Cow::Borrowed(""),
+        // (its first words, drawn bold, a text of their own)
+        ChatBlock::ApiError(text) => match text.strip_prefix("API Error") {
+            Some(rest) => Cow::Owned(format!("API Error\n\n{rest}")),
+            None => Cow::Borrowed(text),
+        },
+        ChatBlock::TaskNote(note) => Cow::Owned(task_note(note)),
+        // (drawn as a link, or with nothing of yours in it)
+        ChatBlock::Note(note) if note.artifact_url.is_some() => Cow::Borrowed(""),
+        ChatBlock::InboxReply(reply) => Cow::Borrowed(reply.wrote.as_deref().unwrap_or("")),
         _ => Cow::Borrowed(client_core::find::block_text(block)),
     }
+}
+
+/// What a background task's note says after its kind.
+pub(super) fn task_note(note: &client_core::history::TaskNote) -> String {
+    format!("\u{a0}· {} — {}", note.desc, note.ending)
 }

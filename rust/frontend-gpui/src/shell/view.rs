@@ -4015,7 +4015,7 @@ pub(super) fn transcript_item_beside(
                     .flex_wrap()
                     .child(div().font_weight(FontWeight::BOLD).child(note.what.clone()))
                     .child(div().min_w_0().child(gpui_kit::text::findable(
-                        ("task-note", key), format!("\u{a0}· {} — {}", note.desc, note.ending),
+                        ("task-note", key), super::find::task_note(note),
                     ))),
             ),
         // (Claude Code's own event, a commit or push among them: one quiet line, a repository change's "Show in Git"
@@ -4172,7 +4172,7 @@ pub(super) fn transcript_item_beside(
                 .mx(px(11.))
                 .flex_wrap()
                 .text_color(theme.danger)
-                .children(bold.map(|b| div().font_weight(FontWeight::BOLD).child(b)))
+                .children(bold.map(|b| div().font_weight(FontWeight::BOLD).child(gpui_kit::text::findable(("api-error-kind", key), b))))
                 .child(div().min_w_0().child(gpui_kit::text::findable(("api-error", key), rest)))
         }
         ChatBlock::Interrupted => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_notes.interrupted", &[])),

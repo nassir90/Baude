@@ -89,9 +89,10 @@ pub struct ChatFind {
     said: Vec<Said>,
     /// The current match: its message, and which of that message's it is.
     at: Option<(usize, usize)>,
-    /// Pick the first match in view once this frame's drawn; and passing over those above it, in the message at its top.
+    /// Pick the first match in view once this frame's drawn; and which of the matches in the message at its top it may
+    /// be (from, to: past it, the next message's first), halved a frame at a time as they're painted.
     from_view: bool,
-    passing: bool,
+    passing: Option<(usize, usize)>,
     /// Frames left to bring the current match into view in (it's painted, or laid out, a frame or two on).
     settling: u8,
     /// The next frame's drawing is waited for, to look at where it put things (bring).
@@ -130,6 +131,10 @@ impl ChatFind {
             find
         });
         find.update(cx, |find, cx| {
+            // (pressed again from somewhere else: the keys go back there)
+            if !find.focused(window, cx) {
+                find.back = window.focused(cx);
+            }
             if let Some(words) = selected.map(|s| s.trim().to_owned()).filter(|s| !s.is_empty() && !s.contains('\n')) {
                 find.look_for(&words, window, cx);
             }
@@ -159,7 +164,7 @@ impl ChatFind {
             said: Vec::new(),
             at: None,
             from_view: false,
-            passing: false,
+            passing: None,
             settling: 0,
             ticking: false,
             more_before: false,
@@ -278,7 +283,7 @@ impl ChatFind {
             self.searching = true;
             return cx.notify();
         }
-        (self.from_view, self.passing) = (false, false);
+        (self.from_view, self.passing) = (false, None);
         self.at = find::step(at, matches.len(), forward).map(|at| matches[at]);
         self.settle(window, cx);
     }
@@ -332,10 +337,10 @@ impl ChatFind {
                 return;
             }
             self.from_view = false;
-            self.passing = true;
             let top = self.places.borrow().iter().find(|(_, b)| b.bottom() > view.top()).map(|(i, _)| *i);
             let matches = self.matches();
             self.at = matches.iter().find(|(i, _)| top.is_some_and(|top| *i >= top)).or(matches.first()).copied();
+            self.passing = self.at.map(|(i, _)| (0, self.said[i].count));
             *self.spot.borrow_mut() = None;
             self.ticking = true;
             return cx.notify();
@@ -352,17 +357,25 @@ impl ChatFind {
             self.ticking = true;
             return cx.notify();
         };
-        if self.passing && spot.bounds.bottom() <= view.top() {
-            let matches = self.matches();
-            if let Some(next) = matches.iter().position(|m| *m == (block, nth)).and_then(|i| matches.get(i + 1)) {
-                self.at = Some(*next);
+        if let Some((from, to)) = self.passing {
+            let (from, to) = if spot.bounds.bottom() <= view.top() { (nth + 1, to) } else { (from, nth) };
+            self.passing = (from < to).then_some((from, to));
+            let next = if from < to {
+                Some((block, from + (to - from) / 2))
+            } else if from < self.said.get(block).map_or(0, |s| s.count) {
+                Some((block, from))
+            } else {
+                // (all of its above the view: the next message's first, if there's one)
+                self.said.iter().enumerate().skip(block + 1).find(|(_, s)| s.count > 0).map(|(i, _)| (i, 0))
+            };
+            if let Some(next) = next.filter(|next| *next != (block, nth)) {
+                self.at = Some(next);
                 self.settling = 12;
                 *self.spot.borrow_mut() = None;
                 self.ticking = true;
                 return cx.notify();
             }
         }
-        self.passing = false;
         let mut moved = false;
         if let Some(inside) = &spot.inside
             && let Some(by) = away(spot.bounds, inside.bounds())

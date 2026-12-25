@@ -3451,6 +3451,8 @@ impl Shell {
         if self.view.selected_chat.as_ref() != Some(&chat) {
             // (a revert waiting in the chat left: let go, the chat as it was)
             self.reverting = None;
+            // (its find bar, the chat left's)
+            self.find = None;
             // (the chat left: its box saved to its host while it still holds its text)
             self.save_box_before_switch(cx);
             let draft = self.drafts.get(&chat).cloned().unwrap_or_default();

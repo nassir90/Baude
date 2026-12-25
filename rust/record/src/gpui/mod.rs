@@ -4708,7 +4708,11 @@ impl Record {
     /// Esc in a conversation: Meta's find or its revert, else the chat read's find.
     fn escape_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let in_meta = self.meta.focus.contains_focused(window, cx);
-        let find = if in_meta { self.meta.find.clone() } else { self.chat_find.as_ref().map(|(_, find)| find.clone()) };
+        let find = if in_meta { self.meta.find.clone() } else {
+            // (the chat shown's only: another tab's isn't seen)
+            let shown = match self.tabs.get(self.selected) { Some(Tab::Chat(c)) => Some(&c.chat.path), _ => None };
+            self.chat_find.as_ref().filter(|(path, _)| Some(path) == shown).map(|(_, find)| find.clone())
+        };
         if let Some(find) = find {
             find.update(cx, |find, cx| find.close(window, cx));
             return true;

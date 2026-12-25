@@ -7,7 +7,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
 };
 
-use serde_json::Value;
+
 
 use crate::{
     copy::say,
@@ -461,7 +461,13 @@ mod tests {
         let mut keys = vec![SortKey::Nothing, SortKey::Text("b".into()), SortKey::Number(3.), SortKey::Number(1.)];
         keys.sort_by(order);
         assert_eq!(keys, [SortKey::Number(1.), SortKey::Number(3.), SortKey::Text("b".into()), SortKey::Nothing]);
-        assert_eq!(SortKey::of(&serde_json::json!([1, 2])), SortKey::Numbers(vec![1., 2.]));
+    }
+
+    #[test]
+    fn a_docker_rows_keys_are_read_as_its_host_sends_them() {
+        let row: DockerRow = serde_json::from_str(r#"{"id": "i", "name": "n", "keys": ["web", 1.5, null, "", 7]}"#).unwrap();
+        let keys = Row::docker(&row, 0.).keys;
+        assert_eq!(keys, [SortKey::Text("web".into()), SortKey::Number(1.5), SortKey::Nothing, SortKey::Nothing, SortKey::Number(7.)]);
     }
 
     #[test]

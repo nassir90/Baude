@@ -705,7 +705,7 @@ pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
         if crate::dock::kept_off() {
             command.env(crate::dock::NO_DOCK, "1");
         }
-        let _off = crate::dock::OffDock::take();
+        let _off = crate::dock::OffDock::take(command.get_program().as_ref());
         command.exec()
     }
     #[cfg(not(unix))]

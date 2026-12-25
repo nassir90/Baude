@@ -24,19 +24,29 @@ pub fn kept_off() -> bool {
         || std::env::var_os(NO_DOCK).is_some()
 }
 
-/// This process about to be replaced by another program (a restart, an update): its tile taken off the Dock first. The
-/// Dock goes by the program's file: replaced by one at another path, it adds a tile for that one, and at the end takes
-/// away only one of the two; the other stays, for an app that's gone, till it's clicked. What's started puts up its own.
-/// Dropped (it couldn't be replaced), the tile's put back.
+/// Whether the Dock would keep a tile for this process (own, its program) once it's been replaced by program: it goes by
+/// the program's file, so for one at another path it adds a second tile, and at the end takes only one of the two away.
+/// The other stays, for an app that's gone, till it's clicked. (An app in a bundle's kept to one, wherever the next is.)
+#[cfg(any(target_os = "macos", test))]
+fn leaves_a_tile(own: &std::path::Path, program: &std::path::Path) -> bool {
+    let real = |path: &std::path::Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    !own.components().any(|c| c.as_os_str().to_string_lossy().ends_with(".app")) && real(own) != real(program)
+}
+
+/// This process about to be replaced by program (a restart, an update): its tile taken off the Dock first where the Dock
+/// would keep it (leaves_a_tile). What's started puts up its own. Dropped (it couldn't be replaced), the tile's put back.
 pub struct OffDock(#[cfg(target_os = "macos")] Option<objc2::rc::Retained<objc2_app_kit::NSApplication>>);
 
 impl OffDock {
     #[cfg(target_os = "macos")]
-    pub fn take() -> Self {
+    pub fn take(program: &std::path::Path) -> Self {
         use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy as Policy};
         #[link(name = "AppKit", kind = "framework")]
         unsafe extern "C" {
             static NSApp: *const NSApplication;
+        }
+        if !std::env::current_exe().is_ok_and(|own| leaves_a_tile(&own, program)) {
+            return Self(None);
         }
         // (none made yet, as at a start that goes onto a newer version: no tile, and one isn't to be made here, as
         // GPUI's is of a class of its own)
@@ -50,7 +60,7 @@ impl OffDock {
     }
 
     #[cfg(not(target_os = "macos"))]
-    pub fn take() -> Self {
+    pub fn take(_program: &std::path::Path) -> Self {
         Self()
     }
 }
@@ -120,3 +130,12 @@ pub fn bring_to_front() {
 
 #[cfg(not(target_os = "macos"))]
 pub fn bring_to_front() {}
+
+#[cfg(test)]
+#[test]
+fn only_a_bare_program_going_onto_another_path_leaves_a_tile() {
+    let leaves = |own: &str, program: &str| leaves_a_tile(own.as_ref(), program.as_ref());
+    assert!(leaves("/none/apps/1001/baude", "/none/apps/1002/baude"));
+    assert!(!leaves("/none/apps/1001/baude", "/none/apps/1001/baude"));
+    assert!(!leaves("/none/1001/Baude.app/Contents/MacOS/baude", "/none/1002/Baude.app/Contents/MacOS/baude"));
+}

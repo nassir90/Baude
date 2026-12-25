@@ -71,6 +71,16 @@ and run:
 BAUDE_TEST_THEME_DIR=/path/to/packages cargo test --locked -p baude-theme
 ```
 
+## Starting an app from a test
+
+A test's app gets no icon on a Mac's Dock, no menu bar, and never comes in front of the one somebody's using. `--snapshot`
+and `BAUDE_SNAPSHOT_RENDER=1` say it's a test's; a script that starts one with neither sets `BAUDE_NO_DOCK=1`. Every
+app is made by `frontend_gpui::app_window::application`, which goes by them. To see that a script keeps to it:
+
+```sh
+python3 rust/scenes/dock_icons.py COMMAND…
+```
+
 ## Schema
 
 Edit `../schema/types`, `../schema/variables` or `../schema/tokens` and rebuild.

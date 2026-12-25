@@ -85,3 +85,27 @@ pub fn options(bounds: Bounds<Pixels>, app_id: Option<&str>) -> WindowOptions {
         ..Default::default()
     }
 }
+
+/// Each of the suite's programs is made by application, so none started by a test gets a tile on the Dock.
+#[cfg(test)]
+#[test]
+fn every_app_is_made_here() {
+    fn sources(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                found.push(path);
+            }
+        }
+    }
+    let rust = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files = vec![];
+    for app in ["frontend-gpui", "record", "multiplex"] {
+        sources(&rust.join(app).join("src"), &mut files);
+    }
+    let made = concat!("gpui_platform::", "application()");
+    let made_in: Vec<_> = files.iter().filter(|f| std::fs::read_to_string(f).unwrap().contains(made)).collect();
+    assert_eq!(made_in, [&rust.join("frontend-gpui/src/app_window.rs")]);
+}

@@ -1,27 +1,21 @@
-//! Meta's conversation as its page shows it, in Baude and in Record: its transcript taken in only as it grows, what's
-//! been read of it before staying the very same, so a new message costs what it adds however long the conversation is.
+//! Meta's conversation as its page shows it, in Baude and in Record: opened at its newest, its transcript taken in only as
+//! it grows, what's been read of it before staying the very same, so neither opening it nor a new message costs more
+//! however long the conversation is.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use crate::{
-    history::{self, ChatBlock, ChatHistory, HistoryUpdate},
+    history::{self, ChatBlock, ChatHistory},
     network::Network,
+    reader::{Came, Earlier, Reader, Reading},
     revert::Gone,
-    state::{HostItem, Transcript},
+    state::HostItem,
 };
 
 /// What's been read of the chat Meta's in.
 #[derive(Default)]
 pub struct Conversation {
-    chat: Option<HostItem>,
-    history: ChatHistory,
-    blocks: Vec<Arc<ChatBlock>>,
-}
-
-/// What came of it. whole: read from its start again.
-struct Update {
-    whole: bool,
-    update: HistoryUpdate,
+    reader: Option<Reader>,
 }
 
 /// What the page shows of it: its blocks, and your messages among them that can be reverted (the block, its uuid).
@@ -30,47 +24,88 @@ pub struct Shown {
     pub own: BTreeMap<usize, String>,
 }
 
+/// How many rows, and replies among them, have come in front of what was shown.
+#[derive(Debug, Default, PartialEq)]
+pub struct InFront {
+    pub rows: usize,
+    pub replies: usize,
+}
+
+impl Shown {
+    /// before: what was shown, and your messages in it, of which the first held then says where it is now.
+    pub fn in_front_of(&self, before: &[Arc<ChatBlock>], own: &BTreeMap<usize, String>) -> InFront {
+        let now = own.iter().next().and_then(|(was, uuid)| Some((*was, *self.own.iter().find(|(_, now)| *now == uuid)?.0)));
+        let Some((was, now)) = now else { return InFront::default() };
+        let replies = |blocks: &[Arc<ChatBlock>]| blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();
+        InFront { rows: now.saturating_sub(was), replies: replies(&self.blocks[..now]).saturating_sub(replies(&before[..was.min(before.len())])) }
+    }
+}
+
 impl Conversation {
-    /// What came of the chat's transcript since it was last read (all of it, another chat's than before). said_of: what
-    /// its user said, of a message as it was sent. false: none of the chat's held here.
-    pub fn read(&mut self, network: &Network, chat: &HostItem, said_of: impl Fn(&str) -> String) -> bool {
-        if self.chat.as_ref() != Some(chat) {
-            *self = Self { chat: Some(chat.clone()), ..Self::default() };
+    /// What came of the chat's transcript since it was last read taken in (all of it, another chat's than before), or to
+    /// be read apart from the window first, and given back (come). said_of: what its user said, of a message as it was
+    /// sent.
+    pub fn read(&mut self, network: &Network, chat: &HostItem, said_of: fn(&str) -> String) -> Option<Reading> {
+        if self.reader.as_ref().map(Reader::item) != Some(chat) {
+            let mut reader = Reader::new(chat.clone(), Some(said_of));
+            // (what was shown of another let go of)
+            reader.again(false);
+            self.reader = Some(reader);
         }
-        let update = network.read(|app| Some(self.update(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?)));
-        update.map(|update| self.take(update, said_of)).is_some()
-    }
-
-    /// What's new of the transcript; all of it, in its order, when a page of it has come after what was said live.
-    fn update(&self, transcript: &Transcript) -> Update {
-        let whole = self.history.page_after_live(transcript);
-        let update = if whole { ChatHistory::default().snapshot(transcript) } else { self.history.snapshot(transcript) };
-        Update { whole, update }
-    }
-
-    fn take(&mut self, Update { whole, update }: Update, said_of: impl Fn(&str) -> String) {
-        if whole {
-            self.history = ChatHistory::default();
-        }
-        let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
-        if self.history.apply_snapshot(update) {
-            let keep = (!whole && self.history.rebuilds == rebuilds).then_some(settled);
-            history::share(&mut self.blocks, &self.history, keep, |block| match block {
-                ChatBlock::User(text) => Some(said_of(text)).filter(|said| said != text).map(ChatBlock::User),
-                _ => None,
-            });
+        match self.reader.as_mut()?.read(network) {
+            Came::Apart(reading) => Some(reading),
+            _ => None,
         }
     }
 
-    pub fn history(&self) -> &ChatHistory {
-        &self.history
+    pub fn come(&mut self, read: Reading) {
+        if let Some(reader) = &mut self.reader {
+            reader.come(read);
+        }
+    }
+
+    /// Whether what's shown is to be made again: Some(true), an earlier page may have come in front.
+    pub fn changed(&mut self) -> Option<bool> {
+        self.reader.as_mut()?.changed()
+    }
+
+    /// What's shown to be made again, what's shown beside the transcript having changed.
+    pub fn again(&mut self) {
+        if let Some(reader) = &mut self.reader {
+            reader.again(false);
+        }
+    }
+
+    pub fn history(&self) -> Option<&ChatHistory> {
+        self.reader.as_ref().map(Reader::history)
+    }
+
+    /// Whether there's more of it before what's held.
+    pub fn has_earlier(&self) -> bool {
+        self.reader.as_ref().is_some_and(Reader::has_earlier)
+    }
+
+    /// The page before what's held, to be asked for (Reader::earlier).
+    pub fn earlier(&mut self, network: &Network) -> Earlier {
+        self.reader.as_mut().map_or(Earlier::Nothing, |reader| reader.earlier(network))
+    }
+
+    pub fn earlier_came(&mut self, item: &HostItem, came: bool) {
+        if let Some(reader) = &mut self.reader {
+            reader.earlier_came(item, came);
+        }
+    }
+
+    /// Whether that message of yours is the first of the conversation. own: yours among what's shown.
+    pub fn is_first(&self, own: &BTreeMap<usize, String>, uuid: &str) -> bool {
+        !self.has_earlier() && own.values().next().is_some_and(|first| first == uuid)
     }
 
     /// As it's shown. first_said: what it was started with, shown before the rest till the transcript has it (then none).
     /// gone: what was taken back, left out while it's still in what's read (then none). before: what was shown last.
     /// folded: calls in a row as one block.
     pub fn shown(&self, first_said: &mut Option<String>, gone: &mut Option<Gone>, before: &[Arc<ChatBlock>], folded: bool) -> Shown {
-        let mut blocks = self.blocks.clone();
+        let mut blocks = self.reader.as_ref().map(|reader| reader.blocks().to_vec()).unwrap_or_default();
         // (that one itself: the next may be there before it)
         first_said.take_if(|first| blocks.iter().any(|b| matches!(b.as_ref(), ChatBlock::User(t) if t.trim_start().starts_with(first.trim()))));
         if let Some(first) = first_said.as_ref() {
@@ -82,7 +117,7 @@ impl Conversation {
         }
         // (none while the first's shown as said only: the transcript hasn't it, so they don't line up)
         let mut own = match first_said {
-            None => self.history.revert_targets(&blocks),
+            None => self.history().map(|history| history.revert_targets(&blocks)).unwrap_or_default(),
             Some(_) => BTreeMap::new(),
         };
         gone.take_if(|gone| !gone.leave_out(&mut blocks, &mut own));
@@ -93,7 +128,7 @@ impl Conversation {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::network::said_frame;
+    use crate::{network::said_frame, state::Transcript};
     use serde_json::json;
 
     fn turn(transcript: &mut Transcript, n: usize) {
@@ -114,8 +149,8 @@ mod tests {
     }
 
     fn read(talk: &mut Conversation, transcript: &Transcript) {
-        let update = talk.update(transcript);
-        talk.take(update, said_of);
+        let chat = HostItem { host: "studio".into(), id: "meta".into() };
+        talk.reader.get_or_insert_with(|| Reader::new(chat, Some(said_of))).read_all(transcript);
     }
 
     #[test]
@@ -195,6 +230,32 @@ mod tests {
         turn(&mut transcript, 7);
         read(&mut talk, &transcript);
         assert_eq!(words(&talk.shown(&mut first, &mut None, &now.blocks, true).blocks)[..3], ["question", "answer", "question 7"]);
+    }
+
+    #[test]
+    fn opened_at_its_newest_what_is_before_comes_in_front_of_what_is_shown() {
+        let (mut talk, mut transcript) = (Conversation::default(), Transcript::default());
+        let lines = [asked("u1", "told: one"), answered("a1", "1"), asked("u2", "told: two"), answered("a2", "2")];
+        let (first, whole) = (page(&lines[..2]), page(&lines));
+        let (cut, end) = (first.len() as u64, whole.len() as u64);
+        transcript.seed_bytes(cut, end, whole[cut as usize..].to_vec());
+        read(&mut talk, &transcript);
+        assert_eq!(talk.changed(), Some(true));
+        let before = talk.shown(&mut None, &mut None, &[], true);
+        assert_eq!(words(&before.blocks), ["two", "2"]);
+        // (your second message is the first held, not the conversation's first)
+        assert!(talk.has_earlier() && !talk.is_first(&before.own, "u2"));
+        transcript.push_live(said_frame("u3", "told: three", &[]));
+        read(&mut talk, &transcript);
+        assert_eq!(talk.changed(), Some(false));
+        transcript.seed_bytes(0, end, first);
+        read(&mut talk, &transcript);
+        assert_eq!((talk.changed(), talk.changed()), (Some(true), None));
+        let now = talk.shown(&mut None, &mut None, &before.blocks, true);
+        assert_eq!(words(&now.blocks), ["one", "1", "two", "2", "three"]);
+        assert_eq!(now.in_front_of(&before.blocks, &before.own), InFront { rows: 2, replies: 1 });
+        assert!(before.blocks.iter().zip(&now.blocks[2..]).all(|(a, b)| Arc::ptr_eq(a, b)));
+        assert!(!talk.has_earlier() && talk.is_first(&now.own, "u1") && !talk.is_first(&now.own, "u2"));
     }
 
     #[test]

@@ -66,7 +66,7 @@ mod run {
                 let look = |cx: &mut gpui::AsyncApp| weak.update(cx, |this, _| Shown::of(&this.meta.blocks)).unwrap_or_default();
                 let up = |cx: &mut gpui::AsyncApp| {
                     let _ = weak.update(cx, |this, cx| {
-                        this.meta.list.scroll_to(gpui::ListOffset::default());
+                        this.meta.list().scroll_to(gpui::ListOffset::default());
                         cx.notify();
                     });
                 };

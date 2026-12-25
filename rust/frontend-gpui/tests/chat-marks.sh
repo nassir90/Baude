@@ -133,6 +133,13 @@ case $case in
         grep "^meta-open: " "$out/$case.log"
         exit
         ;;
+    # (Record's Meta come back to after a restart, a long conversation: at its end; -up: BAUDE_POINTER's wheel up it)
+    record-meta-long*)
+        serve
+        case $case in *up*) export BAUDE_POINTER="${POINTER:-850:300 wheel=900 wait=1500}" ;; esac
+        draw "$bin/record-gpui" --snapshot "$sandbox/check.png" --size 1000x700 --scene "$theme" --scene "meta-back:$long" --scene wait:9000
+        exit
+        ;;
     # (Record's Meta, its conversation compacted: as it runs, done, its summary open and read past its heading)
     record-notified)
         # (Meta answers with Git in its page's place: what the desktop would have shown is said in the log)

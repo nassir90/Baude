@@ -33,8 +33,9 @@ use crate::{
     chat::fmt_tokens,
     connection::{Client, Error},
     copy::say,
-    history::{ChatBlock, ChatHistory, HistoryUpdate, grouped, share},
+    history::{ChatBlock, grouped},
     network::Network,
+    reader::{Came, Reader, Reading},
     state::{HostItem, Transcript, TranscriptChunk},
 };
 
@@ -844,53 +845,22 @@ struct Shown {
     counted: bool,
     /// Its file's name, the transcript it's held as, and the listing's mtime it was last asked for at.
     file: String,
-    item: Option<HostItem>,
+    reader: Option<Reader>,
     stamp: Option<String>,
-    history: ChatHistory,
-    /// What of the transcript the history has (Subagents::read): its revision, its pages, its size.
-    has: Option<Has>,
-    arcs: Vec<Arc<ChatBlock>>,
+    /// As it's drawn: calls in a row as one block.
     blocks: Vec<Arc<ChatBlock>>,
-    /// blocks have changed since they were last asked about (Subagents::changed): Some(true), an earlier page come among
-    /// what has.
-    changed: Option<bool>,
-    /// What's come is being read apart (Reading).
-    reading: Option<Arc<()>>,
     /// It's been asked for.
     opened: bool,
     done: Option<Counted>,
     /// Whether that's been asked for of what's held now.
     counting: bool,
-    /// Where the page before what's held was last asked for from.
-    earlier: Option<u64>,
 }
-
-/// A transcript's revision, how many pages of it are held, from where to where, its size.
-type Has = (Weak<()>, usize, Option<(u64, u64)>, u64);
 
 /// What a transcript's lines say its subagent's done: all those before to, of that revision of it.
 pub struct Counted {
     done: Done,
     to: u64,
     of: Weak<()>,
-}
-
-/// What's come of a transcript, for its history to be read (run) apart from the window: its first pages, or all that's
-/// held of it again as an earlier page has come.
-pub struct Reading {
-    token: Arc<()>,
-    has: Has,
-    history: ChatHistory,
-    update: Option<HistoryUpdate>,
-}
-
-impl Reading {
-    pub fn run(mut self) -> Self {
-        if let Some(update) = self.update.take() {
-            self.history.apply_snapshot(update);
-        }
-        self
-    }
 }
 
 /// Each file the host is told is held: `name -> (size_bytes, mtime)`.
@@ -932,67 +902,55 @@ impl Shown {
             task_id: agent.task.map(str::to_owned),
             counted: agent.counted,
             file: String::new(),
-            item: None,
+            reader: None,
             stamp: None,
-            history: ChatHistory::default(),
-            has: None,
-            arcs: Vec::new(),
             blocks: Vec::new(),
-            changed: None,
-            reading: None,
             opened: false,
             done: None,
             counting: false,
-            earlier: None,
         }
     }
 
     /// What's come of its transcript taken in, or to be read apart first.
     fn read(&mut self, network: &Network) -> Option<Reading> {
-        let item = self.item.as_ref().filter(|_| self.reading.is_none())?;
-        let read = network.read(|app| {
-            let t = app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id).filter(|t| t.held().is_some())?;
-            let has = (Arc::downgrade(&t.revision), t.chunks.len(), t.held(), t.size);
-            let same = self.has.as_ref().is_some_and(|had| had.0.ptr_eq(&has.0) && (had.1, had.2, had.3) == (has.1, has.2, has.3));
-            // (what's come since it was counted)
-            let since = self.done.as_ref().filter(|d| !same && d.of.ptr_eq(&has.0)).map(|d| t.from(d.to));
-            Some((!same).then(|| (has, since, self.history.snapshot(t))))
-        });
-        let Some(read) = read else {
-            // (none of it's held any more, its chat gone from its host's list for a while: opened again. What's drawn stays
-            // till then)
-            if self.has.take().is_some() {
-                (self.stamp, self.opened, self.earlier, self.done, self.counting) = (None, false, None, None, false);
+        match self.reader.as_mut()?.read(network) {
+            Came::Nothing => None,
+            // (its chat gone from its host's list for a while: opened again. What's drawn stays till then)
+            Came::Gone => {
+                (self.stamp, self.opened, self.done, self.counting) = (None, false, None, false);
+                None
             }
-            return None;
-        };
-        let (has, since, update) = read?;
-        match (&mut self.done, since) {
-            (Some(count), Some(since)) => count.lines(&since),
-            // (its file replaced: counted again)
-            (Some(_), None) => (self.done, self.counting) = (None, false),
-            _ => {}
+            Came::Read => {
+                self.count(network);
+                self.drawn();
+                None
+            }
+            Came::Apart(reading) => {
+                self.count(network);
+                Some(reading)
+            }
         }
-        if self.has.as_ref().is_some_and(|had| !had.0.ptr_eq(&has.0)) {
-            self.earlier = None;
-        }
-        if let Some(history) = self.history.page_reader(&update) {
-            let token = Arc::new(());
-            self.reading = Some(Arc::clone(&token));
-            return Some(Reading { token, has, history, update: Some(update) });
-        }
-        let (settled, rebuilds) = (self.history.settled(), self.history.rebuilds);
-        self.history.apply_snapshot(update);
-        self.drawn(has, (self.history.rebuilds == rebuilds).then_some(settled));
-        None
     }
 
-    /// keep: the blocks as they were before the update (share); None, read again from the start.
-    fn drawn(&mut self, has: Has, keep: Option<usize>) {
-        self.has = Some(has);
-        share(&mut self.arcs, &self.history, keep, |_| None);
-        self.blocks = grouped(&self.arcs, &self.blocks);
-        self.changed = Some(keep.is_none() || self.changed == Some(true));
+    /// What's come since it was counted, counted too.
+    fn count(&mut self, network: &Network) {
+        let (Some(done), Some(reader)) = (&mut self.done, &self.reader) else { return };
+        let item = reader.item();
+        let since = network.read(|app| {
+            let t = app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?;
+            done.of.ptr_eq(&Arc::downgrade(&t.revision)).then(|| t.from(done.to))
+        });
+        match since {
+            Some(since) => done.lines(&since),
+            // (its file replaced: counted again)
+            None => (self.done, self.counting) = (None, false),
+        }
+    }
+
+    fn drawn(&mut self) {
+        if let Some(reader) = &self.reader {
+            self.blocks = grouped(reader.blocks(), &self.blocks);
+        }
     }
 }
 
@@ -1020,7 +978,7 @@ impl Subagents {
     /// What the transcript shown is held as, once its file's known: whoever shows it holds on to it (Network::chat_opened)
     /// and lets it go after (chat_left).
     pub fn item(&self) -> Option<&HostItem> {
-        self.shown.as_ref()?.item.as_ref()
+        Some(self.shown.as_ref()?.reader.as_ref()?.item())
     }
 
     /// What to ask chat's host for now, the listing's subagents mtime being stamp: every meta.json as any of the files
@@ -1037,10 +995,9 @@ impl Subagents {
         let (file, shown) = (file?, self.shown.as_mut()?);
         // (its host can be known by another id since, its chat with it)
         let item = HostItem { host: chat.host.clone(), id: crate::state::agent_transcript(&chat.id, &file) };
-        if shown.item.as_ref() != Some(&item) {
+        if shown.reader.as_ref().map(Reader::item) != Some(&item) {
             *shown = Shown {
-                history: ChatHistory::of(&item.id),
-                item: Some(item),
+                reader: Some(Reader::new(item.clone(), None)),
                 file,
                 ..Shown::of(&AgentPage { call: &shown.tool_use_id, task: shown.task_id.as_deref(), counted: shown.counted })
             };
@@ -1059,7 +1016,7 @@ impl Subagents {
         }
         let one = One {
             file: shown.file.clone(),
-            item: shown.item.clone()?,
+            item,
             anew,
             count,
         };
@@ -1078,7 +1035,7 @@ impl Subagents {
             }
             SubagentsGot::One { file, count } => {
                 let Some(shown) = self.shown.as_mut().filter(|shown| shown.file == file) else { return };
-                let (Some(mut count), Some(item)) = (count, &shown.item) else { return };
+                let (Some(mut count), Some(item)) = (count, shown.reader.as_ref().map(Reader::item)) else { return };
                 let since = network.read(|app| {
                     let t = app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?;
                     count.of.ptr_eq(&Arc::downgrade(&t.revision)).then(|| t.from(count.to))
@@ -1099,38 +1056,16 @@ impl Subagents {
 
     /// That read, if it's of what's still shown: read again then, for what's come meanwhile.
     pub fn come(&mut self, read: Reading) {
-        if let Some(shown) = self.shown.as_mut().filter(|shown| shown.reading.as_ref().is_some_and(|t| Arc::ptr_eq(t, &read.token))) {
-            shown.reading = None;
-            shown.history = read.history;
-            shown.drawn(read.has, None);
+        if let Some(shown) = &mut self.shown
+            && shown.reader.as_mut().is_some_and(|reader| reader.come(read))
+        {
+            shown.drawn();
         }
     }
 
-    /// Whether what's drawn has changed since this was last asked: Some(true), all of it read again (an earlier page's come
-    /// in front).
-    pub fn changed(&mut self) -> Option<bool> {
-        self.shown.as_mut()?.changed.take()
-    }
-
-    /// The page before what's held of the transcript shown, for Client::read_chat_before: wanted as it's scrolled up to.
-    /// Once per place.
-    pub fn earlier(&mut self) -> Option<(HostItem, u64)> {
-        let shown = self.shown.as_mut()?;
-        let (first, _) = shown.has.as_ref()?.2.filter(|(first, _)| *first > 0 && shown.earlier != Some(*first))?;
-        shown.earlier = Some(first);
-        Some((shown.item.clone()?, first))
-    }
-
-    /// It didn't come: to be asked for again.
-    pub fn earlier_failed(&mut self) {
-        if let Some(shown) = &mut self.shown {
-            shown.earlier = None;
-        }
-    }
-
-    /// Whether there's more of the transcript shown before what's held.
-    pub fn has_earlier(&self) -> bool {
-        self.shown.as_ref().and_then(|shown| shown.has.as_ref()?.2).is_some_and(|(first, _)| first > 0)
+    /// The transcript shown, as it's read: whether what's drawn has changed, and the pages before what's held.
+    pub fn reader(&mut self) -> Option<&mut Reader> {
+        self.shown.as_mut()?.reader.as_mut()
     }
 
     /// What's asked for may not have come (its host lost on the way): asked for again.
@@ -1616,7 +1551,7 @@ mod tests {
             assert!(files.read(network).is_none());
             files.come(reading.run());
         }
-        files.changed()
+        files.reader()?.changed()
     }
 
     fn count_of(network: &Network, item: &HostItem, from: u64, done: Done) -> Counted {
@@ -1747,14 +1682,20 @@ mod tests {
         files.take(&network, SubagentsGot::One { file: "agent-a1.jsonl".into(), count: Some(count_of(&network, files_item(), before, Done { tool_uses: 7, total_tokens: 300, first: None, last: None })) });
         assert_eq!(files.usage(), Usage { tool_uses: 7, total_tokens: 600, duration_ms: 0 });
         // (scrolled up to: asked for once, again if it didn't come)
-        assert_eq!(files.earlier(), Some((files_item().clone(), before)));
-        assert_eq!(files.earlier(), None);
-        files.earlier_failed();
-        assert!(files.earlier().is_some());
+        // (again a while after that)
+        let reader = files.reader().unwrap();
+        assert_eq!(reader.earlier_from(false), Earlier::Away);
+        assert_eq!(reader.earlier_from(true), Earlier::Ask { item: files_item().clone(), before });
+        assert_eq!(reader.earlier_from(true), Earlier::Nothing);
+        reader.earlier_came(files_item(), false);
+        assert_eq!(reader.earlier_from(true), Earlier::Away);
+        reader.earlier_came(files_item(), true);
+        reader.earlier_from(true);
         let drawn = files.blocks().to_vec();
         put(0, before);
         assert_eq!((read(&mut files, &network), read(&mut files, &network)), (Some(true), None));
-        assert!(!files.has_earlier() && files.earlier().is_none());
+        let reader = files.reader().unwrap();
+        assert!(!reader.has_earlier() && reader.earlier_from(true) == Earlier::Nothing);
         assert_eq!(files.blocks().len(), 6);
         assert!(drawn.iter().zip(&files.blocks()[3..]).all(|(a, b)| Arc::ptr_eq(a, b)));
         assert_eq!(files.usage(), Usage { tool_uses: 7, total_tokens: 600, duration_ms: 0 });

@@ -109,6 +109,9 @@ pub mod host_pages;
 /// What opening a long conversation in Meta costs, Baude's and Record's.
 #[cfg(feature = "snapshot")]
 pub mod opening_probe;
+/// A conversation's rows in a list, only what's in sight laid out: Baude's, and Record's Meta.
+#[cfg(feature = "gpui")]
+pub mod talk_list;
 /// Find in a conversation (⌘F), Baude's and Record's.
 pub mod chat_find;
 /// A message of yours with its ⟳.

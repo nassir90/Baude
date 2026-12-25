@@ -1,7 +1,7 @@
 //! A chat opened: what's shown at once, and what's asked of its host (a window's, a well's, a call's, whichever head).
 //! What this machine has of it is shown while its host is asked for what's newer, however much that is.
 
-use std::{sync::Weak, time::Duration};
+use std::{future::Future, sync::Weak, time::Duration};
 
 use crate::{
     chat::{ChatOpenError, FirstRead, Newest, TRANSCRIPT_FIRST, TRANSCRIPT_NEWEST, TRANSCRIPT_PAGE, first_read, newest, unsigned},
@@ -23,6 +23,29 @@ pub async fn open(
     copied: &tokio::sync::Mutex<bool>,
     anew: bool,
 ) -> Result<(), ChatOpenError> {
+    opened(client.attach_only(&chat.id, false), network, client, chat, lifetime, copied, anew).await
+}
+
+/// Opens Meta's conversation as a chat is, its tools answered here and what it asks too. (Nothing else shows it.)
+pub async fn open_meta(
+    network: &Network,
+    client: &Client,
+    chat: &HostItem,
+    lifetime: &Weak<()>,
+    copied: &tokio::sync::Mutex<bool>,
+) -> Result<(), Error> {
+    opened(client.attach_tools(&chat.id), network, client, chat, lifetime, copied, true).await.map_err(ChatOpenError::error)
+}
+
+async fn opened(
+    attaching: impl Future<Output = Result<(), Error>>,
+    network: &Network,
+    client: &Client,
+    chat: &HostItem,
+    lifetime: &Weak<()>,
+    copied: &tokio::sync::Mutex<bool>,
+    anew: bool,
+) -> Result<(), ChatOpenError> {
     let reading = async {
         // (this machine's copy put in place now, or while its host was out of reach: its host's to confirm)
         let mut copied = copied.lock().await;
@@ -34,7 +57,7 @@ pub async fn open(
         *copied = false;
         Ok(())
     };
-    let (attached, read) = tokio::join!(client.attach_only(&chat.id, false), reading);
+    let (attached, read) = tokio::join!(attaching, reading);
     ChatOpenError::check(attached, read)
 }
 

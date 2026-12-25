@@ -2563,7 +2563,7 @@ impl Shell {
             // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
             // 50-70 ms on each older page)
             let list = self.list.clone();
-            wells::keep_in_sight(&list, || self.reshape_rebuilt());
+            frontend_gpui::talk_list::keep_in_sight(&list, || self.reshape_rebuilt());
         } else if grew {
             // (the blocks streaming in again too: a reply grows in place)
             self.reshape(Some(settled.min(before).min(now)));
@@ -2888,7 +2888,7 @@ impl Shell {
     /// What each block drawn keeps its views by, and which turns can be reverted: made as the blocks are, not hashed
     /// every frame.
     fn rekey(&mut self) {
-        self.shown_keys = Rc::new(view::block_keys(&self.shown));
+        self.shown_keys = Rc::new(frontend_gpui::talk_list::block_keys(&self.shown));
         self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
     }
 
@@ -2900,7 +2900,7 @@ impl Shell {
         if anew {
             self.list.reset(new.len());
         } else {
-            wells::reshape_rows(&self.list, &old, &new);
+            frontend_gpui::talk_list::reshape_rows(&self.list, &old, &new);
         }
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
@@ -3054,7 +3054,7 @@ impl Shell {
         }
         // (or its find's looking in it)
         let wanted = self.find.clone().filter(|find| find.read(cx).wants_earlier());
-        if !self.shown.is_empty() && (wells::near_top(&self.list) || wanted.is_some()) {
+        if !self.shown.is_empty() && (frontend_gpui::talk_list::near_top(&self.list) || wanted.is_some()) {
             self.fetch_older(cx);
         }
         if let Some(find) = wanted {

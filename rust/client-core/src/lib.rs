@@ -144,6 +144,7 @@ pub mod panes;
 pub mod queue;
 pub mod held;
 pub mod reach;
+pub mod reader;
 pub mod resend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unsent;

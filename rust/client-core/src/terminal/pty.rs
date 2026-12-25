@@ -37,6 +37,10 @@ pub trait Pty: Send {
 /// The environment a terminal's program starts with.
 pub fn terminal_env() -> HashMap<String, String> {
     let mut env: HashMap<String, String> = std::env::vars().collect();
+    #[cfg(target_os = "linux")]
+    for &key in crate::startup::graphics_ours() {
+        env.remove(key);
+    }
     env.insert("TERM".into(), "xterm-256color".into());
     env.insert("COLORTERM".into(), "truecolor".into());
     env.insert("TERM_PROGRAM".into(), "Multiplex".into());

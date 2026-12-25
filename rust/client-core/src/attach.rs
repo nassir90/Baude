@@ -1,51 +1,58 @@
-//! What's attached to a message as it's written: an image made one the API takes (a kind it
-//! reads, its longest side and its bytes within the limits), a PDF as it is, anything else its path in the message.
+//! What's attached to a message as it's written: an image made one the API takes (a kind it reads, its longest side and
+//! its bytes within the limits), a PDF as it is; anything else, of any size, a file for the chat's host (filesend.rs).
 
-use std::path::{Path, PathBuf};
+use std::{
+    io::Read,
+    path::{Path, PathBuf},
+};
 
-use crate::inboxask::Attachment;
+use crate::{filesend::GivenFile, inboxask::Attachment};
 
 /// An attached image's longest side, in pixels: larger ones scaled down (the wire's IMAGE_EDGE_MAX).
 pub const IMAGE_EDGE_MAX: u32 = 1568;
 /// An attached image's bytes, at most (the wire's IMAGE_BYTES_MAX: 5 MB once base64-encoded).
 pub const IMAGE_BYTES_MAX: usize = 3_750_000;
-/// An attached PDF's bytes, at most.
+/// A PDF's bytes for it to go in the message, at most (a bigger one goes as a file).
 pub const PDF_BYTES_MAX: usize = crate::inboxask::Attachment::BYTES;
-/// A picture read to be made one the API takes, at most (a bigger file goes as its path).
+/// A picture read to be made one the API takes, at most (a bigger one goes as a file).
 const READ_MAX: u64 = 64 * 1024 * 1024;
 
 const API_IMAGE_TYPES: [&str; 4] = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 
-/// A file picked, pasted or dropped: attached, or (not an image or a PDF, or one that couldn't be read) its path, put
-/// in the message.
+/// Something picked, pasted or dropped: what goes in the message itself, or a file sent to the chat's host for its agent
+/// to open. A folder isn't sent: its path's said, to an agent on this machine.
 #[derive(Debug)]
 pub enum Picked {
     Attached(Attachment),
-    Path(PathBuf),
+    File(GivenFile),
+    Folder(PathBuf),
 }
 
-/// What a file is as it's attached.
-pub fn from_path(path: &Path) -> Picked {
+/// What a file is as it's attached; why it can't be, if it can't be read.
+pub fn from_path(path: &Path) -> Result<Picked, String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    // (a file too big to be one isn't read at all, nor one that isn't an image or a PDF by its first bytes)
-    let small = std::fs::metadata(path).is_ok_and(|m| m.len() <= READ_MAX);
-    let head = small.then(|| std::fs::File::open(path).ok()).flatten().and_then(|mut f| {
-        use std::io::Read;
-        let mut head = [0u8; 16];
-        f.read_exact(&mut head).ok().map(|()| head)
-    });
-    let Some(head) = head else { return Picked::Path(path.to_owned()) };
-    if !head.starts_with(b"%PDF") && image::guess_format(&head).is_err() {
-        return Picked::Path(path.to_owned());
+    let unread = |e: std::io::Error| crate::filesend::unread(&name, &e);
+    let meta = std::fs::metadata(path).map_err(unread)?;
+    if meta.is_dir() {
+        return Ok(Picked::Folder(path.to_owned()));
     }
-    let Ok(data) = std::fs::read(path) else { return Picked::Path(path.to_owned()) };
-    if data.starts_with(b"%PDF") && data.len() <= PDF_BYTES_MAX {
-        return Picked::Attached(Attachment { name, media_type: "application/pdf".into(), data });
+    // (a pipe or a device has no end to send)
+    if !meta.is_file() {
+        return Err(unread(std::io::Error::from(std::io::ErrorKind::InvalidInput)));
     }
-    match image(name, data) {
-        Ok(attachment) => Picked::Attached(attachment),
-        Err(_) => Picked::Path(path.to_owned()),
+    let mut head = Vec::new();
+    std::fs::File::open(path).and_then(|f| f.take(16).read_to_end(&mut head)).map_err(unread)?;
+    let file = || Picked::File(GivenFile::new(name.clone(), meta.len(), path.to_owned()));
+    let pdf = head.starts_with(b"%PDF");
+    let most = if pdf { PDF_BYTES_MAX as u64 } else { READ_MAX };
+    if meta.len() > most || !pdf && image::guess_format(&head).is_err() {
+        return Ok(file());
     }
+    let data = std::fs::read(path).map_err(unread)?;
+    if pdf {
+        return Ok(Picked::Attached(Attachment { name, media_type: "application/pdf".into(), data }));
+    }
+    Ok(image(name.clone(), data).map_or_else(|_| file(), Picked::Attached))
 }
 
 /// An image's bytes made one the API takes: as they are if they already are, else scaled
@@ -114,5 +121,32 @@ mod tests {
         let back = image::load_from_memory(&big.data).unwrap();
         assert_eq!((back.width(), back.height()), (1568, 784));
         assert!(image("c.txt".into(), b"hello".to_vec()).is_err());
+    }
+
+    /// What didn't go in the message went as its path, which is of no use to an agent on another machine
+    /// (BaudeInternal#771).
+    #[test]
+    fn whatever_isnt_a_picture_or_a_pdf_the_model_reads_is_a_file_whatever_its_size() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |name: &str, head: &[u8], size: u64| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, head).unwrap();
+            // (sparse: no room taken)
+            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(size).unwrap();
+            from_path(&path)
+        };
+        for (name, head, size) in [
+            ("room.mp4", &b"\0\0\0\x20ftypisom"[..], 3_000_000_000),
+            ("notes.txt", b"hello", 5),
+            ("empty", b"", 0),
+            ("book.pdf", b"%PDF-1.4", PDF_BYTES_MAX as u64 + 1),
+            ("broken.png", b"\x89PNG\r\n\x1a\n", 100),
+        ] {
+            let Ok(Picked::File(file)) = at(name, head, size) else { panic!("{name} is a file") };
+            assert_eq!((file.name.as_str(), file.size), (name, size));
+        }
+        assert!(matches!(at("a.pdf", b"%PDF-1.4", 100), Ok(Picked::Attached(a)) if a.media_type == "application/pdf"));
+        assert!(matches!(from_path(dir.path()), Ok(Picked::Folder(_))));
+        assert!(from_path(&dir.path().join("gone.mp4")).unwrap_err().contains("gone.mp4"));
     }
 }

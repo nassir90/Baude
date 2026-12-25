@@ -68,7 +68,7 @@ impl Shell {
                     let _inside = s.runtime.enter();
                     let host = s.network.add(nowhere, true).expect("listed");
                     let to = |chat: &str| SentTo::Chat(HostItem { host: host.clone(), id: chat.into() });
-                    let kept = |id: &str, text: &str, cancelled| Unanswered { id: id.into(), to: to("chat"), text: text.into(), queued: cancelled, chat: None, files: Vec::new(), named: "den".into(), cancelled };
+                    let kept = |id: &str, text: &str, cancelled| Unanswered { id: id.into(), to: to("chat"), text: text.into(), queued: cancelled, chat: None, files: Vec::new(), named: "den".into(), cancelled, after: None };
                     s.resume_unanswered(vec![kept("m1", WORDS, false), kept("m2", BEHIND, false), kept("m3", "", true)], cx);
                     host
                 };
@@ -116,7 +116,7 @@ impl Shell {
                 let _ = owner.update(cx, |s, cx| {
                     let chat = s.view.selected_chat.clone().unwrap();
                     let to = client_core::restart::SentTo::Ask(client_core::state::HostItem { host: chat.host.clone(), id: "gone".into() });
-                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new(), named: String::new(), cancelled: false };
+                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new(), named: String::new(), cancelled: false, after: None };
                     s.resume_unanswered(vec![kept], cx);
                 });
                 wait(cx, 3000).await;
@@ -178,7 +178,7 @@ impl Shell {
                         let going = s.unanswered_replies(ask);
                         let kept = s.network.read(|app| app.hosts.remotes.get(&ask.host).into_iter().flat_map(|r| &r.inbox)
                             .filter(|a| a.id == ask.id).flat_map(|a| a.comments.iter().flatten()).filter(|c| c.text == WORDS).count());
-                        (boxed, going.len() + kept, going.first().map(|(_, said)| said.why.clone()))
+                        (boxed, going.len() + kept, going.first().map(|(_, _, said)| said.why.clone()))
                     }
                     None if meta => {
                         let said = s.meta.blocks.iter().chain(&s.outgoing_meta_blocks()).filter(|b| matches!(b.as_ref(), ChatBlock::User(t) if *t == WORDS)).count();

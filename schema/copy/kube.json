@@ -46,7 +46,6 @@
     "value_count": "{$value} ({$n :number})",
     "no_value": "(none)",
     "hide": "Hide",
-    "copied_try_again": "Copied: run it in a terminal, then Try Again",
     "kubectl_output": "kubectl's output",
     "container": "Container",
     "previous": "Previous",

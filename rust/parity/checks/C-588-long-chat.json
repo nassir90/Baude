@@ -1,0 +1,10 @@
+{
+ "id": "C-588-long-chat",
+ "rows": [
+  "P329-1",
+  "P190-1"
+ ],
+ "feature": "A very long chat opens at its end and scrolls smoothly",
+ "check": "Given a chat of 6000 turns, when it's opened, then its newest messages are shown, with its memory near a short chat's. When it's taken to its top, then what's there is drawn and the earlier messages are read in. While it's scrolled, a frame takes about as long as one that's still.",
+ "gpui": "frontend-gpui --session ID --scene to-top:1; --session ID --scene scroll-cost:37 with no --snapshot (each way's frame times on stderr)"
+}

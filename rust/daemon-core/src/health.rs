@@ -130,7 +130,7 @@ fn rss(pids: &[u32]) -> Option<u64> {
 }
 
 #[cfg(unix)]
-fn disk_free(dir: &Path) -> Option<u64> {
+pub(crate) fn disk_free(dir: &Path) -> Option<u64> {
     let path = std::ffi::CString::new(dir.as_os_str().as_encoded_bytes()).ok()?;
     let mut st: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: path is NUL-terminated and st is a valid out-pointer.
@@ -138,9 +138,16 @@ fn disk_free(dir: &Path) -> Option<u64> {
         .then(|| st.f_bavail as u64 * st.f_frsize as u64)
 }
 
-#[cfg(not(unix))]
-fn disk_free(_dir: &Path) -> Option<u64> {
-    None
+#[cfg(windows)]
+pub(crate) fn disk_free(dir: &Path) -> Option<u64> {
+    use std::os::windows::ffi::OsStrExt as _;
+    let path: Vec<u16> = dir.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0;
+    // SAFETY: path is NUL-terminated, free a valid out-pointer, and the others may be null.
+    let told = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(path.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut())
+    };
+    (told != 0).then_some(free)
 }
 
 /// (total bytes, macOS's pressure level, Linux's PSI some avg10), each None if it can't be told.

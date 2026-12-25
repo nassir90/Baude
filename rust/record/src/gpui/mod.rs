@@ -801,7 +801,7 @@ impl Record {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             me.sample_changes();
         }
-        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:"].iter().any(|p| s.starts_with(p))).cloned().collect();
+        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-summary:"].iter().any(|p| s.starts_with(p))).cloned().collect();
         if !steps.is_empty() {
             me.meta_scene(steps, window, cx);
         }

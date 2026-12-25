@@ -208,7 +208,8 @@ impl Record {
     }
 
     /// The meta:TEXT scenes, in turn: TEXT said to Meta once this machine's host is reached, the next once it's answered
-    /// (a minute at most each); among them meta-revert:N (⟳ on your N-th message, from 0) and meta-find:WORDS.
+    /// (a minute at most each); among them meta-revert:N (⟳ on your N-th message, from 0), meta-find:WORDS
+    /// and meta-summary:PX (a compaction's summary opened, scrolled PX past its mark).
     pub(super) fn meta_scene(&mut self, steps: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |weak, cx| {
             for (n, step) in steps.into_iter().enumerate() {
@@ -232,6 +233,25 @@ impl Record {
                             if let Some(at) = at { this.meta_revert(at, window, cx); }
                         }
                         Some(("meta-find", words)) => this.meta_find(window, cx).update(cx, |find, cx| find.look_for(words, window, cx)),
+                        Some(("meta-summary", past)) => {
+                            let key = this.meta.blocks.iter().find_map(|b| match b {
+                                ChatBlock::Compaction(c) if c.summary.is_some() => Some(chat_marks::compaction_key(c)),
+                                _ => None,
+                            });
+                            this.meta.summaries.extend(key);
+                            let past: f32 = past.parse().unwrap_or(0.);
+                            // (laid out open first)
+                            cx.spawn_in(window, async move |this, cx| {
+                                cx.background_executor().timer(std::time::Duration::from_millis(700)).await;
+                                let _ = this.update(cx, |this, cx| {
+                                    let at = this.meta.blocks.iter().position(|b| matches!(b, ChatBlock::Compaction(_)));
+                                    let Some(at) = at.and_then(|at| this.meta.scroll.bounds_for_item(at)) else { return };
+                                    let top = this.meta.scroll.bounds().top() + this.meta.scroll.offset().y;
+                                    this.meta.scroll.set_offset(gpui::point(px(0.), -(at.top() - top + px(past))));
+                                    cx.notify();
+                                });
+                            }).detach();
+                        }
                         Some((_, text)) => {
                             this.meta.input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
                             this.meta_send(window, cx);

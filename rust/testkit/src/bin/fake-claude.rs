@@ -12,6 +12,7 @@
 //! - "search the web" searches it (WebSearch, as an Antigravity web search is shown too), its prose result Markdown;
 //! - "BACKGROUND" starts a background task (as a run_in_background shell or a Monitor) and ends its turn, the task
 //!   left running;
+//! - "COMPACT" compacts the conversation, FAKE_COMPACT_S long (1), its mark and summary kept in its transcript;
 //! - "SHELLS" leaves three commands running in the background, then two end, one of them failed;
 //! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
 //!
@@ -140,7 +141,12 @@ impl Fake {
             }
             Some(kind @ ("assistant" | "user")) => {
                 let kind = kind.to_owned();
-                self.keep(&kind, &obj["message"], &[("uuid", obj["uuid"].clone())]);
+                let mut extra = vec![("uuid", obj["uuid"].clone())];
+                // (a compaction's summary, streamed as a synthetic message)
+                if obj["isSynthetic"] == true {
+                    extra.push(("isCompactSummary", json!(true)));
+                }
+                self.keep(&kind, &obj["message"], &extra);
             }
             Some("result") if !self.said_text.is_empty() => {
                 self.keep(
@@ -574,6 +580,24 @@ impl Fake {
 
     /// "SHELLS": three commands left running in the background (run_in_background) as the turn ends, each writing to a
     /// file; then one completes and one fails, as claude tells it, live and in the transcript.
+    fn compact(&mut self, n: u64) {
+        let s = self.session.clone();
+        let long = env::var("FAKE_COMPACT_S").ok().and_then(|v| v.parse().ok()).unwrap_or(1.);
+        self.out(json!({"type": "system", "subtype": "status", "status": "compacting", "session_id": s}));
+        std::thread::sleep(Duration::from_secs_f64(long));
+        self.out(json!({"type": "system", "subtype": "status", "status": null, "compact_result": "success", "session_id": s}));
+        let id = json!(uuid::Uuid::new_v4().to_string());
+        self.out(json!({"type": "system", "subtype": "compact_boundary", "uuid": id, "session_id": s,
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 167_000, "post_tokens": 18_000, "duration_ms": 41_000}}));
+        self.keep("system", &Value::Null, &[("subtype", json!("compact_boundary")), ("uuid", id),
+            ("compactMetadata", json!({"trigger": "auto", "preTokens": 167_000, "postTokens": 18_000, "durationMs": 41_000}))]);
+        let steps: Vec<String> = (1..=12).map(|i| format!("{i}. Went over part {i} of the notes, and wrote down what it settled.")).collect();
+        let summary = format!("The notes were read from the start.\n\n## What was done\n\n{}\n\n## What's left\n\n- The open questions at the end\n<system-reminder><tools-used-before-summary>Read, Grep</tools-used-before-summary></system-reminder>", steps.join("\n"));
+        self.out(json!({"type": "user", "isSynthetic": true, "session_id": s, "message": {"role": "user", "content": summary}}));
+        self.say("Carrying on from the notes.", &format!("compact{n}"));
+        self.result("compacted");
+    }
+
     fn shells(&mut self, n: u64) {
         let s = self.session.clone();
         let folder = env::temp_dir().join(format!("fake-claude-{}", std::process::id()));
@@ -788,6 +812,8 @@ fn main() {
             fake.ask_question(turns);
         } else if text.to_lowercase().contains("search the web") {
             fake.web_search(turns);
+        } else if text.contains("COMPACT") {
+            fake.compact(turns);
         } else if text.contains("SHELLS") {
             fake.shells(turns);
         } else if text.contains("BACKGROUND") {

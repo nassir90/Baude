@@ -518,7 +518,7 @@ impl Shell {
         let text = text.clone();
         self.meta.input.update(cx, |input, cx| {
             revert::begin(&mut self.meta.reverting, &uuid, input.value().to_string());
-            input.set_value(text, window, cx);
+            input.set_value(client_core::markdown_box::with_bullets(&text), window, cx);
             input.focus(window, cx);
         });
         self.meta.list.remeasure();
@@ -616,7 +616,7 @@ impl Shell {
         let (input, handle) = (self.meta.input.clone(), self.window);
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| input.update(cx, |i, cx| {
-                let now = super::outgoing::after(&i.value(), &text);
+                let now = super::outgoing::after(&i.value(), &client_core::markdown_box::with_bullets(&text));
                 i.set_value(now, window, cx);
             }));
         });

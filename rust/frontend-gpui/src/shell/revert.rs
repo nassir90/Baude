@@ -43,7 +43,7 @@ impl Shell {
         self.reverting = Some(Reverting { uuid: uuid.into(), chat, draft, well, asked: false });
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| {
-            input.set_value(text, window, cx);
+            input.set_value(client_core::markdown_box::with_bullets(&text), window, cx);
             input.focus(window, cx);
         });
         self.list.remeasure();

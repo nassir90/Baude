@@ -214,11 +214,11 @@ fn refused(
         if from_box {
             chat.questions.drop(key);
             if chat.questions.draft.is_empty() {
-                chat.questions.draft = text;
+                chat.questions.draft = client_core::markdown_box::with_bullets(&text);
             }
         } else if let Some(q) = chat.questions.get(key) {
             q.refused = Some(why.clone());
-            q.draft = text;
+            q.draft = client_core::markdown_box::with_bullets(&text);
         }
     }
     shell.failure = Some(core::not_asked(&why));

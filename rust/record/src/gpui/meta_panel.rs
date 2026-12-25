@@ -699,7 +699,7 @@ impl Record {
         self.meta.restored = true;
         self.meta.input.update(cx, |input, cx| {
             revert::begin(&mut self.meta.reverting, &uuid, input.value().to_string());
-            input.set_value(text, window, cx);
+            input.set_value(client_core::markdown_box::with_bullets(&text), window, cx);
             input.focus(window, cx);
         });
         cx.notify();

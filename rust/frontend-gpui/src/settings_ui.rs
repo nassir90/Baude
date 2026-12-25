@@ -136,6 +136,8 @@ pub fn drop_row_by<H: SettingsHost>(
         choice,
         look,
     )
+    .relative()
+    .children(gpui_kit::scene::named(format!("drop-{id}")))
     .opens_on_press(open, cx.listener({
         let id = id.clone();
         move |this, _, _, cx| {
@@ -149,6 +151,7 @@ pub fn drop_row_by<H: SettingsHost>(
             .enumerate()
             .map(|(i, (label, prefix, on, value))| {
                 let save = save.clone();
+                let name = format!("opt-{id}-{label}");
                 kit::option_row(
                     SharedString::from(format!("opt-{id}-{i}")),
                     label,
@@ -156,6 +159,8 @@ pub fn drop_row_by<H: SettingsHost>(
                     on,
                     look,
                 )
+                .relative()
+                .children(gpui_kit::scene::named(name))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     *this.settings_drop() = None;
                     let value = value.clone();

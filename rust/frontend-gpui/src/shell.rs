@@ -95,6 +95,8 @@ mod md_links;
 mod prefs_kit;
 #[cfg(feature = "snapshot")]
 mod lost_answer_scene;
+#[cfg(feature = "snapshot")]
+mod theme_scene;
 mod outgoing;
 mod palette;
 use frontend_gpui::resources;
@@ -1686,6 +1688,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-edge:")) {
             shell.scene_send_edge(case.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(themes) = launch.scene.iter().find_map(|s| s.strip_prefix("theme-live:")) {
+            shell.scene_theme_live(themes.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:lost-answer:")) {

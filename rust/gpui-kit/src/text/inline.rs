@@ -80,6 +80,8 @@ pub(crate) struct InlineState {
     hovered_index: Option<usize>,
     /// The name pointed at (its address), as the app's been told.
     hovered_name: Option<SharedString>,
+    /// The pill last pressed (where it is), until the pointer's off it: its tooltip isn't shown over what it opened.
+    pressed_pill: Option<Range<usize>>,
     /// The text that actually rendering, matched with selection.
     pub(super) text: SharedString,
     pub(super) selection: Option<Selection>,
@@ -661,7 +663,9 @@ impl Element for Inline {
         }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let layout = self.styled_text.layout().clone();
-        self.tips = self.placed.iter().enumerate().flat_map(|(n, p)| p.tip(n, &self.text, &layout, self.font, window, cx)).collect();
+        let pressed = self.state.lock().unwrap().pressed_pill.clone();
+        let placed = self.placed.iter().enumerate().filter(|(_, p)| Some(&p.range) != pressed.as_ref());
+        self.tips = placed.flat_map(|(n, p)| p.tip(n, &self.text, &layout, self.font, window, cx)).collect();
         hitbox
     }
 
@@ -783,6 +787,36 @@ impl Element for Inline {
                 }
             }
         });
+        }
+
+        // (a pill pressed: gpui only takes away a tooltip that's shown, not one about to be)
+        if !self.placed.is_empty() {
+            let pills: Rc<[Range<usize>]> = self.placed.iter().map(|p| p.range.clone()).collect();
+            let under = {
+                let (hitbox, text_layout) = (hitbox.clone(), text_layout.clone());
+                move |at: Point<Pixels>, window: &Window| {
+                    let at = hitbox.is_hovered(window).then(|| text_layout.index_for_position(at).ok()).flatten()?;
+                    pills.iter().find(|pill| pill.contains(&at)).cloned()
+                }
+            };
+            let (over, state) = (under.clone(), self.state.clone());
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase.capture() && let Some(pill) = over(event.position, window) {
+                    state.lock().unwrap().pressed_pill = Some(pill);
+                    cx.notify(current_view);
+                }
+            });
+            let state = self.state.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if !phase.bubble() {
+                    return;
+                }
+                let pressed = state.lock().unwrap().pressed_pill.clone();
+                if pressed.is_some() && under(event.position, window) != pressed {
+                    state.lock().unwrap().pressed_pill = None;
+                    cx.notify(current_view);
+                }
+            });
         }
 
         // (a name pointed at, and no longer)

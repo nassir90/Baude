@@ -1,0 +1,7 @@
+{
+ "id": "C-fixes-sooner",
+ "rows": [],
+ "feature": "A platform's package reaches it without waiting for the other platforms'",
+ "check": "Given a release whose Mac package is built and whose others aren't yet, when the site is deployed, then a Mac on the older version is offered the new one within 5 minutes, and every other platform still finds the newest package it has, never an older one than it had. When the others are built and the site is deployed again, then they are offered theirs.",
+ "gpui": "cd site && node --test"
+}

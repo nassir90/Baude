@@ -35,6 +35,11 @@ const READ_MOST: usize = 12_000;
 /// The most app_index gives.
 const INDEX_MOST: usize = 12_000;
 
+/// An id for something said to Meta (say_to), its message's uuid.
+pub fn new_id() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
 /// What's said to Meta sent, by the id it has (outbox): its chat started with it (the new chat's id then), or sent to
 /// the chat it has (shown at once, as the host tells its other windows: it doesn't tell the one that sent it).
 pub async fn say_to(

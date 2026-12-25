@@ -1,0 +1,15 @@
+{
+  "id": "588-names-in-at-and-search",
+  "rows": [
+    "P161-1",
+    "P220-1",
+    "P283-1",
+    "P797-1",
+    "P841-1",
+    "P936-1"
+  ],
+  "feature": "The names of a chat's folder in the @ list and in ⌘K: live, by time, with dots while more are coming, and the chat picked lit in the left bar",
+  "check": "Given a chat in a git folder with files, branches, issues and pull requests of different ages, and Signal off, when @ is typed in the message box, then the list has the chats and the folder's files, branches, issues and pull requests, newest first, whatever kind each is (a file by when it was last changed, a branch by its last commit, an issue or pull request by its last update); ⌘K with nothing typed lists the same in the same order. While GitHub hasn't answered, what's known is already listed, and dots move at the foot of the list on the left; they go once the rest has come, which joins the list without it being closed or scrolled back to its top. Close the list while the dots move: nothing more is asked for. Typing a word that nothing has yet, with more to come, shows the dots and \"0 out of N\". The same dots and names are in Record's ⌘K and @ with a chat of that folder open. Move the pick in the @ list onto a chat: its row in the left bar is lit in the link colour, the open chat's own highlight staying; onto a file: no row is lit. In a chat whose folder is on another host, @ and ⌘K list that folder's names; picking a file shows it, picking a branch says it's on that host and can't be shown from here. In a folder of 30,000 files the list comes up at once and typing in it stays smooth. Click a Signal link whose name is in several files: its places are rows like the lists' own, the file and line first, then what it is there and its folder; picking one opens it.",
+  "gtk": "",
+  "gpui": "rust/scenes/scenes.sh SHOT=chat EXTRA=\"--scene wait:7000 --scene 'at:see @'\" (or 'palette:', 'names:places', 'names:pick=WORDS', 'names:time': frontend-gpui/src/shell/names_scene.rs); a SCENE_SETUP makes the folder a git repository and points BAUDE_GH at a script answering as GitHub does. Record: RECORD_ACT=palette record-gpui --chat TRANSCRIPT --snapshot PNG. Rendered: fix-shots names-in-lists/"
+}

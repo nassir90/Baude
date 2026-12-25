@@ -62,6 +62,8 @@ pub(super) struct Inline {
     /// (Baude) its links drawn as pills: as they're given, then as they're laid out.
     pills: Vec<(Range<usize>, Pill)>,
     placed: Vec<PlacedPill>,
+    /// Who's told of what's done to its names (LinkMark::named).
+    names: Option<super::Names>,
     /// Where its text's places went as they were written into it.
     moves: Option<Rc<Moves>>,
     tips: Vec<gpui::AnyElement>,
@@ -72,10 +74,19 @@ pub(super) struct Inline {
     ends: bool,
 }
 
+thread_local! {
+    /// The link the pointer was last pressed on, and where.
+    static PRESSED: std::cell::RefCell<Option<(Point<Pixels>, SharedString)>> = const { std::cell::RefCell::new(None) };
+    /// The name pointed at (its address), as the app's been told, and the text it's in.
+    static POINTED: std::cell::RefCell<Option<(SharedString, std::sync::Weak<Mutex<InlineState>>)>> = const { std::cell::RefCell::new(None) };
+}
+
 /// The inline text state, used RefCell to keep the selection state.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct InlineState {
     hovered_index: Option<usize>,
+    /// The pill last pressed (where it is), until the pointer's off it: its tooltip isn't shown over what it opened.
+    pressed_pill: Option<Range<usize>>,
     /// The text that actually rendering, matched with selection.
     pub(super) text: SharedString,
     pub(super) selection: Option<Selection>,
@@ -138,6 +149,7 @@ impl Inline {
             in_table: false,
             pills: Vec::new(),
             placed: Vec::new(),
+            names: None,
             moves: None,
             tips: Vec::new(),
             font: px(0.),
@@ -174,10 +186,9 @@ impl Inline {
         self
     }
 
-    /// (Baude) Pills already written into its text (place_pills).
-    pub(super) fn placed(mut self, placed: Vec<PlacedPill>, moves: Option<Rc<Moves>>) -> Self {
-        self.placed = placed;
-        self.moves = moves;
+    /// (Baude) Who's told of what's done to its links that are names.
+    pub(super) fn names(mut self, names: Option<super::Names>) -> Self {
+        self.names = names;
         self
     }
 
@@ -219,6 +230,11 @@ impl Inline {
                     if to > from {
                         let look = if from < range.start || from >= range.end {
                             h
+                        } else if pill.pill.patch.is_none() {
+                            // (a plain name: in its own look, what's before and after it in the line's)
+                            if words.contains(&from) { h } else {
+                                HighlightStyle { color: Some(style.color.opacity(0.6)), background_color: None, underline: None, strikethrough: None, ..h }
+                            }
                         } else {
                             let strikethrough = struck.filter(|_| words.contains(&from));
                             HighlightStyle { color: Some(pill.pill.ink), background_color: None, underline: None, strikethrough, ..h }
@@ -229,7 +245,15 @@ impl Inline {
                 }
             }
             self.highlights = looks;
-            self.mono.retain(|r| r.end <= range.start || range.end <= r.start);
+            let plain = pill.pill.patch.is_none();
+            self.mono = std::mem::take(&mut self.mono).into_iter().flat_map(|r| {
+                if r.end <= range.start || range.end <= r.start {
+                    return [r, 0..0];
+                }
+                // (a plain name's words in the letters they were in; nothing else of a pill is code)
+                let kept = if plain { r.start.max(words.start)..r.end.min(words.end) } else { 0..0 };
+                [kept, 0..0]
+            }).filter(|r| !r.is_empty()).collect();
         }
         let mut state = self.state.lock().unwrap();
         state.set_text(self.text.clone());
@@ -644,7 +668,9 @@ impl Element for Inline {
         }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let layout = self.styled_text.layout().clone();
-        self.tips = self.placed.iter().enumerate().flat_map(|(n, p)| p.tip(n, &self.text, &layout, self.font, window, cx)).collect();
+        let pressed = self.state.lock().unwrap().pressed_pill.clone();
+        let placed = self.placed.iter().enumerate().filter(|(_, p)| Some(&p.range) != pressed.as_ref());
+        self.tips = placed.flat_map(|(n, p)| p.tip(n, &self.text, &layout, self.font, window, cx)).collect();
         hitbox
     }
 
@@ -729,15 +755,18 @@ impl Element for Inline {
             window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
         }
 
-        // (the words looked for (find), each match in found's tint, the current one's stronger: hooks::set_find)
-        if let Some(marks) = super::hooks::find_marks(window.window_handle().window_id()) {
-            let current_here = marks.current_in.is_some_and(|b| b.contains(&bounds.origin) || b.contains(&point(bounds.left(), bounds.bottom() - px(1.))));
+        // (the words looked for (find), each match in found's tint, the current one's stronger: found.rs)
+        if let Some(words) = super::found::words() {
             // (looked for in its links' own words, as they're counted, and marked where those are now)
             let looked_in = self.moves.as_ref().map_or(&self.text, |m| m.was());
-            for (start, end) in occurrences(looked_in, &marks.words) {
+            for (start, end) in occurrences(looked_in, &words) {
                 let Range { start, end } = self.moves.as_ref().map_or(start..end, |m| m.range(&(start..end)));
-                let current = current_here && super::hooks::next_in_current(window.window_handle().window_id()) == marks.current_n;
-                self.paint_range(start, end, if current { marks.current } else { marks.found }, &text_layout, &bounds, window);
+                let line = text_layout.line_height();
+                let top = text_layout.position_for_index(start).unwrap_or(bounds.origin);
+                let foot = text_layout.position_for_index(end).unwrap_or(top);
+                let at = Bounds::from_corners(top, point(foot.x.max(top.x), foot.y + line));
+                let tint = super::found::paint_match(at);
+                self.paint_range(start, end, tint, &text_layout, &bounds, window);
             }
         }
         if let Some(selection) = &state.selection {
@@ -765,18 +794,96 @@ impl Element for Inline {
         });
         }
 
+        // (a pill pressed: gpui only takes away a tooltip that's shown, not one about to be)
+        if !self.placed.is_empty() {
+            let pills: Rc<[Range<usize>]> = self.placed.iter().map(|p| p.range.clone()).collect();
+            let under = {
+                let (hitbox, text_layout) = (hitbox.clone(), text_layout.clone());
+                move |at: Point<Pixels>, window: &Window| {
+                    let at = hitbox.is_hovered(window).then(|| text_layout.index_for_position(at).ok()).flatten()?;
+                    pills.iter().find(|pill| pill.contains(&at)).cloned()
+                }
+            };
+            let (over, state) = (under.clone(), self.state.clone());
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, cx| {
+                if phase.capture() && let Some(pill) = over(event.position, window) {
+                    state.lock().unwrap().pressed_pill = Some(pill);
+                    cx.notify(current_view);
+                }
+            });
+            let state = self.state.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if !phase.bubble() {
+                    return;
+                }
+                let pressed = state.lock().unwrap().pressed_pill.clone();
+                if pressed.is_some() && under(event.position, window) != pressed {
+                    state.lock().unwrap().pressed_pill = None;
+                    cx.notify(current_view);
+                }
+            });
+        }
+
+        // (a name pointed at, and no longer: that of a text since read again, by the next one that has names)
+        if let Some(names) = self.names.clone().filter(|_| self.links.iter().any(|(_, link)| link.named)) {
+            window.on_mouse_event({
+                let (hitbox, links, text_layout, state) = (hitbox.clone(), self.links.clone(), text_layout.clone(), self.state.clone());
+                move |event: &MouseMoveEvent, phase, window, cx| {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    let now = hitbox.is_hovered(window).then(|| Self::link_for_position(&text_layout, &links, event.position)).flatten();
+                    let now = now.filter(|link| link.named).map(|link| link.url);
+                    let here = Arc::downgrade(&state);
+                    let was = POINTED.with_borrow_mut(|pointed| {
+                        let ours = |(_, whose): &mut (_, std::sync::Weak<_>)| whose.ptr_eq(&here) || whose.strong_count() == 0;
+                        let was = pointed.take_if(ours).map(|(url, _)| url);
+                        if let Some(url) = &now {
+                            *pointed = Some((url.clone(), here.clone()));
+                        }
+                        was
+                    });
+                    if was != now {
+                        was.into_iter().for_each(|url| (names.told)(super::NameEvent::Left(&url), window, cx));
+                        now.into_iter().for_each(|url| (names.told)(super::NameEvent::Entered(&url), window, cx));
+                    }
+                }
+            });
+        }
+
+        // (the link pressed, which is the one a click opens: not one the pointer's only let go of over, nor one under
+        // something that's over the text)
+        if !self.links.is_empty() {
+            let (hitbox, links, text_layout) = (hitbox.clone(), self.links.clone(), text_layout.clone());
+            window.on_mouse_event(move |event: &gpui::MouseDownEvent, phase, window, _| {
+                if !phase.capture() {
+                    return;
+                }
+                let link = hitbox.is_hovered(window).then(|| Self::link_for_position(&text_layout, &links, event.position)).flatten();
+                PRESSED.with_borrow_mut(|pressed| {
+                    // (each text hears of each press: another's link pressed is left)
+                    pressed.take_if(|(at, _)| *at != event.position);
+                    if let Some(link) = link {
+                        *pressed = Some((event.position, link.url));
+                    }
+                });
+            });
+        }
+
         // (a link right-clicked: the app's menu for it, if it has one (a file's))
         if !self.links.is_empty() {
             window.on_mouse_event({
-                let links = self.links.clone();
-                let text_layout = text_layout.clone();
+                let (links, names) = (self.links.clone(), self.names.clone());
+                let (hitbox, text_layout) = (hitbox.clone(), text_layout.clone());
                 move |event: &gpui::MouseDownEvent, phase, window, cx| {
-                    if event.button != gpui::MouseButton::Right || !seen.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Right || !hitbox.is_hovered(window) || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
-                    if let Some(link) = Self::link_for_position(&text_layout, &links, event.position)
-                        && super::hooks::link_menu(&link.url, event.position, window, cx)
-                    {
+                    let Some(link) = Self::link_for_position(&text_layout, &links, event.position) else { return };
+                    if let Some(names) = names.as_ref().filter(|_| link.named) {
+                        cx.stop_propagation();
+                        (names.told)(super::NameEvent::Asked(&link.url, event.position), window, cx);
+                    } else if super::hooks::link_menu(&link.url, event.position, window, cx) {
                         cx.stop_propagation();
                     }
                 }
@@ -786,16 +893,17 @@ impl Element for Inline {
         if !is_selection {
             // click to open link
             window.on_mouse_event({
-                let links = self.links.clone();
-                let text_layout = text_layout.clone();
+                let (links, names) = (self.links.clone(), self.names.clone());
+                let (hitbox, text_layout) = (hitbox.clone(), text_layout.clone());
 
                 move |event: &MouseUpEvent, phase, window, cx| {
-                    if event.button != gpui::MouseButton::Left || !seen.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left || !hitbox.is_hovered(window) || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
                     if let Some(link) =
                         Self::link_for_position(&text_layout, &links, event.position)
+                            .filter(|link| PRESSED.with_borrow(|pressed| pressed.as_ref().is_some_and(|(_, url)| *url == link.url)))
                     {
                         if (event.modifiers.platform || event.modifiers.control)
                             && text_layout.index_for_position(event.position).is_ok_and(|i| marked.iter().any(|r| r.contains(&i)))
@@ -803,6 +911,9 @@ impl Element for Inline {
                             return;
                         }
                         cx.stop_propagation();
+                        if let Some(names) = names.as_ref().filter(|_| link.named) {
+                            return (names.told)(super::NameEvent::Clicked(&link.url, event.position), window, cx);
+                        }
                         // (the app's own links, a file's at its line, opened by it; anything else as an address)
                         if !super::hooks::open_link(&link.url, window, cx) {
                             cx.open_url(&link.url);

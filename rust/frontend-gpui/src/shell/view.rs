@@ -185,7 +185,14 @@ impl Shell {
             self.composer.update(cx, |i, cx| i.focus(window, cx));
             return true;
         }
-        if self.picks.clear() || (self.reverting.is_some() && self.cancel_revert(window, cx))
+        // (what has the keys first: a find bar, a side question's thread)
+        if self.escape_find(window, cx) || super::side_panel::lists::escape(self, window, cx) {
+            return true;
+        }
+        let meta_shown = self.aside == Some(super::Aside::Meta);
+        if self.picks.clear()
+            || (meta_shown && self.meta_cancel_revert(window, cx))
+            || (!meta_shown && self.reverting.is_some() && self.cancel_revert(window, cx))
             || self.inbox_clear_selection()
         {
             return true;
@@ -208,8 +215,8 @@ impl Shell {
         // (a press alone selects nothing, and one on a picture never tells the chat it was let go of)
         if self.chat_sel.as_ref().is_some_and(|s| s.selects()) {
             self.chat_sel_clear(cx);
-        } else if self.find.is_some() {
-            self.find_close(cx);
+        } else if let Some(find) = if self.pane() == super::chat_select::SelPane::Meta { self.meta.find.clone() } else { self.find.clone() } {
+            find.update(cx, |find, cx| find.close(window, cx));
         } else {
             return modifiers == gpui::Modifiers::default() && self.escape_dictation(window, cx);
         }
@@ -398,10 +405,6 @@ impl Render for Shell {
                 );
             }
         }
-        // (find's marks: each match in found.match's tint, the current one in found.current's, drawn by the views
-        // themselves (gpui-kit's set_find); none while the chat isn't what's shown, or find's closed)
-        let chat_shown = self.aside.is_none() && !self.view.inbox_open;
-        gpui_kit::text::set_find(window.window_handle().window_id(), chat_shown.then(|| self.find_marks(cx)).flatten());
         // (claude's questions' forms, for the cards that show them)
         self.make_question_forms(window, cx);
         // (the drag scene: a drag between two points, 7 s after the chat's drawn; what ⌘C would copy said once drawn)
@@ -1738,6 +1741,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         // (the chats open in the wells besides the active one: each pane's own open chat, marked in the list)
+        let lit_chat = self.lit_chat().cloned();
         let in_panes: Vec<client_core::state::HostItem> = {
             let active = self.active_well();
             let mut ids: Vec<_> = self.wells.iter().map(|w| w.id).collect();
@@ -2047,6 +2051,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
                 // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
                 let in_pane = !active && in_panes.contains(chat);
+                // (picked in ⌘K or the @ list: which of these it is)
+                let lit = lit_chat.as_ref() == Some(chat);
                 const SELECTED: &[&str] = &["selected"];
                 let list = Node::new("list", &["navigation-sidebar"]);
                 let chat_node = Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] });
@@ -2337,6 +2343,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .when_some(css.rest.color, |el, color| el.text_color(hsla(color)))
                             .hover(|s| s.bg(theme.foreground.opacity(0.05)))
                     };
+                    // (over what the row has: the open chat may be the one picked)
+                    let inner = inner.when(lit, |el| {
+                        let tint = div().absolute().inset_0().rounded(px(if is_bot { 10. } else { 6. })).bg(theme.link.opacity(0.16));
+                        el.relative().child(tint)
+                    });
                     // (each row a row's space below the last, its tree's lines drawn over the gap between them)
                     tree::wrap(rowed(inner).child(line).into_any_element(), geometry.segments(height, line_colour))
                 });
@@ -2918,8 +2929,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .filter(|r| self.view.selected_chat.as_ref() == Some(&r.chat))
             .and_then(|r| own.iter().find(|(_, u)| u.as_str() == r.uuid.as_ref()).map(|(i, _)| *i));
         let reverter = cx.entity().downgrade();
-        let revert_tip = say("chat_turns.revert", &[]);
-        let fg = theme.foreground;
+        self.find_read(hidden_from, window, cx);
+        let find = self.find.clone();
         // Trim after layout, when the list knows the closed card's height.
         // Scrolling up or incoming text consumes the remaining space.
         // GPUI skips painting if padding fills the viewport. Keep a pixel
@@ -2983,58 +2994,31 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             let Some(block) = shown.get(index) else {
                 return div().into_any_element();
             };
+            let found = |item: AnyElement, cx: &App| match &find {
+                Some(find) => find.read(cx).mark(index, item, cx),
+                None => item,
+            };
             if can_revert && let Some(uuid) = own.get(&index).cloned() {
                 let turn = std::sync::Arc::clone(block);
                 let group = SharedString::from(format!("own-turn-{well}-{uuid}"));
-                let fade = window.use_keyed_state(group.clone(), cx, |_, _| super::revert::HoverFade::default());
-                let over = fade.read(cx).over;
-                let (opacity, moving) = fade.read(cx).sample(std::time::Instant::now(), cx.reduce_motion());
-                if moving {
-                    window.request_animation_frame();
-                }
-                let (weak, tip) = (reverter.clone(), revert_tip.clone());
-                // (⟳ just outside the bubble, on its left, level with its foot, shown as the pointer's over the message: the
-                // bubble against the chat's right edge as every other's)
-                // (centred on the bubble's last line: its padding at its foot and half a line up (UserTurn.show_revert))
-                let foot = (8. + f32::from(window.line_height()) * item_metrics.body / 14. / 2. - 12.).max(0.);
-                let button = div()
-                            .id(("revert", keys.get(index).copied().unwrap_or(index)))
-                            .size(px(24.))
-                            .mb(px(foot))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded_full()
-                            .opacity(opacity)
-                            // (its icon 12 px in its 24 px round, as the queued messages' ✕ ↑ ⟳ beside it: BaudeInternal#698)
-                            .child(svg().path("adwaita/view-refresh-symbolic.svg").size(px(12.)).flex_shrink_0().text_color(fg.opacity(0.6)))
-                            .when(over, |button| button
-                                .cursor_pointer()
-                                .hover(|s| s.bg(fg.opacity(0.08)))
-                                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                                .on_click(move |_, window, cx| {
-                                    let ChatBlock::User(text) = turn.as_ref() else { return };
-                                    let _ = weak.update(cx, |this, cx| {
-                                        this.activate_well(well, false, window, cx);
-                                        if this.active_well() == well && this.revert_targets.get(&index) == Some(&uuid) {
-                                            this.start_revert(uuid.clone(), text.clone(), window, cx);
-                                        }
-                                    });
-                                })
-                            );
-                let item = transcript_item_beside(
-                    &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark,
-                    Some(button.into_any_element()), window, cx,
-                );
-                let row = div().id(group).w_full().child(item).on_hover(move |over, _, cx| {
-                    let reduced = cx.reduce_motion();
-                    fade.update(cx, |fade, cx| {
-                        fade.set(*over, std::time::Instant::now(), reduced);
-                        cx.notify();
+                let weak = reverter.clone();
+                let revert = move |window: &mut Window, cx: &mut App| {
+                    let ChatBlock::User(text) = turn.as_ref() else { return };
+                    let _ = weak.update(cx, |this, cx| {
+                        this.activate_well(well, false, window, cx);
+                        if this.active_well() == well && this.revert_targets.get(&index) == Some(&uuid) {
+                            this.start_revert(uuid.clone(), text.clone(), window, cx);
+                        }
                     });
+                };
+                let row = frontend_gpui::own_turn::own_turn(group, item_metrics.body, revert, window, cx, |button, window, cx| {
+                    transcript_item_beside(
+                        &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark,
+                        Some(button), window, cx,
+                    )
                 });
-                return with_tail(row.into_any_element(), window, cx);
+                let row = found(row, cx);
+                return with_tail(row, window, cx);
             }
             // Hide only the duplicate error. Queued turns still belong
             // below the last row, even when the sign-in card replaces it.
@@ -3045,6 +3029,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     &item_skin, block, index, keys.get(index).copied().unwrap_or(index), &disclosed, &asks, &entity, item_metrics, dark, window, cx,
                 )
             };
+            let item = found(item, cx);
             with_tail(item, window, cx)
         }))
         .flex_1()
@@ -3301,7 +3286,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         #[cfg(feature = "snapshot")]
         let shown = if self.scene_next_turn { client_core::dots::DotsClock::next_turn_scene() } else { shown };
         self.tick_dots(shown, cx);
-        let dots = dots_row(shown, cx);
+        let dots = frontend_gpui::ui::dots_row(shown, cx);
         let mut details = self.mode_notices();
         if let Some(error) = self.unread().or_else(|| self.failure.clone()) {
             // (a start on the host picked that failed: said quietly, as a host's state is)
@@ -3380,7 +3365,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let unplaced = self.unplaced_ask_cards(&self.chat_asks(), &self.shown, metrics, cx);
         // Find owns focus even while an empty chat is still loading.
         inside = inside
-            .children(self.find_bar(cx))
+            .children(self.find.clone())
             .child(if empty {
                 let greeting = skin.look.greets.then(|| {
                     let hour = jiff::Zoned::now().hour();
@@ -3602,28 +3587,6 @@ pub(super) fn context_meter(
                 .text_color(theme.muted_foreground)
                 .child(meter_text),
         )
-}
-
-/// The working dots (client_core::dots), all three laid out, the rest see-through, so what's after them doesn't move.
-pub(super) fn dots_row(shown: client_core::dots::Dots, cx: &App) -> Div {
-    let theme = cx.theme();
-    let dot_colour = match shown {
-        client_core::dots::Dots::Asking => theme.warning,
-        client_core::dots::Dots::Quiet(_) => theme.muted_foreground.opacity(0.6),
-        _ => theme.muted_foreground,
-    };
-    let lit = match shown {
-        client_core::dots::Dots::None => 0,
-        client_core::dots::Dots::Asking => 1,
-        client_core::dots::Dots::Working(n) => usize::from(n.min(3)),
-        client_core::dots::Dots::Quiet(_) => 3,
-    };
-    row().w(px(22.)).children((0..3).map(|i| {
-        div()
-            .text_color(dot_colour)
-            .when(i >= lit, |el| el.opacity(0.))
-            .child(if matches!(shown, client_core::dots::Dots::Asking) { "●" } else { "•" })
-    }))
 }
 
 impl Shell {
@@ -3942,9 +3905,6 @@ pub(super) fn transcript_item_beside(
         ChatBlock::Reply(text) => {
             let decorated = artifact_links(text, &asks.publications);
             let text = decorated.as_ref();
-            let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
-                markdown_as((id, key).into(), md, window, cx).into_any_element()
-            };
             // (in the skin's reply font where it names one: Claude's replies in its serif, as claude.ai sets them)
             let reply_font = skin.font("reply");
             // (the files it links shown with it, its text then drawn a piece at a time: linked_media)
@@ -3955,22 +3915,19 @@ pub(super) fn transcript_item_beside(
                 shell,
                 &mut |n, piece, cx| {
                     let key = frontend_gpui::ui::hash(&(key, n)) as usize;
-                    let draw = |id: gpui::SharedString, md: &str, window: &mut Window, cx: &mut App| {
-                        markdown_as((id, key).into(), md, window, cx).into_any_element()
-                    };
-                    super::side_panel::signal::reply(piece, key, shell, metrics, None, &draw, window, cx)
-                        .map_or_else(|| markdown_as(("reply", key).into(), piece, window, cx).into_any_element(), IntoElement::into_any_element)
+                    let names = super::side_panel::signal::names(piece, shell, cx);
+                    markdown_as(("reply", key).into(), piece, window, cx).names(names).into_any_element()
                 },
                 cx,
             );
-            if let Some(pieces) = pieces {
-                column().when_some(reply_font, |el, f| el.font_family(f)).child(pieces)
-            } else {
-                match super::side_panel::signal::reply(text, key, shell, metrics, None, &draw, window, cx) {
-                    Some(linked) => column().when_some(reply_font, |el, f| el.font_family(f)).child(linked),
-                    None => column().when_some(reply_font, |el, f| el.font_family(f)).child(markdown("reply", text, window, cx)),
+            let said = match pieces {
+                Some(pieces) => pieces.into_any_element(),
+                None => {
+                    let names = super::side_panel::signal::names(text, shell, cx);
+                    markdown("reply", text, window, cx).names(names).into_any_element()
                 }
-            }
+            };
+            column().when_some(reply_font, |el, f| el.font_family(f)).child(said)
         }
         // (the pictures sent with a message, on your side, as a tool's are drawn: tool_cards::sent_pictures)
         ChatBlock::Pictures(images) => row().justify_end().child(super::tool_cards::sent_pictures(images, &cards, cx)),
@@ -4024,7 +3981,9 @@ pub(super) fn transcript_item_beside(
                 row()
                     .flex_wrap()
                     .child(div().font_weight(FontWeight::BOLD).child(note.what.clone()))
-                    .child(format!("\u{a0}· {} — {}", note.desc, note.ending)),
+                    .child(div().min_w_0().child(gpui_kit::text::findable(
+                        ("task-note", key), super::find::task_note(note),
+                    ))),
             ),
         // (Claude Code's own event, a commit or push among them: one quiet line, a repository change's "Show in Git"
         // beside it, the Git page at its branch)
@@ -4042,7 +4001,7 @@ pub(super) fn transcript_item_beside(
                 row()
                     .flex_wrap()
                     .gap(px(8.))
-                    .child(div().opacity(0.6).child(said))
+                    .child(div().min_w_0().opacity(0.6).child(gpui_kit::text::findable(("note", key), said)))
                     .when_some(trust.filter(|_| trusted != Some(true)), |el, ask| {
                         let (shell, asked) = (shell.clone(), trusted == Some(false));
                         el.child(
@@ -4180,8 +4139,8 @@ pub(super) fn transcript_item_beside(
                 .mx(px(11.))
                 .flex_wrap()
                 .text_color(theme.danger)
-                .children(bold.map(|b| div().font_weight(FontWeight::BOLD).child(b)))
-                .child(rest)
+                .children(bold.map(|b| div().font_weight(FontWeight::BOLD).child(gpui_kit::text::findable(("api-error-kind", key), b))))
+                .child(div().min_w_0().child(gpui_kit::text::findable(("api-error", key), rest)))
         }
         ChatBlock::Interrupted => div().opacity(0.6).text_size(px(metrics.body * 0.85)).child(say("chat_notes.interrupted", &[])),
         ChatBlock::Tool(tool) => column().child(super::tool_cards::tool_card(tool, &cards, window, cx)),
@@ -4198,6 +4157,7 @@ pub(super) fn transcript_item_beside(
         .into_any_element()
 }
 
+/// What a compaction's summary's open state is kept by, and a folded note's.
 /// Something folded under its heading (Gtk.Expander's): a quiet line, its arrow › closed and ⌄ open; opened, its text
 /// as Markdown under it, indented (compact.indent), made only while it's open. key: its open state's in disclosed.
 #[allow(clippy::too_many_arguments)]

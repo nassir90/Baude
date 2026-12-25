@@ -46,8 +46,8 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
 }
 
 /// BAUDE_POINTER: the mouse and keys used just before the shot, each step drawn: "left@X:Y" or "right@X:Y" (the button
-/// down there), "X:Y" (moved there, the button as it is), "up" (let go of there), "key=r" (pressed). Of a menu opened,
-/// dragged to an item and let go of: "left@80:20 120:90 up".
+/// down there), "X:Y" (moved there, the button as it is), "up" (let go of there), "key=r", "key=cmd-f" or "key=shift-enter" (pressed),
+/// "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
 pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     use gpui::{Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
     let steps = std::env::var("BAUDE_POINTER").unwrap_or_default();
@@ -57,6 +57,11 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     }
     let (mut at, mut held) = (point(px(0.), px(0.)), None);
     let modifiers = Modifiers::default();
+    // (all of it: what's animating asks for its next frame, which none comes for in a window drawn by hand)
+    let drawn = |_: gpui::AnyView, window: &mut gpui::Window, cx: &mut gpui::App| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    };
     for step in steps.split_whitespace() {
         let events = if let Some((button, to)) = step.split_once('@') {
             let button = if button == "right" { MouseButton::Right } else { MouseButton::Left };
@@ -68,8 +73,17 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             let button = held.take().unwrap_or(MouseButton::Left);
             vec![PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 })]
         } else if let Some(key) = step.strip_prefix("key=") {
-            let key = Keystroke { key: key.to_owned(), key_char: Some(key.to_owned()), modifiers };
+            let (platform, key) = key.strip_prefix("cmd-").map_or((false, key), |key| (true, key));
+            let (shift, key) = key.strip_prefix("shift-").map_or((false, key), |key| (true, key));
+            let key_char = (!platform && key.chars().count() == 1).then(|| key.to_owned());
+            let key = Keystroke { key: key.to_owned(), key_char, modifiers: Modifiers { platform, shift, ..modifiers } };
             let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
+            vec![]
+        } else if let Some(ms) = step.strip_prefix("wait=").and_then(|ms| ms.parse::<u64>().ok()) {
+            for _ in 0..ms / 100 {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let _ = cx.update_window(window, drawn);
+            }
             vec![]
         } else {
             at = place(step).unwrap_or(at);
@@ -80,7 +94,7 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
         }
         for _ in 0..4 {
             cx.background_executor().timer(Duration::from_millis(100)).await;
-            let _ = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
+            let _ = cx.update_window(window, drawn);
         }
     }
 }

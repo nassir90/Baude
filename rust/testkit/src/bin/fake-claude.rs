@@ -118,7 +118,11 @@ impl Fake {
         }
     }
 
-    fn out(&mut self, obj: Value) {
+    fn out(&mut self, mut obj: Value) {
+        // (a message is told by the uuid its transcript keeps it by)
+        if matches!(obj["type"].as_str(), Some("assistant" | "user")) && obj["uuid"].is_null() {
+            obj["uuid"] = json!(uuid::Uuid::new_v4().to_string());
+        }
         let mut stdout = std::io::stdout().lock();
         if obj["type"] == "result" {
             let _ = writeln!(stdout, "{}", self.rate_limit_event());
@@ -136,7 +140,7 @@ impl Fake {
             }
             Some(kind @ ("assistant" | "user")) => {
                 let kind = kind.to_owned();
-                self.keep(&kind, &obj["message"], &[]);
+                self.keep(&kind, &obj["message"], &[("uuid", obj["uuid"].clone())]);
             }
             Some("result") if !self.said_text.is_empty() => {
                 self.keep(
@@ -266,6 +270,7 @@ impl Fake {
                 }
                 json!({})
             }
+            "rewind_conversation" => self.rewind(req["target_message_uuid"].as_str().unwrap_or_default()),
             _ => json!({}),
         };
         self.out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": resp}}));
@@ -282,6 +287,30 @@ impl Fake {
             }
             _ => {}
         }
+    }
+
+    /// A message taken back with all after it: said in the transcript as claude does, by the last record it keeps.
+    fn rewind(&self, target: &str) -> Value {
+        if has("--no-session-persistence") {
+            return json!({"rewound": true});
+        }
+        let Some(file) = Self::kept_in().map(|f| f.join(format!("{}.jsonl", self.session))) else {
+            return json!({"rewound": false, "error": "no transcript is kept"});
+        };
+        let mut kept = Value::Null;
+        for line in fs::read_to_string(&file).unwrap_or_default().lines() {
+            let id = serde_json::from_str::<Value>(line).map(|r| r["uuid"].clone()).unwrap_or_default();
+            if id == target {
+                if let Ok(mut f) = OpenOptions::new().append(true).open(&file) {
+                    let _ = writeln!(f, "{}", json!({"type": "last-prompt", "rewound": true, "leafUuid": kept, "sessionId": self.session}));
+                }
+                return json!({"rewound": true});
+            }
+            if !id.is_null() {
+                kept = id;
+            }
+        }
+        json!({"rewound": false, "error": "the message isn't in the conversation"})
     }
 
     fn can_bypass(&self) -> bool {
@@ -743,10 +772,9 @@ fn main() {
                 (true, Some(r)) => format!("forked from {r}"),
                 _ => "no context".to_owned(),
             };
-            fake.say(
-                &format!("Side answer ({from}) to: {question}"),
-                &format!("btw{turns}"),
-            );
+            let known = answers.iter().find(|(k, _)| question.contains(k.as_str())).map(|(_, a)| a.clone());
+            let answer = known.unwrap_or_else(|| format!("Side answer ({from}) to: {question}"));
+            fake.say(&answer, &format!("btw{turns}"));
             fake.result("side answer");
         } else if let Some((_, a)) = answers.iter().find(|(k, _)| text.contains(k.as_str())) {
             let a = a.clone();

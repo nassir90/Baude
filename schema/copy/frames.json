@@ -15,6 +15,8 @@
     "choose_host": "Choose a host first",
     "unknown_view": "Unknown frame view",
     "window_closed": "Baude window closed",
-    "terminal_n": "Terminal {$n}"
+    "terminal_n": "Terminal {$n}",
+    "add_terminal": "+ Terminal",
+    "add_tab": "+ Tab"
   }
 }

@@ -2495,7 +2495,7 @@ impl Record {
                                 ),
                         )
                         .when(now - s.mtime < 180.0, |el| {
-                            el.child(div().text_xs().text_color(cx.theme().success).child("live"))
+                            el.child(div().text_xs().text_color(cx.theme().success).child(say("record.live", &[])))
                         })
                         .cursor_pointer().on_click(move |_, window, cx| {
                             let path = path.to_string_lossy().into_owned();

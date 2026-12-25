@@ -2437,7 +2437,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let input = Input::new(field).appearance(false).px(px(0.)).py(px(inset));
         let caption = self.caption(meta);
         if !self.drawing_inactive && field.read(cx).value().is_empty() && !caption.trim().is_empty() {
-            let shown = self.voice.caption_field(caption, window, cx);
+            let shown = self.voice.caption_field(&caption, window, cx);
             let shown = Input::new(&shown).appearance(false).px(px(0.)).py(px(inset));
             return div().relative().w_full()
                 .child(div().text_color(cx.theme().muted_foreground).child(corner.wrap(shown, px(0.), cx)))
@@ -2840,7 +2840,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         .hover(|s| s.bg(theme.danger.opacity(0.32)))
                         .child(tinted("adwaita/media-playback-stop-symbolic.svg", theme.danger))
                         .tooltip(|window, cx| {
-                            gpui_kit::tooltip::Tooltip::new(format!("{} · Hold Space for voice", say("composer.stop", &[]))).build(window, cx)
+                            gpui_kit::tooltip::Tooltip::new(say("voice.stop_hold", &[("stop", say("composer.stop", &[]).into())])).build(window, cx)
                         })
                         .on_click(cx.listener(|this, _, _, cx| this.stop_turn(cx)))
                 } else if voice {

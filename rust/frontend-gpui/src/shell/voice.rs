@@ -494,18 +494,18 @@ impl Shell {
                 && self.voice.call.as_ref().is_some_and(Call::receiving))
     }
 
-    pub(super) fn caption(&self, meta: bool) -> &str {
+    pub(super) fn caption(&self, meta: bool) -> String {
         if let Some(caption) = self.voice.scene_caption.as_deref().filter(|_| meta == self.voice.meta) {
-            return caption;
+            return caption.to_owned();
         }
         if if meta { self.voice.meta } else { self.voice_here() } {
             let preview = self.voice.controls.preview.text();
             if meta && let Some(call) = &self.voice.call {
                 return call.caption(preview);
             }
-            return preview;
+            return preview.to_owned();
         }
-        ""
+        String::new()
     }
 
     /// The window left: its keys are let go elsewhere, their key-ups never seen here.

@@ -42,6 +42,7 @@
     "send_and_go_on": "Send and keep dictating",
     "mic_off": "Turn microphone off",
     "start_choose_default": "Start voice · Hold to choose default",
-    "start_choose": "Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)"
+    "start_choose": "Start voice · Hold to choose · Hold Space to dictate (⇧ to send by itself)",
+    "stop_hold": "{$stop} · Hold Space for voice"
   }
 }

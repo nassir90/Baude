@@ -262,7 +262,7 @@ impl Render for Frame {
                             .id("split-browser")
                             .px(px(8.))
                             .cursor_pointer()
-                            .child("+ Terminal")
+                            .child(say("frames.add_terminal", &[]))
                             .on_click(cx.listener(|this, _, w, cx| {
                                 let _ = this.add("terminal", w, cx);
                             })),
@@ -277,7 +277,7 @@ impl Render for Frame {
                         div()
                             .id("new-terminal-tab")
                             .cursor_pointer()
-                            .child("+ Tab")
+                            .child(say("frames.add_tab", &[]))
                             .on_click(move |_, _, cx| terminal.update(cx, |v, cx| v.tab(None, cx))),
                     );
             }

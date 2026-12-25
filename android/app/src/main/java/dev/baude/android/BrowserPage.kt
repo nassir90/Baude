@@ -642,8 +642,8 @@ private fun TypeRow(enabled: Boolean, call: (JSONObject) -> Unit) {
                 keyboardActions = KeyboardActions(onSend = { call(JSONObject().put("op", "key").put("keys", "Enter")); text = "" }),
                 modifier = Modifier.fillMaxWidth().focusRequester(focus))
         }
-        IconButton(Adwaita.EditClear, "Backspace", enabled = enabled) { call(JSONObject().put("op", "key").put("keys", "Backspace")) }
-        IconButton(Adwaita.Return, "Enter", enabled = enabled) {
+        IconButton(Adwaita.EditClear, Wording.PhoneKeys.backspace, enabled = enabled) { call(JSONObject().put("op", "key").put("keys", "Backspace")) }
+        IconButton(Adwaita.Return, Wording.PhoneKeys.enter, enabled = enabled) {
             call(JSONObject().put("op", "key").put("keys", "Enter")); text = "" }
     }
 }

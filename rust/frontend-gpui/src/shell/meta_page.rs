@@ -1306,7 +1306,7 @@ async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut:
 
 impl Shell{
     fn meta_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = self.caption(true).to_owned();
+        let prompt = self.caption(true);
         if prompt != self.meta.shown_hint {
             self.meta.shown_hint = prompt.to_owned();
             let hint = if prompt.is_empty() {

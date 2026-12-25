@@ -47,6 +47,7 @@
     "new_sub_page": "New sub-page",
     "sub_page_of": "of {$page}",
     "page_count": ".input {$n :number} .match $n one {{{$n} page}} * {{{$n} pages}}",
-    "no_page_named": "No page named that yet"
+    "no_page_named": "No page named that yet",
+    "live": "live"
   }
 }

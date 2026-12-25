@@ -8,7 +8,7 @@ bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${CHAT_MARKS_CASE:-}"; then
-    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark code code-wrapped cards cards-wrapped record-code record-code-wrapped code-dark cards-dark items items-dark
+    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark code code-wrapped cards cards-wrapped record-code record-code-wrapped code-dark code-dark-wrapped cards-dark cards-dark-wrapped items items-dark
     printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_MARKS_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -89,7 +89,7 @@ draw() {
     echo "$case: drawn"
 }
 theme=light
-case $case in *dark) theme=dark ;; esac
+case $case in *dark*) theme=dark ;; esac
 case $case in
     record*)
         case $case in record-summary*) export RECORD_ACT=summary:${PAST:-700} ;; esac

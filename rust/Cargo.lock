@@ -5404,6 +5404,7 @@ dependencies = [
  "tree-sitter-json",
  "unicode-segmentation",
  "uuid",
+ "windows-sys 0.61.2",
  "zed-sum-tree",
 ]
 

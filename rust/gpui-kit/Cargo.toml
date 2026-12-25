@@ -57,3 +57,7 @@ objc2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-quartz-core = { version = "0.3", default-features = false, features = ["std", "CALayer", "CAMetalLayer", "objc2-core-foundation", "objc2-metal"] }
 raw-window-handle = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+# (the system's reduce-motion setting: motion.rs)
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }

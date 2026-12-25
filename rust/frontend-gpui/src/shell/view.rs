@@ -73,10 +73,23 @@ impl Shell {
     /// The left bar's width as it's drawn now: sliding, where the slide's got to; shut, 0.
     pub(super) fn sidebar_drawn(&self) -> f32 {
         match self.sidebar_slide {
-            Some(slide) => slide.at(client_core::rt::Instant::now()) as f32,
-            None if self.sidebar => self.sidebar_width,
+            Some(slide) => (slide.at(client_core::rt::Instant::now()) as f32).min(self.sidebar_room.max(SIDEBAR_LEAST)),
+            None if self.sidebar => self.sidebar_wide(),
             None => 0.,
         }
+    }
+
+    /// As wide as the left bar is open: what it was dragged to, or what the window has room for if that's less now (the
+    /// side panel opened, the window narrowed), till it has it again.
+    fn sidebar_wide(&self) -> f32 {
+        self.sidebar_width.min(self.sidebar_room).max(SIDEBAR_LEAST)
+    }
+
+    /// What a window this wide has for the left bar: the chat at its least, beside the side panel at its own while
+    /// that's open.
+    fn room_for_sidebar(&self, window: f32) -> f32 {
+        let panel = if self.view.side_panel_open { client_core::side_panel::width::LEAST as f32 } else { 0. };
+        window - 8. - panel - frontend_gpui::side_pages::CHAT_LEAST
     }
 
     /// The left bar slid open or shut, from wherever it's got to, as the side panel is.
@@ -86,8 +99,11 @@ impl Shell {
         }
         let from = self.sidebar_drawn();
         self.sidebar = show;
-        let to = if show { self.sidebar_width } else { 0. };
-        self.sidebar_slide = Some(client_core::side_panel::slide::Slide::new(from.into(), to.into()));
+        if show {
+            self.sidebar_width = self.sidebar_after.take().unwrap_or(self.sidebar_width);
+        }
+        let to = if show { self.sidebar_wide() } else { 0. };
+        self.sidebar_slide = client_core::side_panel::slide::Slide::if_moving(from.into(), to.into(), cx.reduce_motion());
         cx.notify();
     }
 
@@ -98,6 +114,8 @@ impl Shell {
         }
         if self.sidebar_slide.is_some() {
             window.request_animation_frame();
+        } else if let Some(width) = self.sidebar_after.take() {
+            self.sidebar_width = width;
         }
         self.sidebar_shown()
     }
@@ -112,17 +130,20 @@ impl Shell {
     /// it for when it's next opened.
     pub(super) fn sidebar_dragged(&mut self, event: &gpui::DragMoveEvent<SidebarDrag>, window: &Window, cx: &mut Context<Self>) {
         let Some((x, from)) = self.sidebar_drag else { return };
-        let most = (f32::from(window.viewport_size().width) * SIDEBAR_MOST).max(SIDEBAR_LEAST);
+        let whole = f32::from(window.viewport_size().width);
+        let most = (whole * SIDEBAR_MOST).min(self.room_for_sidebar(whole)).max(SIDEBAR_LEAST);
         let want = from + f32::from(event.event.position.x) - x;
         if want <= client_core::side_panel::width::SHUT as f32 {
             if self.sidebar {
                 self.set_sidebar(false, cx);
-                self.sidebar_width = from;
+                // (once it's out of sight: its rows would move as it goes)
+                self.sidebar_after = Some(from);
             }
             return;
         }
         let to = want.clamp(SIDEBAR_LEAST, most);
         if !self.sidebar || (to - self.sidebar_width).abs() >= 0.5 {
+            self.sidebar_after = None;
             self.sidebar_width = to;
             self.set_sidebar(true, cx);
             // (still sliding open: to where the pointer has it now)
@@ -150,22 +171,9 @@ impl Shell {
         {
             return;
         }
-        let focused = window.focused(cx);
-        let lost = match &focused {
-            None => true,
-            Some(_) => !self.root_focus.contains_focused(window, cx),
-        };
-        // (read against the frame last drawn: something focused just now (⌘K's field, a menu) isn't in it yet. Lost only
-        // if it's still not drawn a draw later)
-        let was = std::mem::replace(&mut self.focus_unseen, lost.then(|| focused.clone()));
-        if !lost {
+        if !self.drawn_focus.lost(&self.root_focus, window, cx) {
             return;
         }
-        if was.as_ref() != Some(&focused) {
-            window.refresh();
-            return;
-        }
-        self.focus_unseen = None;
         let meta_here = self.voice.drawer && self.voice.drawer_frame.is_none();
         let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
@@ -219,7 +227,7 @@ impl Shell {
             return true;
         }
         // (what has the keys first: a find bar, a side question's thread)
-        if self.escape_find(window, cx) || super::side_panel::lists::escape(self, window, cx) {
+        if self.escape_find(window, cx) || super::side_panel::lists::escape(self, window, cx) || self.agent_pane_escape(window, cx) {
             return true;
         }
         let meta_shown = self.aside == Some(super::Aside::Meta);
@@ -316,8 +324,12 @@ impl Render for Shell {
             window.set_window_title(&format!("Baude · {} · {name}", say(title, &[])));
         }
         // (only where the box is what's shown: not under a page, the Inbox or a dialog)
+        let had = self.area.overlays.is_empty().then(|| self.dialog_took.take()).flatten();
         if std::mem::take(&mut self.focus_box) && self.area.overlays.is_empty() {
-            if let Some(focus) = self.lightbox_focus(window) {
+            // (what an update's dialog took the keys from, if it's still here)
+            if let Some(had) = had.filter(|had| self.root_focus.contains(had, window)) {
+                window.focus(&had, cx);
+            } else if let Some(focus) = self.lightbox_focus(window) {
                 window.focus(focus, cx);
             } else if !self.view.inbox_open && self.aside.is_none() {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));
@@ -559,6 +571,7 @@ impl Render for Shell {
             let calls = std::mem::take(&mut self.tool_scenes);
             self.meta_tools_run(calls, cx);
         }
+        self.sidebar_room = self.room_for_sidebar(f32::from(window.viewport_size().width));
         // (before the header, which has the bar's start in it once none of the left bar's drawn)
         let sidebar_shown = self.sidebar_moves(window);
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
@@ -577,7 +590,7 @@ impl Render for Shell {
                     .into_any_element(),
             }
         });
-        self.show_scene(metrics, top_gap, window);
+        self.show_scene(metrics, top_gap, window, cx);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
         // (a file asked to be shown as code (a link, the Files page, Signal): its tab, whatever's in front now)
@@ -608,7 +621,8 @@ impl Render for Shell {
             }
         }
         // (the width the panel shares with the chat: the window less the sessions sidebar and the edges)
-        let split = f32::from(window.viewport_size().width) - self.left_edge() - 8.;
+        let whole = f32::from(window.viewport_size().width);
+        let split = whole - self.left_edge() - 8.;
         let panel = self.side_panel_column(split, &skin, metrics, window, cx);
         // (a click outside an open menu closes it; the menu itself hangs from its button)
         let docker = self.docker_view(window, cx);
@@ -843,7 +857,7 @@ impl Render for Shell {
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()
                 {
-                    this.press_main(cx);
+                    this.press_main(window, cx);
                 } else if ev.keystroke.key == "enter" && !ev.is_held && !ev.keystroke.modifiers.modified() {
                     this.press_default(window, cx);
                 }
@@ -971,9 +985,10 @@ impl Shell {
     /// scene: the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
-    fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
+    fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window, cx: &gpui::App) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
+        let still = cx.reduce_motion();
         let sidebar_w = self.sidebar_shown().then(|| self.sidebar_drawn());
 let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let Some(backdrop) = self.backdrop.as_mut() else {
@@ -1060,6 +1075,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .collect();
         backdrop.show(super::scene::View {
+            still,
             size: (w.round() as u32, h.round() as u32),
             shot,
             stage: Some(stage),
@@ -1239,11 +1255,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .unwrap_or(self.draft_options.fast);
         let has_efforts = selected.is_some_and(|m| !m.efforts.is_empty());
         let local_items = self.frame.local_health.as_ref().map_or(0, |(_, h)| h.items.len());
-        let unhealthy = !self.frame.problems.is_empty() || local_items > 0;
+        // (a daemon's restart kept paused after See Thread too: said in its list, never over the window)
+        let wrong = self.frame.problems.len() + local_items + self.area.paused.len();
+        let unhealthy = wrong > 0;
         let health_tip = if unhealthy {
             say(
                 "health.tip_items",
-                &[("n", (self.frame.problems.len() + local_items).into())],
+                &[("n", wrong.into())],
             )
         } else {
             say("health.tip", &[])
@@ -1391,7 +1409,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 _ => (title_left, title_right),
             };
-            let there = (l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5;
+            let there = cx.reduce_motion() || ((l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5);
             let (l, r) = if there { (title_left, title_right) } else { (l, r) };
             self.title_glide.set(Some((l, r, width, now)));
             if !there && !self.title_gliding.replace(true) {
@@ -2428,13 +2446,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .on_mouse_down(
                 gpui::MouseButton::Left,
                 cx.listener(|this, event: &gpui::MouseDownEvent, _, _| {
-                    this.sidebar_drag = Some((f32::from(event.position.x), this.sidebar_width));
+                    this.sidebar_drag = Some((f32::from(event.position.x), this.sidebar_wide()));
                 }),
             )
             .on_drag(SidebarDrag, |_, _, _, cx: &mut App| gpui::AppContext::new(cx, |_| SidebarDragGhost));
         // (its ground: the theme's sidebar colour; a package's own CSS for it, GTK's .baude-sidebar/.session-sidebar (XP's
         // task pane: a blue gradient), over that, laid down before what's in it)
-        let ground = column().relative().w(px(self.sidebar_width)).flex_shrink_0().when(self.sidebar_full(skin), |el| el.h_full());
+        let ground = column().relative().w(px(self.sidebar_wide())).flex_shrink_0().when(self.sidebar_full(skin), |el| el.h_full());
         let ground = if skin.scened() {
             ground
         } else {
@@ -2501,6 +2519,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                     .into_any_element()
                 };
                 let mut body = column().gap(px(8.)).p(px(10.));
+                if !self.area.paused.is_empty() {
+                    let rows = self.area.paused.iter().map(|paused| {
+                        let key = paused.key().to_owned();
+                        let said = frontend_gpui::app_dialogs_ui::on_host(self, &key, client_core::restart_status::waits(true, 0));
+                        let details = super::prefs_kit::text_button(SharedString::from(format!("paused-{key}")), say("hosts.restart_details", &[]))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.menu = None;
+                                this.toast_action(super::area::ToastAction::WaitingFor(key.clone()), window, cx)
+                            }));
+                        let icon = super::prefs_kit::icon(super::prefs_kit::icon_path("media-playback-pause-symbolic"), 16.).text_color(look.fg);
+                        super::prefs_kit::action_row(said, None, vec![icon.into_any_element()], vec![details.into_any_element()], look).into_any_element()
+                    });
+                    body = body.child(super::prefs_kit::boxed(rows.collect(), look));
+                }
                 if let Some((name, health)) = self.opened_health.as_ref().or(self.frame.local_health.as_ref()).filter(|(_, h)| !h.items.is_empty()) {
                     let rows = desktop::health_rows(health).into_iter().map(|r| row_of(r.icon, r.title, r.sub)).collect();
                     body = body
@@ -2891,7 +2923,11 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             // (in 40 px steps: a line more in the box, or each frame of a resize, doesn't measure the whole list again)
             item_metrics.code_max = ((seen * 2. / 3. / 40.).floor() * 40.).max(160. * zoom);
         }
-        if self.applied_code_max.replace(Some(item_metrics.code_max)) != Some(item_metrics.code_max) {
+        // (and as its width does: the list would measure it all again anyway, but keep its place by the pixels scrolled
+        // past the top of the message there, another part of it once its lines are longer or shorter: this keeps it by
+        // how far through that message it is)
+        let turned = self.applied_room.replace(Some(room)).is_some_and(|was| was != room);
+        if self.applied_code_max.replace(Some(item_metrics.code_max)) != Some(item_metrics.code_max) || turned {
             self.list.remeasure();
         }
         let entity = cx.entity().downgrade();
@@ -3206,7 +3242,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 } else if voice {
                     let active = self.voice_here() || (self.voice.draft_target.is_none() && !self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible()));
                     let color = if self.receiving(false) { theme.primary } else { theme.muted_foreground };
-                    let strength = if active && self.voice.call.as_ref().is_some_and(|c|c.hearing()) { self.voice.controls.pulse() } else { 1. };
+                    let strength = if active && self.voice.call.as_ref().is_some_and(|c|c.hearing()) { self.voice.controls.pulse(cx.reduce_motion()) } else { 1. };
                     el.bg(color.opacity(0.14 * strength))
                         .hover(move |s| s.bg(color.opacity(0.22)))
                         .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color.opacity(strength)))
@@ -3393,17 +3429,20 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .when_some(
                 client_core::side_panel::running_line(&self.running_tasks()),
                 |el, (said, tip)| {
+                    // (cut short as the chat narrows, well before the cost and the context meter are, its cog and count
+                    // kept: they and the button's 9 px at each side and its border)
+                    let size = metrics.caption * 0.9;
+                    let least = client_core::side_panel::running_least(&said);
+                    let least = super::prefs_kit::text_width(&least, size, gpui::FontWeight::BOLD, window).ceil() + 20.;
                     el.child(
-                        // (cut short as the chat narrows, well before the cost and the context meter are, its cog and
-                        // count kept)
                         flat("tasks-indicator")
                             .flex_shrink(50.)
-                            .min_w(px(48.))
+                            .min_w(px(least))
                             .child(
                                 div()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(metrics.caption * 0.9))
+                                    .text_size(px(size))
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .child(said),
                             )
@@ -3497,6 +3536,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, ev, _, cx| this.chat_sel_up(ev, cx)))
                             .relative()
                             .child(self.with_pinned(transcript.into_any_element(), Some(well), metrics.body, cx))
+                            .children(self.reading_older().then(|| older_spinner(cx)))
                             // (after the messages: what they've selected is known once they're painted)
                             .children(self.keep_sel_ends(window))
                             // (a right-click: Copy what's selected, Select All, as GTK's selectable text has them; a
@@ -3587,7 +3627,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
 
 /// Adw.Clamp's size for its child given `width`: all of it up to `tighten`, then eased (cubic, out) up to `max`,
 /// reached at four times the gap between them past `tighten`.
-fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
+pub(super) fn clamp_width(width: f32, max: f32, tighten: f32) -> f32 {
     let lower = tighten.min(max);
     let amplitude = max.max(lower) - lower;
     if width <= lower || amplitude <= 0. {
@@ -3660,8 +3700,10 @@ impl Shell {
     pub(super) fn tick_dots(&self, shown: client_core::dots::Dots, cx: &mut Context<Self>) {
         if shown.moving() && !self.dots_ticking.get() {
             self.dots_ticking.set(true);
+            // (kept still, they're only looked at again for a turn gone quiet)
+            let step = client_core::dots::STEP * if cx.reduce_motion() { 6 } else { 1 };
             cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(client_core::dots::STEP).await;
+                cx.background_executor().timer(step).await;
                 let _ = weak.update(cx, |this, cx| {
                     this.dots_ticking.set(false);
                     cx.notify();
@@ -4251,7 +4293,15 @@ fn fold(
         .into_any_element()
 }
 
-
+/// At the chat's top while what's before it is on its way: over the chat, so nothing moves as it comes and goes.
+fn older_spinner(cx: &App) -> gpui::Div {
+    use gpui_kit::Sizable as _;
+    let theme = cx.theme();
+    div().absolute().top(px(8.)).left_0().right_0().flex().justify_center().child(
+        div().p(px(6.)).rounded_full().bg(theme.list).border_1().border_color(theme.border)
+            .child(gpui_kit::spinner::Spinner::new().small().color(theme.muted_foreground)),
+    )
+}
 
 /// What's under a message on its way (going_under), in the chat's column.
 fn under_row(under: gpui::Div, chat_h: f32, chat_max: f32) -> gpui::Div {

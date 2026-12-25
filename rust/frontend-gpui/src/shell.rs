@@ -39,6 +39,7 @@ use client_core::copy::say;
 use client_core::outbox::To;
 
 mod account_menu;
+mod agent_pane;
 mod app_dialogs;
 mod app_update;
 mod area;
@@ -81,6 +82,8 @@ mod names_scene;
 mod stream_scene;
 #[cfg(feature = "snapshot")]
 mod dictation_restart_scene;
+#[cfg(feature = "snapshot")]
+mod update_start_scene;
 #[cfg(feature = "snapshot")]
 mod notes_scene;
 mod permission_mode;
@@ -161,6 +164,8 @@ struct Launch {
     inbox: Option<client_core::restart::InboxState>,
     /// A restart's dictation, begun again once its chat's box is back (voice_restart.rs).
     dictation: Option<client_core::restart::DictationState>,
+    /// What was written in its new session as it restarted.
+    new_session: Option<String>,
 }
 
 impl Launch {
@@ -214,9 +219,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         command.run()?;
         return Ok(());
     }
+    // (a newer version put in place while this one was closed: that one opened, not a shot's or a scene's)
+    if launch.snapshot.is_none() && launch.scene.is_empty() {
+        client_core::app_start::onto_newer();
+    }
     // (the commands in ~/.local/bin written again from this app's programs as it starts: Emission and the others
-    // always found, never said not to be installed)
+    // always found, never said not to be installed; a new version's once it's confirmed: app_start.rs)
     std::thread::spawn(|| {
+        if client_core::app_start::unconfirmed(client_core::app_update::App::Gpui) {
+            return;
+        }
         if let Err(e) = client_core::app_list::refresh_bins() {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
@@ -243,6 +255,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 frontend_gpui::notices::identify(&frontend_gpui::notices::BAUDE, cx);
             }
             gpui_kit::init(cx);
+            gpui_kit::motion::follow(cx);
             frontend_gpui::picture::init(cx);
             // (images from the web fetched: without a client every one's an error, and nothing's drawn)
             cx.set_http_client(frontend_gpui::http::Client::new());
@@ -293,6 +306,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 launch.layout = first.layout();
                 launch.inbox = first.inbox;
                 launch.dictation = first.dictation;
+                launch.new_session = first.new_session;
             }
             let theme_path = launch.theme.clone();
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
@@ -301,6 +315,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Some(kept) => restored_bounds(kept, bounds, cx),
                 None => WindowBounds::Windowed(bounds),
             };
+            app_update::keep_at_quit(cx);
             let opening = open_shell(launch, package, runtime, network, first_bounds, cx);
             // (after a restart: the windows it had besides the first, each with its chat, folder, size and panel;
             // opened after the first, so it's still the one that answers Meta's tools)
@@ -317,6 +332,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     layout: other.layout(),
                     inbox: other.inbox.clone(),
                     dictation: other.dictation.clone(),
+                    new_session: other.new_session.clone(),
                     ..Launch::default()
                 };
                 let bounds = restored_bounds(&other, bounds, cx);
@@ -330,13 +346,22 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // put behind the window it was started from)
                 None => cx
                     .spawn(async move |cx| match opening.await {
-                        Ok(_) if scene_restarts() => {}
                         Ok(window) => cx.update(|cx| {
+                            app_update::watch_start(cx);
+                            if scene_restarts() {
+                                return;
+                            }
                             cx.activate(true);
                             let _ = window.update(cx, |_, window, _| window.activate_window());
                             client_core::dock::bring_to_front();
                         }),
-                        Err(error) => eprintln!("baude: the window: {error}"),
+                        Err(error) => {
+                            eprintln!("baude: the window: {error}");
+                            // (a new version that can't open one: ended, so the one before comes back)
+                            if client_core::app_start::unconfirmed(client_core::app_update::App::Gpui) {
+                                std::process::exit(1);
+                            }
+                        }
                     })
                     .detach(),
             }
@@ -494,10 +519,10 @@ fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gp
 }
 
 /// A Baude window: its shell over the network every window of the app shares.
-/// Whether this process is a dictation-restart scene's (dictation_restart_scene.rs).
+/// Whether this process is a scene's that restarts (dictation_restart_scene.rs, update_start_scene.rs).
 fn scene_restarts() -> bool {
     #[cfg(feature = "snapshot")]
-    return dictation_restart_scene::going();
+    return dictation_restart_scene::going() || update_start_scene::going();
     #[cfg(not(feature = "snapshot"))]
     false
 }
@@ -757,8 +782,12 @@ struct Shell {
     drawing_well: client_core::wells::WellId,
     /// The sidebar's width (dragged at its right edge), and where a drag of it started (the pointer's x, the width).
     sidebar_width: f32,
+    /// What the window has room for of it, as last drawn (Shell::room_for_sidebar).
+    sidebar_room: f32,
     /// The left bar sliding open or shut: the width drawn meanwhile.
     sidebar_slide: Option<client_core::side_panel::slide::Slide>,
+    /// Dragged shut: the width it opens at next, taken once it's out of sight.
+    sidebar_after: Option<f32>,
     sidebar_drag: Option<(f32, f32)>,
     /// Words to go back in a chat's box (a message refused, a call hung up with words not sent) as the window's next
     /// drawn, in whichever well shows it.
@@ -832,6 +861,8 @@ struct Shell {
     scene_zoom: Option<f64>,
     /// The code blocks' height at most last drawn at (the list remeasured when it changes).
     applied_code_max: std::cell::Cell<Option<f32>>,
+    /// How wide the chat's room was when it was last drawn.
+    applied_room: std::cell::Cell<Option<f32>>,
     /// Text, icon and chat scales used for the last list measurements.
     #[cfg(target_os = "linux")]
     window_logo: frontend_gpui::accent::WindowLogo,
@@ -859,6 +890,8 @@ struct Shell {
     older_failed: Option<std::time::Instant>,
     /// The to-top:SECS scene: the chat held at its top that long (older pages coming in), what's held said on stderr.
     scene_to_top: Option<(Duration, Option<std::time::Instant>)>,
+    /// The older-after:SECS scene: how long a page of what's before is held back (its spinner, to be pictured).
+    scene_older_after: Option<Duration>,
     /// Permission asks answered here, by their chat and request id, till they're gone from it (both buttons let go
     /// of). The chat too: Codex's ids are its JSON-RPC ids, 0, 1, 2… in each of its processes, so another chat's,
     /// or this one's after Codex started again, came already greyed (BaudeInternal#686).
@@ -980,8 +1013,10 @@ struct Shell {
     overlay_focus: gpui::FocusHandle,
     /// The window's root, tracked: what has the focus must be drawn under it, or keys reach nothing (focus_drawn).
     root_focus: gpui::FocusHandle,
-    /// What had the focus, not drawn, at the last draw (focus_drawn waits a draw before calling it lost).
-    focus_unseen: Option<Option<gpui::FocusHandle>>,
+    /// Whether what has the focus is still drawn (focus_drawn).
+    drawn_focus: frontend_gpui::prefs_kit::DrawnFocus,
+    /// What an update's dialog took the keys from, given them back as it closes.
+    dialog_took: Option<gpui::FocusHandle>,
     /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
     bot_pictures: BTreeMap<(String, String, String), Arc<gpui::RenderImage>>,
     /// In-flight `bot_picture` requests.
@@ -1341,7 +1376,9 @@ impl Shell {
             pane_picker: None,
             drawing_well: wells::MAIN,
             sidebar_width: view::SIDEBAR_WIDTH,
+            sidebar_room: f32::INFINITY,
             sidebar_slide: None,
+            sidebar_after: None,
             sidebar_drag: None,
             put_in_box: Vec::new(),
             coming_back: Vec::new(),
@@ -1393,6 +1430,7 @@ impl Shell {
             window_logo: Default::default(),
             applied_sizes: None,
             applied_code_max: std::cell::Cell::new(None),
+            applied_room: std::cell::Cell::new(None),
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,
             draft_put: None,
@@ -1413,6 +1451,9 @@ impl Shell {
             older_failed: None,
             scene_to_top: launch.scene.iter().find_map(|s| {
                 Some((Duration::from_secs(s.strip_prefix("to-top:")?.parse().ok()?), None))
+            }),
+            scene_older_after: launch.scene.iter().find_map(|s| {
+                Some(Duration::from_secs(s.strip_prefix("older-after:")?.parse().ok()?))
             }),
             answered_asks: BTreeSet::new(),
             replying: None,
@@ -1506,7 +1547,8 @@ impl Shell {
             expanded: BTreeSet::new(),
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
-            focus_unseen: None,
+            drawn_focus: Default::default(),
+            dialog_took: None,
             bot_pictures: BTreeMap::new(),
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),
@@ -1578,6 +1620,8 @@ impl Shell {
         }
         #[cfg(feature = "snapshot")]
         shell.scene_dictation_restart(window, cx);
+        #[cfg(feature = "snapshot")]
+        shell.scene_update_start(window, cx);
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
@@ -1761,7 +1805,7 @@ impl Shell {
         if launch.theme.is_some() {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
-        shell.restored_drafts();
+        shell.restored_drafts(launch.new_session.clone(), window, cx);
         shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
         if let Some(kept) = launch.dictation.clone() {
             shell.resume_dictation(kept, window, cx);
@@ -1921,14 +1965,19 @@ impl Shell {
         // (paths in replies linked against the open chat's folder, while it's on this machine; a chat on another host's
         // HTML pages against its host and chat, to be served through it: BaudeInternal#695)
         let folder = self.current().and_then(|c| c.cwd.clone().flatten()).map(PathBuf::from);
-        self.view.selected_chat.as_ref().filter(|c| !c.host.is_empty() && !c.id.is_empty()).and_then(|c| {
-            if self.frame.local.as_deref() == Some(c.host.as_str()) {
-                folder.clone().map(md_links::Base::Here)
-            } else {
-                let home = self.network.read(|app| app.hosts.remotes.get(&c.host)?.info.as_ref()?.home.clone()).map(PathBuf::from);
-                Some(md_links::Base::Remote { host: c.host.clone(), session: c.id.clone(), folder: folder.clone(), home })
-            }
-        })
+        self.link_base_of(self.view.selected_chat.as_ref()?, folder)
+    }
+
+    /// The same of any chat, by its folder.
+    fn link_base_of(&self, chat: &HostItem, folder: Option<PathBuf>) -> Option<md_links::Base> {
+        if chat.host.is_empty() || chat.id.is_empty() {
+            return None;
+        }
+        if self.frame.local.as_deref() == Some(chat.host.as_str()) {
+            return folder.map(md_links::Base::Here);
+        }
+        let home = self.network.read(|app| app.hosts.remotes.get(&chat.host)?.info.as_ref()?.home.clone()).map(PathBuf::from);
+        Some(md_links::Base::Remote { host: chat.host.clone(), session: chat.id.clone(), folder, home })
     }
 
     /// The open chat's host and folder: whose pull requests a bare #12 is one of, and who's asked where one stands.
@@ -2133,6 +2182,7 @@ impl Shell {
         self.meta_refresh(cx);
         // (its other chat wells, beside it and in its frames)
         self.refresh_wells(cx);
+        self.agent_panes_read(cx);
         self.outgoing_seen();
         // (Meta's own conversations: its page's, not the left bar's)
         let kept = self.area.settings.meta_chats.clone().unwrap_or_default();
@@ -2308,7 +2358,11 @@ impl Shell {
         // entity remains registered with the main one.
         let id = composer.entity_id();
         cx.observe_window_activation(window, move |this, window, cx| {
-            if !window.is_window_active() && this.composer.entity_id() == id {
+            if window.is_window_active() {
+                return;
+            }
+            this.window_left();
+            if this.composer.entity_id() == id {
                 this.cancel_jump(cx);
             }
         }).detach();
@@ -2891,6 +2945,17 @@ impl Shell {
         at.is_some()
     }
 
+    /// Whether what's before the open chat's top is on its way (asked of its host, or being read) with that top in sight.
+    fn reading_older(&self) -> bool {
+        let top = self.list.logical_scroll_top().item_ix == 0 && !self.shown.is_empty();
+        let Some(item) = self.view.selected_chat.as_ref().filter(|_| top) else { return false };
+        let first = self
+            .network
+            .read(|app| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id)?.held())
+            .map_or(0, |(first, _)| first);
+        first > 0 && (self.reading_pages.is_some() || self.fetching_older.contains(&(item.clone(), first)))
+    }
+
     /// The open chat's page before what's held of it, asked of its host (read_chat_before), once per place; a read that
     /// fails forgotten, so the next scroll up asks again. A page that shows nothing new (all inside one long line: an
     /// image a tool read) grows nothing, so it's looked at once drawn: the page before asked for while the chat still
@@ -2913,7 +2978,13 @@ impl Shell {
             return;
         }
         let id = item.id.clone();
-        let task = self.runtime.spawn(async move { client.read_chat_before(&id, first).await });
+        let held_back = self.scene_older_after;
+        let task = self.runtime.spawn(async move {
+            if let Some(time) = held_back {
+                tokio::time::sleep(time).await;
+            }
+            client.read_chat_before(&id, first).await
+        });
         cx.spawn(async move |weak, cx| {
             let result = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -2926,20 +2997,17 @@ impl Shell {
                 if let Some(why) = failed {
                     this.older_failed = Some(std::time::Instant::now());
                     let key = (item.clone(), first);
-                    let kept = this.with_chat_well(&item, |this| {
-                        this.fetching_older.remove(&key);
+                    // (let go of wherever it's held: the well that asked mayn't be the one that's told, the chat in two)
+                    this.fetching_older.remove(&key);
+                    for well in this.wells.iter_mut() {
+                        well.forget_older(&key);
+                    }
+                    this.with_chat_well(&item, |this| {
                         this.failure = Some(why);
                         if let Some(find) = this.find.clone() {
                             find.update(cx, |find, cx| find.not_read(cx));
                         }
                     });
-                    // (no well shows it any more: let go of wherever it's held)
-                    if kept.is_none() {
-                        this.fetching_older.remove(&key);
-                        for well in this.wells.iter_mut() {
-                            well.forget_older(&key);
-                        }
-                    }
                     return cx.notify();
                 }
                 this.older_failed = None;
@@ -3838,8 +3906,10 @@ impl Shell {
         // (one a message starts: what's in the box by now is written after it)
         let left_open = self.view.selected_chat.clone().filter(|_| parent.is_none() && sent.is_none() && carries.is_none());
         if parent.is_none() && sent.is_none() && carries.is_none() {
+            // (the window's own start: what a restart put back in its box, the new chat's)
+            let text = if launch { self.composer.read(cx).value().to_string() } else { String::new() };
             self.save_box_before_switch(cx);
-            self.draft_put = Some(String::new());
+            self.draft_put = Some(text);
             // (New session pressed: its tab in front from the press, a failed start's reason with it)
             if !launch {
                 self.chat_to_front(cx);

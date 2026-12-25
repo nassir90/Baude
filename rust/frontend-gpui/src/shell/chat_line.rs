@@ -229,9 +229,9 @@ impl Shell {
         let app: &mut gpui::App = cx;
         app.spawn(async move |cx| {
             let (older, info) = cx.background_executor().spawn(async move {
-                (code_apart::older(app_update::running_build(), &info), info)
+                (code_apart::older(client_core::app_update::running_build(), &info), info)
             }).await;
-            let wait = APART.with_borrow_mut(|w| w.looked(app_update::running_build(), &info, older));
+            let wait = APART.with_borrow_mut(|w| w.looked(client_core::app_update::running_build(), &info, older));
             if let Some(wait) = wait {
                 cx.background_executor().timer(wait).await;
                 let _ = cx.update(|cx| cx.refresh_windows());
@@ -323,7 +323,8 @@ impl Shell {
             let shown = self.wells.iter().filter_map(|w| self.well_chat(w.id)).chain(self.view.selected_chat.clone());
             let written = self.drafts.iter().map(|(chat, _)| chat.clone()).chain(self.attachments.keys().flatten().cloned());
             let sent = self.outbox.iter().filter_map(|m| match &m.to { To::Chat(chat) => Some(chat.clone()), _ => None });
-            let chats: BTreeMap<HostItem, HostItem> = shown.chain(written).chain(sent)
+            let agents = self.quad.iter().flat_map(|q| q.agents.values().map(|p| p.chat.clone()));
+            let chats: BTreeMap<HostItem, HostItem> = shown.chain(written).chain(sent).chain(agents)
                 .filter_map(|chat| {
                     let host = now(&chat.host).filter(|r| r.chats_listed && r.chats.iter().any(|c| c.id == chat.id))?;
                     Some((chat.clone(), HostItem { host: host.key.clone(), id: chat.id }))
@@ -387,6 +388,9 @@ impl Shell {
         }
         put(&mut self.pending_chat);
         put(&mut self.pending_parent);
+        for pane in self.quad.iter_mut().flat_map(|q| q.agents.values_mut()).filter(|p| p.chat == *old) {
+            pane.chat = new.clone();
+        }
         if let Some(pick) = &mut self.draft_to {
             put(&mut pick.chat);
         }

@@ -277,7 +277,7 @@ pub fn render(
         lists::read_outputs(shell, cx, false);
     }
     lists::refold_at(shell, due, cx);
-    let moving = shell.side.lists.progress(Page::Processes);
+    let moving = shell.side.lists.progress(Page::Processes, cx.reduce_motion());
     if moving.is_some() {
         window.request_animation_frame();
     }

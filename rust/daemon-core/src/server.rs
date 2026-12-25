@@ -315,6 +315,8 @@ pub(crate) struct Server {
     pub peeked: std::collections::HashMap<String, crate::sessions::Peeked>,
     /// A remote Bot's memory fetched for the chat a connection's start makes (bot::prefetch: (conn, its text)).
     pub prefetched: Option<(u64, String)>,
+    /// The files a connection's request gives its pictures as, by the connection (pictures::copied).
+    pub copied: BTreeMap<u64, crate::pictures::Copied>,
     pub usage_alerts: crate::usagealerts::UsageAlerts,
     pub deciders: std::sync::Arc<crate::deciders::Deciders>,
     pub updated: BTreeMap<String, Instant>,
@@ -1651,9 +1653,19 @@ where
                 {
                     crate::bot::prefetch(&host, conn, &request).await;
                 }
+                if matches!(message["op"].as_str(), Some("inbox_raise" | "inbox_revise" | "task_report"))
+                    && let Ok(request) = Request::decode(&message)
+                {
+                    crate::pictures::copied(&host, conn, &request).await;
+                }
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
                 let mut next = dispatch(&host, conn, message);
-                host.lock().unwrap().prefetched = None;
+                let done = {
+                    let mut server = host.lock().unwrap();
+                    server.prefetched = None;
+                    server.copied.remove(&conn)
+                };
+                drop(done); // (its files removed off the lock)
                 while let Dispatch::Restore(msg, Restoring { sid, cwd, transcript }) = next {
                     // (this connection waits; the others and the lock don't)
                     let at = cwd.clone();
@@ -1858,6 +1870,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
         notes: crate::notes::Notes::new(),
         peeked: std::collections::HashMap::new(),
         prefetched: None,
+        copied: BTreeMap::new(),
         usage_alerts: crate::usagealerts::UsageAlerts::load(&options.state),
         deciders: crate::deciders::Deciders::load(&options.state),
         checkout,
@@ -1914,6 +1927,7 @@ pub async fn serve(options: Options) -> io::Result<bool> {
     // (queues a restart cut short: sent as at a turn's end)
     sessions::send_left(&mut local.lock().unwrap());
     crate::tasks::start(&local, &options.socket);
+    crate::pictures::clear(&options.state);
     let files = options.state.clone();
     tokio::task::spawn_blocking(move || crate::attached::sweep(&files, std::time::SystemTime::now()));
     tokio::spawn(watch_health(local.clone()));

@@ -49,7 +49,7 @@ fn media(source: &PictureSource, name: &str) -> (RwSignal<Option<String>>, RwSig
     {
         spawn_local(async move {
             match client.inbox_picture(&key.1, key.2 as usize, &key.3).await {
-                Ok(bytes) => match object_url(&mime, &bytes) {
+                Ok(parts) => match object_url(&mime, parts) {
                     Some(made) => {
                         URLS.with(|urls| urls.borrow_mut().insert(key, made.clone()));
                         url.set(Some(made));
@@ -176,9 +176,8 @@ fn Lightbox(
 }
 
 /// A picture's bytes as an object URL the page can show.
-fn object_url(mime: &str, bytes: &[u8]) -> Option<String> {
-    let array = js_sys::Uint8Array::from(bytes);
-    let parts = js_sys::Array::of1(&array);
+fn object_url(mime: &str, bytes: Vec<Vec<u8>>) -> Option<String> {
+    let parts: js_sys::Array = bytes.into_iter().map(|part| js_sys::Uint8Array::from(part.as_slice())).collect();
     let options = web_sys::BlobPropertyBag::new();
     options.set_type(mime);
     let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()?;

@@ -258,6 +258,7 @@ pub struct Record {
     zoom_anchor: Option<(Entity<InputState>, usize, gpui::Pixels, gpui::Pixels, u8)>,
     /// What scrolls a chat read, and the message a citation followed asks it to show (once it's drawn).
     chat_scroll: gpui::ScrollHandle,
+    chat_place: frontend_gpui::reading_place::ReadingPlace,
     /// Find in the chat read, while its bar's open: over the chat it was opened in.
     chat_find: Option<(String, Entity<frontend_gpui::chat_find::ChatFind>)>,
     cited: Option<(String, String)>,
@@ -395,6 +396,10 @@ pub struct Record {
     /// The window's own focus, held while nothing in it has one (a page or a tab clicked): its keys (⌘W, ⌘N…) come
     /// to it only along the focused element's path.
     focus: gpui::FocusHandle,
+    /// ☰'s app dialog's, and what had the keys as it opened.
+    dialog_focus: gpui::FocusHandle,
+    dialog_took: Option<gpui::FocusHandle>,
+    drawn_focus: frontend_gpui::prefs_kit::DrawnFocus,
     /// The right panel (as Baude's side panel): its place in the window (340 wide at the
     /// start, slid open and shut, its rule dragged), whether it's open, the page shown, its pages (Baude's own views,
     /// on the folder of the chat read beside the notes), the theme's skin and Baude's sizes it's drawn with.
@@ -502,6 +507,7 @@ impl Record {
             note_scroll: gpui::ScrollHandle::new(),
             zoom_anchor: None,
             chat_scroll: gpui::ScrollHandle::new(),
+            chat_place: Default::default(),
             chat_find: None,
             cited: None,
             project: Reading::default(),
@@ -599,6 +605,9 @@ impl Record {
             save_failed: Default::default(),
             scene: launch.scene.clone(),
             focus: cx.focus_handle(),
+            dialog_focus: cx.focus_handle(),
+            dialog_took: None,
+            drawn_focus: Default::default(),
             right: Frame::opening_at(RIGHT_WIDTH),
             // (open as the window opens; right-shut: a scene's shut)
             right_open: !launch.scene.iter().any(|s| s == "right-shut"),
@@ -2559,18 +2568,28 @@ impl Record {
 
     // ---- tabs
 
-    /// ☰ → Restart Record: what's written saved and the open tabs kept, then this process replaced by Record started
-    /// again as it was (its arguments), on the code built now, which opens the same notebook and tabs; why not, said.
+    /// ☰ → Restart Record: with a newer version in place it's asked first, as ☰ → Restart Baude does.
     fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match client_core::app_update::suite_restart("record") {
+            Some(ready) => {
+                self.app_dialog = Some(AppDialog::Update(ready));
+                cx.notify();
+            }
+            None => self.restart_onto(None, window, cx),
+        }
+    }
+
+    /// What's written saved and the open tabs kept, then this process replaced by Record started again as it was (its
+    /// arguments), on program if given (a newer version's), else the code built now, which opens the same notebook and
+    /// tabs; why not, said.
+    fn restart_onto(&mut self, program: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         self.keep_open(cx);
-        let Some(program) = client_core::app_update::suite_restart("record")
-            .map(|ready| ready.program)
-            .or_else(client_core::restart::program_path) else {
+        let Some(program) = program.or_else(client_core::restart::program_path) else {
             return self.toast("no executable", window, cx);
         };
         let mut command = std::process::Command::new(program);
         command.args(std::env::args_os().skip(1));
-        if let Some(version) = client_core::app_update::build_info(client_core::app_update::this_app()).restart_version() {
+        if let Some(version) = client_core::app_update::running_build().restart_version() {
             command.env(crate::PREVIOUS_BUILD, version);
         }
         if let Err(e) = self.flush_saves() {
@@ -4164,6 +4183,7 @@ impl Record {
                         self.chat_scroll.scroll_to_top_of_item(ix);
                     }
                 }
+                let place = self.chat_place.clone();
                 let chat = div()
                     .id("chat")
                     .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, _| {
@@ -4187,13 +4207,14 @@ impl Record {
                     .gap(px(14.))
                     .children(items.into_iter().map(|item| {
                         let row = width(div(), 760.).relative().pr(px(20.)).child(item);
-                        let Some(marks) = marks.clone() else { return row.pl(px(20.)) };
-                        row.pl(px(40.)).child(gpui::canvas(
+                        let Some(marks) = marks.clone() else { return place.row(row.pl(px(20.))) };
+                        place.row(row.pl(px(40.)).child(gpui::canvas(
                             |_, _, _| (),
                             move |bounds, _, window, cx| marks.paint_labels(bounds, window, cx),
-                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full())
-                    }))
-                    .into_any_element();
+                        ).absolute().left(px(2.)).top_0().w(px(36.)).h_full()))
+                    }));
+                // (its place kept as a bar beside it slides, is dragged, opens or shuts)
+                let chat = self.chat_place.around(&c.chat.path, &self.chat_scroll, chat).into_any_element();
                 // (folded from there: its mark at the top)
                 let chat = chat_marks::pinned(chat, theme.list, metrics.body, move |open, _, cx| {
                     let _ = weak.update(cx, |this, cx| {
@@ -4345,7 +4366,10 @@ impl Render for Record {
                 self.menu_drop = Some(format!("family-{view}"));
             }
         }
-        let app_dialog = self.app_dialog_view(cx);
+        let app_dialog = self.app_dialog_view(window, cx).map(|dialog| {
+            // (the wheel and the pointer over it are its own, and Tab's stops)
+            div().absolute().inset_0().occlude().track_focus(&self.dialog_focus).tab_group().child(dialog).into_any_element()
+        });
         let main_menu = self.menu_open.then(|| {
             let rows = self.menu_rows(cx);
             div().absolute().top(px(46.)).right(px(8.)).child(
@@ -4433,10 +4457,7 @@ impl Render for Record {
             };
             self.show(first.as_deref(), window, cx);
         }
-        if window.focused(cx).is_none() {
-            let focus = self.focus.clone();
-            window.defer(cx, move |window, cx| window.focus(&focus, cx));
-        }
+        self.focus_drawn(window, cx);
         let theme = cx.theme().clone();
         let viewport = window.viewport_size();
         let bar_h = frontend_gpui::header::HEIGHT;
@@ -4637,6 +4658,10 @@ impl Render for Record {
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
                     return;
                 }
+                // (nor the page's behind a dialog of ☰'s)
+                if this.app_dialog.is_some() {
+                    return;
+                }
                 // (Ctrl+Shift+Enter: Maximise the Chat, as Baude's: P344-2)
                 if ev.keystroke.key == "enter" && ev.keystroke.modifiers.control && ev.keystroke.modifiers.shift {
                     this.toggle_maximised(cx);
@@ -4729,11 +4754,17 @@ impl Render for Record {
             .on_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" && ev.keystroke.modifiers == gpui::Modifiers::default() && !ev.is_held
                     && !gpui_kit::WindowExt::has_active_dialog(window, cx)
-                    && this.escape_conversation(window, cx)
                 {
+                    if this.app_dialog.is_some() {
+                        this.close_app_dialog(cx);
+                    } else if !this.escape_conversation(window, cx) {
+                        return;
+                    }
                     cx.stop_propagation();
                 }
             }))
+            .on_action(cx.listener(|this, _: &gpui_kit::FocusNext, window, cx| this.tab(true, window, cx)))
+            .on_action(cx.listener(|this, _: &gpui_kit::FocusPrev, window, cx| this.tab(false, window, cx)))
             .flex()
             .flex_col()
             .when(self.frame.is_none(), |el| el.bg(theme.background))
@@ -5258,6 +5289,8 @@ enum AppDialog {
     /// A host's restart: what it waits for, Restart and Force Restart, the restart paused meanwhile; mesh: opened from
     /// Mesh, which it closes to.
     Restart { shown: client_core::restart_status::Shown, mesh: bool },
+    /// Restart Record with a newer version in place: what it'd move to (frontend_gpui::update_dialog).
+    Update(client_core::app_update::Ready),
 }
 
 impl Record {
@@ -5285,8 +5318,44 @@ impl Record {
         cx.notify();
     }
 
+    /// ☰'s app dialog closed, as its ✕ and Esc do: a host's restart one to Mesh, if that's where it was opened.
+    fn close_app_dialog(&mut self, cx: &mut Context<Self>) {
+        frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_close(self, cx);
+    }
+
+    /// The keys to ☰'s app dialog as it opens, never the page's under it, and back to what had them once it's closed.
+    /// The focus kept on something the window draws (what had it closed, a menu's row pressed): the dialog, else the
+    /// window. A dialog of gpui-kit's, drawn over them, has its own.
+    fn focus_drawn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if gpui_kit::WindowExt::has_active_dialog(window, cx) || gpui_kit::WindowExt::has_active_sheet(window, cx) {
+            return;
+        }
+        let open = self.app_dialog.is_some();
+        let on_window = self.focus.is_focused(window);
+        if open && self.dialog_took.is_none() {
+            self.dialog_took = Some(window.focused(cx).unwrap_or_else(|| self.focus.clone()));
+            window.focus(&self.dialog_focus, cx);
+        } else if !open && let Some(had) = self.dialog_took.take() {
+            // (unless something else here was given them as it closed)
+            if on_window || self.dialog_focus.contains_focused(window, cx) || !self.focus.contains_focused(window, cx) {
+                window.focus(&had, cx);
+            }
+        }
+        if self.drawn_focus.lost(&self.focus, window, cx) || open && on_window {
+            window.focus(if open { &self.dialog_focus } else { &self.focus }, cx);
+        }
+    }
+
+    /// Tab or Shift+Tab: kept to ☰'s app dialog while it's open, else the window's next stop.
+    fn tab(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.app_dialog.is_none() || gpui_kit::WindowExt::has_active_dialog(window, cx) {
+            return cx.propagate();
+        }
+        frontend_gpui::prefs_kit::tab_in_dialog(&self.dialog_focus, forward, window, cx);
+    }
+
     /// ☰'s Changelog or Mesh, Baude's dialogs (frontend_gpui::app_dialogs_ui), with a close button at the header's end.
-    fn app_dialog_view(&mut self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+    fn app_dialog_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         use frontend_gpui::prefs_kit as kit;
         let look = kit::Look::of(cx);
         let (id, title, end, body) = match self.app_dialog.as_ref()? {
@@ -5308,14 +5377,29 @@ impl Record {
                 let key = shown.key().to_owned();
                 return Some(frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx));
             }
+            AppDialog::Update(ready) => {
+                let ready = ready.clone();
+                return Some(frontend_gpui::update_dialog::update_dialog(
+                    &ready,
+                    true,
+                    look,
+                    window,
+                    cx,
+                    |this: &mut Self, window, cx| {
+                        this.close_app_dialog(cx);
+                        this.restart_onto(None, window, cx);
+                    },
+                    |this, ready, window, cx| {
+                        this.close_app_dialog(cx);
+                        this.restart_onto(Some(ready.program), window, cx);
+                    },
+                ));
+            }
         };
         let mut end = end;
         end.push(
             kit::round_button(SharedString::from(format!("{id}-close")), "✕")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.app_dialog = None;
-                    cx.notify();
-                }))
+                .on_click(cx.listener(|this, _, _, cx| this.close_app_dialog(cx)))
                 .into_any_element(),
         );
         Some(kit::dialog(id, 640., Some(720.), kit::header(vec![], title, end), body, look).into_any_element())

@@ -75,6 +75,16 @@ pub(super) fn going() -> bool {
     std::env::var_os(ASKED).is_some()
 }
 
+/// The program's own file replaced by a newer one, as a build does.
+pub(super) fn replace_program() {
+    let exe = client_core::restart::program_path().expect("the program");
+    assert!(exe.starts_with(std::env::var("BAUDE_SCENE_BIN").expect("BAUDE_SCENE_BIN")), "never but the scene's own copy");
+    let new = exe.with_extension("new");
+    std::fs::copy(&exe, &new).expect("a copy");
+    std::fs::File::options().write(true).open(&new).and_then(|f| f.set_modified(std::time::SystemTime::now())).expect("its time");
+    std::fs::rename(&new, &exe).expect("replaced");
+}
+
 impl Shell {
     pub(super) fn scene_dictation_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(asked) = asked() else { return };
@@ -218,12 +228,7 @@ impl Shell {
                 }
             }
             if let How::Rebuilt = asked.how {
-                let exe = client_core::restart::program_path().expect("the program");
-                assert!(exe.starts_with(std::env::var("BAUDE_SCENE_BIN").expect("BAUDE_SCENE_BIN")), "never but the scene's own copy");
-                let new = exe.with_extension("new");
-                std::fs::copy(&exe, &new).expect("a copy");
-                std::fs::File::options().write(true).open(&new).and_then(|f| f.set_modified(std::time::SystemTime::now())).expect("its time");
-                std::fs::rename(&new, &exe).expect("replaced");
+                replace_program();
                 // (followed till it goes: how long since the file was replaced, whether someone's speaking)
                 let replaced = Instant::now();
                 while replaced.elapsed() < Duration::from_secs(150) {

@@ -6,7 +6,9 @@ use std::{cell::RefCell, collections::BTreeSet, sync::Arc};
 use client_core::{
     copy::say,
     history::{self, ToolCall, ToolImage, ToolRun},
+    restart::{QuestionKept, QuestionsKept},
     side_panel::code,
+    state::HostItem,
     tool_view::{self, InputView, KvRow, OutputView, TodoState},
 };
 use gpui::{
@@ -92,11 +94,26 @@ pub(super) enum AskHow {
 /// An AskUserQuestion's form as it's being filled: each question's picks (its options' places)
 /// and whether Other's picked, and Other's box for one's own answer.
 pub(super) struct QuestionForm {
+    /// The questions, and the chat that asks them (None: a scene's).
+    pub asked: Vec<String>,
+    pub chat: Option<HostItem>,
     pub picks: RefCell<Vec<(BTreeSet<usize>, bool)>>,
     pub own: Vec<gpui::Entity<gpui_kit::input::InputState>>,
 }
 
 impl QuestionForm {
+    /// What's picked and written in it, for a restart (request: the one that asks). None: nothing yet.
+    pub fn kept(&self, request: &str, cx: &App) -> Option<QuestionsKept> {
+        let picks = self.picks.borrow();
+        let answers: Vec<_> = self.asked.iter().enumerate().map(|(i, question)| {
+            let (picked, other) = picks.get(i).cloned().unwrap_or_default();
+            let own = self.own.get(i).map(|o| o.read(cx).value().to_string()).unwrap_or_default();
+            QuestionKept { question: question.clone(), picked, other, own }
+        }).collect();
+        let begun = answers.iter().any(|a| !a.picked.is_empty() || a.other || !a.own.is_empty());
+        Some(QuestionsKept { chat: self.chat.clone().filter(|_| begun)?, request: request.to_owned(), answers })
+    }
+
     /// Each question's answer as it's sent: the labels picked and Other's words, comma-joined.
     pub fn answers(&self, input: &serde_json::Value, cx: &App) -> serde_json::Map<String, serde_json::Value> {
         let picks = self.picks.borrow();
@@ -1509,6 +1526,7 @@ fn mesh_card(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> Opt
         Mark::Interrupted => icon("adwaita/process-stop-symbolic.svg").text_color(theme.muted_foreground).into_any_element(),
         Mark::Error => icon("adwaita/window-close-symbolic.svg").text_color(theme.danger).into_any_element(),
         Mark::Done => icon("adwaita/object-select-symbolic.svg").text_color(theme.success).into_any_element(),
+        Mark::Asleep => icon("baude/baude-sleeping-symbolic.svg").text_color(theme.muted_foreground).into_any_element(),
     };
     let prompt_open = c.disclosed.contains(&(tool.id.clone(), false));
     let unread = mesh_unread(tool);

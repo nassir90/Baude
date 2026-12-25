@@ -85,9 +85,16 @@ impl Shell {
         }
         // (a dialog opened with nothing focused: focus put in it, so its keys reach it; one that only asks, whatever
         // had it: what's typed isn't the chat's behind it, nor its Enter a message sent)
-        let asks = matches!(self.area.overlays.last(), Some(Overlay::Alert { .. }))
-            && !self.overlay_focus.contains_focused(window, cx);
+        // (not from a dialog of gpui-kit's, drawn over it)
+        let updates = matches!(self.area.overlays.last(), Some(Overlay::Update(..)));
+        let asks = (updates || matches!(self.area.overlays.last(), Some(Overlay::Alert { .. })))
+            && !self.overlay_focus.contains_focused(window, cx)
+            && !self.dialog_up(window, cx);
         if asks || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
+            // (an update's gives them back to what had them: view.rs)
+            if updates && self.area.overlays.len() == 1 && self.dialog_took.is_none() {
+                self.dialog_took = window.focused(cx);
+            }
             window.focus(&self.overlay_focus, cx);
         }
         if !self.area.toasts.is_empty() {
@@ -133,28 +140,14 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let step = |window: &mut Window, cx: &mut Context<Self>| {
-            if forward {
-                window.focus_next(cx)
-            } else {
-                window.focus_prev(cx)
-            }
-        };
-        if self.area.overlays.is_empty() {
-            step(window, cx);
-            return;
+        if !self.area.overlays.is_empty() {
+            return kit::tab_in_dialog(&self.overlay_focus, forward, window, cx);
         }
-        // (the window's stops walked till one inside the dialog: its own come in its tab_index order)
-        for _ in 0..512 {
-            step(window, cx);
-            if self.overlay_focus.contains_focused(window, cx)
-                && !self.overlay_focus.is_focused(window)
-            {
-                cx.notify();
-                return;
-            }
+        if forward {
+            window.focus_next(cx)
+        } else {
+            window.focus_prev(cx)
         }
-        window.focus(&self.overlay_focus, cx);
     }
 
     pub(super) fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -471,6 +464,7 @@ impl Shell {
             active: super::wells::MAIN,
             inbox: self.inbox_state(),
             dictation: None,
+            unfinished: self.kept_unfinished(cx),
             new_session: (self.view.selected_chat.is_none() && self.active_well() == super::wells::MAIN && !typed.trim().is_empty())
                 .then_some(typed),
         };

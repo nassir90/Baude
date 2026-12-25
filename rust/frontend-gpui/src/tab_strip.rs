@@ -181,7 +181,11 @@ impl RenderOnce for Strip {
                             if scrolled.read(cx).row.max_offset().x <= px(0.) {
                                 return;
                             }
-                            scrolled.update(cx, |this, _| this.click(by * CLICK, Instant::now()));
+                            // (the system set to reduce motion: there at once)
+                            let still = cx.reduce_motion();
+                            let now = Instant::now();
+                            let began = if still { now.checked_sub(EASE).unwrap_or(now) } else { now };
+                            scrolled.update(cx, |this, _| this.click(by * CLICK, began));
                             cx.stop_propagation();
                             cx.notify(view);
                         });

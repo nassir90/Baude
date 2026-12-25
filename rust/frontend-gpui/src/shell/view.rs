@@ -99,8 +99,11 @@ impl Shell {
         }
         let from = self.sidebar_drawn();
         self.sidebar = show;
+        if show {
+            self.sidebar_width = self.sidebar_after.take().unwrap_or(self.sidebar_width);
+        }
         let to = if show { self.sidebar_wide() } else { 0. };
-        self.sidebar_slide = Some(client_core::side_panel::slide::Slide::new(from.into(), to.into()));
+        self.sidebar_slide = client_core::side_panel::slide::Slide::if_moving(from.into(), to.into(), cx.reduce_motion());
         cx.notify();
     }
 
@@ -111,6 +114,8 @@ impl Shell {
         }
         if self.sidebar_slide.is_some() {
             window.request_animation_frame();
+        } else if let Some(width) = self.sidebar_after.take() {
+            self.sidebar_width = width;
         }
         self.sidebar_shown()
     }
@@ -131,12 +136,14 @@ impl Shell {
         if want <= client_core::side_panel::width::SHUT as f32 {
             if self.sidebar {
                 self.set_sidebar(false, cx);
-                self.sidebar_width = from;
+                // (once it's out of sight: its rows would move as it goes)
+                self.sidebar_after = Some(from);
             }
             return;
         }
         let to = want.clamp(SIDEBAR_LEAST, most);
         if !self.sidebar || (to - self.sidebar_width).abs() >= 0.5 {
+            self.sidebar_after = None;
             self.sidebar_width = to;
             self.set_sidebar(true, cx);
             // (still sliding open: to where the pointer has it now)
@@ -592,7 +599,7 @@ impl Render for Shell {
                     .into_any_element(),
             }
         });
-        self.show_scene(metrics, top_gap, window);
+        self.show_scene(metrics, top_gap, window, cx);
         // (the Inbox in the chat's place while it's open)
         // (each as narrow as the chat's room, never wider under the right panel: min_w_0)
         // (a file asked to be shown as code (a link, the Files page, Signal): its tab, whatever's in front now)
@@ -859,7 +866,7 @@ impl Render for Shell {
                     && ev.keystroke.modifiers.secondary(cx)
                     && !this.area.overlays.is_empty()
                 {
-                    this.press_main(cx);
+                    this.press_main(window, cx);
                 } else if ev.keystroke.key == "enter" && !ev.is_held && !ev.keystroke.modifiers.modified() {
                     this.press_default(window, cx);
                 }
@@ -987,9 +994,10 @@ impl Shell {
     /// scene: the shot (home while the chat's empty, else chat), the stage (the chat's area) and the glass over
     /// the scene (the sidebar whole; the chat, or on an empty one the box you write in; the side panel's page), and
     /// the sidebar's top chats (14 at most) for its presents.
-    fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window) {
+    fn show_scene(&mut self, metrics: Metrics, top_gap: f32, window: &Window, cx: &gpui::App) {
         let panel_w = self.panel_width_now();
         let left_edge = self.left_edge();
+        let still = cx.reduce_motion();
         let sidebar_w = self.sidebar_shown().then(|| self.sidebar_drawn());
 let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let Some(backdrop) = self.backdrop.as_mut() else {
@@ -1076,6 +1084,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             })
             .collect();
         backdrop.show(super::scene::View {
+            still,
             size: (w.round() as u32, h.round() as u32),
             shot,
             stage: Some(stage),
@@ -1407,7 +1416,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 }
                 _ => (title_left, title_right),
             };
-            let there = (l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5;
+            let there = cx.reduce_motion() || ((l - title_left).abs() < 0.5 && (r - title_right).abs() < 0.5);
             let (l, r) = if there { (title_left, title_right) } else { (l, r) };
             self.title_glide.set(Some((l, r, width, now)));
             if !there && !self.title_gliding.replace(true) {
@@ -3226,7 +3235,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 } else if voice {
                     let active = self.voice_here() || (self.voice.draft_target.is_none() && !self.voice.dictating_meta && self.voice.dictation.as_ref().is_some_and(|d| d.visible()));
                     let color = if self.receiving(false) { theme.primary } else { theme.muted_foreground };
-                    let strength = if active && self.voice.call.as_ref().is_some_and(|c|c.hearing()) { self.voice.controls.pulse() } else { 1. };
+                    let strength = if active && self.voice.call.as_ref().is_some_and(|c|c.hearing()) { self.voice.controls.pulse(cx.reduce_motion()) } else { 1. };
                     el.bg(color.opacity(0.14 * strength))
                         .hover(move |s| s.bg(color.opacity(0.22)))
                         .child(tinted("adwaita/audio-input-microphone-symbolic.svg", color.opacity(strength)))
@@ -3681,8 +3690,10 @@ impl Shell {
     pub(super) fn tick_dots(&self, shown: client_core::dots::Dots, cx: &mut Context<Self>) {
         if shown.moving() && !self.dots_ticking.get() {
             self.dots_ticking.set(true);
+            // (kept still, they're only looked at again for a turn gone quiet)
+            let step = client_core::dots::STEP * if cx.reduce_motion() { 6 } else { 1 };
             cx.spawn(async move |weak, cx| {
-                cx.background_executor().timer(client_core::dots::STEP).await;
+                cx.background_executor().timer(step).await;
                 let _ = weak.update(cx, |this, cx| {
                     this.dots_ticking.set(false);
                     cx.notify();

@@ -19,6 +19,10 @@ pub fn to(path: String) -> Result<PathBuf, String> {
     if !keep_in() {
         return Err("--snapshot: macOS wouldn't keep this run from opening links in other apps, so it wasn't started (it may be in another program's sandbox)".into());
     }
+    // (till it quits: its window's never on the screen, so macOS would have it all but stop half a minute on, a long
+    // scene's clicks with it)
+    #[cfg(all(target_os = "macos", feature = "snapshot"))]
+    std::mem::forget(crate::emission::Awake::new("its window is being drawn to a file"));
     Ok(path.into())
 }
 

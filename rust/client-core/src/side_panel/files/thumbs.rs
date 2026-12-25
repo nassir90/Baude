@@ -275,6 +275,8 @@ const SIZES: &[(&str, u32)] = &[
     ("xx-large", 1024),
 ];
 const FAIL_DIR: &str = "baude-1";
+/// A file written this lately may be written still.
+const SETTLED: std::time::Duration = std::time::Duration::from_secs(2);
 
 fn cache_root() -> PathBuf {
     crate::folders::cache().join("thumbnails")
@@ -537,6 +539,12 @@ fn freedesktop(path: &str, px: u32) -> Option<image::DynamicImage> {
         Cached::Hit(image) => return Some(image),
         Cached::Miss => {}
     }
+    // (one written just now may be only part there, and the next write leave it the same second: made, not kept)
+    let settled = || {
+        let at = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        at.is_some_and(|at| at.elapsed().map_or(true, |since| since > SETTLED) && at.duration_since(UNIX_EPOCH).is_ok_and(|d| d.as_secs() == mtime))
+    };
+    let was_settled = settled();
     let (size, n) = SIZES
         .iter()
         .copied()
@@ -552,14 +560,14 @@ fn freedesktop(path: &str, px: u32) -> Option<image::DynamicImage> {
     let name = md5_name(&uri);
     let root = cache_root();
     let Some(image) = made else {
-        if exec.is_some() || mime.starts_with("image/") {
+        if was_settled && settled() && (exec.is_some() || mime.starts_with("image/")) {
             let mark = image::DynamicImage::new_rgba8(1, 1);
             save(&mark, &root.join("fail").join(FAIL_DIR), &name, &uri, mtime);
         }
         return None;
     };
     let image = fitted(image, n);
-    if !path.starts_with(&format!("{}/", root.to_string_lossy())) {
+    if was_settled && settled() && !path.starts_with(&format!("{}/", root.to_string_lossy())) {
         save(&image, &root.join(size), &name, &uri, mtime);
     }
     Some(image)

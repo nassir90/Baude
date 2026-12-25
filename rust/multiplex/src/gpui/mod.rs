@@ -136,6 +136,7 @@ impl Multiplex {
         self.opening = true;
         let size_asked = self.launch.size;
         let snapshot = self.launch.snapshot.clone();
+        let hidden = frontend_gpui::snapshot::hidden(snapshot.is_some());
         let app = cx.entity();
         let scene = self.dress.scene.clone();
         cx.spawn(async move |this, cx| {
@@ -143,7 +144,7 @@ impl Multiplex {
             let view_app = app.clone();
             let window = cx
                 .open_window(
-                    frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)),
+                    gpui::WindowOptions { show: !hidden, focus: !hidden, ..frontend_gpui::app_window::options(bounds, Some(crate::APP_ID)) },
                     move |window, cx| {
                         window.set_window_title("Multiplex");
                         let view = cx.new(|_| WindowView { app: view_app.clone() });

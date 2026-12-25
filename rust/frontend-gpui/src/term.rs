@@ -142,6 +142,8 @@ pub struct Terminal {
     part: f32,
     /// A wheel's click under way, in lines from where it began, and how many of them are scrolled already.
     glide: (Glide, f32),
+    /// Whether that click ends at the terminal's end, wherever that is by then.
+    glide_to_end: bool,
     /// What's left over, under a line, of what's scrolled over a program that's told of it line by line.
     left_over: f32,
 }
@@ -223,6 +225,7 @@ impl Terminal {
             hover_cell: std::cell::Cell::new(None),
             part: 0.,
             glide: Default::default(),
+            glide_to_end: false,
             left_over: 0.,
         };
         // (a terminal never laid out is started a moment on anyway)
@@ -756,7 +759,9 @@ impl Terminal {
             gpui::ScrollDelta::Lines(_) => {
                 let to_come = self.glide.0.end().map_or(0., |end| end - self.glide.1);
                 let (at, most) = (self.scrolled(), self.term.history_size() as f32);
-                self.glide.0.go(0., (at + to_come + lines).clamp(0., most) - at, Instant::now(), cx.reduce_motion());
+                let to = (at + to_come + lines).clamp(0., most);
+                self.glide_to_end = to <= 0.;
+                self.glide.0.go(0., to - at, Instant::now(), cx.reduce_motion());
                 self.glide.1 = 0.;
             }
         }
@@ -777,6 +782,8 @@ impl Terminal {
     /// written, and what's over is the part of the top row out of sight.
     fn scroll_to(&mut self, lines: f32) {
         let at = lines.clamp(0., self.term.history_size() as f32);
+        // (as good as on a line: on it, so that small moves up and as many back end at its end, not a hair off it)
+        let at = if (at - at.round()).abs() < 0.001 { at.round() } else { at };
         let whole = at.ceil();
         self.part = whole - at;
         self.term.scroll_display(Scroll::Delta(whole as i32 - self.term.grid().display_offset() as i32));
@@ -787,7 +794,12 @@ impl Terminal {
         let Some(to) = self.glide.0.step(now) else { return false };
         let (at, more) = (self.scrolled() + to - self.glide.1, self.glide.0.under_way());
         // (there: on the whole line it was to end at, whatever its steps' fractions came to)
-        self.scroll_to(if !more && (at - at.round()).abs() < 0.02 { at.round() } else { at });
+        self.scroll_to(match more {
+            // (its end, though more was written meanwhile)
+            false if self.glide_to_end => 0.,
+            false if (at - at.round()).abs() < 0.02 => at.round(),
+            _ => at,
+        });
         self.glide.1 = to;
         more
     }
@@ -1271,6 +1283,19 @@ mod tests {
             assert_eq!(t.row_text(-(t.term.grid().display_offset() as i32)), before);
             assert!(((t.scrolled() - 2.) * ch - 10.).abs() < 0.1);
         });
+        // (as many back: at its end, and following it)
+        term.update(cx, |t, cx| {
+            t.scroll_to(0.);
+            cx.notify();
+        });
+        for n in 1..60 {
+            for by in [1., -1.] {
+                for _ in 0..n {
+                    term.update(cx, |t, _| t.scroll_to(t.scrolled() + by / 18.));
+                }
+            }
+            assert_eq!(term.read_with(cx, |t, _| t.term.grid().display_offset()), 0, "{n} up and back");
+        }
         // (back past its end, and up past its start: at each, whole rows)
         scroll(cx, ScrollDelta::Pixels(point(px(0.), px(-500.))));
         assert_eq!(term.read_with(cx, |t, _| (t.scrolled(), t.hidden_part())), (0., 0.));
@@ -1301,6 +1326,16 @@ mod tests {
             assert!(!t.glide_on(start + EASE));
             assert_eq!(t.scrolled(), 9.);
         });
+        // (to its end while more's written: there all the same)
+        term.update(cx, |t, _| t.scroll_to(3.));
+        scroll(cx, ScrollDelta::Lines(point(0., -1.)));
+        term.update(cx, |t, cx| {
+            t.glide_on(Instant::now());
+            t.feed(b"more\r\nand more\r\n", cx);
+        });
+        assert_eq!(settle(cx), (0., false));
+        click(cx);
+        settle(cx);
         // (nothing past its end to come back from)
         for _ in 0..5 {
             scroll(cx, ScrollDelta::Lines(point(0., -3.)));

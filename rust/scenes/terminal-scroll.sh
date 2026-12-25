@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Multiplex scrolled back over a program's output, drawn offscreen: by a touchpad's small moves (30 of 3 pixels each),
-# partway through a wheel's click, and over a program that scrolls itself (less). A HOME and XDG folders of its own.
+# by a wheel's click (as it ends), and over a program that scrolls itself (less). A HOME and XDG folders of its own.
 # Writes OUT/<case>.png.
 #
 #   rust/scenes/terminal-scroll.sh OUT [touchpad|touchpad-dark|wheel|less ...]

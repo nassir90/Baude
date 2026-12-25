@@ -22,6 +22,10 @@ impl Lab {
         })
     }
 
+    pub(super) fn use_up(&self) {
+        use_up(&self.home, now() + 3600.0);
+    }
+
     /// Its limit reset, a second from now.
     pub(super) fn resets(&self) {
         use_up(&self.home, now() + 1.0);

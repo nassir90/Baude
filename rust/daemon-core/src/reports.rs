@@ -108,6 +108,16 @@ fn give(server: &mut Server, sid: &str) {
     let Some(r) = s.meta.reports.iter().find(|r| r.access(server, s).is_ok()).cloned() else {
         return;
     };
+    // (its subscription out: kept till it's back, as its own queue is; the hour a refused one has begins again then)
+    if sessions::queue_paused(&dir, s) {
+        if r.retry.is_some()
+            && let Some(s) = server.sessions.get_mut(sid)
+        {
+            s.meta.reports.iter_mut().for_each(|x| x.retry = None);
+            let _ = s.save(&dir);
+        }
+        return;
+    }
     if stuck(&r, now()) {
         // (refused for an hour on end: let go of, the next one tried)
         let name = r.sender.as_ref().and_then(|s| s.name.clone()).unwrap_or_else(|| "someone".into());
@@ -124,8 +134,6 @@ fn give(server: &mut Server, sid: &str) {
         || s.busy
         || !s.asks.is_empty()
         || asking
-        // (its subscription out: kept till it's back, as its own queue is)
-        || sessions::queue_paused(&dir, s)
         || r.retry.unwrap_or(0.0) > now()
     {
         return;

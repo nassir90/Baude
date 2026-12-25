@@ -35,6 +35,8 @@ pub(crate) const NAME: &str = "mesh";
 const WAIT_S: f64 = 600.0;
 pub(crate) const WAIT_MAX_S: f64 = 3600.0;
 const NOTIFY_S: f64 = 86400.0;
+/// How long the answer of a chat whose subscription is out is waited for: past any limit's reset, and a while disabled.
+const WAITING_S: f64 = 30.0 * 86400.0;
 const TEXT_MAX: usize = 20000;
 const BACK_S: f64 = 120.0;
 const AGAIN_S: f64 = 2.0;
@@ -1217,7 +1219,7 @@ impl Mesh {
         // message once there's one, where this is a chat's)
         let waits = |chat: &wire::Session, skip: i64| -> Answered {
             let told = (wait || notify)
-                && wait_on(now() + NOTIFY_S, false, true, Some(uuid::Uuid::new_v4().to_string()), Some(skip));
+                && wait_on(now() + WAITING_S, false, true, Some(uuid::Uuid::new_v4().to_string()), Some(skip));
             Answered {
                 waiting: Some(subscription_wait(chat, told)),
                 notify: told.then_some(true),
@@ -1244,6 +1246,8 @@ impl Mesh {
         let again = req.clone();
         let mut ch = ch;
         let mut said: Vec<String> = Vec::new();
+        // (a wait the host follows: the message is in the chat's queue, no turn of its own yet)
+        let mut queued = false;
         let result = (|| -> R<Answered> {
             loop {
                 if ch.is_none() {
@@ -1285,15 +1289,13 @@ impl Mesh {
                             chat = read();
                         }
                     }
+                    let there = !chat.asked && got.queue.iter().flatten().any(|q| queued_in(q, text.as_deref()));
                     // (kept in its queue, the answer that said so lost on the way)
-                    if !chat.asked
-                        && watch.is_none()
-                        && (s.account_disabled == Some(true) || s.account_exhausted == Some(true))
-                        && got.queue.iter().flatten().any(|q| queued_in(q, text.as_deref()))
-                    {
+                    if there && watch.is_none() && (s.account_disabled == Some(true) || s.account_exhausted == Some(true)) {
                         c.close();
                         return Ok(waits(&s, if working { 1 } else { 0 }));
                     }
+                    queued = there && watch.is_some();
                     if chat.asked {
                         req = None;
                         if stopped && !chat.next {
@@ -1331,6 +1333,12 @@ impl Mesh {
                         }
                         skip = 0;
                         said.clear();
+                    } else if queued {
+                        // (it goes by itself, once its subscription's back: never sent again, though a restart cut the
+                        // chat's last turn short)
+                        req = None;
+                        skip = if working { 1 } else { 0 };
+                        said.clear();
                     } else if stopped && let Some(text) = text.as_deref() {
                         let r = again
                             .clone()
@@ -1356,6 +1364,12 @@ impl Mesh {
                         });
                     }
                     let of_this = msg.head.session.as_deref() == Some(session);
+                    // (its agent stopped as its subscription went or was changed, the message still to be sent)
+                    if msg.is("exited") && of_this && queued {
+                        skip = 0;
+                        said.clear();
+                        continue;
+                    }
                     if msg.is("exited") && of_this {
                         let exited: wire::Exited = msg.as_().unwrap_or_default();
                         return Ok(Answered {
@@ -1364,9 +1378,11 @@ impl Mesh {
                         });
                     }
                     // (said before the answer to what put it there)
-                    if req.is_some() && msg.is("queue_changed") && of_this {
+                    if msg.is("queue_changed") && of_this {
                         let changed: wire::QueueChanged = msg.as_().unwrap_or_default();
-                        kept |= queued_in(&changed.queue, text.as_deref());
+                        let there = queued_in(&changed.queue, text.as_deref());
+                        kept |= req.is_some() && there;
+                        queued = watch.is_some() && there;
                         continue;
                     }
                     if req.is_some() && msg.head.req == Some(SAID) {
@@ -1379,7 +1395,7 @@ impl Mesh {
                             }));
                         }
                         req = None;
-                        if kept {
+                        if kept && watch.is_none() {
                             return Ok(waits(&listed, skip));
                         }
                         if !wait {
@@ -1403,8 +1419,8 @@ impl Mesh {
                     }
                     if m.is("assistant") {
                         said.extend(m.texts().into_iter().filter(|t| !t.is_empty()));
-                    } else if m.is("result") && skip > 0 {
-                        skip -= 1;
+                    } else if m.is("result") && (skip > 0 || queued) {
+                        skip = (skip - 1).max(0);
                         said.clear();
                     } else if m.is("result") {
                         let answer = m.result.clone().unwrap_or_else(|| said.join("\n"));
@@ -2262,9 +2278,9 @@ fn told<T: Serialize>(t: &T) -> R<Told> {
     Ok(Told::json(t))
 }
 
-/// Whether text (any message, if None) is in a chat's queue.
+/// Whether text is in a chat's queue.
 fn queued_in(queue: &wire::ChatQueue, text: Option<&str>) -> bool {
-    queue.turns.iter().any(|t| text.is_none_or(|text| str::trim(&t.text) == str::trim(text)))
+    text.is_some_and(|text| queue.turns.iter().any(|t| str::trim(&t.text) == str::trim(text)))
 }
 
 /// What a chat's told of another whose subscription is out, its message in that one's queue: why, till when, and (told)

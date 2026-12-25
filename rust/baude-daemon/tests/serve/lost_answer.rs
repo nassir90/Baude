@@ -54,6 +54,14 @@ impl Lab {
         self._daemon.restart(&self.socket);
     }
 
+    /// Its host ended, its folder changed, and it started again.
+    pub(super) fn restart_with(&mut self, change: impl FnOnce(&std::path::Path)) {
+        self._daemon.child.kill().unwrap();
+        self._daemon.child.wait().unwrap();
+        change(&self.home);
+        self._daemon.restart(&self.socket);
+    }
+
     /// How many times the agent was told words, once it has had time to be told again.
     pub(super) fn told(&self, words: &str) -> usize {
         std::thread::sleep(Duration::from_millis(700));

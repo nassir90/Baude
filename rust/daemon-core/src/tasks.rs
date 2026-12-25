@@ -2684,6 +2684,25 @@ pub(crate) fn stop_all(server: &mut Server) {
     for rid in rids {
         stop(server, &rid, &copy("tasks.host_stopped"));
     }
+    // (their questions still in their Bots' queues: nothing would take the answers once the host's back)
+    let asked: Vec<(String, String)> = server.tasks.waiting.iter()
+        .flat_map(|(sid, keys)| keys.iter().map(move |k| (sid, k)))
+        .filter_map(|(sid, k)| server.tasks.waits.get(k).filter(|w| w.queued).map(|w| (sid.clone(), w.said.clone())))
+        .collect();
+    for (sid, said) in asked {
+        unqueue(server, &sid, &said);
+    }
+}
+
+/// The question said taken out of the queue of the chat sid, if it's still there.
+fn unqueue(server: &mut Server, sid: &str, said: &str) {
+    let Some(mut s) = server.sessions.remove(sid) else { return };
+    let wire::ChatQueue { turns, upto, .. } = sessions::queue(&s);
+    if turns.iter().any(|t| t.id == said) {
+        let rest: Vec<wire::QueuedMessage> = turns.into_iter().filter(|t| t.id != said).collect();
+        let _ = sessions::put_queue(server, &mut s, &rest, upto.flatten().as_deref(), None);
+    }
+    server.sessions.insert(sid.to_owned(), s);
 }
 
 /// Each run going, as a pending restart lists it (RestartBlocker).
@@ -3300,11 +3319,11 @@ async fn send(
             .push(key);
         if s.busy {
             server.tasks.waits.get_mut(&key).unwrap().queued = true;
-            let _ = sessions::put_off(&server, &mut s, said_id, said, sender);
+            let _ = sessions::put_off(&server, &mut s, said_id, said, Some(sender), crate::agent_access::Writer::Host);
             server.sessions.insert(sid.to_owned(), s);
         } else {
             server.sessions.insert(sid.to_owned(), s);
-            let sent = sessions::take_or_wait(&mut server, sid, said_id, said, sender);
+            let sent = sessions::take_or_wait(&mut server, sid, said_id, said, Some(sender), crate::agent_access::Writer::Host);
             // (its subscription out: in its queue, as at a turn)
             server.tasks.waits.get_mut(&key).unwrap().queued = matches!(sent, Ok(true));
             if let Err(e) = sent {
@@ -3346,13 +3365,8 @@ async fn send(
         let w = &server.tasks.waits[&key];
         (w.queued, w.said.clone())
     };
-    if queued && let Some(mut s) = server.sessions.remove(sid) {
-        let wire::ChatQueue { turns, upto, .. } = sessions::queue(&s);
-        if turns.iter().any(|t| t.id == said_id) {
-            let rest: Vec<wire::QueuedMessage> = turns.into_iter().filter(|t| t.id != said_id).collect();
-            let _ = sessions::put_queue(&server, &mut s, &rest, upto.flatten().as_deref(), None);
-        }
-        server.sessions.insert(sid.to_owned(), s);
+    if queued {
+        unqueue(&mut server, sid, &said_id);
     }
     if let Some(list) = server.tasks.waiting.get_mut(sid) {
         list.retain(|k| *k != key);

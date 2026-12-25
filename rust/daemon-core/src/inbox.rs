@@ -702,6 +702,11 @@ impl Inbox {
         }
     }
 
+    /// Whether an answered ask of the chat sid is still to be told it.
+    pub(crate) fn owes(&self, sid: &str) -> bool {
+        self.pending.get(sid).is_some_and(|asks| !asks.is_empty())
+    }
+
     pub(crate) fn held_for(&self, server: &Server, session: &crate::state::Session) -> Vec<(&Writer, &'static str)> {
         let mut held = BTreeMap::new();
         for id in self.pending.get(session.session_id()).into_iter().flatten() {
@@ -1940,7 +1945,7 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
         }
         _ => return Err(format!("no Bot {sid} here").into()),
     };
-    writer_for(server, conn, sid)?;
+    let writer = writer_for(server, conn, sid)?;
     let message = sent_text(server, &ask, note, false);
     let sender = if ask.is_chats() {
         let kind = if ask.bot.is_some() { wire::SenderKind::Bot } else { wire::SenderKind::Chat };
@@ -1956,7 +1961,7 @@ fn to_bot(server: &mut Server, conn: u64, aid: &str, sid: &str, note: Option<&st
             ..server.sender(wire::SenderKind::Host, say_with("tasks.sender", &[("name", (&ask.task_name).into())]))
         }
     };
-    crate::sessions::take_or_wait(server, sid, uuid::Uuid::new_v4().to_string(), &message, sender)?;
+    crate::sessions::take_or_wait(server, sid, uuid::Uuid::new_v4().to_string(), &message, Some(sender), writer)?;
     let a = mut_ask(server, aid);
     a.sent_to = Some(sid.to_owned());
     a.sent_to_name = Some(name);

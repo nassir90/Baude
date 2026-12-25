@@ -113,22 +113,32 @@ impl Shell {
                         kit::row()
                             .gap(px(4.))
                             .children(b)
-                            .child(kit::round_button(SharedString::from(format!("toast-{i}-close")), "✕").on_click(cx.listener(
-                                move |this, _, _, cx| {
-                                    frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_unpause(this, &key);
-                                    cx.notify();
-                                },
-                            )))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("toast-{i}-close")))
+                                    .px(px(8.))
+                                    .py(px(4.))
+                                    .rounded(px(6.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(gpui::white().opacity(0.15)))
+                                    .child("✕")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_unpause(this, &key);
+                                        cx.notify();
+                                    })),
+                            )
                             .into_any_element(),
                     ),
                     None => b,
                 };
                 col = col.child(kit::toast(text, b));
             }
+            // (a paused restart's stays up: over the message box, not on it)
+            let up = if self.area.toasts.iter().any(|t| t.pausing.is_some()) { 84. } else { 24. };
             out.push(
                 div()
                     .absolute()
-                    .bottom(px(24.))
+                    .bottom(px(up))
                     .left_0()
                     .right_0()
                     .flex()

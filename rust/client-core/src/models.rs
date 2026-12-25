@@ -641,6 +641,11 @@ pub fn icon(value: &str, label: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn an_alias_and_an_id_read_as_names() {
+        assert_eq!(["sonnet", "claude-opus-4-7", "ollama/qwen3:4b"].map(unlisted_name), ["Sonnet", "Opus 4.7", "qwen3:4b"]);
+    }
+
+    #[test]
     fn header_effort_is_always_a_supported_menu_level() {
         let mut model = ModelChoice::from_raw(&RawModel {
             value: "local/test".into(),

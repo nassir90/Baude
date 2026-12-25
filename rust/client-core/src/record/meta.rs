@@ -1346,14 +1346,14 @@ mod tests {
         assert!(run("delete_page", args, &mut [&mut next], context.target(Some("b")), "a1").is_err());
         assert_eq!(next.pages["Home"], "unchanged");
         let (full, brief) = notebook_said("here", &next, |_| String::new(), Err("no chat"));
-        let prompt = first_message(&Settings::default(), "Continue", &full, &brief);
+        let prompt = first_message(&Settings::default(), &Default::default(), "Continue", &full, &brief);
         assert!(prompt.contains("unchanged"));
         assert_eq!(said_of(&prompt), "Continue");
         context.sent(Some("b".into()));
         assert!(!context.changed(Some("b")));
         assert!(context.changed(None));
         let (full, brief) = none_open_said("here", &[&next]);
-        let prompt = first_message(&Settings::default(), "Continue", &full, &brief);
+        let prompt = first_message(&Settings::default(), &Default::default(), "Continue", &full, &brief);
         assert!(prompt.contains("<no-notebook-open "));
         assert_eq!(said_of(&prompt), "Continue");
         context.sent(None);

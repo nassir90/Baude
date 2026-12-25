@@ -1282,7 +1282,7 @@ mod tests {
         let usage = serde_json::from_value(serde_json::json!({"totalTokens": 999, "maxTokens": 10})).unwrap();
         super::remember_usage(&model, &usage);
         let settings = crate::state::Settings { meta_model: Some(model), ..Default::default() };
-        let request = crate::record::meta::first_message(&settings, "hello", &"x".repeat(60), "notebook");
+        let request = crate::record::meta::first_message(&settings, &AppState::default(), "hello", &"x".repeat(60), "notebook");
         assert_eq!(request, "hello\n\nnotebook");
     }
 

@@ -30,8 +30,11 @@ bins=$sandbox/bins
 mkdir -p "$bins"
 export BAUDE_SCENE_BIN=$bins
 status=0
-for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking rebuilt-meta menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on late-on missing-on failed-on failed-frame}; do
+held=; [ "$(uname)" = Darwin ] && held=quit-held-off
+for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking rebuilt-meta menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on quit-late-off $held late-on missing-on failed-on failed-frame}; do
     how=${case%%-*} state=${case#*-}
+    # (quit-late-off, quit-held-off: nothing dictated, a stand-in for the crash: macOS only for held)
+    case $case in quit-late-* | quit-held-*) how=${case%-*} state=${case##*-} ;; esac
     for n in $(seq "${RUNS:-1}"); do
         name=$case-$n
         # (new files: macOS kills one written over after it's been run)
@@ -67,6 +70,10 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
         grep "restart-scene" "$out/$name.log" || true
         # (quit with nothing being dictated: nothing was tried)
         [ "$case" = quit-on ] && ! grep -q "before: microphone true" "$out/$name.log" && { echo "$name failed: it never dictated"; status=1; }
+        # (what the stand-in's for never came: nothing was tried either)
+        tried=
+        case $how in quit-late) tried="to take down made while quitting" ;; quit-held) tried="ended by macOS while GPUI is at work" ;; esac
+        [ -n "$tried" ] && { ! grep -q "$tried" "$out/$name.log" || grep -q "restart-scene stayed" "$out/$name.log"; } && { echo "$name failed: it wasn't tried"; status=1; }
     done
 done
 exit $status

@@ -1,0 +1,7 @@
+{
+ "id": "831-one-record-on-windows",
+ "rows": [],
+ "feature": "Record's notebooks are kept by one program at a time, on Windows too (BaudeInternal#831)",
+ "check": "Given no Record running, when two are started at the same moment, then one opens a window and the other ends without an error, what it was started on open in the first. Given a Record running, when it's started again (Open in Record, a Bot's docs, its shortcut), then it's that one that shows what was asked for. When another machine's Record changes a page of this machine's while a Record's running here, then the page changes in that window, and it's still changed after more is typed and saved there; with none running it's in the file, and in the next Record opened. A Record that's starting is waited for; one that doesn't answer gets the asker \"the Record running there didn't take the changes\", and records.json is left as it was. When Record is restarted from its menu, then the next one opens, and later starts and changes go to it. On Windows, another machine's Record lists the notebooks Record shows here (~\\.local\\share\\record).",
+ "gpui": ".github/workflows/windows-check.yml (cargo test -p baude-daemon --test one_record, with BAUDE_TEST_RECORD the built Record); cargo test -p daemon-core --lib -- notes::"
+}

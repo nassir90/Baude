@@ -7,12 +7,7 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-};
-#[cfg(unix)]
-use std::{
-    io::{Read, Write},
-    os::unix::net::UnixStream,
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use std::collections::BTreeMap;
@@ -52,6 +47,10 @@ pub(crate) struct Notes {
 
 impl Notes {
     pub fn new() -> Self {
+        #[cfg(windows)]
+        if let Ok(Some(_place)) = baude_pipe::record_place(&data_dir()) {
+            from_before(&before(), &data_dir());
+        }
         Self {
             file: None,
             seen: stamp(),
@@ -61,24 +60,61 @@ impl Notes {
     }
 }
 
-fn own_data_dir(app: &str) -> PathBuf {
-    if cfg!(target_os = "macos") {
-        crate::state::home()
-            .join("Library/Application Support")
-            .join(app)
-    } else {
-        crate::state::xdg("XDG_DATA_HOME", ".local/share").join(app.to_lowercase())
-    }
-}
-
+/// Record's own folder (client_core::record::data_dir).
 fn records_dir() -> PathBuf {
-    std::env::var_os("RECORD_DATA").map_or_else(|| own_data_dir("Record"), PathBuf::from)
+    if let Some(dir) = std::env::var_os("RECORD_DATA").filter(|v| !v.is_empty()) {
+        return dir.into();
+    }
+    if cfg!(target_os = "macos") {
+        crate::state::home().join("Library/Application Support/Record")
+    } else {
+        crate::state::apps_data().join("record")
+    }
 }
 
 fn data_dir() -> PathBuf {
     let d = records_dir();
     let _ = fs::create_dir_all(&d);
     d
+}
+
+/// Where the host kept Record's notebooks on Windows once: a folder of its own, where Record never looked.
+#[cfg(windows)]
+fn before() -> PathBuf {
+    crate::state::xdg("XDG_DATA_HOME", ".local/share").join("record")
+}
+
+/// What was kept in was put in Record's folder, by who has Record's place: the notebooks Record hasn't, and the edits
+/// if it has none. The file they were in stays, by another name.
+#[cfg(any(windows, test))]
+fn from_before(was: &Path, folder: &Path) {
+    let (old, new) = (was.join("records.json"), folder.join("records.json"));
+    if was == folder {
+        return;
+    }
+    let moved = (|| {
+        if old.exists() {
+            let mut saved = read_at(&new)?;
+            let count = saved.records.len();
+            for book in read_at(&old)?.records {
+                if !saved.records.iter().any(|b| b.id == book.id) {
+                    saved.records.push(book);
+                }
+            }
+            if saved.records.len() > count {
+                save(&mut saved, &new)?;
+            }
+            fs::rename(&old, was.join("records-moved.json")).map_err(|e| e.to_string())?;
+        }
+        let (old, new) = (was.join("edits.json"), folder.join("edits.json"));
+        if old.exists() && !new.exists() {
+            fs::rename(old, new).map_err(|e| e.to_string())?;
+        }
+        Ok::<_, String>(())
+    })();
+    if let Err(e) = moved {
+        eprintln!("notes: {}: {e}", was.display());
+    }
 }
 
 fn records_path() -> PathBuf {
@@ -138,13 +174,17 @@ fn digest_of(shown: &impl Serialize) -> String {
 }
 
 fn read() -> Result<Saved, String> {
-    match fs::read(records_path()) {
+    read_at(&records_path())
+}
+
+fn read_at(path: &Path) -> Result<Saved, String> {
+    match fs::read(path) {
         Ok(bytes) => match serde_json::from_slice::<Value>(&bytes).map_err(|e| format!("records.json: {e}"))? {
             saved @ Value::Object(_) => serde_json::from_value(saved).map_err(|e| format!("records.json: {e}")),
             _ => Ok(Saved::default()),
         },
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Saved::default()),
-        Err(e) => Err(format!("records.json: {}", crate::state::os_text(&e, Some(&records_path())))),
+        Err(e) => Err(format!("records.json: {}", crate::state::os_text(&e, Some(path)))),
     }
 }
 
@@ -242,28 +282,23 @@ fn had(have: &BTreeMap<String, String>, book: &wire::Notebook) -> bool {
 type Moved = BTreeMap<String, BTreeMap<String, String>>;
 
 /// The changes handed to the Record running here: Some(whether it took them), None if none's running.
-#[cfg(unix)]
 fn hand_over(changes: &[Change]) -> Option<bool> {
     #[derive(Serialize)]
     struct Handed<'a> {
         notes: &'a [Change],
     }
-    let mut c = UnixStream::connect(data_dir().join("record.sock")).ok()?;
-    let _ = c.set_read_timeout(Some(Duration::from_secs(5)));
-    let _ = c.set_write_timeout(Some(Duration::from_secs(5)));
     let mut line = serde_json::to_vec(&Handed { notes: changes }).ok()?;
     line.push(b'\n');
-    c.write_all(&line).ok()?;
-    let mut said = [0u8; 64];
-    let n = c.read(&mut said).ok()?;
-    Some(str::trim(&String::from_utf8_lossy(&said[..n])) == "notes")
+    let socket = baude_pipe::record_socket(&data_dir());
+    match baude_pipe::ask_line(&socket, &line, Duration::from_secs(5)) {
+        Ok(said) => Some(said.trim_ascii() == b"notes"),
+        // (there's one, that didn't answer: it has its own copy of them, which it'd write over the file)
+        Err(_) => baude_pipe::answers(&socket).then_some(false),
+    }
 }
 
-#[cfg(not(unix))]
-fn hand_over(_changes: &[Change]) -> Option<bool> {
-    // Record's live handover socket (record.sock) isn't on Windows yet: write records.json directly.
-    None
-}
+/// How long a Record that's starting is waited for, to hand it changes.
+const STARTING: Duration = Duration::from_secs(5);
 
 /// records.json copied to backups/records-<time>.json first, as Record's Store does.
 fn backup(path: &Path) {
@@ -329,12 +364,27 @@ fn write_changes(changes: &[Change]) -> Result<(Vec<String>, Option<&'static str
     if changes.is_empty() {
         return Ok((Vec::new(), None));
     }
-    if let Some(took) = hand_over(changes) {
-        return if took {
-            Ok((changes.iter().map(|c| c.id.clone()).collect(), Some("record")))
-        } else {
-            Err(say("host_errors.changes_not_taken", &[]))
-        };
+    let end = Instant::now() + STARTING;
+    // (Record's own place held while the file's written: one that starts reads it after)
+    let _place = loop {
+        if let Some(took) = hand_over(changes) {
+            return if took {
+                Ok((changes.iter().map(|c| c.id.clone()).collect(), Some("record")))
+            } else {
+                Err(say("host_errors.changes_not_taken", &[]))
+            };
+        }
+        match baude_pipe::record_place(&data_dir()) {
+            Ok(None) if Instant::now() >= end => return Err(say("host_errors.changes_not_taken", &[])),
+            Ok(None) => std::thread::sleep(Duration::from_millis(100)),
+            Ok(place) => break place,
+            // (its folder can't be written to: so says the write)
+            Err(_) => break None,
+        }
+    };
+    #[cfg(windows)]
+    if _place.is_some() {
+        from_before(&before(), &data_dir());
     }
     let path = records_path();
     let mut saved = read()?;
@@ -693,6 +743,27 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
 #[cfg(test)]
 mod hosted_tests {
     use super::*;
+
+    #[test]
+    fn what_was_kept_elsewhere_comes_to_records_folder_and_nothing_there_is_replaced() {
+        let temp = tempfile::tempdir().unwrap();
+        let (was, folder) = (temp.path().join("was"), temp.path().join("record"));
+        let book = |id: &str, text: &str| json!({"id": id, "name": id, "pages": {"Home": text}});
+        for (dir, books) in [(&was, [book("trip", "old"), book("far", "sent here")].to_vec()), (&folder, [book("trip", "new")].to_vec())] {
+            fs::create_dir(dir).unwrap();
+            fs::write(dir.join("records.json"), json!({"zoom": 1.5, "records": books}).to_string()).unwrap();
+        }
+        fs::write(was.join("edits.json"), "edits").unwrap();
+        for _ in 0..2 {
+            from_before(&was, &folder);
+            let now = serde_json::to_value(read_at(&folder.join("records.json")).unwrap()).unwrap();
+            assert_eq!(now["zoom"], 1.5);
+            assert_eq!(now["records"], json!([book("trip", "new"), book("far", "sent here")]));
+        }
+        assert_eq!(read_at(&was.join("records-moved.json")).unwrap().records.len(), 2);
+        assert!(!was.join("records.json").exists());
+        assert_eq!(fs::read_to_string(folder.join("edits.json")).unwrap(), "edits");
+    }
 
     #[test]
     fn stale_document_edits_merge_or_leave_the_whole_notebook_unchanged() {

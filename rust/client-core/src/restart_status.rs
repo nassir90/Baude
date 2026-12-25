@@ -4,7 +4,7 @@
 
 use baude_wire::types::{ErrorCode, RestartBlocker, RestartBlockerKind, RestartStatus, RestartStatusOp, RestartStatusReply};
 
-use crate::{connection::Client, copy::say, host_ask, network::Network, side_panel::memory::memory_of, state::{AppState, HostItem}};
+use crate::{connection::Client, copy::say, host_ask, network::Network, state::{AppState, HostItem}};
 
 /// The wire's "unsupported operation" code: an older host's answer to restart.
 pub const UNSUPPORTED: ErrorCode = ErrorCode::UnsupportedOperation;
@@ -160,10 +160,10 @@ pub fn blockers(
 fn rows(app: &AppState, key: &str, these: &[RestartBlocker]) -> Vec<Blocker> {
     let mut rows = blockers(these, |id| {
         let chat = app.hosts.remotes.get(key)?.chats.iter().find(|c| c.id == id)?;
-        let of = memory_of(app, &HostItem { host: key.to_owned(), id: id.to_owned() }, chat)?;
-        let bot = app.hosts.remotes.get(&of.host)?.chats.iter().find(|c| c.id == of.session)?.bot.as_ref()?.as_ref()?;
+        let of = app.hosts.bot_behind(&HostItem { host: key.to_owned(), id: id.to_owned() }, chat)?;
+        let bot = app.hosts.remotes.get(&of.host)?.chats.iter().find(|c| c.id == of.id)?.bot.as_ref()?.as_ref()?;
         Some(BlockerBot {
-            chat: HostItem { host: of.host, id: of.session },
+            chat: of,
             name: bot.name.clone(),
             picture: bot.picture.as_ref().and_then(Option::as_ref).map(ToString::to_string),
         })

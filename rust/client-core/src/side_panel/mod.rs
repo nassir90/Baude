@@ -14,6 +14,7 @@ pub mod diff;
 pub mod files;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod git;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod memory;
 pub mod rows;
 #[cfg(not(target_arch = "wasm32"))]

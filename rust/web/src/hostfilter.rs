@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use client_core::desktop::pick_filter;
 use leptos::{ev::MouseEvent, prelude::*};
 
-use crate::widgets::{Avatar, Icon};
+use crate::{overlay::Popover, widgets::{Avatar, Icon}};
 
 /// What's drawn at an item's left: a host's icon, or a Bot's picture ((host, session, stamp) once it has one).
 #[derive(Clone, PartialEq)]
@@ -85,7 +85,7 @@ pub fn HostFilter(
     };
     let none = words.none.clone();
     view! {
-        <div class="menu-anchor filter" on:keydown=move |e| if e.key() == "Escape" { open.set(false) }>
+        <div class="menu-anchor filter">
             <button
                 type="button"
                 class="flat filter-button"
@@ -97,7 +97,7 @@ pub fn HostFilter(
                 <span class="filter-label">{label}</span>
                 <Icon name="pan-down-symbolic"/>
             </button>
-            <div class="popover filter-menu" hidden=move || !open.get()>
+            <Popover open=open class="filter-menu">
                 <label class="search-entry">
                     <Icon name="system-search-symbolic"/>
                     <input
@@ -141,7 +141,7 @@ pub fn HostFilter(
                     />
                 </ul>
                 <p class="dim-label filter-none" hidden=move || !items.with(Vec::is_empty)>{none.clone()}</p>
-            </div>
+            </Popover>
         </div>
     }
 }

@@ -82,7 +82,7 @@ impl Shell {
 }
 
 #[component]
-fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
+fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
     let network = Network::in_browser(Identity::default());
     let (revision, set_revision) = signal(0u64);
     // (a burst of host frames is drawn once, at the next frame: one revision per animation frame at most)
@@ -130,6 +130,8 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl I
     provide_context(crate::toolcards::Cards::new(&shell));
     crate::sidebar::attach_open(&shell);
     provide_context(shell);
+    provide_context(crate::overlay::Over::new());
+    provide_context(crate::mainmenu::AddHost::new());
     let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);
     view! {
         <div class="baude-window" class:chat-open=chat_open>
@@ -165,6 +167,7 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl I
                     </Show>
                 </div>
             </main>
+            <crate::overlay::Overlays/>
         </div>
     }
 }

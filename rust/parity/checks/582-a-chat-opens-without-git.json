@@ -2,6 +2,6 @@
  "id": "582-a-chat-opens-without-git",
  "rows": [],
  "feature": "Moving between chats",
- "check": "Given chats in folders in Git repositories, in worktrees, in submodules and in no repository, when one is clicked, with Files open beside it or not, then no program is started to find which repository its folder is in, and the window doesn't wait for one. Then the names linked in its replies and the folder Files opens on are the same as Git itself says for that folder.",
+ "check": "Given chats in folders in Git repositories, in worktrees, in submodules and in no repository, when one is clicked, with Files open beside it or not, then no program is started to find which repository its folder is in, and the window doesn't wait for one (but for a repository whose own settings say its files are elsewhere, or that it's bare: Git is asked). Then the names linked in its replies and the folder Files opens on are the same as Git itself says for that folder.",
  "gpui": "cargo test -p client-core --lib a_folders_checkout_is_as_git_says"
 }

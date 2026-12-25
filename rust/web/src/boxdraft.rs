@@ -7,7 +7,7 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use client_core::{
     boxdraft::{BoxDraft, Draft, Flight, Io},
     rt,
-    wire::types::{DraftSave, DraftSaved},
+    wire::types::DraftSave,
 };
 use leptos::{prelude::*, task::spawn_local};
 
@@ -83,15 +83,8 @@ impl WebIo {
         let saves = std::mem::take(&mut *self.saves.borrow_mut());
         for (message, flight) in saves {
             let io = self.clone();
-            let client = self.network.client(&self.whose.host);
             spawn_local(async move {
-                let reply = match client {
-                    Some(client) => client
-                        .call_or_error::<DraftSave, DraftSaved>(&message)
-                        .await
-                        .ok(),
-                    None => None,
-                };
+                let reply = io.network.save_draft(&io.whose.host, &message).await;
                 io.with(move |draft, io| draft.done(io, flight, reply.as_ref()));
             });
         }

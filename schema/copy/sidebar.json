@@ -29,6 +29,7 @@
     "add_host": "Add Host",
     "open_folder_tip": "Work in another folder",
     "open_folder_on": "Open a folder on {$host}",
+    "new_session_host_tip": "The host a new session starts on. Right-click (or press and hold) for Add Host…",
     "host_picker_tip": "The host a new session is made on, and whose chats are listed. Right-click (or press and hold) for Add Host…",
     "no_connection": "No connection",
     "subscription_disabled": "Its subscription is disabled: nothing is sent to it till it's enabled or another's picked",

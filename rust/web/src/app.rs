@@ -82,7 +82,7 @@ impl Shell {
 }
 
 #[component]
-fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
+fn Window(account: String, on_signed_out: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
     let network = Network::in_browser(Identity::default());
     let (revision, set_revision) = signal(0u64);
     // (a burst of host frames is drawn once, at the next frame: one revision per animation frame at most)
@@ -95,10 +95,12 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl I
             set_revision.set(now);
         }
     });
+    let over = crate::overlay::Over::new();
+    let saved = crate::settings::Saved::new(over);
     let signed_out = Rc::new(on_signed_out.clone());
     let follow = network.clone();
     let hosts = rt::spawn(async move {
-        server::follow_hosts(follow, move || signed_out()).await;
+        server::follow_hosts(follow, saved, move || signed_out()).await;
     });
     on_cleanup(move || drop((redraw, hosts)));
     let shell = Shell {
@@ -129,7 +131,11 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl I
     // (the window's, not the chat pane's: what's picked in a form is there after a look at the Inbox)
     provide_context(crate::toolcards::Cards::new(&shell));
     crate::sidebar::attach_open(&shell);
+    provide_context(over);
+    provide_context(saved);
+    provide_context(crate::bar::Bar::new(&shell, over, saved));
     provide_context(shell);
+    provide_context(crate::mainmenu::AddHost::new());
     let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);
     view! {
         <div class="baude-window" class:chat-open=chat_open>
@@ -164,6 +170,9 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl I
                         <InboxPage/>
                     </Show>
                 </div>
+                // (in the page's main part, so what they say is in a landmark)
+                <crate::bardialogs::BarDialogs/>
+                <crate::overlay::Overlays/>
             </main>
         </div>
     }
@@ -188,7 +197,8 @@ fn saved_view() -> ViewState {
     let mut view: ViewState = storage()
         .and_then(|s| s.get_item(VIEW_KEY).ok().flatten())
         .and_then(|json| serde_json::from_str(&json).ok())
-        .unwrap_or_default();
+        // (Archived folded till it's opened, as on the desktop)
+        .unwrap_or_else(|| ViewState { folded_groups: ["archived".to_owned()].into(), ..Default::default() });
     view.sidebar_query.clear();
     view
 }

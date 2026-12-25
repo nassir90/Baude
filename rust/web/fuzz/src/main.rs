@@ -7,6 +7,7 @@
 //!
 //! axe-core is fetched once from npm (a pinned version, checked against its hash) into the target folder.
 
+mod bar;
 mod cards;
 mod cdp;
 mod files;
@@ -179,14 +180,18 @@ async fn main() -> ExitCode {
     }
     let mut out = PathBuf::from("web-shots");
     let mut long_turns = 1500;
-    let (mut web, mut only_cards, mut only_files) = (None, false, false);
+    let (mut web, mut only_cards, mut only_files, mut only_bar) = (None, false, false, false);
+    let mut at = None::<String>;
     while let Some(arg) = args.next() {
         match arg.as_str() {
-            // (another build of the page, to picture beside this one; only the chat's cards, or what's sent,
-            // walked)
+            // (another build of the page, to picture beside this one; only the chat's cards, what's sent, or the
+            // left bar, walked)
             "--web" => web = args.next().map(PathBuf::from),
             "--cards" => only_cards = true,
             "--files" => only_files = true,
+            "--bar" => only_bar = true,
+            // (one of the four walks alone: desktop-light, phone-dark…)
+            "--at" => at = args.next(),
             "--out" => out = args.next().map(PathBuf::from).unwrap_or(out),
             "--long" => {
                 long_turns = args
@@ -236,11 +241,15 @@ async fn main() -> ExitCode {
     for (name, width, height, mobile) in [("desktop", 1250, 760, false), ("phone", 390, 844, true)]
     {
         for dark in [false, true] {
+            let name = format!("{name}-{}", if dark { "dark" } else { "light" });
+            if at.as_ref().is_some_and(|at| *at != name) {
+                continue;
+            }
             let mut walk = Walk {
                 chrome: &chrome,
                 out: &out,
                 axe: &axe,
-                name: format!("{name}-{}", if dark { "dark" } else { "light" }),
+                name,
                 failures: Vec::new(),
                 seed: 0x9e3779b97f4a7c15 ^ width as u64 ^ dark as u64,
             };
@@ -289,7 +298,7 @@ async fn main() -> ExitCode {
             {
                 walk.shot("sessions").await;
                 walk.check("sessions").await;
-                let search = "(v) => { const e = document.querySelector('.sidebar-top input[type=search]'); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); return true; }";
+                let search = "(v) => { const e = document.querySelector('.sidebar-top > .search-entry input'); e.value = v; e.dispatchEvent(new Event('input', {bubbles: true})); return true; }";
                 let _ = chrome.eval(&format!("({search})('checkout')")).await;
                 if walk
                     .step(
@@ -310,6 +319,12 @@ async fn main() -> ExitCode {
             }
             if only_files {
                 report.extend(files::walk(&mut walk, &rig, mobile).await);
+                failures.extend(walk.failures);
+                continue;
+            }
+            if only_bar {
+                bar::walk(&mut walk, &rig, mobile).await;
+                walk.problems("bar");
                 failures.extend(walk.failures);
                 continue;
             }

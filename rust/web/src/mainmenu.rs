@@ -4,17 +4,31 @@
 use client_core::copy::say;
 use leptos::{prelude::*, task::spawn_local};
 
-use crate::{server, widgets::IconButton};
+use crate::{
+    overlay::{Dialog, Item, MenuButton, Section},
+    server,
+    widgets::Icon,
+};
 
-#[component]
-pub fn MainMenu(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
-    let open = RwSignal::new(false);
-    let pairing = RwSignal::new(None::<Result<String, String>>);
-    let add_host = move || {
-        open.set(false);
+/// Adding a host, asked for from ☰ or the host picker's right-click: the code to pair it with, or why there's none.
+#[derive(Clone, Copy)]
+pub struct AddHost(RwSignal<Option<Result<String, String>>>);
+
+impl AddHost {
+    pub fn new() -> Self {
+        Self(RwSignal::new(None))
+    }
+
+    pub fn ask(&self) {
+        let pairing = self.0;
         pairing.set(Some(Ok(String::new())));
         spawn_local(async move { pairing.set(Some(server::pairing().await)) });
-    };
+    }
+}
+
+#[component]
+pub fn MainMenu(on_signed_out: impl Fn() + Clone + Send + Sync + 'static) -> impl IntoView {
+    let hosts = expect_context::<AddHost>();
     let sign_out = move || {
         let on_signed_out = on_signed_out.clone();
         spawn_local(async move {
@@ -23,62 +37,45 @@ pub fn MainMenu(on_signed_out: impl Fn() + Clone + 'static) -> impl IntoView {
             on_signed_out();
         });
     };
+    let sections = move || {
+        let sign_out = sign_out.clone();
+        vec![Section::of([
+            Item::new(say("server.add_host", &[]), move || hosts.ask()),
+            Item::new(say("server.sign_out", &[]), sign_out),
+        ])]
+    };
     view! {
-        <div class="menu-anchor" on:keydown=move |e| if e.key() == "Escape" { open.set(false) }>
-            <IconButton
-                icon="open-menu-symbolic"
-                tip=say("chat_header.menu", &[])
-                on_click=move || open.update(|o| *o = !*o)
-            />
-            <div class="popover menu" role="menu" hidden=move || !open.get()>
-                <button type="button" role="menuitem" class="flat" on:click=move |_| add_host()>
-                    {say("server.add_host", &[])}
-                </button>
-                <button type="button" role="menuitem" class="flat" on:click=move |_| sign_out()>
-                    {say("server.sign_out", &[])}
-                </button>
-            </div>
-            <PairDialog pairing=pairing/>
-        </div>
+        <MenuButton tip=say("chat_header.menu", &[]) sections=sections class="image-button" end=true bare=true>
+            <Icon name="open-menu-symbolic"/>
+        </MenuButton>
+        <PairDialog pairing=hosts.0/>
     }
 }
 
 /// Adding a host: the code to pair it with this account, and the command to run on it.
 #[component]
 fn PairDialog(pairing: RwSignal<Option<Result<String, String>>>) -> impl IntoView {
-    let origin = web_sys::window()
-        .and_then(|w| w.location().origin().ok())
-        .unwrap_or_default();
+    let origin = StoredValue::new(web_sys::window().and_then(|w| w.location().origin().ok()).unwrap_or_default());
     view! {
         <Show when=move || pairing.with(Option::is_some)>
-            <div class="dialog-backdrop" on:click=move |_| pairing.set(None)>
-                <div
-                    class="dialog"
-                    role="dialog"
-                    aria-modal="true"
-                    aria-labelledby="pair-heading"
-                    on:click=|e| e.stop_propagation()
-                >
-                    <h2 id="pair-heading">{say("server.pair_heading", &[])}</h2>
-                    {
-                        let origin = origin.clone();
-                        move || match pairing.get() {
-                            Some(Ok(code)) if !code.is_empty() => view! {
-                                <p>{say("server.pair_run", &[])}</p>
-                                <pre class="code-block"><code>{format!("baude-server pair {origin} {code}")}</code></pre>
-                                <p class="dim-label">{say("server.pair_expires", &[])}</p>
-                            }.into_any(),
-                            Some(Err(why)) => view! { <p class="error" role="alert">{why}</p> }.into_any(),
-                            _ => ().into_any(),
-                        }
+            <Dialog heading=say("server.pair_heading", &[]) on_close=move || pairing.set(None)>
+                {
+                    move || match pairing.get() {
+                        Some(Ok(code)) if !code.is_empty() => view! {
+                            <p>{say("server.pair_run", &[])}</p>
+                            <pre class="code-block"><code>{format!("baude-server pair {} {code}", origin.get_value())}</code></pre>
+                            <p class="dim-label">{say("server.pair_expires", &[])}</p>
+                        }.into_any(),
+                        Some(Err(why)) => view! { <p class="error" role="alert">{why}</p> }.into_any(),
+                        _ => ().into_any(),
                     }
-                    <div class="dialog-actions">
-                        <button type="button" class="pill" autofocus on:click=move |_| pairing.set(None)>
-                            {say("common.close", &[])}
-                        </button>
-                    </div>
+                }
+                <div class="dialog-actions">
+                    <button type="button" class="pill" autofocus on:click=move |_| pairing.set(None)>
+                        {say("common.close", &[])}
+                    </button>
                 </div>
-            </div>
+            </Dialog>
         </Show>
     }
 }

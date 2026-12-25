@@ -85,6 +85,8 @@ mod unfinished;
 #[cfg(feature = "snapshot")]
 mod unfinished_scene;
 #[cfg(feature = "snapshot")]
+mod update_start_scene;
+#[cfg(feature = "snapshot")]
 mod notes_scene;
 mod permission_mode;
 mod markdown_input;
@@ -165,6 +167,8 @@ struct Launch {
     dictation: Option<client_core::restart::DictationState>,
     /// What a restart found written or picked in it and not sent (unfinished.rs).
     unfinished: client_core::restart::Unfinished,
+    /// What was written in its new session as it restarted.
+    new_session: Option<String>,
 }
 
 impl Launch {
@@ -218,9 +222,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         command.run()?;
         return Ok(());
     }
+    // (a newer version put in place while this one was closed: that one opened, not a shot's or a scene's)
+    if launch.snapshot.is_none() && launch.scene.is_empty() {
+        client_core::app_start::onto_newer();
+    }
     // (the commands in ~/.local/bin written again from this app's programs as it starts: Emission and the others
-    // always found, never said not to be installed)
+    // always found, never said not to be installed; a new version's once it's confirmed: app_start.rs)
     std::thread::spawn(|| {
+        if client_core::app_start::unconfirmed(client_core::app_update::App::Gpui) {
+            return;
+        }
         if let Err(e) = client_core::app_list::refresh_bins() {
             eprintln!("baude: the commands in ~/.local/bin weren't written: {e}");
         }
@@ -298,6 +309,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 launch.inbox = first.inbox;
                 launch.dictation = first.dictation;
                 launch.unfinished = first.unfinished;
+                launch.new_session = first.new_session;
             }
             let theme_path = launch.theme.clone();
             let (more_runtime, more_network) = (runtime.clone(), network.clone());
@@ -306,6 +318,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 Some(kept) => restored_bounds(kept, bounds, cx),
                 None => WindowBounds::Windowed(bounds),
             };
+            app_update::keep_at_quit(cx);
             let opening = open_shell(launch, package, runtime, network, first_bounds, cx);
             // (after a restart: the windows it had besides the first, each with its chat, folder, size and panel;
             // opened after the first, so it's still the one that answers Meta's tools)
@@ -323,6 +336,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     inbox: other.inbox.clone(),
                     dictation: other.dictation.clone(),
                     unfinished: other.unfinished.clone(),
+                    new_session: other.new_session.clone(),
                     ..Launch::default()
                 };
                 let bounds = restored_bounds(&other, bounds, cx);
@@ -336,13 +350,22 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                 // put behind the window it was started from)
                 None => cx
                     .spawn(async move |cx| match opening.await {
-                        Ok(_) if scene_restarts() => {}
                         Ok(window) => cx.update(|cx| {
+                            app_update::watch_start(cx);
+                            if scene_restarts() {
+                                return;
+                            }
                             cx.activate(true);
                             let _ = window.update(cx, |_, window, _| window.activate_window());
                             client_core::dock::bring_to_front();
                         }),
-                        Err(error) => eprintln!("baude: the window: {error}"),
+                        Err(error) => {
+                            eprintln!("baude: the window: {error}");
+                            // (a new version that can't open one: ended, so the one before comes back)
+                            if client_core::app_start::unconfirmed(client_core::app_update::App::Gpui) {
+                                std::process::exit(1);
+                            }
+                        }
                     })
                     .detach(),
             }
@@ -499,10 +522,11 @@ fn restored_bounds(kept: &client_core::restart::WindowState, fallback: Bounds<gp
     if kept.maximized { WindowBounds::Maximized(bounds) } else { WindowBounds::Windowed(bounds) }
 }
 
-/// Whether this process is a scene's that restarts the app (dictation_restart_scene.rs, unfinished_scene.rs).
+/// Whether this process is a scene's that restarts (dictation_restart_scene.rs, unfinished_scene.rs,
+/// update_start_scene.rs).
 fn scene_restarts() -> bool {
     #[cfg(feature = "snapshot")]
-    return dictation_restart_scene::going() || unfinished_scene::going();
+    return dictation_restart_scene::going() || unfinished_scene::going() || update_start_scene::going();
     #[cfg(not(feature = "snapshot"))]
     false
 }
@@ -1592,6 +1616,7 @@ impl Shell {
         shell.scene_dictation_restart(window, cx);
         #[cfg(feature = "snapshot")]
         shell.scene_unfinished(window, cx);
+        shell.scene_update_start(window, cx);
         #[cfg(feature = "snapshot")]
         if let Some(chat) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:send-timing")) {
             shell.scene_send_timing(chat, window, cx);
@@ -1775,7 +1800,7 @@ impl Shell {
         if launch.theme.is_some() {
             shell.applied_theme = shell.area.settings.theme.clone();
         }
-        shell.restored_drafts();
+        shell.restored_drafts(launch.new_session.clone(), window, cx);
         shell.put_unfinished(std::mem::take(&mut launch.unfinished), window, cx);
         shell.resume_unanswered(app_dialogs::take_unanswered(), cx);
         if let Some(kept) = launch.dictation.clone() {
@@ -3854,8 +3879,10 @@ impl Shell {
         // (one a message starts: what's in the box by now is written after it)
         let left_open = self.view.selected_chat.clone().filter(|_| parent.is_none() && sent.is_none() && carries.is_none());
         if parent.is_none() && sent.is_none() && carries.is_none() {
+            // (the window's own start: what a restart put back in its box, the new chat's)
+            let text = if launch { self.composer.read(cx).value().to_string() } else { String::new() };
             self.save_box_before_switch(cx);
-            self.draft_put = Some(String::new());
+            self.draft_put = Some(text);
             // (New session pressed: its tab in front from the press, a failed start's reason with it)
             if !launch {
                 self.chat_to_front(cx);

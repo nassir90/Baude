@@ -186,6 +186,10 @@ pub struct RestartState {
     /// What was attached in the chats' boxes, or to a message put back in one, each box's in order (None: a new chat's).
     #[serde(default)]
     pub attached: Vec<(Option<HostItem>, KeptFile)>,
+    /// The update an automatic restart isn't to go for: gone for already, or its person restarted without it. A newer
+    /// one is another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_update: Option<u64>,
 }
 
 impl RestartState {
@@ -231,6 +235,9 @@ pub struct WindowState {
     /// What's written or picked in it and not sent, besides its chats' drafts.
     #[serde(default)]
     pub unfinished: Unfinished,
+    /// What's written in its box where that's a new session's: no chat's draft, so only this has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_session: Option<String>,
 }
 
 /// What a window has written or picked in it and not sent, besides its chats' drafts, which are every window's
@@ -390,6 +397,39 @@ pub fn forget() {
     unsafe { std::env::remove_var(STATE_VAR) };
 }
 
+/// Whether this process is a restart's, what the last one kept not taken yet.
+pub fn restarting() -> bool {
+    std::env::var_os(STATE_VAR).is_some()
+}
+
+/// The state file a restart names, and the copy of it kept while a new version starts: that one takes the file.
+fn copied() -> Option<(PathBuf, PathBuf)> {
+    let path = PathBuf::from(std::env::var_os(STATE_VAR)?);
+    let copy = path.with_extension("kept");
+    Some((path, copy))
+}
+
+/// What was kept, copied for the version before should the new one not come up.
+pub(crate) fn keep_copy() -> Option<PathBuf> {
+    let (path, copy) = copied()?;
+    // (its permissions copied too: its person's to read alone)
+    std::fs::copy(path, &copy).ok().map(|_| copy)
+}
+
+/// The new version came up: the copy let go of.
+pub(crate) fn drop_copy() {
+    if let Some((_, copy)) = copied() {
+        let _ = std::fs::remove_file(copy);
+    }
+}
+
+/// The new version didn't come up: what was kept, there for the one before to take.
+pub(crate) fn use_copy() {
+    if let Some((path, copy)) = copied() {
+        let _ = std::fs::rename(copy, path);
+    }
+}
+
 /// What the last process kept, taken (read once, then gone).
 pub fn take() -> Option<RestartState> {
     // (the file the process before named, else the one place an older build kept it)
@@ -486,9 +526,14 @@ impl RestartDrafts {
         }
     }
 
-    pub fn finish(mut self, windows: Vec<WindowState>) -> RestartState {
+    pub fn finish(mut self, mut windows: Vec<WindowState>) -> RestartState {
         self.cached.extend(self.live);
         for (chat, text, seen) in self.unsent.into_iter().rev() {
+            // (a new session's: the box of a window with one open)
+            if chat.is_none() && let Some(window) = windows.iter_mut().find(|w| w.session.is_none()) {
+                let written = window.new_session.get_or_insert_default();
+                *written = if written.trim().is_empty() { text.clone() } else { format!("{text}\n\n{written}") };
+            }
             let draft = self.cached.entry(chat.clone()).or_default();
             *draft = if draft.trim().is_empty() { text } else { format!("{text}\n\n{draft}") };
             // (as typed there and not saved yet: its host's draft doesn't replace it)
@@ -497,7 +542,7 @@ impl RestartDrafts {
             }
         }
         let drafts = self.cached.into_iter().filter(|(_, text)| !text.trim().is_empty()).collect();
-        RestartState { windows, drafts, pending: self.pending, unanswered: self.unanswered, attached: self.attached }
+        RestartState { windows, drafts, pending: self.pending, unanswered: self.unanswered, attached: self.attached, held_update: None }
     }
 }
 
@@ -623,9 +668,12 @@ pub fn exec_self(args: &[String]) -> std::io::Error {
     exec_at(&exe, args)
 }
 
-/// This process replaced by program (an update's) with args, the way exec_self does it.
+/// This process replaced by program (an update's: watched as it starts, app_start.rs) with args, the way exec_self
+/// does it.
 pub fn exec_at(exe: &std::path::Path, args: &[String]) -> std::io::Error {
-    exec_command(std::process::Command::new(exe).args(args))
+    // (restarted because it was asked to, or left alone for a minute: this one works)
+    crate::app_start::confirm(crate::app_update::this_app());
+    crate::app_start::replace_with(exe, &args.iter().map(Into::into).collect::<Vec<_>>())
 }
 
 /// Replace this process, applying any extra environment only to the replacement.
@@ -637,10 +685,7 @@ pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
     }
     #[cfg(not(unix))]
     {
-        match command.spawn() {
-            Ok(_) => std::process::exit(0),
-            Err(error) => error,
-        }
+        crate::app_start::hand_over(command)
     }
 }
 

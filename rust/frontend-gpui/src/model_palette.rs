@@ -18,6 +18,8 @@ use crate::prefs_kit as kit;
 pub struct Entry {
     pub value: String,
     pub label: String,
+    /// What it's called where it runs: its tooltip's.
+    pub slug: String,
     /// Why it can't be picked here; None: it can.
     pub not_here: Option<String>,
 }
@@ -87,12 +89,9 @@ pub fn palette<T: 'static>(
                 .map(|i| kit::icon(kit::icon_path(&i), 16.).text_color(ink.fg).into_any_element())
                 .unwrap_or_else(|| div().w(px(16.)).into_any_element());
             let long = e.label.chars().count() > 40;
-            let tip = match (&e.not_here, long) {
-                (Some(why), true) => Some(format!("{}\n{why}", e.label)),
-                (Some(why), false) => Some(why.clone()),
-                (None, true) => Some(e.label.clone()),
-                (None, false) => None,
-            };
+            let tip = [long.then_some(&e.label), (e.slug != e.label).then_some(&e.slug), e.not_here.as_ref()];
+            let tip: Vec<&str> = tip.into_iter().flatten().map(String::as_str).collect();
+            let tip = (!tip.is_empty()).then(|| tip.join("\n"));
             let on = picked == Some(e.value.as_str());
             let row = model_row(SharedString::from(format!("{prefix}-model-{i}")), mark, &e.label, on, ink.fg)
                 .when_some(tip, |d, tip| {

@@ -456,16 +456,6 @@ fn effort_said(effort: Option<&str>) -> String {
     }
 }
 
-/// A model's name as every app names it, from the host's models.
-fn model_name(value: &str, models: &[RawModel]) -> String {
-    models
-        .iter()
-        .find(|m| m.value == value)
-        .and_then(|m| m.display_name.as_deref())
-        .map(str::to_owned)
-        .unwrap_or_else(|| value.to_owned())
-}
-
 /// The processes' table (proc_table).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProcTable {
@@ -814,7 +804,7 @@ impl Telemetry {
                     vec![say(
                         "telemetry.model_effort",
                         &[
-                            ("model", model_name(value, &self.host_models).into()),
+                            ("model", crate::models::name_among(value, &self.host_models).into()),
                             ("effort", effort_said(effort).into()),
                         ],
                     )],
@@ -850,7 +840,7 @@ impl Telemetry {
                 };
                 Row::Expander {
                     key: value.to_owned(),
-                    title: model_name(value, &self.host_models),
+                    title: crate::models::name_among(value, &self.host_models),
                     subtitle: None,
                     logo: None,
                     suffix: vec![say(

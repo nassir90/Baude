@@ -1701,7 +1701,7 @@ fn freeze_row(f: &crate::freezes::Freeze) -> Row {
     // (each place: Baude's own function it was in, and under it all it was in there, the innermost first)
     for p in &f.places {
         let mut row = with(
-            plain(p.function().unwrap_or_default(), vec![say("telemetry.freeze_share", &[("percent", percent(p.share).into())])]),
+            plain(p.function().unwrap_or_default(), vec![say("subscriptions.usage_percent", &[("percent", percent(p.share).into())])]),
             |mono, _, tip, _| {
                 *mono = true;
                 *tip = Some(p.functions.join("\n"));

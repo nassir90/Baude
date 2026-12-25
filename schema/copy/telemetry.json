@@ -50,7 +50,6 @@
     "freeze_shares": "{$worked}% Working · {$waited}% Waiting · {$held}% Machine Too Busy",
     "freeze_time": "Spent",
     "freeze_quit": "Baude Was Quit During It",
-    "freeze_share": "{$percent}%",
     "error_times": ".input {$count :number} .match $count one {{Once}} * {{{$count} Times}}",
     "error_where": "Raised In",
     "error_op": "Answering",

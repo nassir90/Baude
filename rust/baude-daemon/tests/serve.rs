@@ -53,6 +53,8 @@ fn spawn(home: &Path, socket: &Path) -> Child {
         .env("XDG_CACHE_HOME", home.join("cache"))
         .env("BAUDE_RUNTIME_DIR", home.join("run"))
         .env("BAUDE_SSH", "false")
+        // (the site isn't asked for newer themes)
+        .env("BAUDE_THEME_SITE", "0")
         // (run from a Claude Code chat, its folder's: that user's own chats would be listed)
         .env_remove("CLAUDE_CONFIG_DIR")
         .stdout(Stdio::piped())

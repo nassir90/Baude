@@ -213,7 +213,7 @@ pub(crate) fn ollama_url(st: &models::Settings) -> String {
     )
 }
 
-fn local_url(url: &str) -> bool {
+pub(crate) fn local_url(url: &str) -> bool {
     let host = url::Url::parse(url)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.trim_matches(['[', ']']).to_owned()))
@@ -317,7 +317,7 @@ pub(crate) fn fetch<T: DeserializeOwned + Default>(
     Ok(T::deserialize(parsed).unwrap_or_default())
 }
 
-fn unreachable(url: &str, e: &Fetch) -> String {
+pub(crate) fn unreachable(url: &str, e: &Fetch) -> String {
     let text = match e {
         Fetch::Os(t) => t.clone(),
         Fetch::Value => "Expecting value: line 1 column 1 (char 0)".into(),
@@ -350,6 +350,17 @@ pub(crate) struct OllamaShow {
     pub model_info: BTreeMap<String, crate::localmodels::InfoValue>,
     #[serde(deserialize_with = "crate::given::string")]
     parameters: Option<String>,
+}
+
+impl OllamaShow {
+    /// What it's able to do, as Ollama says (none for one that doesn't say); None if it said nothing of the model.
+    pub fn known(&self) -> Option<Vec<&str>> {
+        if self.capabilities.is_none() && self.model_info.is_empty() && self.parameters.is_none() {
+            return None;
+        }
+        let caps = self.capabilities.iter().flatten();
+        Some(caps.filter_map(|c| if let Scalar::Text(t) = c { Some(t.as_str()) } else { None }).collect())
+    }
 }
 
 /// A model Ollama lists (its /api/tags or /api/ps).
@@ -1011,7 +1022,7 @@ pub(crate) use crate::meshfile::{MeshAgents, MeshEndpoint};
 use crate::meshfile::EndpointsFile as MeshKept;
 
 /// mesh-endpoints.json in this machine's runtime folder, while the host process that keeps it is alive.
-fn mesh_kept() -> MeshKept {
+pub(crate) fn mesh_kept() -> MeshKept {
     let path = std::env::var_os("BAUDE_SOCKET")
         .map(std::path::PathBuf::from)
         .and_then(|s| s.parent().map(Path::to_owned))

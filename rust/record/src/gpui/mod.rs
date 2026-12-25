@@ -791,8 +791,9 @@ impl Record {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             me.sample_changes();
         }
-        if let Some(text) = launch.scene.iter().find_map(|s| s.strip_prefix("meta:")) {
-            me.meta_scene(text.to_owned(), window, cx);
+        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:"].iter().any(|p| s.starts_with(p))).cloned().collect();
+        if !steps.is_empty() {
+            me.meta_scene(steps, window, cx);
         }
         // (meta-tool:NAME:JSON, each in turn: Meta's tool run as its call is, once the notebook's open)
         #[cfg(feature = "snapshot")]
@@ -966,12 +967,10 @@ impl Record {
                         })
                         .detach();
                     }
-                    // (find:WORDS: the chat read's find bar open, the words in it; meta-find:WORDS: Meta's)
-                    act if act.starts_with("find:") || act.starts_with("meta-find:") => {
-                        let (which, words) = act.split_once(':').unwrap_or_default();
-                        let find = if which == "find" { this.find_in_chat(window, cx) } else { Some(this.meta_find(window, cx)) };
-                        if let Some(find) = find {
-                            find.update(cx, |find, cx| find.look_for(words, window, cx));
+                    // (find:WORDS: the chat read's find bar open, the words in it)
+                    act if act.starts_with("find:") => {
+                        if let Some(find) = this.find_in_chat(window, cx) {
+                            find.update(cx, |find, cx| find.look_for(&act["find:".len()..], window, cx));
                         }
                     }
                     // (palette[:WORDS]: ⌘K open, the words typed in its search)

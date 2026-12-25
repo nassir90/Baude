@@ -201,25 +201,39 @@ impl Record {
         }
     }
 
-    /// The meta:TEXT scene: TEXT said to Meta once this machine's host is reached (in a minute at most).
-    pub(super) fn meta_scene(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+    /// The meta:TEXT scenes, in turn: TEXT said to Meta once this machine's host is reached, the next once it's answered
+    /// (a minute at most each); among them meta-revert:N (⟳ on your N-th message, from 0) and meta-find:WORDS.
+    pub(super) fn meta_scene(&mut self, steps: Vec<String>, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |weak, cx| {
-            for _ in 0..120 {
-                cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
-                let ready = weak
-                    .update(cx, |this, _| this.own_host().is_some_and(|h| this.network.client(&h).is_some()))
-                    .unwrap_or(false);
-                if ready {
-                    break;
+            for (n, step) in steps.into_iter().enumerate() {
+                for _ in 0..120 {
+                    cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+                    let ready = weak.update(cx, |this, _| {
+                        let said = this.meta.blocks.iter().filter(|b| matches!(b, ChatBlock::User(_))).count();
+                        if n == 0 { this.own_host().is_some_and(|h| this.network.client(&h).is_some()) }
+                        else { said > 0 && this.meta.own.len() == said && this.meta_can_revert() }
+                    });
+                    if ready.unwrap_or(false) {
+                        break;
+                    }
                 }
+                let _ = weak.update_in(cx, |this, window, cx| {
+                    this.right_open = true;
+                    this.right_page = 0;
+                    match step.split_once(':') {
+                        Some(("meta-revert", at)) => {
+                            let at = at.parse().ok().and_then(|n| this.meta.own.keys().nth(n).copied());
+                            if let Some(at) = at { this.meta_revert(at, window, cx); }
+                        }
+                        Some(("meta-find", words)) => this.meta_find(window, cx).update(cx, |find, cx| find.look_for(words, window, cx)),
+                        Some((_, text)) => {
+                            this.meta.input.update(cx, |i, cx| i.set_value(text.to_owned(), window, cx));
+                            this.meta_send(window, cx);
+                        }
+                        None => {}
+                    }
+                });
             }
-            let _ = weak.update_in(cx, |this, window, cx| {
-                this.right_open = true;
-                this.right_page = 0;
-                let input = this.meta.input.clone();
-                input.update(cx, |i, cx| i.set_value(text.clone(), window, cx));
-                this.meta_send(window, cx);
-            });
         })
         .detach();
     }

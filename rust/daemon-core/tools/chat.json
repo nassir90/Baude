@@ -46,7 +46,7 @@
     },
     "pictures": {
      "type": "array",
-     "description": "Its pictures, for the body and buttons to show by name: each {name, path} (a picture file on this chat's host: one you made, say; relative to this chat's folder) or {name, data} (its bytes, base64). PNG, JPEG, GIF or WebP (3.75 MB each), or MP4 (20 MB each)",
+     "description": "Its pictures, for the body and buttons to show by name: each {name, path} (a picture file on this chat's host: one you made, say; relative to this chat's folder) or {name, data} (its bytes, base64). PNG, JPEG, GIF, WebP or MP4, of any size (a large one by its path)",
      "items": {
       "type": "object"
      }

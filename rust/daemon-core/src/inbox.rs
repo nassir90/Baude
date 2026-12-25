@@ -26,6 +26,7 @@ use tokio::sync::Notify;
 use crate::{
     agent_access::{self, Writer},
     forms,
+    pictures::{self, Copied},
     server::{Host, Server, denied},
     state::{now, number, truthy},
     wording::{say, say_with},
@@ -35,10 +36,9 @@ const BODY_MAX: usize = 200_000;
 const TITLE_MAX: usize = 200;
 const BUTTONS_MAX: usize = 30;
 const LABEL_MAX: usize = 200;
-const PICTURES_MAX: usize = 24;
+pub(crate) const PICTURES_MAX: usize = 24;
 const ATTACHMENTS_MOST: usize = 10;
 const ATTACHMENT_MAX: usize = 10_000_000;
-const VIDEO_MAX: usize = 20_000_000;
 const FRESH: Duration = Duration::from_secs(120);
 const VERSIONS_MAX: usize = 50;
 const TEXT_MAX: usize = 20_000;
@@ -753,38 +753,32 @@ impl Inbox {
         Ok(sha)
     }
 
-    fn picture_kept(&mut self, p: &wire::InboxPictureData) -> Result<KeptPicture> {
+    /// A picture given, kept as keep keeps bytes.
+    fn picture_kept(&mut self, p: &wire::InboxPictureData, copied: Option<&Copied>) -> Result<KeptPicture> {
         if !valid_name(&p.name) {
             return Err(say_with("inbox.bad_name", &[("name", (&p.name).into())]));
         }
-        let name = p.name.clone();
-        let bad = || say_with("inbox.bad_picture", &[("name", (&name).into())]);
-        let data = base64::engine::general_purpose::STANDARD
-            .decode(&p.data)
-            .map_err(|_| bad())?;
-        let mime = crate::imagehead::mime_of(&data).ok_or_else(bad)?;
-        let limit = if mime == "video/mp4" {
-            VIDEO_MAX
-        } else {
-            baude_wire::constants::IMAGE_BYTES_MAX as usize
-        };
-        if data.len() > limit {
-            return Err(say_with("inbox.too_big", &[("name", name.into()), ("max", limit.into())]));
+        let given = pictures::Given::of(p, copied)?;
+        let about = given.about();
+        let sha = about.sha[..16].to_owned();
+        self.fresh.insert(sha.clone(), Instant::now());
+        let path = self.folder.join("pictures").join(&sha);
+        if !path.exists() {
+            let _ = crate::platform::mkdir_mode(&self.folder.join("pictures"), true, 0o700);
+            given.put(&path).map_err(|e| e.to_string())?;
         }
-        let size = crate::imagehead::size_of(&data, mime);
-        let sha = self.keep(&data)?;
         Ok(KeptPicture {
-            name,
-            mime: mime.to_owned(),
-            size: data.len() as u64,
-            width: size.map(|(w, _)| w as u64),
-            height: size.map(|(_, h)| h as u64),
+            name: p.name.clone(),
+            mime: about.mime.to_owned(),
+            size: about.size,
+            width: about.shape.map(|(w, _)| w as u64),
+            height: about.shape.map(|(_, h)| h as u64),
             sha,
         })
     }
 
     /// An ask's version from what a request gives, each left out taken from last (the version before).
-    fn version(&mut self, given: Given, last: Option<&KeptVersion>, by: Option<String>) -> Result<KeptVersion> {
+    fn version(&mut self, given: Given, copied: Option<&Copied>, last: Option<&KeptVersion>, by: Option<String>) -> Result<KeptVersion> {
         let empty = KeptVersion::default();
         let last_v = last.unwrap_or(&empty);
         let body = given.body.unwrap_or_else(|| last_v.body.clone());
@@ -801,7 +795,7 @@ impl Inbox {
                 // (one name given twice: the last one, in name order as they're kept)
                 let mut by_name = BTreeMap::new();
                 for p in &given {
-                    let kept = self.picture_kept(p)?;
+                    let kept = self.picture_kept(p, copied)?;
                     by_name.insert(kept.name.clone(), kept);
                 }
                 by_name.into_values().collect()
@@ -949,7 +943,7 @@ fn has_task(server: &Server, conn: u64) -> bool {
 }
 
 /// A connection come through the mesh, not a chat's own tools judged as its starter.
-fn tunneled(server: &Server, conn: u64) -> bool {
+pub(crate) fn tunneled(server: &Server, conn: u64) -> bool {
     server
         .connections
         .get(&conn)
@@ -1241,7 +1235,7 @@ pub(crate) fn masked(server: &mut Server, sid: &str, rid: &str) {
 }
 
 /// A task's script's ask: raised for its run's Bot.
-fn run_raise(server: &mut Server, r: &wire::InboxRaise, run: &Run) -> Result<(String, i64)> {
+fn run_raise(server: &mut Server, conn: u64, r: &wire::InboxRaise, run: &Run) -> Result<(String, i64)> {
     let (sid, task, name) = crate::tasks::run_held(server, run.run, run.token)
         .ok_or_else(|| say("host_errors.no_run", &[]))?;
     let masked = match crate::tasks::ask_mask(server, &sid, run.run) {
@@ -1260,7 +1254,7 @@ fn run_raise(server: &mut Server, r: &wire::InboxRaise, run: &Run) -> Result<(St
         }
         None => r.clone(),
     };
-    let version = server.inbox.version(Given::raised(&masked), None, None)?;
+    let version = server.inbox.version(Given::raised(&masked), server.copied.get(&conn), None, None)?;
     let aid = new_ask_id();
     let said = title_of(&version);
     let ask = KeptAsk {
@@ -1355,9 +1349,9 @@ fn run_wait(host: &Host, server: &mut Server, conn: u64, w: &wire::InboxWait, ru
 
 fn raise(server: &mut Server, conn: u64, r: &wire::InboxRaise) -> Result<(String, i64)> {
     if let Some(run) = r.run.as_deref() {
-        return run_raise(server, r, &Run { run, token: r.token.as_deref() });
+        return run_raise(server, conn, r, &Run { run, token: r.token.as_deref() });
     }
-    let version = server.inbox.version(Given::raised(r), None, None)?;
+    let version = server.inbox.version(Given::raised(r), server.copied.get(&conn), None, None)?;
     let sid = own(server, conn, r.session.as_deref())?;
     let aid = new_ask_id();
     let ask = KeptAsk {
@@ -1597,7 +1591,7 @@ fn revise(server: &mut Server, conn: u64, r: &wire::InboxRevise) -> Result<(Stri
     if ask.status != Status::Waiting && !reopens {
         return Err(say("inbox.not_waiting", &[]));
     }
-    let version = server.inbox.version(given, ask.last(), by)?;
+    let version = server.inbox.version(given, server.copied.get(&conn), ask.last(), by)?;
     let a = mut_ask(server, &aid);
     a.versions.push(version);
     if a.versions.len() > VERSIONS_MAX {
@@ -2260,7 +2254,7 @@ pub(crate) fn question(server: &mut Server, session: &crate::state::Session, rid
     let Some(given) = question_version(inp) else {
         return;
     };
-    let version = match server.inbox.version(given, None, None) {
+    let version = match server.inbox.version(given, None, None, None) {
         Ok(v) => v,
         Err(issue) => {
             eprintln!("{}: its questions not put in the Inbox: {issue}", session.session_id());
@@ -2411,7 +2405,7 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
     }
 }
 
-fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<Outgoing> {
+fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<()> {
     let aid = find(server, conn, &p.ask, None, false)?;
     let ask = server.inbox.get(&aid).unwrap();
     let n = p.version.as_i64().filter(|n| (1..=ask.versions.len() as i64).contains(n));
@@ -2421,14 +2415,26 @@ fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -
     let Some(picture) = ask.versions[n as usize - 1].pictures.iter().find(|x| x.name == p.name) else {
         return Err(format!("no picture {}", p.name));
     };
-    let data = fs::read(server.inbox.folder.join("pictures").join(&picture.sha)).map_err(|e| e.to_string())?;
-    Ok(wire::InboxPictureReply {
-        req,
-        mime: picture.mime.clone(),
-        data: base64::engine::general_purpose::STANDARD.encode(data),
-        ..Default::default()
-    }
-    .into())
+    // (read off the lock: a video's part, or a picture, from a disk)
+    let (path, name, mime) = (server.inbox.folder.join("pictures").join(&picture.sha), picture.name.clone(), picture.mime.clone());
+    let count = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(|n| u64::try_from(n.as_i64()?).ok());
+    let (offset, limit) = (count(&p.offset).unwrap_or(0), count(&p.limit));
+    let tx = server.connections[&conn].tx.clone();
+    tokio::task::spawn_blocking(move || {
+        let answer = match pictures::part(&path, &name, offset, limit) {
+            Ok((data, size)) => wire::InboxPictureReply {
+                req,
+                mime,
+                data: base64::engine::general_purpose::STANDARD.encode(data),
+                size: Some((size as i64).into()),
+                ..Default::default()
+            }
+            .into(),
+            Err(why) => error_req(req, why),
+        };
+        crate::server::send_on(&tx, answer);
+    });
+    Ok(())
 }
 
 /// A chat's model waiting on its ask (inbox_wait with its session): answered as it isn't waiting, or the time's up,
@@ -2594,7 +2600,7 @@ pub(crate) fn op(host: &Host, server: &mut Server, conn: u64, request: &Request,
         Request::InboxSendNow(n) => done(send_now(server, conn, n)),
         Request::InboxRemove(r) => done(remove(server, conn, &r.ask).map_err(Into::into)),
         Request::InboxPictureGet(p) => match picture_op(server, conn, p, req.clone()) {
-            Ok(answer) => answer,
+            Ok(()) => return None,
             Err(issue) => error_req(req, issue),
         },
         _ => return None,

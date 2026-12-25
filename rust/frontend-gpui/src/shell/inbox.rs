@@ -137,7 +137,7 @@ pub(super) struct InboxInputs {
     /// Each ask's picture's place here, and when it was last asked for (asks counts them).
     picture_paths: std::collections::HashMap<PictureKey, (std::path::PathBuf, u64)>,
     asks: u64,
-    ready: std::collections::BTreeSet<std::path::PathBuf>,
+    pub(super) ready: std::collections::BTreeSet<std::path::PathBuf>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
     /// The Pictures gallery's width as last laid out (its tiles a row as fit), and its pictures here in its order (what
@@ -1981,20 +1981,33 @@ impl Shell {
         }
         let client = self.network.client(host);
         self.inbox_fetching.insert(key.clone(), None);
-        let (host, ask) = (host.to_owned(), ask.to_owned());
+        let (network, at, called) = (self.network.clone(), host.to_owned(), self.host_label(host));
+        let (host, ask, drawn) = (host.to_owned(), ask.to_owned(), target.clone());
         let task = self.runtime.spawn(async move {
+            use client_core::host_stream::{Stream, Trouble};
+            use frontend_gpui::{looping_video::{is_video, make_looping}, media::Media};
+            if drawn.is_file() { return Some(()); }
             let path = inboxask::kept_picture(&host, &ask, number, &name);
-            if !path.is_file() {
-                let client = client?;
-                client.keep_inbox_picture(&host, &ask, number, &name).await.ok()?;
+            if !is_video(&path) {
+                return client?.keep_inbox_picture(&host, &ask, number, &name).await.ok();
             }
-            tokio::task::spawn_blocking(move || {
-                if frontend_gpui::looping_video::is_video(&path) {
-                    frontend_gpui::looping_video::make_looping(&path).ok()
-                } else {
-                    path.is_file().then_some(path)
+            // (a video, however long, read from its host as far as what's drawn of it takes; whole from an older one)
+            let there = inboxask::PictureThere { client: move || network.client(&at), ask: ask.clone(), version: number, name: name.clone() };
+            let video = if path.is_file() { Media::Here(path) } else {
+                std::fs::create_dir_all(path.parent()?).ok()?;
+                match Stream::open_start(there, &path, &called).await {
+                    Ok(stream) => Media::There(stream),
+                    Err(Trouble::Whole) => {
+                        client?.keep_inbox_picture(&host, &ask, number, &name).await.ok()?;
+                        Media::Here(path)
+                    }
+                    Err(_) => return None,
                 }
-            }).await.ok().flatten()
+            };
+            // (a thread of its own, not one the runtime waits for as the app quits: it may be waiting for a host that's away)
+            let (say, made) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || say.send(make_looping(&video, drawn).ok().map(drop)));
+            made.await.ok().flatten()
         });
         cx.spawn(async move |weak, cx| {
             let done = matches!(task.await, Ok(Some(_)));

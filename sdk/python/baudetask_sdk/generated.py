@@ -746,11 +746,14 @@ class InboxPicture(Obj):
 
 
 class InboxPictureData(Obj):
-    """A picture given with an ask (inbox_raise, inbox_revise): its bytes.
+    """A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes,
+    or a file on the host itself to copy it from.
 
         name (string): Its name, as the body and buttons use it (letters, digits, . _ -).
         mime (string or None): What it is (found from its bytes, if none).
-        data (string): Its bytes, base64.
+        data (string): Its bytes, base64 (none: path has it).
+        path (string): The file on this host it's copied from, whatever its size (taken only from a program on the host
+            itself, not from another host).
     """
 
 
@@ -3629,7 +3632,6 @@ Obj._types.update(TYPES)
 
 
 CLI_DEFAULT = "CLI default"  # (a subscription that's its CLI's own sign-in, as every app names it: schema/copy)
-PICTURE_MAX = 20000000  # (a picture's file's bytes the host takes at most: an MP4's; it checks an image's own limit)
 BATCH_MAX = 25  # (a batch's actions at most, as browser_batch takes: schema's constants)
 
 
@@ -4957,14 +4959,17 @@ class Ops(Area):
         """
         return self._call("inbox_dismiss", {"ask": ask, "quiet": quiet}, host, Obj)
 
-    def inbox_picture(self, *, ask=None, version=None, name=None, host=None):
-        """inbox_picture (InboxPictureGet): One of an ask's pictures, its bytes.
+    def inbox_picture(self, *, ask=None, version=None, name=None, offset=None, limit=None, host=None):
+        """inbox_picture (InboxPictureGet): One of an ask's pictures, its bytes: a part of them (offset, limit), or all.
 
             ask (string): The ask's id.
             version (integer): Its version (1 for the first).
             name (string): The picture's name.
+            offset (integer): Where in it to start (0 if none).
+            limit (integer): How many bytes to send, 4 MiB at most (none: all of it, if it's no bigger than that takes
+                in one answer).
         """
-        return self._call("inbox_picture", {"ask": ask, "version": version, "name": name}, host, Obj)
+        return self._call("inbox_picture", {"ask": ask, "version": version, "name": name, "offset": offset, "limit": limit}, host, Obj)
 
     def inbox_press(self, *, ask=None, button=None, values=None, as_=None, version=None, host=None):
         """inbox_press (InboxPress): A button of a waiting ask pressed, with its form's values: its task told

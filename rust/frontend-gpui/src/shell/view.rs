@@ -2844,8 +2844,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let seen_now: Vec<(String, String)> = held
             .iter()
             .map(|h| (h.id.clone(), h.said.clone()))
-            .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_deref().unwrap_or_default()))))
-            .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, unanswered_at(&t.id).unwrap_or_default()))))
+            .chain(said.iter().map(|m| (m.id.clone(), format!("{}\n{}", m.text, m.unanswered.as_ref().map_or("", |u| &u.why)))))
+            .chain(queued.iter().map(|t| (t.id.clone(), format!("{}\n{}", t.text, unanswered_at(&t.id).map(|u| u.why).unwrap_or_default()))))
             .collect();
         // (drawn under the last block: it measured again as they change, and the one that was last too as blocks come
         // or go, its height no longer theirs)
@@ -2860,7 +2860,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             }
         }
         // (what's said under those queued that their host hasn't confirmed it has)
-        let unanswered: std::collections::BTreeMap<String, String> =
+        let unanswered: std::collections::BTreeMap<String, super::outgoing::Unconfirmed> =
             queued.iter().filter_map(|t| Some((t.id.clone(), unanswered_at(&t.id)?))).collect();
         let queued = Rc::new(queued);
         let scene_queued = !self.scene_queued.is_empty();
@@ -2884,7 +2884,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         i += 1;
                     }
                     if let Some(why) = &m.unanswered {
-                        tail = tail.child(unanswered_row(why, item_metrics.chat_h, chat_max, cx));
+                        tail = tail.child(unanswered_row(why, &entity, item_metrics.chat_h, chat_max, cx));
                     }
                 }
                 if let Some(chat) = waiting {
@@ -4256,9 +4256,9 @@ fn fold(
 
 
 /// What's said under a message its host hasn't confirmed it has, in the chat's column.
-fn unanswered_row(why: &str, chat_h: f32, chat_max: f32, cx: &App) -> gpui::Div {
+fn unanswered_row(why: &super::outgoing::Unconfirmed, shell: &gpui::WeakEntity<Shell>, chat_h: f32, chat_max: f32, cx: &App) -> gpui::Div {
     div().w_full().flex().justify_center().px(px(chat_h))
-        .child(div().w_full().max_w(px(chat_max)).child(super::outgoing::unanswered_line(why, cx)))
+        .child(div().w_full().max_w(px(chat_max)).child(super::outgoing::unanswered_line(why, shell, cx)))
 }
 
 /// The messages queued while the agent works (GTK's chat::queued_turn): under the conversation,
@@ -4269,7 +4269,7 @@ fn queued_turns(
     chat: &client_core::state::HostItem,
     held: &[client_core::held::Held],
     turns: &[client_core::wire::types::QueuedMessage],
-    unanswered: &std::collections::BTreeMap<String, String>,
+    unanswered: &std::collections::BTreeMap<String, super::outgoing::Unconfirmed>,
     entity: &gpui::WeakEntity<Shell>,
     m: Metrics,
     chat_max: f32,
@@ -4421,7 +4421,7 @@ fn queued_turns(
             div().w_full().flex().justify_center().px(px(m.chat_h)).py(px(m.message / 2.)).child(div().w_full().max_w(px(chat_max)).child(line_row)),
         );
         if let Some(why) = unanswered.get(&turn.id) {
-            col = col.child(unanswered_row(why, m.chat_h, chat_max, cx));
+            col = col.child(unanswered_row(why, entity, m.chat_h, chat_max, cx));
         }
     }
     col.into_any_element()

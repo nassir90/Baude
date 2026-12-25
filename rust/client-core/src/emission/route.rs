@@ -326,18 +326,23 @@ mod tests {
         use std::{io::Write, net::TcpStream};
         let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
         let socks = proxy.local_addr().unwrap().port();
-        let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = occupied.local_addr().unwrap().port();
         let mut bridge = Bridge::default();
-        assert!(bridge.listen(socks, port).is_err());
-        drop(occupied);
+        // (let go of, a port is anyone's: another test may have it before the bridge does)
+        let port = (0..20)
+            .find_map(|_| {
+                let occupied = TcpListener::bind("127.0.0.1:0").unwrap();
+                let port = occupied.local_addr().unwrap().port();
+                assert!(bridge.listen(socks, port).is_err());
+                drop(occupied);
+                bridge.listen(socks, port).ok().map(|()| port)
+            })
+            .expect("a port let go of listened on");
         bridge.listen(socks, port).unwrap();
-        bridge.listen(socks, port).unwrap();
+        // (long: a busy machine's threads can wait seconds for their turn)
+        let patience = Some(Duration::from_secs(60));
         let fake = std::thread::spawn(move || {
             let (mut client, _) = proxy.accept().unwrap();
-            client
-                .set_read_timeout(Some(Duration::from_secs(3)))
-                .unwrap();
+            client.set_read_timeout(patience).unwrap();
             let mut hello = [0; 3];
             client.read_exact(&mut hello).unwrap();
             assert_eq!(hello, [5, 1, 0]);
@@ -368,9 +373,7 @@ mod tests {
             client.write_all(b"ok").unwrap();
         });
         let mut browser = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        browser
-            .set_read_timeout(Some(Duration::from_secs(4)))
-            .unwrap();
+        browser.set_read_timeout(patience).unwrap();
         browser.write_all(b"GET /callback").unwrap();
         let mut reply = [0; 2];
         browser.read_exact(&mut reply).unwrap();

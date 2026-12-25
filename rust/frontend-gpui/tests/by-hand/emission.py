@@ -152,6 +152,19 @@ class App:
                     shutil.rmtree(STORES / case(str(uuid.UUID(profile["id"]))), ignore_errors=True)
 
 
+def colour(png, x, y):
+    """A picture's colour (red, green, blue) at a point of the window's."""
+    bmp = str(png) + ".bmp"
+    subprocess.run(["sips", "-s", "format", "bmp", str(png), "--out", bmp], check=True, stdout=subprocess.DEVNULL)
+    data = Path(bmp).read_bytes()
+    os.remove(bmp)
+    start, wide, high, bits = (int.from_bytes(data[at:at + n], "little", signed=True) for at, n in ((10, 4), (18, 4), (22, 4), (28, 2)))
+    x, y = int(x * 2), int(y * 2)
+    row = (wide * bits // 8 + 3) // 4 * 4
+    at = start + (high - 1 - y if high > 0 else y) * row + x * bits // 8
+    return data[at + 2], data[at + 1], data[at]
+
+
 def keys(app, out, check):
     app.hand("clip nothing yet")
     app.click(60, 50)
@@ -200,11 +213,13 @@ def over(app, out, check):
     app.bar(785, 23)
     check("a menu: the page out of its way", app.view()["hidden"], True)
     print("   picture:", app.hand(f"shot {out}/over-menu.png"))
+    check("a menu: a picture of the page in its place", min(colour(f"{out}/over-menu.png", 300, 500)) > 200, True)
     app.bar(770, 205)  # (New Profile…)
     check("a dialog: the page out of its way", app.view()["hidden"], True)
     app.hand("text Meadow")
     time.sleep(0.5)
     print("   picture:", app.hand(f"shot {out}/over-dialog.png"))
+    check("a dialog: a picture of the page in its place", min(colour(f"{out}/over-dialog.png", 300, 500)) > 200, True)
     check("typed in it, not in the page", app.js("a.value"), "North wind")
     app.key("escape")
     time.sleep(1)

@@ -51,8 +51,10 @@ fn site() -> String {
                 while lines.read_line(&mut head).is_ok_and(|n| n > 2) {}
                 let (title, colour) = if head.starts_with("GET /second") { ("Second", BLUE) } else { ("First", GREEN) };
                 let page = format!(
-                    "<!doctype html><title>{title}</title><style>html,body{{margin:0;height:100%}}</style>\
-                     <body style=\"background:{}\" onclick=\"document.body.style.background='{}'\">",
+                    "<!doctype html><title>{title}</title><style>html,body{{margin:0;height:100%}}\
+                     h1{{margin:0;padding:24px;font:32px sans-serif;color:white}}</style>\
+                     <body style=\"background:{}\" onclick=\"document.body.style.background='{}';\
+                     document.querySelector('h1').append(', clicked')\"><h1>{title} page</h1>",
                     css(colour),
                     css(RED)
                 );
@@ -118,6 +120,14 @@ fn like(a: [u8; 3], b: [u8; 3]) -> bool {
     a.iter().zip(b).all(|(a, b)| a.abs_diff(b) < 12)
 }
 
+/// A picture kept to be looked at, where BAUDE_TEST_PICTURES names a folder.
+fn kept(what: &str, jpeg: &[u8]) {
+    if let Some(folder) = std::env::var_os("BAUDE_TEST_PICTURES").map(PathBuf::from) {
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("{}.jpg", what.replace([' ', ',', '\''], "-"))), jpeg).unwrap();
+    }
+}
+
 /// The first frame that's right, each acked as the Browser page does.
 async fn frame(watch: &Watch, said: &mut UnboundedReceiver<((), Said)>, what: &str, right: impl Fn(&Frame) -> bool) -> Frame {
     let end = Instant::now() + Duration::from_secs(60);
@@ -134,6 +144,7 @@ async fn frame(watch: &Watch, said: &mut UnboundedReceiver<((), Said)>, what: &s
                 last = format!("{}x{} of {:?}, {:?}", f.w, f.h, f.view, middle(&f.jpeg).0);
                 if right(&f) {
                     println!("{what}: {last}");
+                    kept(what, &f.jpeg);
                     return f;
                 }
             }
@@ -187,6 +198,7 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
                 base64::engine::general_purpose::STANDARD.decode(shot["image"].as_str().unwrap()).unwrap()
             };
             let (colour, size) = middle(&bytes(&shot));
+            kept("the tool's screenshot", &bytes(&shot));
             println!("the tool's screenshot: {size:?} {colour:?}");
             assert!(like(colour, GREEN), "{colour:?}");
 

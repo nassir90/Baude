@@ -261,7 +261,7 @@ object Queue {
     fun addDraft(hostId: String, sid: String, text: String, files: List<Picked>) {
         val chat = Mesh.opened.firstOrNull { it.hostId == hostId && it.sid == sid }
         if (chat != null) {
-            chat.draft.value = listOfNotNull(chat.draft.value, text.ifBlank { null }).joinToString("\n").ifBlank { null }
+            Mesh.putAfter(chat, text)
             chat.files.addAll(0, files)
             return
         }

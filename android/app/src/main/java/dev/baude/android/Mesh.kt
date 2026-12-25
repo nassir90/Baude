@@ -1005,12 +1005,19 @@ object Mesh {
         starting.remove("$hostId/$sid")
     }
 
+    /** text put after what's in chat's box, not by typing. */
+    fun putAfter(chat: Chat, text: String) {
+        if (text.isBlank()) return
+        chat.sync.added(boxMarkdown(chat))
+        chat.draft.value = listOfNotNull(chat.draft.value, text).joinToString("\n")
+    }
+
     /** What's written and attached in old's box made new's, after what's in its own; a file still being read goes there
      * too (BaudeInternal#815). Not a message being edited: that's of the chat it's in. */
     private fun carryBox(old: Chat, new: Chat) {
         if (new === old || old.reverting != null) return
         val text = Queue.merged(old.draft.value.orEmpty(), old.boxText.value ?: old.typed)
-        if (text.isNotBlank()) new.draft.value = listOfNotNull(new.draft.value, text).joinToString("\n")
+        putAfter(new, text)
         new.files.addAll(old.files)
         for (t in old.taking) t.chat = new
         new.taking.addAll(old.taking)

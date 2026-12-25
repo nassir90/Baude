@@ -96,4 +96,35 @@ class HostDraftTest {
         d.releaseHeld()
         assertEquals("From the phone", desk[0])
     }
+
+    /** What a share puts in a box as its chat opens, its host's draft coming a moment later: opened with box in it,
+     * kept clean or not as dirty, its host having had theirs written since. */
+    private fun shared(box: String, theirs: String?, dirty: Boolean = false): Pair<String, String?> {
+        val host = Host()
+        val text = arrayOf(box)
+        val b = box(host, text)
+        b.dirty = dirty
+        if (theirs != null) host.draft = JSONObject().put("text", theirs).put("rev", 3).put("epoch", 0).put("head", "desk")
+        b.added(text[0])
+        text[0] = listOf(text[0], "https://orchard.example").filter { it.isNotBlank() }.joinToString("\n")
+        b.putText = text[0]
+        runBlocking { b.typed(text[0]) } // (put there: not typed)
+        b.attached(host.draft?.let(Msg.ChatDraft::from))
+        return text[0] to host.draft?.getString("text")
+    }
+
+    @Test fun aShareIsKeptAsItsHostsDraftComes() {
+        for (dirty in listOf(false, true)) { // (its host has what the box had: nothing lost, nothing twice)
+            val (box, host) = shared("Look at", "Look at", dirty)
+            assertEquals("Look at\nhttps://orchard.example", box)
+            assertEquals(box, host)
+        }
+        val gone = shared("Look at", "Look at the new page") // (gone on with on the desktop meanwhile)
+        assertEquals("Look at the new page\n\nhttps://orchard.example", gone.first)
+        assertEquals(gone.first, gone.second)
+        val new = shared("", "From the desk") // (never written in here)
+        assertEquals("From the desk\n\nhttps://orchard.example", new.first)
+        assertEquals(new.first, new.second)
+        assertEquals("https://orchard.example", shared("", null).first)
+    }
 }

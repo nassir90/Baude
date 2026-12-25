@@ -81,6 +81,16 @@ fn quiet() -> bool {
     USED.get().is_none_or(|t| t.elapsed() >= Duration::from_secs(app_update::IDLE_S))
 }
 
+/// Whether the app may restart by itself now: nobody at it for a minute, and nothing in any window in the way
+/// (holds_restart). Turns going on aren't: their hosts run them.
+pub(super) fn may_restart(cx: &mut gpui::App) -> bool {
+    quiet()
+        && !super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).any(|shell| {
+            let handle = shell.read(cx).window;
+            handle.update(cx, |_, window, cx| shell.update(cx, |s, cx| s.holds_restart(window, cx))).unwrap_or(true)
+        })
+}
+
 impl Shell {
     /// Looked at now and every 5 minutes (one loop for the whole app), and every 10 s whether an automatic restart can go.
     pub(super) fn watch_updates(&mut self, cx: &mut Context<Self>) {
@@ -109,10 +119,7 @@ impl Shell {
                     cx.background_executor().timer(Duration::from_secs(10)).await;
                     // (one an automatic restart's gone for already and that didn't take: left to Update)
                     let Some(code) = ready_code().filter(|c| TRIED.get() != Some(*c)) else { continue };
-                    if !quiet() {
-                        continue;
-                    }
-                    // (Settings → Auto update on, and no window with a dialog open: the first window restarts onto it)
+                    // (Settings → Auto update on, and nothing in its way: the first window restarts onto it)
                     // (a restart that goes doesn't come back here; one that didn't take left this loop looking on)
                     cx.update(|cx| {
                         let shells: Vec<_> = super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).collect();
@@ -122,12 +129,7 @@ impl Shell {
                         if !shell.read(cx).area.settings.auto_update() || !app_update::can_auto_update(App::Gpui) {
                             return;
                         }
-                        let dialogs = shells.iter().any(|s| {
-                            let handle = s.read(cx).window;
-                            handle.update(cx, |_, window, cx| gpui_kit::WindowExt::has_active_dialog(window, cx)).unwrap_or(true)
-                                || s.read(cx).has_overlay()
-                        });
-                        if dialogs {
+                        if !may_restart(cx) {
                             return;
                         }
                         TRIED.set(Some(code));
@@ -339,9 +341,19 @@ impl Shell {
         .into_any_element()
     }
 
-    /// One of its own overlays open (a menu, the frame picker, the large view): an automatic restart waits.
-    fn has_overlay(&self) -> bool {
-        self.menu.is_some() || self.pick_frame || self.lightbox.is_some()
+    /// Something open or half done in this window that a restart would take from under you: a dialog of any kind, a
+    /// menu, a picture opened large, a capture, a side question typed or being answered, a call or dictation.
+    fn holds_restart(&self, window: &mut gpui::Window, cx: &mut gpui::App) -> bool {
+        !self.area.overlays.is_empty()
+            || self.dialog_up(window, cx)
+            || self.menu.is_some()
+            || self.row_menu_open.is_some()
+            || self.pick_frame
+            || self.lightbox.is_some()
+            || self.area.feedback.capturing
+            || self.voice.call.is_some()
+            || self.voice.dictation.is_some()
+            || super::side_panel::side_questions::unfinished(self)
     }
 
     /// The Update bar at the sidebar's foot: a rule, then Update (its tooltip the version), or why a newer version

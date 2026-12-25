@@ -4722,9 +4722,10 @@ impl Shell {
                 }
                 let now = cx.background_executor().spawn(async { client_core::restart::program_stamp() }).await;
                 let settled = REBUILT.with_borrow_mut(|r| r.seen(now));
+                // (asked outside any window's update, as it looks into each; not now: again on the next tick)
+                let clear = settled && gpui::AsyncApp::update(cx, app_update::may_restart);
                 let Ok(failed) = weak.update_in(cx, |this, window, cx| {
-                    // (not under a dialog the person has open: looked at again on the next tick once it's closed)
-                    if settled && this.area.overlays.is_empty() && this.area.settings.restart_on_rebuild == Some(true) {
+                    if clear && this.area.settings.restart_on_rebuild == Some(true) {
                         eprintln!("baude: the program was rebuilt, restarting onto it");
                         this.restart_app(window, cx);
                         // (still here: it failed, said in a toast; not tried again for this build)

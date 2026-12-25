@@ -228,6 +228,13 @@ pub struct ChatQuestions {
 }
 
 impl ChatQuestions {
+    /// Whether something here would be lost by the app going: words typed and not asked, or an answer still coming
+    /// (these are kept nowhere else). live: a question's session's messages.
+    pub fn unfinished(&self, live: impl Fn(&SideQuestion) -> Vec<LiveMessage>) -> bool {
+        let typed = |text: &str| !text.trim().is_empty();
+        typed(&self.draft) || self.list.iter().any(|q| typed(&q.draft) || (q.session.is_some() && q.said(&live(q)).busy))
+    }
+
     /// A new one at the top, open under its line (add_side_question); its key.
     pub fn add(&mut self, question: &str) -> u64 {
         self.next += 1;
@@ -372,6 +379,24 @@ mod tests {
         assert_eq!(btw("/btw"), Some(None));
         assert_eq!(btw("/btwx"), None);
         assert_eq!(btw("hello"), None);
+    }
+
+    #[test]
+    fn unfinished_while_typed_or_answering() {
+        let result = || vec![LiveMessage::from(&serde_json::json!({"type": "result", "result": "because"}))];
+        let mut list = ChatQuestions::default();
+        assert!(!list.unfinished(|_| vec![]));
+        list.draft = "wh".into();
+        assert!(list.unfinished(|_| vec![]));
+        list.draft = " \n".into();
+        let key = list.add("why?");
+        let q = list.get(key).unwrap();
+        q.session = Some(HostItem { host: "h".into(), id: "s".into() });
+        q.asks.push(("why?".into(), 0));
+        assert!(list.unfinished(|_| vec![]));
+        assert!(!list.unfinished(|_| result()));
+        list.get(key).unwrap().draft = "and then?".into();
+        assert!(list.unfinished(|_| result()));
     }
 
     #[test]

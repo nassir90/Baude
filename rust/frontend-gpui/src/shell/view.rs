@@ -2190,7 +2190,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 let dot = match chat_row.dot {
                     Dot::Working => Some((row_ink.unwrap_or(theme.foreground).opacity(0.55), say("common.working", &[]))),
                     Dot::Waiting => Some((gpui::rgb(0xe5a50a).into(), say("asks.waiting", &[]))),
-                    Dot::Done => Some((gpui::rgb(0x3584e4).into(), say("sidebar.finished", &[]))),
+                    // (blue on a selected row's blue isn't seen: its words' colour there)
+                    Dot::Done => Some((row_ink.filter(|_| active).unwrap_or(gpui::rgb(0x3584e4).into()), say("sidebar.finished", &[]))),
                     Dot::Inactive => None,
                 };
                 let line = line

@@ -1224,8 +1224,8 @@ pub(crate) struct TableClick {
 /// A stretch of a page's table's cell that's more than its Markdown says (a [[page]], an @name): where it is in the
 /// cell's words, how much of it is seen, and its look.
 pub struct CellWord {
-    pub range: Range<usize>,
-    pub shown: Range<usize>,
+    pub range: std::ops::Range<usize>,
+    pub shown: std::ops::Range<usize>,
     pub look: gpui::HighlightStyle,
 }
 
@@ -1235,7 +1235,7 @@ pub type CellWords = std::rc::Rc<dyn Fn(&str, &App) -> Vec<CellWord>>;
 /// A cell as it's drawn: its place in its table's source, where its layout's told, and who finds its words.
 #[derive(Clone)]
 pub(crate) struct CellAt {
-    pub range: Range<usize>,
+    pub range: std::ops::Range<usize>,
     pub cells: TableCells,
     pub words: Option<CellWords>,
 }

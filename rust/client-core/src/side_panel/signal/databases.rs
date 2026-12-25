@@ -491,6 +491,8 @@ pub(super) mod tests {
         host.say("shop", Ok(serde_json::json!({ "error": "too many clients" })));
         assert!(!rx.recv().unwrap());
         assert_eq!(names(&scan.found()), ["shop.orders"]);
+        read(start + TTL + AGAIN / 2);
+        assert!(scan.state.lock().unwrap().run.is_none(), "not at every use");
         read(start + TTL + AGAIN + SOON * 2);
         host.list(&["shop"]);
         host.tables("shop", &["orders", "returns"]);

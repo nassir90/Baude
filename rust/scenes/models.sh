@@ -7,9 +7,10 @@
 #   settings  Settings, Meta's model one of Desk's
 #   meta      Meta on Studio's local model, asked for full-width text
 #   meta-desk Meta on Desk's
-#   report, check, prune, pruned, copy, copied, server, mlx   only by name, with a real Ollama (BAUDE_OLLAMA: its command), two throwaway
+#   report, check, prune, pruned, copy, copied, server, mlx, undone   only by name, with a real Ollama (BAUDE_OLLAMA: its command), two throwaway
 #             ones of it with a made-up model apiece: Meta (on a stand-in) asked what's here, which don't work, to
-#             remove one and to copy Desk's (the question; then answered yes), to add a server of models and an MLX one
+#             remove one and to copy Desk's (the question; then answered yes), to add a server of models and an MLX one; undone: Meta's
+#             tools run by hand, a server and an MLX model added, undone, one done again, each step's answer in its log
 #   meta-apple Meta on Apple's real on-device model, only by name (BAUDE_APPLE_CLAUDE: apple-claude's build)
 #
 #   rust/scenes/models.sh OUT [SCENE ...]     MODES="light dark"; BAUDE_PI: pi's own (npm's pi-coding-agent)
@@ -55,7 +56,7 @@ S
             BAUDE_MESH_ADDRESS=off ${BAUDE_APPLE_CLAUDE:+BAUDE_APPLE_CLAUDE="$BAUDE_APPLE_CLAUDE"} "$@"
     }
     call=(--call "Make the text full width" set_setting '{"name": "full_width", "value": "true"}')
-    setup=; case $scene in report|check|prune|pruned|copy|copied|server|mlx) setup=1 ;; esac
+    setup=; case $scene in report|check|prune|pruned|copy|copied|server|mlx|undone) setup=1 ;; esac
     if [ "$setup" ]; then
         port_lab=$((port_studio - 10000))
         made() { python3 - "$box/$1/models" "$2" "$3" "$4" "$5" <<'P'
@@ -115,7 +116,7 @@ P
         settings) meta "$big"; args+=(--open settings:meta) ;;
         meta) meta ollama/small:4b; args+=(--scene "meta:Make the text full width" --scene "wait:${WAIT:-15000}") ;;
         meta-desk) meta "$big"; args+=(--scene "meta:Make the text full width" --scene "wait:${WAIT:-15000}") ;;
-        report|check|prune|pruned|copy|copied|server|mlx)
+        report|check|prune|pruned|copy|copied|server|mlx|undone)
             printf '{"meta_model": "openai/lab/helper", "endpoints": [{"id": "lab", "name": "Lab", "url": "http://127.0.0.1:%s/v1"}]}' \
                 "$port_lab" >"$box/studio/config/baude/settings.json"
             case $scene in
@@ -123,8 +124,12 @@ P
                 prune|pruned) say="Remove the broken one" ;; server) say="Add my bench server" ;; mlx) say="Add the MLX model here" ;;
                 *) say="Copy tiny:1b from Desk" ;;
             esac
+            bench="{\"name\": \"Bench\", \"url\": \"http://127.0.0.1:$((port_lab + 1))/v1\"}"
+            [ "$scene" = undone ] && { args+=(--scene "meta-tool:add_endpoint:$bench" --scene 'meta-tool:add_mlx_model:{"repo": "lab/tiny-4bit", "name": "Tiny"}' \
+                --scene 'meta-tool:model_files:{"model": "tiny:1b", "host": "Desk"}' --scene 'meta-tool:undo:{"action": "a2"}' --scene 'meta-tool:undo:{"action": "a1"}' \
+                --scene 'meta-tool:redo:{"action": "a2"}' --scene 'meta-tool:local_models:{}' --scene "wait:${WAIT:-20000}"); }
             [[ $scene = copied || $scene = pruned ]] && args+=(--scene meta-yes)
-            args+=(--scene "meta:$say" --scene "wait:${WAIT:-20000}") ;;
+            [ "$scene" = undone ] || args+=(--scene "meta:$say" --scene "wait:${WAIT:-20000}") ;;
         meta-apple) meta apple; args+=(--scene "meta:${SAY:-Make the text full width}" --scene "wait:${WAIT:-30000}") ;;
     esac
     (cd "$box" && as studio BAUDE_SSH=false "$app" "${args[@]}" ${EXTRA:-}) >"$out/$scene-$mode.log" 2>&1 </dev/null & ui=$!; pids+=("$ui")
@@ -133,7 +138,7 @@ P
     grep -hoE '"model": ?"[^"]+"' "$box"/studio/server/sessions/*.json "$box"/studio/server/*/*.json 2>/dev/null | sort | uniq -c
     [ "$setup" ] && for h in studio desk; do find "$box/$h/models" -path "*manifests*" ! -type d | sed "s|.*/models/|  $h has |"; done
     grep -E "panicked" "$out/$scene-$mode.log"
-    for h in studio desk; do [ -f "$box/$h.asked" ] && cp "$box/$h.asked" "$out/$scene-$mode.$h.asked"; cp "$box/$h.log" "$out/$scene-$mode.$h.log"; [ "$setup" ] && cp "$box/$h.ollama" "$out/$scene-$mode.$h.ollama"; done
+    for h in studio desk; do [ -f "$box/$h.asked" ] && cp "$box/$h.asked" "$out/$scene-$mode.$h.asked"; cp "$box/studio/config/baude/settings.json" "$out/$scene-$mode.settings"; cp "$box/$h.log" "$out/$scene-$mode.$h.log"; [ "$setup" ] && cp "$box/$h.ollama" "$out/$scene-$mode.$h.ollama"; done
     [ -n "${KEEP:-}" ] && cp -R "$box/studio/server" "$out/$scene-$mode.server"
     true
 )

@@ -40,7 +40,7 @@
         },
         {
           "name": "Restart…",
-          "shows": "In the group's heading, a flat button, on each host that's reached and has a host process.",
+          "shows": "In the group's heading, a flat button, on each host that's reached and has a host process. On the phone, first in the host's ⋮.",
           "copy": ["mesh_versions.restart"],
           "actions": [{"by": "click", "does": "opens the restart dialog for that host over this one (Sidebar.region.json's Daemon restart toast, its Details), which says what a restart waits for and what Force Restart would stop before either is pressed"}]
         },

@@ -2025,7 +2025,7 @@ pub async fn connect(path: &Path, auto_update: bool) -> io::Result<()> {
                 .stdout(std::process::Stdio::null())
                 .stderr(log);
             crate::platform::detach_std(&mut command);
-            command.spawn()?;
+            baude_children::leave(command.spawn()?);
             timeout(Duration::from_secs(20), async {
                 loop {
                     if let Ok(stream) = crate::platform::connect_local(path).await {

@@ -1660,10 +1660,7 @@ impl Shell {
         }
         // (the Memory and Shared pages' writing saved as the app quits, not left to their debounce)
         cx.on_app_quit(|this, cx| {
-            if let Some(pane) = this.shared.clone() {
-                pane.update(cx, |p, cx| p.stop(cx));
-            }
-            side_panel::memory::stop(&this.side.memory, cx);
+            this.stop_pages(cx);
             async {}
         })
         .detach();

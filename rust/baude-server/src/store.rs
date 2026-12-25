@@ -11,6 +11,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::secret;
 
@@ -18,6 +19,8 @@ use crate::secret;
 pub const SIGN_IN_LASTS: Duration = Duration::from_secs(30 * 86400);
 /// A pairing code can be used this long after it was made.
 pub const CODE_LASTS: Duration = Duration::from_secs(baude_wire::constants::PAIR_S as u64);
+/// An account's settings can be this long, written as JSON.
+pub const SETTINGS_MOST: usize = 1 << 20;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Account {
@@ -25,6 +28,9 @@ pub struct Account {
     /// Argon2id, in the PHC string format.
     pub password: String,
     pub created: f64,
+    /// Its apps' settings, as settings.json holds a machine's: theirs, passed on unread.
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub settings: Map<String, Value>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,6 +87,8 @@ pub enum Refused {
     BadName,
     #[error("a password needs at least 8 characters")]
     ShortPassword,
+    #[error("an account's settings can't be longer than 1 MB")]
+    LongSettings,
     #[error("that pairing code is wrong or has run out")]
     BadCode,
     #[error(transparent)]
@@ -168,6 +176,7 @@ impl Store {
             name: name.into(),
             password,
             created: now(),
+            settings: Map::new(),
         });
         self.save(&data)?;
         Ok(())
@@ -201,6 +210,36 @@ impl Store {
         }
         data.sign_ins.retain(|sign_in| sign_in.account != name);
         data.hosts.retain(|host| host.account != name);
+        self.save(&data)?;
+        Ok(())
+    }
+
+    pub fn settings(&self, account: &str) -> Map<String, Value> {
+        let data = self.lock();
+        let account = data.accounts.iter().find(|a| a.name == account);
+        account.map(|a| a.settings.clone()).unwrap_or_default()
+    }
+
+    /// These of the account's settings changed, the rest left as they are: null takes one away.
+    pub fn change_settings(&self, name: &str, changed: Map<String, Value>) -> Result<(), Refused> {
+        let mut data = self.lock();
+        let account = data
+            .accounts
+            .iter_mut()
+            .find(|account| account.name == name)
+            .ok_or_else(|| Refused::NoAccount(name.into()))?;
+        let mut settings = account.settings.clone();
+        for (key, value) in changed {
+            if value.is_null() {
+                settings.remove(&key);
+            } else {
+                settings.insert(key, value);
+            }
+        }
+        if serde_json::to_vec(&settings).map_err(io::Error::other)?.len() > SETTINGS_MOST {
+            return Err(Refused::LongSettings);
+        }
+        account.settings = settings;
         self.save(&data)?;
         Ok(())
     }

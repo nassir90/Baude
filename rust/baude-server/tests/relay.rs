@@ -111,6 +111,89 @@ async fn next(
     }
 }
 
+/// The next word of the account's hosts, its settings passed over.
+async fn listed(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Result<String, String> {
+    loop {
+        let said = next(socket).await?;
+        if !said.contains("\"server_settings\"") {
+            return Ok(said);
+        }
+    }
+}
+
+/// The next word of the account's settings.
+async fn settings(
+    socket: &mut tokio_tungstenite::WebSocketStream<
+        tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+    >,
+) -> Value {
+    loop {
+        let said: Value = serde_json::from_str(&next(socket).await.unwrap()).unwrap();
+        if said["op"] == "server_settings" {
+            return said["settings"].clone();
+        }
+    }
+}
+
+async fn change_settings(url: &str, cookie: Option<&str>, origin: &str, body: Value) -> u16 {
+    let (url, cookie, origin) = (url.to_owned(), cookie.map(str::to_owned), origin.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let mut request = ureq::patch(format!("{url}/api/settings"))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .header("Origin", origin);
+        if let Some(cookie) = cookie {
+            request = request.header("Cookie", cookie);
+        }
+        request.send_json(body).unwrap().status().as_u16()
+    })
+    .await
+    .unwrap()
+}
+
+/// Given an account's page open in two browsers, when a setting's changed in one, then the other's told, the settings
+/// changed elsewhere meanwhile are kept, and no other account or site sees or changes them.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accounts_settings_are_the_same_in_every_browser() {
+    let folder = tempfile::tempdir().unwrap();
+    let store = Arc::new(Store::open(folder.path()).unwrap());
+    store.add_account("ada", "correct horse").unwrap();
+    store.add_account("bob", "battery staple").unwrap();
+    let url = serve(Arc::clone(&store)).await;
+    let origin = url.clone();
+    let mut cookies = Vec::new();
+    for (name, password) in [("ada", "correct horse"), ("ada", "correct horse"), ("bob", "battery staple")] {
+        let (_, cookie, _) = post(&url, "/api/login", None, &origin, json!({"name": name, "password": password})).await;
+        cookies.push(cookie.unwrap());
+    }
+    let mut one = socket(&url, "/api/hosts", &cookies[0], &origin).await;
+    let mut other = socket(&url, "/api/hosts", &cookies[1], &origin).await;
+    let mut bobs = socket(&url, "/api/hosts", &cookies[2], &origin).await;
+    for page in [&mut one, &mut other, &mut bobs] {
+        assert_eq!(settings(page).await, json!({}));
+    }
+    assert_eq!(change_settings(&url, Some(&cookies[0]), &origin, json!({"group_names": ["Work"]})).await, 204);
+    assert_eq!(settings(&mut other).await, json!({"group_names": ["Work"]}));
+    assert_eq!(change_settings(&url, Some(&cookies[1]), &origin, json!({"sidebar_group": "created"})).await, 204);
+    assert_eq!(settings(&mut one).await, json!({"group_names": ["Work"]}));
+    assert_eq!(settings(&mut one).await, json!({"group_names": ["Work"], "sidebar_group": "created"}));
+    assert_eq!(change_settings(&url, Some(&cookies[1]), &origin, json!({"group_names": null})).await, 204);
+    assert_eq!(settings(&mut one).await, json!({"sidebar_group": "created"}));
+
+    assert_eq!(change_settings(&url, None, &origin, json!({"a": 1})).await, 401);
+    assert_eq!(change_settings(&url, Some(&cookies[0]), "https://elsewhere.example", json!({"a": 1})).await, 403);
+    assert_eq!(change_settings(&url, Some(&cookies[0]), &origin, json!({"a": "x".repeat(1 << 20)})).await, 413);
+    assert!(store.settings("bob").is_empty());
+    // (kept over a restart)
+    let kept = Store::open(folder.path()).unwrap().settings("ada");
+    assert_eq!(Value::Object(kept), json!({"sidebar_group": "created"}));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_host_dialled_in_is_reached_through_the_server() {
     let store = Arc::new(Store::in_memory());
@@ -195,7 +278,7 @@ async fn a_host_dialled_in_is_reached_through_the_server() {
     std::fs::set_permissions(&command, std::fs::Permissions::from_mode(0o755)).unwrap();
 
     let mut hosts = socket(&url, "/api/hosts", &cookie, &origin).await;
-    let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
+    let listing: Value = serde_json::from_str(&listed(&mut hosts).await.unwrap()).unwrap();
     assert_eq!(listing["op"], "server_hosts");
     assert_eq!(listing["hosts"][0]["name"], "Fixture Host");
     assert_eq!(listing["hosts"][0]["online"], false);
@@ -211,12 +294,12 @@ async fn a_host_dialled_in_is_reached_through_the_server() {
     assert!(next(&mut early).await.is_err());
 
     let dialling = tokio::spawn(dial::run(paired.clone(), command.clone()));
-    let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
+    let listing: Value = serde_json::from_str(&listed(&mut hosts).await.unwrap()).unwrap();
     assert_eq!(listing["hosts"][0]["online"], true);
 
     // Another account doesn't see or reach it.
     let mut theirs = socket(&url, "/api/hosts", &bob, &origin).await;
-    let listing: Value = serde_json::from_str(&next(&mut theirs).await.unwrap()).unwrap();
+    let listing: Value = serde_json::from_str(&listed(&mut theirs).await.unwrap()).unwrap();
     assert_eq!(listing["hosts"], json!([]));
     let mut stolen = socket(
         &url,
@@ -257,7 +340,7 @@ async fn a_host_dialled_in_is_reached_through_the_server() {
     dialling.abort();
     let dialling = tokio::spawn(dial::run(paired.clone(), command.clone()));
     loop {
-        let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
+        let listing: Value = serde_json::from_str(&listed(&mut hosts).await.unwrap()).unwrap();
         if listing["hosts"][0]["online"] == true {
             break;
         }
@@ -270,7 +353,7 @@ async fn a_host_dialled_in_is_reached_through_the_server() {
     assert_eq!(gone, 204);
     assert!(next(&mut a).await.is_err());
     loop {
-        let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
+        let listing: Value = serde_json::from_str(&listed(&mut hosts).await.unwrap()).unwrap();
         if listing["hosts"] == json!([]) {
             break;
         }
@@ -292,7 +375,7 @@ async fn a_host_dialled_in_is_reached_through_the_server() {
         .unwrap();
     let dialling = tokio::spawn(dial::run(second.clone(), command.clone()));
     loop {
-        let listing: Value = serde_json::from_str(&next(&mut hosts).await.unwrap()).unwrap();
+        let listing: Value = serde_json::from_str(&listed(&mut hosts).await.unwrap()).unwrap();
         if listing["hosts"][0]["online"] == true {
             break;
         }
@@ -309,7 +392,7 @@ async fn a_host_dialled_in_is_reached_through_the_server() {
     let (status, _, _) = post(&url, "/api/logout", Some(&cookie), &origin, json!({})).await;
     assert_eq!(status, 204);
     assert!(next(&mut c).await.is_err());
-    assert!(next(&mut hosts).await.is_err());
+    assert!(listed(&mut hosts).await.is_err());
 
     dialling.abort();
     let _ = std::fs::remove_dir_all(folder);

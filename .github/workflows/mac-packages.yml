@@ -14,6 +14,7 @@ on:
   workflow_dispatch:
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
@@ -48,9 +49,19 @@ jobs:
                 {app: "gpui", target: "x86_64-apple-darwin", os: "macos-15-intel", ext: "zip"} ]
             | map(.file = "baude-\(.app)-\($v)-\(.target).\(.ext)")
             | map(select(.file as $f | $r.has | index($f) and index($f + ".sha256") | not))' <<< "$release")
+          # (hourly: not one a run of this is building, or waits to, for whichever release: it would take the place of
+          # the one that waits)
+          if [ -z "$BUILT" ]; then
+            going=$(for status in in_progress queued pending waiting; do
+              gh api "repos/$GITHUB_REPOSITORY/actions/workflows/mac-packages.yml/runs?status=$status&per_page=20" --jq '.workflow_runs[].id'
+            done | sort -u | while read -r run; do
+              [ "$run" = "$GITHUB_RUN_ID" ] || gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/jobs?per_page=50" --jq '.jobs[] | select(.status != "completed") | .name'
+            done | jq -Rsc 'split("\n") | map(select(. != ""))')
+            packages=$(jq -c --argjson going "$going" 'map(select("\(.app) · \(.target)" as $n | $going | any(startswith($n)) | not))' <<< "$packages")
+          fi
           commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
           { echo "version=${tag#rust-v}"; echo "commit=$commit"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
-          echo "$tag lacks: $(jq -r 'map(.file) | join(", ") | if . == "" then "nothing" else . end' <<< "$packages")" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "To build for $tag: $(jq -r 'map(.file) | join(", ") | if . == "" then "nothing" else . end' <<< "$packages")" | tee -a "$GITHUB_STEP_SUMMARY"
 
   package:
     needs: missing

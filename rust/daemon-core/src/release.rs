@@ -40,6 +40,11 @@ pub(crate) fn look_s() -> u64 {
     std::env::var("BAUDE_DAEMON_LOOK_S").ok().and_then(|s| s.parse().ok()).unwrap_or(CHECK_S)
 }
 
+/// Is a look nobody asked for left for now (the last updates downloaded couldn't be used)?
+pub(crate) fn resting() -> bool {
+    baude_sitefeed::resting(Duration::from_secs(look_s()))
+}
+
 static BROKEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 /// Held for a whole check: a head's update and the updater's never overlap (each would download into the same
 /// folder, and the second could keep the first's new binary as the one to roll back to).
@@ -410,9 +415,11 @@ fn look() -> (Option<String>, Option<&'static str>) {
     let unproven = install::installed().is_some_and(|i| i.pending.is_some());
     if !unproven
         && to.is_file() && install::put(&to, &previous()).is_err() {
+        baude_sitefeed::note(false);
         return (None, None);
     }
     if install::put(&exe, &to).is_err() {
+        baude_sitefeed::note(false);
         return (None, None);
     }
     let _ = std::fs::remove_dir_all(&new);

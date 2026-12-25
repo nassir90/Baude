@@ -99,17 +99,24 @@ jobs:
         working-directory: dist
         run: |
           there() { gh release view "$TAG" --json tagName >/dev/null 2>&1; }
+          say() { echo "$1" | tee -a "$GITHUB_STEP_SUMMARY"; }
           # (the first package built makes the release; another may be making it at the same moment. Its notes come once
           # every build is done: rust-release.yml's "release")
           if ! there; then
             gh release create "$TAG" --target "$COMMIT" --prerelease --latest=false --title "Baude Rust ${TAG#rust-v}" \
               --notes "Its packages are added as each is built." || { sleep 10; there; }
           fi
+          # (a run done over can find its number taken by the run after it)
+          of=$(gh release view "$TAG" --json targetCommitish --jq .targetCommitish)
+          [ "$of" = "$COMMIT" ] || { say "::error::$TAG is of $of, not $COMMIT"; exit 1; }
+          has=$(gh release view "$TAG" --json assets --jq '.assets[].name')
           for f in baude-*; do
+            # (never one that's out already: the site gives its checksum, and another build's bytes aren't the same)
+            if grep -qxF "$f.sha256" <<< "$has" && grep -qxF "$f" <<< "$has"; then say "$TAG has $f"; continue; fi
             sha256sum "$f" > "$f.sha256"
             # (its checksum last: the site takes no package without one)
             for one in "$f" "$f.sha256"; do
               gh release upload "$TAG" "$one" --clobber || { sleep 15; gh release upload "$TAG" "$one" --clobber; }
             done
-            echo "Added $f to $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+            say "Added $f to $TAG"
           done

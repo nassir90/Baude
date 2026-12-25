@@ -102,7 +102,10 @@ impl Shell {
                 let found = cx.background_executor().spawn(async { look() }).await;
                 FOUND.set(found);
                 let _ = cx.update(|cx| cx.refresh_windows());
-                for _ in 0..app_update::LOOK_EVERY_S / 10 {
+                for n in 0.. {
+                    if n >= app_update::LOOK_EVERY_S / 10 && !app_update::resting() {
+                        break;
+                    }
                     cx.background_executor().timer(Duration::from_secs(10)).await;
                     // (one an automatic restart's gone for already and that didn't take: left to Update)
                     let Some(code) = ready_code().filter(|c| TRIED.get() != Some(*c)) else { continue };

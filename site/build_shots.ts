@@ -42,6 +42,7 @@ export const DAEMON_FEED = "https://mpts.ie/apps/baude/baude-daemon.json"; // wh
 // the desktop apps published (baude-apps.json: client-core app_update.rs reads it), staged here by --daemon; their
 // packages stay on GitHub's release (each over the site's 25 MiB file limit), the feed pointing at them
 export const APPS_DIR = process.env.BAUDE_SITE_APPS || path.join(os.homedir(), "projects", "baude-site-apps");
+export const APPS_FEED = "https://mpts.ie/apps/baude/baude-apps.json"; // what installed apps look at, as it's live
 export const RELEASES_API = "https://api.github.com/repos/nassir90/Baude/releases/tags";
 export const DAEMON_TARGETS = [
   "aarch64-apple-darwin",
@@ -332,6 +333,8 @@ const highest = (daemons: Iterable<{ versionCode: number }>): number =>
   Math.max(0, ...[...daemons].map((d) => d.versionCode));
 
 interface ReleaseAsset {
+  /** GitHub's own checksum of it, "sha256:…". */
+  digest?: string;
   name: string;
   size: number;
   browser_download_url: string;
@@ -368,7 +371,7 @@ const releaseNumber = (tag: string | undefined): number => Number(/^rust-v0\.1\.
 async function releasesTo(tag: string, api: string, what: string): Promise<ReleaseInfo[]> {
   const first = { ...(await fetchRelease(tag, api, what)), tag_name: tag };
   try {
-    const res = await fetch(`${api.replace(/\/tags\/?$/, "")}?per_page=30`, {
+    const res = await fetch(`${api.replace(/\/tags\/?$/, "")}?per_page=100`, {
       headers: { "User-Agent": "baude-site-build" },
       signal: AbortSignal.timeout(30_000),
     });
@@ -381,6 +384,11 @@ async function releasesTo(tag: string, api: string, what: string): Promise<Relea
     return [first];
   }
 }
+
+/** An asset whose checksum, read from the .sha256 beside it, isn't GitHub's own of it: it's being replaced, or was
+ * uploaded wrong, and nobody could install it. */
+const mismatched = (asset: ReleaseAsset, sha256: string): boolean =>
+  asset.digest?.startsWith("sha256:") === true && asset.digest.slice("sha256:".length).toLowerCase() !== sha256;
 
 async function fetchSha256(url: string, label: string, what: string): Promise<string> {
   try {
@@ -509,6 +517,10 @@ export async function stageDaemon(tag: string, options: StageDaemonOptions = {})
           if (from !== tag) git("fetch", "--quiet", "origin", `+refs/tags/${from}:refs/tags/${from}`);
           const version = from === tag ? { code, name } : versionOf(from);
           const sha256 = await fetchSha256(sums.browser_download_url, file, what);
+          if (mismatched(asset, sha256)) {
+            missing ||= `${file} in release ${from} isn't what its .sha256 says`;
+            continue;
+          }
           entry = {
             target,
             versionCode: version.code,
@@ -565,13 +577,16 @@ const APP_TARGETS = [...DAEMON_TARGETS, "x86_64-pc-windows-msvc"] as const;
 /** The most of a release's notes the feed carries. */
 const NOTES_MOST = 600;
 
+/** What a release says till all its packages are built (rust-one-package.yml). */
+const NOTES_LATER = "Its packages are added as each is built.";
+
 /** What's new in a release, in short: its own notes (GitHub's), else the subjects of the commits since the release
  * before it (git, where this checkout has both tags), at most NOTES_MOST characters; undefined for none. */
 function releaseNotes(body: string | undefined, tag: string): string | undefined {
   // (CI's notes: a "## Merged since rust-v0.1.M" list, then a table of the builds: the list only, unless it's empty)
   const merged = /^##\s*Merged since[^\n]*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m.exec(body ?? "");
   let notes = (merged ? merged[1] : (body ?? "")).trim();
-  if (/^-?\s*No PRs merged\.?$/i.test(notes) || notes.includes("| App |")) notes = "";
+  if (/^-?\s*No PRs merged\.?$/i.test(notes) || notes.includes("| App |") || notes === NOTES_LATER) notes = "";
   if (!notes) {
     try {
       const tags = execFileSync("git", ["tag", "--list", "rust-v*", "--sort=-v:refname", "--merged", tag], { encoding: "utf8" })
@@ -609,7 +624,7 @@ async function releaseCommit(tag: string, api: string): Promise<string | undefin
 /** The desktop apps of release tag (rust-v0.1.N): each baude-gpui-<version>-<target> package with its .sha256
  * beside it, listed in APPS_DIR/baude-apps.json, its file the release's address. versionCode: the version as one
  * number (0.1.N: 1000 + N), rising with each release. */
-export async function stageApps(tag: string, folder: string = APPS_DIR, api: string = RELEASES_API): Promise<number> {
+export async function stageApps(tag: string, folder: string = APPS_DIR, api: string = RELEASES_API, live: string | null = APPS_FEED): Promise<number> {
   if (!/^rust-v\d+\.\d+\.\d+$/.test(tag)) die(`not publishing the apps of ${tag}: give a release of main's, rust-v0.1.N`);
   const what = `the apps of ${tag}`;
   const releases = await releasesTo(tag, api, what);
@@ -621,6 +636,11 @@ export async function stageApps(tag: string, folder: string = APPS_DIR, api: str
       taken.set(app.target, app);
       if (release !== releases[0]) console.log(`${tag} has no app for ${app.target} yet: ${release.tag_name}'s`);
     }
+  }
+  // (never one older than what's live, nor one fewer)
+  const feed = live && taken.size ? await readLive(live, what) : null;
+  for (const was of isPlainObject(feed) && Array.isArray(feed.apps) ? (feed.apps as AppEntry[]) : []) {
+    if (was.file?.startsWith("https://") && was.versionCode > (taken.get(was.target)?.versionCode ?? -1)) taken.set(was.target, was);
   }
   const apps = [...taken.values()].sort((a, b) => (a.target < b.target ? -1 : 1));
   // (no release with the apps' checksums (before they were written): the feed left as it was, not emptied)
@@ -661,6 +681,7 @@ async function appsOf(release: ReleaseInfo, had: Set<string>, api: string, what:
       die(`not publishing ${what}: ${a.name} has invalid release metadata`);
     }
     const sha256 = await fetchSha256(sums.browser_download_url, a.name, what);
+    if (mismatched(a, sha256)) continue;
     apps.push({ app: found[1], target: found[2], versionCode, versionName: version, file: a.browser_download_url, size: a.size, sha256, ...said });
   }
   return apps;
@@ -730,12 +751,22 @@ export async function publishDaemon(
   }
   const feed: DaemonFeed = { daemons };
   const code = highest(feed.daemons);
-  const was = highest((await liveDaemons(live, what)).values());
+  const were = await liveDaemons(live, what);
+  const was = highest(were.values());
   if (code < was) {
     die(
       `not publishing ${what}: its versionCode ${code} is below the live one's, ${was} ` +
         `(an older release in ${folder}?)`,
     );
+  }
+  for (const [target, now] of were) {
+    const next = feed.daemons.find((d) => d.target === target);
+    if (!next || next.versionCode < now.versionCode) {
+      die(
+        `not publishing ${what}: ${next ? `${target}'s versionCode ${next.versionCode} is below` : `it has none for ${target}, and`} ` +
+          `the live one's${next ? "," : " is"} ${now.versionCode} (${folder} is out of date: stage the release again)`,
+      );
+    }
   }
   for (const d of feed.daemons) {
     if (d.file.startsWith("https://")) {

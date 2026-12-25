@@ -583,13 +583,17 @@ pub fn look(app: App) -> Found {
         }
     }
     let Some(unpacked) = app.program_in(&fresh) else {
+        baude_sitefeed::note(false);
         let _ = std::fs::remove_dir_all(&fresh);
         return as_is(Some(said("update_bar.why_unreadable")));
     };
     // (the suite's apps it holds, as they'll be in place: Baude's own always, its companions where they came)
     let apps = unpacked.parent().map(|dir| suite_apps(dir, app)).unwrap_or_default();
     // (put in place as a folder of its own, then named the installed one (written whole, then renamed over the last))
-    let unwritable = || crate::copy::say("update_bar.why_unwritable", &[("folder", app.folder().display().to_string().into())]);
+    let unwritable = || {
+        baude_sitefeed::note(false);
+        crate::copy::say("update_bar.why_unwritable", &[("folder", app.folder().display().to_string().into())])
+    };
     let target = version_folder(app, package.code);
     let _ = std::fs::remove_dir_all(&target);
     if std::fs::rename(&fresh, &target).is_err() {
@@ -754,6 +758,11 @@ fn prune(app: App, keep: &[u64]) {
 
 /// How often the site's looked at (as the daemon's).
 pub const LOOK_EVERY_S: u64 = 5 * 60;
+
+/// Is a look nobody asked for left for now (the last updates downloaded couldn't be used)?
+pub fn resting() -> bool {
+    baude_sitefeed::resting(std::time::Duration::from_secs(LOOK_EVERY_S))
+}
 
 /// How long nobody's touched the app before an automatic update restarts it.
 pub const IDLE_S: u64 = 60;

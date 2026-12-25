@@ -6,7 +6,8 @@
 use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    time::Duration,
+    sync::Mutex,
+    time::{Duration, Instant},
 };
 
 use serde_json::Value;
@@ -105,8 +106,38 @@ pub enum Got {
     NotNow,
 }
 
+/// Updates this process downloaded and couldn't use, in a row, and when the last was.
+static FAILED: Mutex<Option<(u32, Instant)>> = Mutex::new(None);
+
+/// A package downloaded was put to use, or wasn't (download notes its own; what's done with it after, whoever asked).
+pub fn note(used: bool) {
+    let mut failed = FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    *failed = (!used).then(|| (failed.map_or(1, |(n, _)| n + 1), Instant::now()));
+}
+
+/// Is an automatic look, one every `every`, better left for now? A download that fails starts over, a hundred MB or
+/// more: after two in a row the next is three looks away, after more twelve. (Never for one a person asked for.)
+pub fn resting(every: Duration) -> bool {
+    let failed = *FAILED.lock().unwrap_or_else(|e| e.into_inner());
+    failed.is_some_and(|(n, at)| at.elapsed() < rest(n, every))
+}
+
+fn rest(failures: u32, every: Duration) -> Duration {
+    every * match failures {
+        0 | 1 => 0,
+        2 => 3,
+        _ => 12,
+    }
+}
+
 /// package downloaded into dir (emptied first), checked and unpacked there.
 pub fn download(agent: &ureq::Agent, package: &Package, dir: &Path) -> Got {
+    let got = downloaded(agent, package, dir);
+    note(got == Got::Unpacked);
+    got
+}
+
+fn downloaded(agent: &ureq::Agent, package: &Package, dir: &Path) -> Got {
     let _ = std::fs::remove_dir_all(dir);
     if std::fs::create_dir_all(dir).is_err() {
         return Got::NotNow;
@@ -237,6 +268,19 @@ pub fn find(dir: &Path, name: &str) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_download_that_keeps_failing_is_tried_less_often() {
+        let every = Duration::from_secs(300);
+        assert_eq!([0, 1, 2, 3, 9].map(|n| rest(n, every).as_secs() / 60), [0, 0, 15, 60, 60]);
+        assert!(!resting(every));
+        note(false);
+        assert!(!resting(every), "one failure: the next look tries again");
+        note(false);
+        assert!(resting(every));
+        note(true);
+        assert!(!resting(every), "one that's used: looked for as ever");
+    }
 
     #[test]
     fn the_newest_for_this_target_resolved_beside_the_feed() {

@@ -442,8 +442,10 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
                 }
             }
             // (following the site, looked at again as the restart waits: a newer version takes this one's place)
+            // (after downloads that failed, less often: they'd start over)
+            let resting = site && crate::release::resting();
             let again = site && looked.is_some_and(|l| l.elapsed().as_secs() >= crate::release::look_s());
-            if ready.is_none() || again {
+            if !resting && (ready.is_none() || again) {
                 let (started_c, root_c) = (started.clone(), root.clone());
                 let found = tokio::task::spawn_blocking(move || check(started_c.as_deref(), &root_c, follow).0)
                     .await

@@ -2155,7 +2155,7 @@ pub(crate) fn claude_message(
     msg: &Value,
 ) -> bool {
     let sid = session.session_id().to_owned();
-    crate::hostkept::heard(server, session, msg);
+    crate::hostkept::heard(server, session, said, msg);
     match (said.kind.as_deref(), said.subtype.as_deref()) {
         (Some("_stopping"), _) => {
             // (an adapter's agent that can't go on, stopping itself: as one the host stopped)

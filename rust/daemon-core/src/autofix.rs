@@ -608,7 +608,7 @@ fn look(af: &Kept, view: &GhView, lines: &[GhComment], at_now: f64, me: Option<&
 /// The message the chat's sent: what needs fixing on its pull request.
 fn told(af: &Kept, found: &[Found]) -> String {
     let asks: Vec<&Found> = found.iter().filter(|f| !f.outside()).collect();
-    let at = [("number", json!(af.number)), ("repo", json!(af.repo))];
+    let at = [("number", af.number.into()), ("repo", (&af.repo).into())];
     let mut lines = vec![say(if asks.is_empty() { "autofix.about" } else { "autofix.intro" }, &at), String::new()];
     for f in found {
         match f {

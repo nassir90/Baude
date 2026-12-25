@@ -69,6 +69,8 @@ pub struct HostState {
     pub task_runs: BTreeMap<(String, String), TaskRunReply>,
     pub stopping: Option<Stopping>,
     pub update: Option<AppsUpdate>,
+    /// Where its restart stands, as last asked (restart_status.rs).
+    pub restart: crate::restart_status::Asked,
     pub turn_ended: BTreeMap<String, TurnEnded>,
     /// Chats whose agent went without being told to, since they were last written in: why, for the message that
     /// starts it again to say.

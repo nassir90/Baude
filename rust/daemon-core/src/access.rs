@@ -270,6 +270,12 @@ impl Access {
             access.grants = kept.grants.into_iter().filter_map(|Lenient(g)| g).collect();
             return (access, None);
         }
+        // (one that's there and can't be read: nobody but this machine's owner, till it's mended or set again. As no
+        // rules, it would be everybody's)
+        if !text.is_empty() && !serde_json::from_slice::<serde_json::Value>(&text).is_ok_and(|v| v.is_object()) {
+            eprintln!("access: {} can't be read: nobody else has access here", path.display());
+            return (access, None);
+        }
         // (an older host's rules, or none: everybody, but for changing the rules)
         let rules = old::Rules::read(&text);
         access.grants = known
@@ -1088,6 +1094,19 @@ mod tests {
         let hidden = chat(ADA, &[], true);
         assert_eq!(access.right(Some(&from(Some(SAM), THEM)), &hidden), Right::None);
         assert_eq!(access.right(Some(&from(Some(MINA), OTHER)), &hidden), Right::Read);
+    }
+
+    /// Rules that can't be read let nobody in, and the file's left to be mended.
+    #[test]
+    fn rules_that_cant_be_read_are_nobodys() {
+        let dir = tempfile::tempdir().unwrap();
+        let known = ["m1".to_owned()];
+        for broken in ["{\"grants\": [{\"who\"", "[]", "null"] {
+            fs::write(dir.path().join("access.json"), broken).unwrap();
+            let (access, old) = Access::load(dir.path(), &known);
+            assert!(old.is_none() && access.grants.is_empty(), "{broken}");
+            assert_eq!(fs::read_to_string(dir.path().join("access.json")).unwrap(), broken);
+        }
     }
 
     /// Older rules become the level they really reached, for the machines known then and no others.

@@ -1,6 +1,6 @@
 //! What a window has written or picked in it and not sent, kept across a restart (BaudeInternal#778): Meta's box and the
-//! forms it brought up, the Inbox's replies and forms, the agents' questions half answered, and the side questions. The chats' own drafts
-//! and files are app_dialogs.rs's restored_drafts.
+//! forms it brought up, the Inbox's replies and forms, the agents' questions half answered, and the side questions with
+//! their answers. The chats' own drafts and files are app_dialogs.rs's restored_drafts.
 
 use client_core::restart::{MetaShown, Unfinished};
 use frontend_gpui::meta_forms::MetaFormsOps as _;

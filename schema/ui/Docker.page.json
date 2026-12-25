@@ -212,7 +212,7 @@
   "states": [
     {
       "name": "Docker missing",
-      "shows": "The host has no docker: the missing dependency's state in the table's place (\"Docker needs Docker\"), with the host's install command and Try Again."
+      "shows": "The host has no docker: the missing dependency's state in the table's place (\"Docker isn't installed\"), with the host's install command and Try Again."
     },
     {
       "name": "not running",

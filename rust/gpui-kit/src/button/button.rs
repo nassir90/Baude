@@ -530,7 +530,7 @@ impl RenderOnce for Button {
                         let hover_style = style.hovered(self.outline, cx);
                         this.bg(hover_style.bg)
                             .border_color(hover_style.border)
-                            .text_color(crate::red_400())
+                            .text_color(hover_style.fg)
                     })
                     .active(|this| {
                         let active_style = style.active(self.outline, cx);
@@ -581,6 +581,8 @@ impl RenderOnce for Button {
             .child({
                 h_flex()
                     .id("label")
+                    // (one asked to give way: its words cut short, not over its edge)
+                    .when(self.style.flex_shrink.is_some_and(|by| by > 0.), |this| this.min_w_0())
                     .items_center()
                     .justify_center()
                     .button_text_size(self.size)

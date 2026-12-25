@@ -532,7 +532,7 @@ fn patterns() -> &'static Patterns {
                 (r(r"~~(?=[^\s~])(.+?)(?<=\S)~~"), Look::Strike, 2),
                 (r(r"==(?=[^\s=])(.+?)(?<=\S)=="), Look::Highlight, 2),
             ],
-            link: r(r"\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]"),
+            link: r(crate::record::pages::LINK),
             md_link: r(r"(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)"),
             reference: r(r"(?<![\w@])@(?:\{([^}\n]+)\}|([\w][\w.\-/]*[\w]|[\w]))"),
             item: r(r"^(\s*)([-*+•◦]|\d+[.)])(\s+)(?:\[([ xX])\]\s+)?"),

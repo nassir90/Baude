@@ -103,7 +103,8 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
 
 /// BAUDE_POINTER: the mouse and keys used just before the shot, each step drawn: "left@X:Y" or "right@X:Y" (the button
 /// down there), "X:Y" (moved there, the button as it is), "up" (let go of there), "key=r", "key=cmd-f" or "key=shift-enter" (pressed),
-/// "wheel=300" (scrolled up by that many pixels where it is; -300: down), "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
+/// "wheel=300" (scrolled up by that many pixels where it is; -300: down),
+/// "type=Run+the+tests" (written, a + for each space), "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
 pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     use gpui::{Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
     let steps = std::env::var("BAUDE_POINTER").unwrap_or_default();
@@ -138,6 +139,12 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
         } else if let Some(by) = step.strip_prefix("wheel=").and_then(|by| by.parse().ok()) {
             let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(by)));
             vec![PlatformInput::ScrollWheel(gpui::ScrollWheelEvent { position: at, delta, modifiers, ..Default::default() })]
+        } else if let Some(words) = step.strip_prefix("type=") {
+            for c in words.replace('+', " ").chars() {
+                let key = Keystroke { key: c.to_lowercase().to_string(), key_char: Some(c.to_string()), modifiers };
+                let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
+            }
+            vec![]
         } else if let Some(ms) = step.strip_prefix("wait=").and_then(|ms| ms.parse::<u64>().ok()) {
             for _ in 0..ms / 100 {
                 cx.background_executor().timer(Duration::from_millis(100)).await;

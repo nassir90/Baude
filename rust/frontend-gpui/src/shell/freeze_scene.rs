@@ -32,7 +32,9 @@ fn scene_waits(long: Duration) {
 #[cfg(target_os = "macos")]
 #[inline(never)]
 fn scene_handles(long: Duration) {
-    std::thread::sleep(long);
+    // (in two: a function whose code is another's may be compiled as that one, by its name)
+    std::thread::sleep(long / 2);
+    std::thread::sleep(long / 2);
     std::hint::black_box(());
 }
 

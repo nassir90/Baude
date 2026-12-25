@@ -535,7 +535,9 @@ open class Connection(
                         cameUp()
                         set("up")
                         if (subscribes) // (archived ones too: the home screen lists them, folded)
-                            send(Msg.Subscribe(archived = true, changes = true.takeIf { server?.listsChanges == true }).json())
+                            true.takeIf { server?.listsChanges == true }.let { // (in parts, the newest first: a phone's always
+                                send(Msg.Subscribe(archived = true, changes = it, parts = it).json()) // on another machine)
+                            }
                         flush() // (what was asked while it was being made)
                     }
                 }

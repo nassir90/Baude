@@ -722,7 +722,7 @@ fn picture(state: &mut State, email: &str) -> Option<Arc<client_core::encoded::E
     if let Some(p) = state.pictures.get(&email) {
         return p.clone();
     }
-    let data = core::avatars::picture_of(&email).map(|p| Arc::new(p.into()));
+    let data = core::avatars::picture_of(&email).map(|p| Arc::new(p.to_vec().into()));
     state.pictures.insert(email, data.clone());
     data
 }

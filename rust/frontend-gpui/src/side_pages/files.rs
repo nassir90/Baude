@@ -403,7 +403,7 @@ fn start_thumbnail(page: &mut FilesPage, key: (String, u32), visit: Visit, cx: &
                         },
                         Some(Box::new(move || active.current())),
                     );
-                    rx.await.ok().flatten().map(|t| Arc::new(t.png.into()))
+                    rx.await.ok().flatten().map(|t| Arc::new(t.png.clone().into()))
                 })
                 .await
             }

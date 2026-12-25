@@ -571,17 +571,24 @@ impl DrawnFocus {
 pub struct TopDialog {
     /// Which was on top at the last draw.
     top: Option<&'static str>,
+    /// What it took them from.
+    had: Option<gpui::FocusHandle>,
 }
 
 impl TopDialog {
-    /// Asked once a draw, top the dialog on top now, drawn in dialog's focus: it takes the keys from what's drawn under
-    /// it (root the window's). A box of its own focused as it opened keeps them: that isn't drawn yet.
+    /// Asked once a draw while a dialog's open, top the one that takes them, drawn in dialog's focus: from what's drawn
+    /// under it (root the window's), given back as it closes. A box of its own focused as it opened keeps them: that
+    /// isn't drawn yet.
     pub fn keep(&mut self, top: Option<&'static str>, root: &gpui::FocusHandle, dialog: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
         if std::mem::replace(&mut self.top, top) != top {
+            if let Some(had) = self.had.take() {
+                window.focus(&had, cx);
+            }
             // (the frame last drawn hasn't it: looked at again in the next)
             return window.defer(cx, |window, _| window.refresh());
         }
         if top.is_some() && root.contains_focused(window, cx) && !dialog.contains_focused(window, cx) {
+            self.had = window.focused(cx);
             window.focus(dialog, cx);
         }
     }

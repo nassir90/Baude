@@ -14,8 +14,8 @@ use gpui::{
 
 /// What's kept between a control and the page's edge.
 const MARGIN: Pixels = px(24.);
-/// How wide a stop's ring is.
-const RING: Pixels = px(2.);
+/// How wide a stop's ring is, and a button's.
+pub(crate) const RING: Pixels = px(2.);
 /// A stop's own name among the contexts of what has the focus.
 const STOP: &str = "Stop";
 

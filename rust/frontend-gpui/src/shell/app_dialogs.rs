@@ -117,7 +117,7 @@ impl Shell {
             Some(Overlay::GroupEditor) => Some("group"),
             _ => None,
         };
-        if !self.dialog_up(window, cx) {
+        if !self.area.overlays.is_empty() && !self.dialog_up(window, cx) {
             self.area.pages.top.keep(over, &self.root_focus, &self.overlay_focus, window, cx);
         }
         if !self.area.toasts.is_empty() {

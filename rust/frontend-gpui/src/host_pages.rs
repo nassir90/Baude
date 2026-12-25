@@ -353,6 +353,7 @@ pub trait HostPagesOps: HostPagesHost {
         let pages = self.hp_mut();
         pages.go_to(Page::General);
         pages.had = None;
+        pages.top = Default::default();
         pages.visit = Default::default();
         pages.deps_asked = None;
         pages.subs_listed = None;

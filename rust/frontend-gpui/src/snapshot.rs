@@ -103,7 +103,7 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
 
 /// BAUDE_POINTER: the mouse and keys used just before the shot, each step drawn: "left@X:Y" or "right@X:Y" (the button
 /// down there), "X:Y" (moved there, the button as it is), "up" (let go of there), "key=r", "key=cmd-f" or "key=shift-enter" (pressed),
-/// "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
+/// "type=Run+the+tests" (written, a + for each space), "wait=2000" (that many ms let go by). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
 pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
     let steps = std::env::var("BAUDE_POINTER").unwrap_or_default();
@@ -130,6 +130,9 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             vec![PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 })]
         } else if let Some(key) = step.strip_prefix("key=") {
             self::key(window, key, cx);
+            vec![]
+        } else if let Some(words) = step.strip_prefix("type=") {
+            typed(window, &words.replace('+', " "), cx);
             vec![]
         } else if let Some(ms) = step.strip_prefix("wait=").and_then(|ms| ms.parse::<u64>().ok()) {
             for _ in 0..ms / 100 {
@@ -159,6 +162,15 @@ pub(crate) fn key(window: AnyWindowHandle, key: &str, cx: &mut AsyncApp) {
     let key_char = (!platform && key.chars().count() == 1).then(|| key.to_owned());
     let key = Keystroke { key: key.to_owned(), key_char, modifiers: Modifiers { platform, shift, ..Default::default() } };
     let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
+}
+
+/// Words written, a key for each letter.
+pub(crate) fn typed(window: AnyWindowHandle, words: &str, cx: &mut AsyncApp) {
+    for c in words.chars() {
+        let key = if c == ' ' { "space".to_owned() } else { c.to_lowercase().to_string() };
+        let key = gpui::Keystroke { key, key_char: Some(c.to_string()), modifiers: Default::default() };
+        let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
+    }
 }
 
 /// Waited for between a frame drawn by hand and image: on Linux it's on screen, where image reads it, only once gpui's

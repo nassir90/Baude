@@ -78,11 +78,7 @@ pub async fn run(window: gpui::AnyWindowHandle, open: impl Fn(&str, &mut gpui::W
                 press(window, false, |id, said| id.starts_with(prefix) && said == label, cx).await
             }
             "type" => {
-                for c in rest.chars() {
-                    let key = if c == ' ' { "space".into() } else { c.to_string() };
-                    let stroke = gpui::Keystroke { key, key_char: Some(c.to_string()), modifiers: Default::default() };
-                    let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(stroke, cx));
-                }
+                crate::snapshot::typed(window, rest, cx);
                 Ok(())
             }
             "key" => {

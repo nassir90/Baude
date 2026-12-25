@@ -323,6 +323,12 @@ impl HostState {
         true
     }
 
+    /// How long a chat's transcript is, as its host last listed it (0: not known).
+    pub fn listed_size(&self, session: &str) -> u64 {
+        let chat = self.chats.iter().find(|c| c.id == session);
+        chat.and_then(|c| c.size.as_ref()).and_then(crate::wire::Integer::as_i64).map_or(0, |n| n.max(0) as u64)
+    }
+
     /// What the chat says as a message starts its stopped agent again, and why it had stopped: nothing where it's
     /// running, or nothing's been said in it.
     pub fn resumes(&self, session: &str) -> Option<String> {
@@ -492,10 +498,11 @@ impl HostState {
                 if let Some(message) = frame.msg {
                     let kind = message.get("type").and_then(Value::as_str);
                     let session = (kind == Some("control_response")).then(|| frame.session.clone());
+                    let listed = if kind == Some("_said") { self.listed_size(&frame.session) } else { 0 };
                     let transcript = self.transcripts.entry(frame.session).or_default();
                     // Schema Claude.event.json `msg` is an open agent stream-json object.
                     let whole = kind == Some("assistant");
-                    transcript.push_live(Value::Object(message.into_iter().collect()));
+                    transcript.push_said(Value::Object(message.into_iter().collect()), listed);
                     if let (Some(session), Some(message)) = (session, transcript.live.last()) {
                         self.mode_requests.deliver(&session, message);
                     }
@@ -553,6 +560,8 @@ pub enum LiveKind {
 pub struct LiveMessage {
     pub kind: LiveKind,
     json: std::sync::Arc<str>,
+    /// How long its chat's transcript was as it was said (a `_said`): the transcript's copy comes after that.
+    after: u64,
 }
 
 impl From<&Value> for LiveMessage {
@@ -565,7 +574,7 @@ impl From<&Value> for LiveMessage {
             Some("system") => LiveKind::System,
             _ => LiveKind::Other,
         };
-        Self { kind, json: frame.to_string().into() }
+        Self { kind, json: frame.to_string().into(), after: 0 }
     }
 }
 
@@ -576,6 +585,15 @@ pub fn note_frame(text: &str, of: Option<&str>, new: bool) -> Value {
 }
 
 impl LiveMessage {
+    /// The id of a message said here.
+    fn said_id(&self) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Said {
+            uuid: String,
+        }
+        (self.kind == LiveKind::Said).then(|| self.read::<Said>())?.map(|said| said.uuid).filter(|id| !id.is_empty())
+    }
+
     pub(crate) fn starts_new(&self) -> bool {
         #[derive(Deserialize)]
         struct Noted {
@@ -583,6 +601,12 @@ impl LiveMessage {
             new: bool,
         }
         self.kind == LiveKind::Note && self.read::<Noted>().is_some_and(|n| n.new)
+    }
+
+    /// Whether a message said here belongs before from: a transcript read only from there on hasn't its copy, however
+    /// long ago it was said, and it's not to be shown as said after what's there.
+    pub(crate) fn before(&self, from: u64) -> bool {
+        self.kind == LiveKind::Said && self.after < from
     }
 
     /// What it says, as a T; None: nothing's left of it, or it isn't one.
@@ -747,6 +771,77 @@ mod settle_tests {
         assert_eq!(transcript.live[0].read::<Value>().unwrap()["uuid"], "a");
     }
 
+    /// BaudeInternal#782: kept for good, each was drawn again at the end of a chat read again from past it.
+    #[test]
+    fn a_message_said_goes_once_the_transcript_has_it_and_one_it_hasnt_stays_at_its_end() {
+        let row = |id: &str| format!("{}\n", serde_json::json!({"type": "user", "uuid": id, "message": {"content": id}}));
+        let taken = format!("{}\n", serde_json::json!({"type": "attachment", "uuid": "x", "attachment": {"type": "queued_command", "source_uuid": "b"}}));
+        // (Claude Code's queue names the last too, a note of its own, and an answer what it answers: none's the message)
+        let named = "{\"type\":\"attachment\",\"uuid\":\"y\",\"attachment\":{\"type\":\"queued_command\",\"isMeta\":true,\"source_uuid\":\"c\"}}\n{\"type\":\"queue-operation\",\"uuid\":\"c\"}\n{\"type\":\"assistant\",\"uuid\":\"r\",\"parentUuid\":\"c\"}\n";
+        let file = format!("{}{taken}{named}", row("a"));
+        let mut transcript = Transcript::default();
+        for id in ["a", "b", "c"] {
+            transcript.push_live(serde_json::json!({"type": "_said", "uuid": id}));
+        }
+        // (its lines cut between pages)
+        let size = file.len() as u64;
+        for (from, to) in [(0, 9), (9, 60), (60, file.len() - 3), (file.len() - 3, file.len())] {
+            transcript.seed_bytes(from as u64, size, file.as_bytes()[from..to].to_vec());
+        }
+        let left = |t: &Transcript| t.live.iter().filter_map(LiveMessage::said_id).collect::<Vec<_>>();
+        assert_eq!(left(&transcript), ["a", "b", "c"]);
+        transcript.let_go();
+        assert_eq!(left(&transcript), ["c"]);
+        assert!(!transcript.live[0].before(size) && transcript.live[0].before(size + 1));
+        // (gone on past it, and only its end read: not known to have it or not, so it stays as it was)
+        let more = row("d").repeat(12);
+        transcript.seed_bytes(size + 200, size + more.len() as u64, more.as_bytes()[200..].to_vec());
+        transcript.clear_live();
+        assert_eq!(left(&transcript), ["c"]);
+        assert!(transcript.live[0].before(transcript.held_from()));
+        // (the rest read, and it's not there: said after all of it)
+        let whole = file.clone() + &more;
+        transcript.seed_bytes(0, whole.len() as u64, whole.as_bytes()[..file.len() + 400].to_vec());
+        transcript.clear_live();
+        assert!(!transcript.live[0].before(transcript.size));
+        assert_eq!(transcript.live.len(), 1);
+        // (the transcript replaced by another, as a revert can leave it: what the old one had isn't said again)
+        transcript.push_live(serde_json::json!({"type": "_said", "uuid": "d"}));
+        let another = row("z");
+        transcript.seed_bytes(0, another.len() as u64, another.clone().into_bytes());
+        assert_eq!(left(&transcript), ["c"]);
+    }
+
+    #[test]
+    fn a_message_said_in_a_chat_not_read_is_placed_by_how_long_its_host_said_it_was() {
+        let mut transcript = Transcript::default();
+        transcript.push_said(serde_json::json!({"type": "_said", "uuid": "a"}), 5000);
+        assert!(!transcript.live[0].before(5000) && transcript.live[0].before(6000));
+    }
+
+    /// An open chat's own size is what was last read of it: its host's listing had it longer as the message was sent.
+    #[test]
+    fn a_message_not_taken_in_stays_at_the_end_of_a_chat_that_grew_while_it_was_open() {
+        let line = "{\"type\":\"assistant\"}\n";
+        let mut transcript = Transcript::default();
+        transcript.seed_bytes(0, line.len() as u64, line.as_bytes().to_vec());
+        transcript.push_said(serde_json::json!({"type": "_said", "uuid": "a"}), 5000);
+        transcript.let_go();
+        assert!(!transcript.live[0].before(5000));
+        // (its transcript cut back, by a revert: after what's left)
+        transcript.seed_bytes(4000, 6000, line.repeat(4).into_bytes());
+        transcript.insert(TranscriptChunk { offset: 0, next: line.len() as u64, size: 100, bytes: line.as_bytes().into() });
+        assert!(transcript.live[0].before(101) && !transcript.live[0].before(100));
+    }
+
+    /// Sent again as the app started: its host may have had it all along, and its copy be far back.
+    #[test]
+    fn a_message_sent_again_is_placed_by_when_it_was_first_sent() {
+        let mut transcript = Transcript { size: 9000, ..Default::default() };
+        transcript.push_sent(serde_json::json!({"type": "_said", "uuid": "a"}), 5000);
+        assert!(!transcript.live[0].before(5000) && transcript.live[0].before(8000));
+    }
+
     #[test]
     fn a_message_its_host_queued_is_no_longer_shown_as_said() {
         let mut transcript = Transcript::default();
@@ -764,13 +859,92 @@ mod settle_tests {
 impl Transcript {
     /// A live frame come. The copy it has of what its tool gave back, as the tool made it (a whole file, before and
     /// after an edit), is let go of: no one reads it here, and it's a quarter of what a chat says.
-    pub fn push_live(&mut self, mut frame: Value) {
+    pub fn push_live(&mut self, frame: Value) {
+        self.push_said(frame, 0);
+    }
+
+    /// push_live, of a message said here: listed, the transcript's length as its host last listed it, for one not read.
+    pub fn push_said(&mut self, mut frame: Value, listed: u64) {
         if let Some(frame) = frame.as_object_mut() {
             for copy in ["tool_use_result", "toolUseResult"] {
                 frame.remove(copy);
             }
         }
-        self.live.push(LiveMessage::from(&frame));
+        let mut frame = LiveMessage::from(&frame);
+        frame.after = self.size.max(listed);
+        self.live.push(frame);
+    }
+
+    /// push_said, of one its host may have had for a while (sent again as the app started, its answer lost): after, how
+    /// long the transcript was as it was first sent. Its copy may be anywhere since.
+    pub fn push_sent(&mut self, frame: Value, after: u64) {
+        self.push_said(frame, 0);
+        if let Some(frame) = self.live.last_mut() {
+            frame.after = after;
+        }
+    }
+
+    /// Where what's held up to its last page starts, with nothing missing between.
+    pub(crate) fn held_from(&self) -> u64 {
+        let mut pages = self.chunks.values().rev();
+        let last = pages.next().map_or(0, |last| last.offset);
+        pages.try_fold(last, |from, page| if page.next == from { Ok(page.offset) } else { Err(from) }).unwrap_or_else(|from| from)
+    }
+
+    /// The messages said here that what's held of the transcript has: their ids.
+    fn copied(&self) -> std::collections::HashSet<String> {
+        let said: std::collections::HashSet<_> = self.live.iter().filter_map(LiveMessage::said_id).collect();
+        let mut copied = std::collections::HashSet::new();
+        let mut look = |line: &[u8]| {
+            let Ok(line) = std::str::from_utf8(line) else { return };
+            // (read only if it names one: most of a transcript is what tools gave back)
+            let mut named = line.match_indices("uuid\"").filter_map(|(at, key)| line[at + key.len()..].trim_start_matches([':', ' ', '"']).split('"').next());
+            if !named.any(|id| said.contains(id)) {
+                return;
+            }
+            // (another's record names one too: what it answers, its place in Claude Code's queue)
+            copied.extend(crate::history::sent_id(line).filter(|id| said.contains(id)));
+        };
+        // (a line can go on into the next page)
+        let (mut cut, mut end) = (Vec::new(), 0);
+        for page in self.chunks.values() {
+            if page.offset != end {
+                cut.clear();
+            }
+            end = page.next;
+            let mut lines = page.bytes.split(|b| *b == b'\n');
+            let last = lines.next_back().unwrap_or_default();
+            for line in lines {
+                if cut.is_empty() {
+                    look(line);
+                } else {
+                    cut.extend_from_slice(line);
+                    look(&std::mem::take(&mut cut));
+                }
+            }
+            cut.extend_from_slice(last);
+        }
+        look(&cut);
+        copied
+    }
+
+    /// The messages said here that the transcript has, let go of; one it hasn't yet, though all that's come since it was
+    /// said is held, comes after all of it.
+    fn drop_copied(&mut self) {
+        if !self.live.iter().any(|f| f.kind == LiveKind::Said) {
+            return;
+        }
+        let (copied, from, size) = (self.copied(), self.held_from(), self.size);
+        if !copied.is_empty() {
+            self.live.retain(|f| f.said_id().is_none_or(|id| !copied.contains(&id)));
+            (self.settled, self.revision) = (0, Default::default());
+        }
+        if self.chunks.values().next_back().is_none_or(|last| last.next < size) {
+            return;
+        }
+        for frame in self.live.iter_mut().filter(|f| f.kind == LiveKind::Said && f.after >= from) {
+            frame.after = frame.after.max(size);
+        }
     }
 
     /// The messages this window showed as said (`_said`) that its host kept in the chat's queue instead (its
@@ -805,10 +979,11 @@ impl Transcript {
 
     /// Its live frames dropped, their room given back (a new attach's come from the start); but not the messages
     /// said here (`_said`) the transcript hasn't yet: an agent waiting on an ask writes them only once it takes them
-    /// in, and dropped, they vanished till then (owner, 2026-12-14: "messages are sent in and hidden"). The
-    /// transcript's copy is left out as it comes (ChatHistory's said), so none is shown twice.
+    /// in, and dropped, they vanished till then (owner, 2026-12-14: "messages are sent in and hidden"). Those it has
+    /// go: kept, each was shown again at the end of the chat once it was read only from past them (BaudeInternal#782).
     pub fn clear_live(&mut self) {
         let before = self.live.len();
+        self.drop_copied();
         // (a note's place is after what came live before it: gone with that, but for one that starts a conversation)
         let nothing_read = self.chunks.is_empty();
         self.live.retain(|f| f.kind == LiveKind::Said || nothing_read && f.starts_new());
@@ -899,6 +1074,11 @@ impl Transcript {
                         != chunk.bytes[(from - chunk.offset) as usize..(to - chunk.offset) as usize]
             })
         {
+            // (what the old one had isn't on its way to the new one; the rest comes after all the new one has)
+            self.drop_copied();
+            for frame in &mut self.live {
+                frame.after = frame.after.min(chunk.size);
+            }
             self.chunks.clear();
             self.revision = Default::default();
         }

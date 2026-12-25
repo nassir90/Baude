@@ -1,0 +1,7 @@
+{
+ "id": "813-host-button-height",
+ "rows": [],
+ "feature": "The host's button beside New session is as tall as it (BaudeInternal#813)",
+ "check": "Given the left bar, when the host's list is opened and the pointer is over New session, so both show their fill, then the two are the same height, their tops and feet level. The same with Settings' Text Scale or Icon Scale at 1.5 and at 2, and under each bundled theme. At a text size where New session doesn't fit beside the host's button, its words end in … and never run under the button. The two filters under the search are one height too, and so are the header's buttons.",
+ "gpui": "rust/scenes/scenes.sh SHOT=chat BAUDE_POINTER=\"left@204:72 up wait=900 90:72 wait=500\", a SCENE_SETUP writing text_scale or icon_scale to settings.json. Rendered: fix-shots host-button/"
+}

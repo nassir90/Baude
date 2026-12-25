@@ -1875,7 +1875,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 return face
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
                     .child(icon(path).text_color(theme.foreground))
-                    .child(label);
+                    .child(div().min_w_0().truncate().child(label));
             }
             // (what it doesn't say left as libadwaita's: its corners; its look the same under the pointer, as a classic
             // raised button's is)
@@ -1887,7 +1887,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             skin.dress(face, &css)
                 .text_color(ink)
                 .child(icon(path).text_color(ink).when(hidden, |i| i.opacity(0.)))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         // (GTK's menu buttons: a button's height, 34; the two centred under the search, as GTK's (owner, 2026-12-14))
         let filters = row()
@@ -1945,7 +1945,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .pt(px(8.))
             .pb(px(4.))
             .child(
+                // (the host's button as tall as New session, whatever the text's and icons' size: stretched to the row)
                 row()
+                    .items_stretch()
                     .gap(px(2.))
                     .child(
                         nav_row(
@@ -1956,6 +1958,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             false,
                         )
                         .flex_1()
+                        .min_w_0()
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new("Ctrl+N").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
@@ -1966,9 +1969,10 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         {
                             let bounds = self.host_button_bounds.clone();
                             div()
+                            .flex()
                             .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
                             .id("new-host-menu")
-                            .child(flat("new-host").selected(self.menu == Some(Menu::Host))
+                            .child(flat("new-host").h_auto().selected(self.menu == Some(Menu::Host))
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
                                 .child(row().gap(px(6.)).text_size(px(metrics.body)).child(host)
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
@@ -1990,7 +1994,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 })))
                         },
                         menu_for(Menu::Host),
-                    )),
+                    ).flex()),
             )
             // (Open folder: the open chat carried on in a folder picked, else a new chat there; on another machine's
             // host picked beside New session, a folder there: Shell::open_folder)

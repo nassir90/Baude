@@ -54,7 +54,15 @@ const ARANGO_SH: &str = "exec arangosh --quiet --console.history false --server.
 /// The program that reads a database's collections (as it is).
 const ARANGO_SCHEMA_JS: &str = include_str!("hostdb_arango.js");
 
+/// Only the names of a database's tables, and of every collection: what a folder's names have of them.
+const PG_NAMES_SQL: &str = "select table_name from information_schema.tables where table_schema not in \
+('pg_catalog', 'information_schema') union all select matviewname from pg_matviews \
+where schemaname not in ('pg_catalog', 'information_schema')";
+const ARANGO_NAMES_JS: &str = "var out = {}; db._databases().forEach(n => { db._useDatabase(n); \
+out[n] = db._collections().map(c => c.name()).filter(c => !c.startsWith('_')); }); print(JSON.stringify(out));";
+
 const LISTS_S: f64 = 30.0;
+const NAMES_S: f64 = 300.0;
 const SCHEMA_S: f64 = 60.0;
 
 macro_rules! regex {
@@ -454,6 +462,7 @@ fn databases_cached(server: &Server) -> R<Vec<String>> {
 /// How long a server's asked: for its databases' names (three times at most, and within what Signal waits for the
 /// whole list), and for anything else.
 const LISTING_S: u64 = 8;
+const ARANGO_LISTING_S: u64 = 20;
 const POSTGRES_S: u64 = 30;
 const ARANGO_S: u64 = 90;
 
@@ -564,7 +573,7 @@ fn arango_eval<T: DeserializeOwned>(server: &Server, js: &str, wait: u64) -> R<T
 /// A server's databases (pg_databases): each of postgres, template1 and its user's tried in turn.
 fn databases(server: &Server) -> R<Vec<String>> {
     if server.arango() {
-        return arango_eval(server, "print(JSON.stringify(db._databases()));", LISTING_S);
+        return arango_eval(server, "print(JSON.stringify(db._databases()));", ARANGO_LISTING_S);
     }
     let sql = "select datname from pg_database where not datistemplate and datallowconn order by 1";
     let mut why = String::new();
@@ -634,6 +643,90 @@ fn servers_answer(reply: wire::DatabasesReply) -> wire::DatabasesReply {
             )),
             ..reply.clone()
         },
+    })
+}
+
+/// A name a running database has: a table's or collection's, or a database's own.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Place {
+    pub name: String,
+    pub table: bool,
+    pub database: String,
+    pub container: String,
+    pub engine: &'static str,
+}
+
+/// The names, kept: those had stay while they're read again.
+#[derive(Default)]
+struct Names {
+    at: Option<Instant>,
+    /// Every one was read (one that wasn't is tried again sooner).
+    all: bool,
+    reading: bool,
+    places: Arc<Vec<Place>>,
+}
+
+/// Every table and collection (and database) not in a server's own postgres database, those read so far, and whether
+/// the first read of them is still on. Never waits for one.
+pub(crate) fn names() -> (Arc<Vec<Place>>, bool) {
+    static NAMES: OnceLock<Arc<Mutex<Names>>> = OnceLock::new();
+    names_read(NAMES.get_or_init(Default::default), read_names)
+}
+
+fn names_read(names: &Arc<Mutex<Names>>, read: impl FnOnce(&(dyn Fn(Vec<Place>) + Sync)) -> bool + Send + 'static) -> (Arc<Vec<Place>>, bool) {
+    let mut kept = names.lock().unwrap();
+    let keep = if kept.all { NAMES_S } else { LISTS_S };
+    if !kept.reading && kept.at.is_none_or(|at| at.elapsed().as_secs_f64() >= keep) {
+        kept.reading = true;
+        let (names, first) = (names.clone(), kept.at.is_none());
+        std::thread::spawn(move || {
+            let last = Mutex::new(Vec::new());
+            let all = read(&|places| {
+                if first {
+                    names.lock().unwrap().places = Arc::new(places.clone());
+                }
+                *last.lock().unwrap() = places;
+            });
+            *names.lock().unwrap() = Names { at: Some(Instant::now()), all, reading: false, places: Arc::new(last.into_inner().unwrap()) };
+        });
+    }
+    (kept.places.clone(), kept.reading && kept.at.is_none())
+}
+
+/// Reads them, the servers side by side, telling of all there are, in the servers' order, as each database's come.
+fn read_names(tell: &(dyn Fn(Vec<Place>) + Sync)) -> bool {
+    let Ok(servers) = servers_cached() else { return false };
+    let found = Mutex::new(vec![Vec::new(); servers.len()]);
+    std::thread::scope(|scope| {
+        let each: Vec<_> = servers.iter().enumerate().map(|(i, server)| {
+            let found = &found;
+            scope.spawn(move || {
+                let add = |database: &str, tables: Vec<String>| {
+                    let place = |name: &str, table| Place {
+                        name: name.to_owned(),
+                        table,
+                        database: database.to_owned(),
+                        container: server.container.clone(),
+                        engine: if server.arango() { "ArangoDB" } else { "Postgres" },
+                    };
+                    let mut found = found.lock().unwrap();
+                    found[i].push(place(database, false));
+                    found[i].extend(tables.iter().map(|t| place(t, true)));
+                    tell(found.concat());
+                };
+                if server.arango() {
+                    let all = arango_eval::<BTreeMap<String, Vec<String>>>(server, ARANGO_NAMES_JS, ARANGO_LISTING_S);
+                    return all.map(|all| all.into_iter().for_each(|(db, tables)| add(&db, tables))).is_ok();
+                }
+                let Ok(databases) = databases_cached(server) else { return false };
+                databases.iter().filter(|db| *db != "postgres").fold(true, |all, db| {
+                    let tables = pg_query(server, db, PG_NAMES_SQL, LISTING_S);
+                    all & tables.map(|said| add(db, crate::text::words(&said).into_iter().map(str::to_owned).collect())).is_ok()
+                })
+            })
+        }).collect();
+        // (every one waited for, whatever the first says)
+        each.into_iter().map(|h| h.join().unwrap_or(false)).fold(true, |all, one| all & one)
     })
 }
 
@@ -1214,6 +1307,34 @@ pub(crate) fn answer(_host: &Host, msg: &wire::Databases) -> wire::DatabasesRepl
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_database_that_doesnt_answer_holds_up_no_names() {
+        let place = |name: &str| Place { name: name.into(), table: true, database: "shop".into(), container: "pg".into(), engine: "Postgres" };
+        let (names, (tx, rx)) = (Arc::new(Mutex::new(Names::default())), std::sync::mpsc::channel::<Option<&str>>());
+        let (told, tells) = std::sync::mpsc::channel();
+        let slow = move |tell: &(dyn Fn(Vec<Place>) + Sync)| {
+            for said in rx {
+                let Some(name) = said else { return false };
+                tell(vec![place(name)]);
+                told.send(()).unwrap();
+            }
+            true
+        };
+        assert_eq!(names_read(&names, slow), (Arc::default(), true), "said at once, and that more's to come");
+        tx.send(Some("orders")).unwrap();
+        tells.recv().unwrap();
+        let again = |_: &(dyn Fn(Vec<Place>) + Sync)| unreachable!();
+        let (had, coming) = names_read(&names, again);
+        assert!(coming && had[0].name == "orders", "each as it's read");
+        // (one couldn't be read: those had stay, and it's not tried again at once)
+        tx.send(None).unwrap();
+        while names.lock().unwrap().reading {
+            std::thread::yield_now();
+        }
+        let (had, coming) = names_read(&names, again);
+        assert!(!coming && had.len() == 1);
+    }
 
     /// What recorded docker and kubectl output, and queries, come out as: kept in hostdb_golden.json (written by the
     /// code before its typing, BaudeInternal#618) to be the same.

@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::{
     given::{Kind, Scalar},
+    hostdb,
     lookupgit::{self, DbPlace, Item, ItemEntry, git},
     lookupkube::{self as kube, Chart, Release},
     patterns::re,
@@ -609,7 +610,7 @@ impl Catalogue {
             );
         }
         let e = self.entries.get_mut(name).unwrap();
-        if let Some(db) = db {
+        if let Some(db) = db.filter(|_| e.db.len() < 8) {
             e.db.push(db);
         }
         if let Some(at) = at
@@ -627,6 +628,23 @@ impl Catalogue {
         let source = (what.to_owned(), where_.to_owned());
         if !e.sources.contains(&source) && e.sources.len() < 8 {
             e.sources.push(source);
+        }
+    }
+
+    /// The running databases' tables and collections, and the databases themselves.
+    fn add_databases(&mut self, places: &[hostdb::Place]) {
+        for p in places {
+            let (what, where_) = match p.table {
+                true => ("Database table", format!("{} ({})", p.database, p.container)),
+                false => ("Database", p.container.clone()),
+            };
+            let info = DbPlace {
+                table: p.table.then(|| p.name.clone()),
+                database: p.database.clone(),
+                container: p.container.clone(),
+                engine: p.engine.to_owned(),
+            };
+            self.add(&p.name, "symbol", what, &where_, None, Some(info), None);
         }
     }
 
@@ -1396,32 +1414,6 @@ impl Names {
                 None,
             );
         }
-        let names = kube::db_names();
-        if !names.is_empty() {
-            let engines = kube::engines();
-            for (name, places) in names {
-                for (container, db, table) in places.into_iter().take(8) {
-                    let what = if table.is_some() {
-                        "Database table"
-                    } else {
-                        "Database"
-                    };
-                    let where_ = if table.is_some() {
-                        format!("{db} ({container})")
-                    } else {
-                        container.clone()
-                    };
-                    let engine = engines.get(&container).copied().unwrap_or("Postgres");
-                    let info = DbPlace {
-                        table: table.clone(),
-                        database: db.clone(),
-                        container: container.clone(),
-                        engine: engine.to_owned(),
-                    };
-                    cat.add(&name, "symbol", what, &where_, None, Some(info), None);
-                }
-            }
-        }
         cat
     }
 
@@ -1547,11 +1539,14 @@ impl Folder {
                 label: None,
             });
         }
-        for name in &made.catalogue.order {
+        // (the databases' as they're known now: a folder's own names don't wait for them)
+        let mut catalogue = made.catalogue.clone();
+        catalogue.add_databases(&hostdb::names().0);
+        for name in &catalogue.order {
             if listed.contains(name.as_str()) {
                 continue;
             }
-            let e = &made.catalogue.entries[name];
+            let e = &catalogue.entries[name];
             let sources = if e.sources.is_empty() {
                 vec![(say("common.name", &[]), String::new())]
             } else {
@@ -1688,7 +1683,7 @@ pub(crate) fn answer(
     wire::CatalogueReply {
         cwd: Some(cwd_opt),
         items: Some(items),
-        busy: Some(busy()),
+        busy: Some(busy() || hostdb::names().1),
         ..Default::default()
     }
 }

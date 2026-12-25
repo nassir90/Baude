@@ -23,6 +23,7 @@ use tokio::{
 };
 
 use crate::{
+    outbox::Answerer,
     multiplex::{Failed, line_call},
     phones::Free,
     server::{Host, Req, Server, failed, refusal},
@@ -737,7 +738,7 @@ fn launch(server: &mut Server) -> Launch {
 pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<Outgoing> {
     use baude_wire::Request;
     let host = crate::tasks::host_of(server)?;
-    let tx = server.connections.get(&conn)?.tx.clone();
+    let answerer = server.connections.get(&conn)?.tx.answerer();
     match request {
         Request::Emission(asked) => {
             let req = asked.req.clone();
@@ -781,7 +782,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
             if let Some(bot) = bot.clone().filter(|b| !own && server.phones.phone(&b.id).is_some()) {
                 tokio::spawn(async move {
                     let got = crate::phones::call(&host, &bot, &call_said).await;
-                    crate::server::send_on(&tx, answer(req, got));
+                    let _ = answerer.send(answer(req, got));
                 });
                 return None;
             }
@@ -803,7 +804,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
                 })
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
-                crate::server::send_on(&tx, answer(req, got));
+                let _ = answerer.send(answer(req, got));
             });
             None
         }
@@ -823,7 +824,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
                     .into(),
                     Err(e) => failed(req, e).into(),
                 };
-                crate::server::send_on(&tx, answer);
+                let _ = answerer.send(answer);
             });
             None
         }
@@ -847,7 +848,7 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
                 return Some(failed(req, say("host_errors.browser_on_phone", &[])).into());
             }
             let launch = launch(server);
-            tokio::spawn(watch(host, (conn, tx), asked.clone(), bot, launch));
+            tokio::spawn(watch(host, (conn, answerer), asked.clone(), bot, launch));
             None
         }
         Request::EmissionWatchSay(said) => {
@@ -867,9 +868,11 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
 
 /// A Bot's Emission here (started if it isn't; bot None: Emission's own window) watched for conn: its frames and
 /// state, a message each (emission_frame), till either end goes (emission_watch_end).
-async fn watch(host: Host, (conn, tx): (u64, Sender), asked: wire::EmissionWatch, bot: Option<wire::BotRef>, launch: Launch) {
+async fn watch(host: Host, (conn, answerer): (u64, Answerer), asked: wire::EmissionWatch, bot: Option<wire::BotRef>, launch: Launch) {
     let req = asked.req.clone();
-    let send = |m: Outgoing| crate::server::send_on(&tx, m);
+    let send = |m: Outgoing| {
+        let _ = answerer.send(m);
+    };
     let end = |idle: Option<bool>| -> Outgoing {
         wire::EmissionWatchEnd {
             req: req.clone(),
@@ -978,7 +981,7 @@ async fn watch(host: Host, (conn, tx): (u64, Sender), asked: wire::EmissionWatch
                             ..Default::default()
                         };
                         // (its connection gone: no one to show it to)
-                        if !crate::server::send_on(&tx, frame) {
+                        if answerer.send(frame).is_err() {
                             break;
                         }
                     }

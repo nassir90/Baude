@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::filelines::FileLines;
 use crate::{
-    server::{Host, Server},
+    server::Server,
     wording::say,
 };
 
@@ -381,7 +381,7 @@ pub(crate) fn op(server: &Server, conn: u64, asked: &wire::SearchChats) -> Optio
         .as_ref()
         .and_then(|n| n.as_f64())
         .filter(|s| *s != 0.0);
-    let tx = server.connections.get(&conn)?.tx.clone();
+    let answerer = server.connections.get(&conn)?.tx.answerer();
     let_go_after(KEPT_FOR);
     tokio::task::spawn_blocking(move || {
         use rayon::prelude::*;
@@ -428,7 +428,7 @@ pub(crate) fn op(server: &Server, conn: u64, asked: &wire::SearchChats) -> Optio
                 }
             })
             .collect();
-        crate::server::send_on(&tx, wire::SearchChatsReply { req, hits, ..Default::default() });
+        let _ = answerer.send(wire::SearchChatsReply { req, hits, ..Default::default() });
     });
     None
 }

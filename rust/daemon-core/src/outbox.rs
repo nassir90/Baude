@@ -106,6 +106,21 @@ pub(crate) struct Sender {
     newest: Arc<Mutex<Newest>>,
 }
 
+/// Where the answer to a connection's request is sent once it's made, the host's lock not needed for it. It keeps no
+/// connection open: one the host has let go of ends, however long what's still being made for it takes.
+#[derive(Clone)]
+pub(crate) struct Answerer {
+    tx: mpsc::WeakUnboundedSender<Queued>,
+    newest: Arc<Mutex<Newest>>,
+}
+
+impl Answerer {
+    pub fn send(&self, answer: impl Into<Outgoing>) -> Result<(), Gone> {
+        let tx = self.tx.upgrade().filter(|tx| !tx.is_closed()).ok_or(Gone)?;
+        Sender { tx, newest: self.newest.clone() }.send(answer.into().to_json())
+    }
+}
+
 /// Where they're taken from, to be written.
 pub(crate) struct Outbox {
     rx: mpsc::UnboundedReceiver<Queued>,
@@ -132,6 +147,10 @@ pub(crate) fn channel() -> (Sender, Outbox) {
 }
 
 impl Sender {
+    pub fn answerer(&self) -> Answerer {
+        Answerer { tx: self.tx.downgrade(), newest: self.newest.clone() }
+    }
+
     pub fn send(&self, message: Value) -> Result<(), Gone> {
         // (a subscribe's answer, or the host's Info alone: the head no longer has just what the last listing said)
         if message["op"] == "sessions" {
@@ -244,6 +263,18 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[tokio::test]
+    async fn an_answer_still_being_made_keeps_no_connection_open() {
+        let (tx, mut outbox) = channel();
+        let answerer = tx.answerer();
+        assert!(answerer.send(wire::Quitting::default()).is_ok());
+        assert!(matches!(outbox.recv().await, Some(Line::Message(said)) if said["op"] == "quitting"));
+        // (the host lets go of the connection: it ends, and what's made for it later goes nowhere)
+        drop(tx);
+        assert_eq!(outbox.recv().await, None);
+        assert!(answerer.send(wire::Quitting::default()).is_err());
+    }
 
     fn listing(text: &str) -> Arc<[u8]> {
         text.as_bytes().into()

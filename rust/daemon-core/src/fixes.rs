@@ -18,7 +18,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    server::{Host, Req},
+    outbox::Answerer,
+    server::Req,
     state::{now, read_kept, xdg},
     wording::{say, say_with},
 };
@@ -1166,12 +1167,12 @@ fn fixes_answer(w: &Where, f: &wire::Fixes) -> wire::FixesReply {
 }
 
 /// The fixes op, on a thread of its own as gh may take a while.
-pub(crate) fn fixes(tx: Sender, f: &wire::Fixes, checkout: &Path) {
+pub(crate) fn fixes(answerer: Answerer, f: &wire::Fixes, checkout: &Path) {
     let w = Where::of(checkout);
     let f = f.clone();
     tokio::task::spawn_blocking(move || {
         let answer = fixes_answer(&w, &f);
-        crate::server::send_on(&tx, answer);
+        let _ = answerer.send(answer);
     });
 }
 
@@ -1658,7 +1659,7 @@ fn local_time(format: &str) -> String {
 }
 
 /// feedback: a head's note filed by this host's gh, on a thread of its own.
-pub(crate) fn feedback(tx: Sender, f: &wire::Feedback, checkout: &Path, dir: &Path, me_name: &str) {
+pub(crate) fn feedback(answerer: Answerer, f: &wire::Feedback, checkout: &Path, dir: &Path, me_name: &str) {
     let w = Where::of(checkout);
     let (f, dir, me_name) = (f.clone(), dir.to_path_buf(), me_name.to_owned());
     tokio::task::spawn_blocking(move || {
@@ -1675,7 +1676,7 @@ pub(crate) fn feedback(tx: Sender, f: &wire::Feedback, checkout: &Path, dir: &Pa
             .into(),
             Fed::Failed(e) => crate::server::failed(req, e).into(),
         };
-        crate::server::send_on(&tx, answer);
+        let _ = answerer.send(answer);
     });
 }
 

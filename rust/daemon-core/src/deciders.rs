@@ -16,6 +16,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
+    outbox::Answerer,
     server::{Host, Server},
     state::{number, truthy},
     wording::{say, say_with},
@@ -591,25 +592,25 @@ fn deciders_run(host: &Host, deciders: &Arc<Deciders>, asked: &wire::Deciders) -
 
 /// deciders: this host's (with their URLs), then the other members' as their records say; one added, removed or
 /// tested first. On a thread of its own, as looks take a while.
-pub(crate) fn op(host: &Host, tx: Sender, asked: &wire::Deciders) {
+pub(crate) fn op(host: &Host, answerer: Answerer, asked: &wire::Deciders) {
     let (host, asked) = (host.clone(), asked.clone());
     tokio::task::spawn_blocking(move || {
         let answer = deciders_run(&host, &host.fixed.deciders, &asked);
-        crate::server::send_on(&tx, answer);
+        let _ = answerer.send(answer);
     });
 }
 
 
 /// decide: asked of one of this host's deciders, or carried to the member that has it; decided either way
 /// (unavailable: why it couldn't be asked).
-pub(crate) fn decide(host: &Host, tx: Sender, asked: &wire::Decide) {
+pub(crate) fn decide(host: &Host, answerer: Answerer, asked: &wire::Decide) {
     let (host, asked) = (host.clone(), asked.clone());
     tokio::spawn(async move {
         let answer: baude_wire::Outgoing = match decide_run(&host, &asked).await {
             Ok(decided) => wire::Decided { req: asked.req.clone(), ..decided }.into(),
             Err(refusal) => crate::server::failed(asked.req.clone(), refusal).into(),
         };
-        crate::server::send_on(&tx, answer);
+        let _ = answerer.send(answer);
     });
 }
 
@@ -626,7 +627,7 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
         ..Default::default()
     };
     let gone = |host_name: &str| say_with("deciders.host_gone", &[("host", host_name.into())]);
-    if !member_name.is_empty() && member_name.to_lowercase() != here.to_lowercase() && member_name != me {
+    if !member_name.is_empty() && member_name.to_lowercase() != here.to_lowercase() && member_name != *me {
         let member = {
             let server = host.lock().unwrap();
             server.mesh.member_named(me, here, &member_name)

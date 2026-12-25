@@ -1,7 +1,33 @@
 //! How the suite's windows open: Baude's, Record's, Emission's and Multiplex's, and those moved out of them.
 
 use client_core::restart::{Place, placed};
-use gpui::{App, Bounds, Pixels, Window, WindowBounds, WindowDecorations, WindowOptions, point, px, size};
+use gpui::{AnyWindowHandle, App, Bounds, Pixels, Window, WindowBounds, WindowDecorations, WindowOptions, point, px, size};
+
+/// The app each of the suite's programs runs as. A test's, scene's, render's or bench's (client_core::dock::kept_off)
+/// is one with no tile on macOS's Dock and no menu bar, from its start: it can still open windows.
+pub fn application() -> gpui::Application {
+    // (macOS only: elsewhere Headless has no windows at all)
+    if cfg!(target_os = "macos") && client_core::dock::kept_off() {
+        return gpui_platform::application().with_windowing(gpui::WindowingRequest::Headless);
+    }
+    gpui_platform::application()
+}
+
+/// The app made the one in front. Never a test's (client_core::dock::kept_off).
+pub fn activate(cx: &App) {
+    if !client_core::dock::kept_off() {
+        cx.activate(true);
+    }
+}
+
+/// The app and this window of it brought in front of the others. Never a test's.
+pub fn to_front(window: impl Into<AnyWindowHandle>, cx: &mut App) {
+    if client_core::dock::kept_off() {
+        return;
+    }
+    activate(cx);
+    let _ = window.into().update(cx, |_, window, _| window.activate_window());
+}
 
 /// Where a window opens: at the size asked for on the command line, in the corner; else at its usual size, in the middle.
 pub fn place(asked: Option<(i32, i32)>, usual: (f32, f32), cx: &App) -> Bounds<Pixels> {
@@ -55,6 +81,7 @@ pub fn options(bounds: Bounds<Pixels>, app_id: Option<&str>) -> WindowOptions {
         titlebar: Some(gpui_kit::TitleBar::title_bar_options()),
         window_decorations: Some(WindowDecorations::Client),
         app_id: app_id.map(str::to_owned),
+        focus: !client_core::dock::kept_off(),
         ..Default::default()
     }
 }

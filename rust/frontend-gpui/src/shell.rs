@@ -276,7 +276,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         })?
     };
-    gpui_platform::application()
+    // (measured, or started again by its own scene: a test's, whatever started it)
+    if cycle_probe::hidden(&launch.scene) || scene_restarts() {
+        client_core::dock::keep_off();
+    }
+    frontend_gpui::app_window::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             if cfg!(windows) {
@@ -385,11 +389,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
                     .spawn(async move |cx| match opening.await {
                         Ok(window) => cx.update(|cx| {
                             app_update::watch_start(cx);
-                            if scene_restarts() {
-                                return;
-                            }
-                            cx.activate(true);
-                            let _ = window.update(cx, |_, window, _| window.activate_window());
+                            frontend_gpui::app_window::to_front(window, cx);
                             client_core::dock::bring_to_front();
                         }),
                         Err(error) => {
@@ -4804,8 +4804,7 @@ impl Shell {
                     ResourceWindow::Kubernetes if this.res_views.kube.as_ref().and_then(|k| k.host.as_ref()) == Some(&host) => this.res_close(Which::Kube, window, cx),
                     _ => {}
                 }
-                cx.activate(true);
-                let _ = target.update(cx, |_, window, _| window.activate_window());
+                frontend_gpui::app_window::to_front(target, cx);
             });
         })
         .detach();
@@ -4827,10 +4826,7 @@ impl Shell {
         cx.spawn(async move |_, cx| {
             if let Ok(window) = opening.await {
                 eprintln!("baude: another window opened");
-                let _ = cx.update(|cx| {
-                    cx.activate(true);
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
-                });
+                let _ = cx.update(|cx| frontend_gpui::app_window::to_front(window, cx));
             }
         })
         .detach();

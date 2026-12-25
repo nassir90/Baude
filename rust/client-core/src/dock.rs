@@ -1,5 +1,68 @@
 //! The app's logo in the accent on macOS's Dock tile: set from Baude's logo as the accent
 //! changes, at once. Nothing elsewhere: the window icon and launchers carry it there (app_list).
+//! And whether this run has a tile at all: a test's, a scene's, a render's or a bench's has none.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Set (to anything) for an app started by a test or a script: kept_off.
+pub const NO_DOCK: &str = "BAUDE_NO_DOCK";
+
+static KEPT_OFF: AtomicBool = AtomicBool::new(false);
+
+/// This run kept off the Dock from here on: asked before the app's made (frontend_gpui::app_window::application).
+pub fn keep_off() {
+    KEPT_OFF.store(true, Ordering::Relaxed);
+}
+
+/// Whether this run is somebody's test, not somebody's app: it gets no tile on the Dock and no menu bar, and never
+/// takes the keyboard from the app in front. A scene's or a picture's always is (--snapshot, BAUDE_SNAPSHOT_RENDER);
+/// anything else that starts an app by itself sets BAUDE_NO_DOCK.
+pub fn kept_off() -> bool {
+    KEPT_OFF.load(Ordering::Relaxed)
+        || crate::links::kept_in().is_some()
+        || std::env::var_os("BAUDE_SNAPSHOT_RENDER").is_some()
+        || std::env::var_os(NO_DOCK).is_some()
+}
+
+/// This process about to be replaced by another program (a restart, an update): its tile taken off the Dock first. The
+/// Dock goes by the program's file: replaced by one at another path, it adds a tile for that one, and at the end takes
+/// away only one of the two; the other stays, for an app that's gone, till it's clicked. What's started puts up its own.
+/// Dropped (it couldn't be replaced), the tile's put back.
+pub struct OffDock(#[cfg(target_os = "macos")] Option<objc2::rc::Retained<objc2_app_kit::NSApplication>>);
+
+impl OffDock {
+    #[cfg(target_os = "macos")]
+    pub fn take() -> Self {
+        use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy as Policy};
+        #[link(name = "AppKit", kind = "framework")]
+        unsafe extern "C" {
+            static NSApp: *const NSApplication;
+        }
+        // (none made yet, as at a start that goes onto a newer version: no tile, and one isn't to be made here, as
+        // GPUI's is of a class of its own)
+        // SAFETY: AppKit's own, written once, on the main thread, which this is.
+        if objc2::MainThreadMarker::new().is_none() || unsafe { NSApp }.is_null() {
+            return Self(None);
+        }
+        // SAFETY: not null, and it lives as long as the process.
+        let app = unsafe { objc2::rc::Retained::retain(NSApp.cast_mut()) };
+        Self(app.filter(|app| app.activationPolicy() == Policy::Regular && app.setActivationPolicy(Policy::Accessory)))
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn take() -> Self {
+        Self()
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for OffDock {
+    fn drop(&mut self) {
+        if let Some(app) = &self.0 {
+            app.setActivationPolicy(objc2_app_kit::NSApplicationActivationPolicy::Regular);
+        }
+    }
+}
 
 /// The largest a Dock tile gets, in points: AppKit keeps a bitmap of the icon at its size, twice that a side and 8 bytes
 /// a pixel, for as long as the app runs (8.4 MB at 512).
@@ -34,6 +97,9 @@ pub fn set_icon(_svg: &str) {}
 /// from: its windows are put in front regardless, then it's activated. On the main thread, once its windows are open.
 #[cfg(target_os = "macos")]
 pub fn bring_to_front() {
+    if kept_off() {
+        return;
+    }
     use objc2::MainThreadMarker;
     use objc2_app_kit::NSApplication;
     let Some(mtm) = MainThreadMarker::new() else {

@@ -1282,6 +1282,7 @@ fn open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("baude".into()),
+            focus: !client_core::dock::kept_off(),
             ..Default::default()
         },
         move |window, cx| {

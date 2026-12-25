@@ -37,7 +37,7 @@ pub fn run(launch: Launch) -> ExitCode {
         }
     };
     term::set_themed(launch.theme.is_some());
-    gpui_platform::application().with_assets(Assets).run(move |cx: &mut App| {
+    frontend_gpui::app_window::application().with_assets(Assets).run(move |cx: &mut App| {
         // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
         client_core::app_list::show_logo("multiplex");
         gpui_kit::init(cx);
@@ -175,7 +175,7 @@ impl Multiplex {
             match snapshot {
                 Some(path) => frontend_gpui::snapshot::once_settled(window.into(), path, "multiplex", cx),
                 None => {
-                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                    let _ = cx.update(|cx| frontend_gpui::app_window::to_front(window, cx));
                 }
             }
             Some(())
@@ -220,7 +220,7 @@ impl Multiplex {
         let run = Run::Local { argv: argv.unwrap_or_default(), cwd };
         let term = self.pane.update(cx, |p, cx| p.add(run, title, cx));
         if let Some(window) = window.filter(|_| show) {
-            let _ = window.update(cx, |_, window, _| window.activate_window());
+            frontend_gpui::app_window::to_front(window, cx);
         }
         cx.notify();
         term

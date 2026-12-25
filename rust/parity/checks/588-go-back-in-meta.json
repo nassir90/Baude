@@ -1,0 +1,9 @@
+{
+ "id": "588-go-back-in-meta",
+ "rows": ["P259-1"],
+ "feature": "Going back to an earlier message in Meta and side questions",
+ "check": "Given Meta (Baude's and Record's) with two answered messages, and a side question with an answered follow-up, when the pointer is over one of your messages, then ⟳ shows beside it. Pressed, the message and all after it are hidden and its words are in the box; Esc shows them again and the box as it was. Pressed and the box sent, the agent is asked to take the message back, what's sent takes its place, and opening the conversation again shows the same. What Meta changed in its replies stays changed; an edit it proposed in Record that's still waiting goes with them. No ⟳ while it's answering or on Codex's models. A side question's first question has none. A message just sent has one once its answer's done.",
+ "gtk": "",
+ "gpui": "--scene meta:TEXT --scene meta:TEXT2 --scene meta-then:revert:1 [--scene meta-then:send:TEXT3 or meta-then:escape]; --panel --page btw --scene ask:TEXT --scene followup:TEXT --scene revert:0; record-gpui --scene meta:TEXT --scene meta:TEXT2 --scene meta-revert:1",
+ "tests": "history::tests::a_message_said_here_can_be_reverted_once_its_turns_over; revert::tests"
+}

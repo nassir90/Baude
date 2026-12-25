@@ -38,10 +38,7 @@ pub fn system_prompt() -> String {
 /// What Meta's chat in Record is started with: Meta's model and effort, Record's tools relayed back to it (its app
 /// server), its prompt, and the first message (what was said, then the notebook open: first_message).
 pub fn start(settings: &Settings, cwd: &str, first: String) -> Result<wire::Start, String> {
-    let model = crate::meta_settings::model(settings);
-    if !matches!(crate::models::runs_on(&model), "claude" | "codex") {
-        return Err(say("meta_prompt.claude_only", &[("model", model.as_str().into())]));
-    }
+    let model = crate::meta::runnable(settings)?;
     Ok(wire::Start {
         op: wire::StartOp::Value,
         cwd: Some(cwd.to_owned()),
@@ -310,9 +307,9 @@ impl NotebookContext {
 }
 
 /// The first message of Meta's chat in Record: what was said, then what it's told of where the user is.
-pub fn first_message(settings: &Settings, said: &str, told: &str, brief: &str) -> String {
-    let full = crate::meta::fresh_prompt(settings, said, told);
-    if full == said { crate::meta::fresh_prompt(settings, said, brief) } else { full }
+pub fn first_message(settings: &Settings, app: &crate::state::AppState, said: &str, told: &str, brief: &str) -> String {
+    let full = crate::meta::fresh_prompt(settings, app, said, told);
+    if full == said { crate::meta::fresh_prompt(settings, app, said, brief) } else { full }
 }
 
 // ---- its forms: brought up in Meta's page for the user to finish and submit
@@ -1349,14 +1346,14 @@ mod tests {
         assert!(run("delete_page", args, &mut [&mut next], context.target(Some("b")), "a1").is_err());
         assert_eq!(next.pages["Home"], "unchanged");
         let (full, brief) = notebook_said("here", &next, |_| String::new(), Err("no chat"));
-        let prompt = first_message(&Settings::default(), "Continue", &full, &brief);
+        let prompt = first_message(&Settings::default(), &Default::default(), "Continue", &full, &brief);
         assert!(prompt.contains("unchanged"));
         assert_eq!(said_of(&prompt), "Continue");
         context.sent(Some("b".into()));
         assert!(!context.changed(Some("b")));
         assert!(context.changed(None));
         let (full, brief) = none_open_said("here", &[&next]);
-        let prompt = first_message(&Settings::default(), "Continue", &full, &brief);
+        let prompt = first_message(&Settings::default(), &Default::default(), "Continue", &full, &brief);
         assert!(prompt.contains("<no-notebook-open "));
         assert_eq!(said_of(&prompt), "Continue");
         context.sent(None);

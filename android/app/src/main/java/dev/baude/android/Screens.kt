@@ -470,7 +470,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     val r = reverting
                     val markdown = toMarkdown(text)
                     if (Replying.of(chat) != null && r == null && !typed.startsWith("/")) {
-                        Replying.send(chat, markdown) { back -> if (text.isBlank()) text = back }
+                        Replying.send(chat, markdown)
                         Mesh.boxSent(chat)
                         text = ""
                     } else if (r != null && own != null) {
@@ -673,6 +673,7 @@ private fun Conversation(chat: Chat, name: String, session: Msg.Session?, workin
         val held = session?.held.orEmpty().filter { it.id.orEmpty() !in chat.holding }
         items(held, key = { "held:" + it.id.orEmpty() }) { h -> Held(chat, h, working) }
         items(chat.queued.toList(), key = { "queued:" + System.identityHashCode(it) }) { QueuedRow(chat, it) }
+        items(Replies.ofChat(chat), key = { "reply:" + it.id }) { RepliesGoing(listOf(it)) }
         if (session?.cut != null && chat.sender == null) item(key = "cut-short") { CutShortLine(chat) }
         if (session?.resumeAt != null && chat.sender == null) item(key = "limit-resume") { ResumeLine(chat) }
     }

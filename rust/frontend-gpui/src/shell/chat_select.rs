@@ -362,8 +362,7 @@ impl Shell {
                             let held = this.chat_sel.as_ref().is_some_and(|s| s.pressed);
                             // (the window left mid-drag (another app in front): its release may never come here, so
                             // the drag's over, not scrolled on by a pointer it no longer hears)
-                            // (a scene's hidden window is never the active one)
-                            let away = !window.is_window_active() && !frontend_gpui::snapshot::hidden(true);
+                            let away = !frontend_gpui::snapshot::in_front(window);
                             if !held || by == 0. || away {
                                 if let Some(sel) = this.chat_sel.as_mut() {
                                     sel.ticking = false;

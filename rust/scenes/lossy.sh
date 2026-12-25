@@ -1,9 +1,12 @@
 # SCENE_SETUP for scenes.sh: the host's answer to one message lost, and the host away for a while after (#743; testkit's
 # lossy-host, put between the app and the scene's own daemon). LOSE: words the message holds; AWAY: how long, in ms;
-# LOSS=lost: the message never gets there either.
+# LOSS=lost: the message never gets there either. TOLD: what told.txt lists (a pattern; LOSE).
 #
 #   SHOT=chat SCENE_SETUP=rust/scenes/lossy.sh EXTRA="--scene voice:lost-answer:chat --scene wait:15000" \
 #       rust/scenes/scenes.sh OUT
+#
+# AGAIN: the app started once more after the first has quit, with these flags, as "--scene voice:lost-answer:again
+# --scene wait:16000": its log and picture are again-default-light-gpui's.
 #
 # The log ends "lost-answer CASE passed"; OUT/told.txt is what the agent was given.
 if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then
@@ -18,4 +21,4 @@ mkdir -m 700 "$BAUDE_RUNTIME_DIR"
     "${LOSE:-Buy oat milk}" "${AWAY:-4000}" "${LOSS:-taken}" 2>"$out/lossy.log" &
 pids+=($!)
 for _ in $(seq 100); do [ -S "$BAUDE_RUNTIME_DIR/host.sock" ] && break; sleep 0.1; done
-trap 'grep -F "${LOSE:-Buy oat milk}" "$FAKE_CLAUDE_LOG" >"$out/told.txt" || true; cleanup' EXIT
+trap '[ -z "${AGAIN:-}" ] || EXTRA=$AGAIN shot again default light --session "$(id login)" --panel; grep -E "${TOLD:-${LOSE:-Buy oat milk}}" "$FAKE_CLAUDE_LOG" >"$out/told.txt" || true; cleanup' EXIT

@@ -884,7 +884,6 @@ impl Record {
             .flex().items_center().justify_center().rounded(px(8.)).cursor_pointer();
         let plus = button("meta-files")
             .hover(|s| s.bg(theme.foreground.opacity(0.1)))
-            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("composer.attach", &[])).build(window, cx))
             .child(ui::tinted("adwaita/list-add-symbolic.svg", theme.foreground))
             .on_click(cx.listener(|_, _, window, cx| {
                 let paths = cx.prompt_for_paths(gpui::PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });

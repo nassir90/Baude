@@ -7,6 +7,7 @@
 use client_core::{
     copy::say,
     meta_forms::{self as mf, Form, Kind, Values},
+    restart::MetaFormKept,
 };
 use gpui::{
     AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Styled, Window,
@@ -30,6 +31,8 @@ pub struct MetaForm {
     /// Submitted or cancelled: what came of it.
     pub over: Option<String>,
     pub busy: bool,
+    /// Back after a restart, its hosts maybe not up yet: what's wrong with it looked at again as they come.
+    restored: bool,
 }
 
 /// The window Meta's forms are in: its forms, and what each has, wants and does.
@@ -64,10 +67,33 @@ pub trait MetaFormsOps: MetaFormsHost {
     fn meta_form_open(&mut self, id: &str, name: &str, given: &Values, window: &mut Window, cx: &mut Context<Self>) -> Result<Values, String> {
         let values = self.form_opened(name, given)?;
         self.forms_mut().retain(|f| f.id != id);
-        self.forms_mut().push(MetaForm { id: id.to_owned(), name: name.to_owned(), values: values.clone(), inputs: Vec::new(), problem: None, over: None, busy: false });
+        self.forms_mut().push(MetaForm { id: id.to_owned(), name: name.to_owned(), values: values.clone(), inputs: Vec::new(), problem: None, over: None, busy: false, restored: false });
         self.meta_form_rebuild(id, window, cx);
         cx.notify();
         Ok(values)
+    }
+
+    /// The forms still open, for a restart (one being done isn't: it's been submitted).
+    fn meta_forms_kept(&self) -> Vec<MetaFormKept> {
+        self.forms().iter().filter(|f| f.over.is_none() && !f.busy)
+            .map(|f| MetaFormKept { id: f.id.clone(), name: f.name.clone(), values: f.values.clone() })
+            .collect()
+    }
+
+    /// A restart's forms up again, as they were (no choice changed for a host that isn't up yet).
+    fn meta_forms_put(&mut self, kept: Vec<MetaFormKept>, window: &mut Window, cx: &mut Context<Self>) {
+        for MetaFormKept { id, name, values } in kept {
+            self.forms_mut().push(MetaForm { id: id.clone(), name, values, inputs: Vec::new(), problem: None, over: None, busy: false, restored: true });
+            self.meta_form_rebuild(&id, window, cx);
+        }
+    }
+
+    /// What's wrong with a restart's forms looked at again: a host may have come up since.
+    fn meta_forms_recheck(&mut self) {
+        let ids: Vec<String> = self.forms().iter().filter(|f| f.restored && !f.busy).map(|f| f.id.clone()).collect();
+        for id in ids {
+            self.meta_form_check(&id);
+        }
     }
 
     /// fill_form: values put in a form that's up; its name and values now.
@@ -157,6 +183,8 @@ pub trait MetaFormsOps: MetaFormsHost {
 
     fn meta_form_submit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(at) = self.meta_form_at(id).filter(|at| self.forms()[*at].over.is_none() && !self.forms()[*at].busy) else { return };
+        // (why it can't be done stays said, once it's been tried)
+        self.forms_mut()[at].restored = false;
         let (name, values) = (self.forms()[at].name.clone(), self.forms()[at].values.clone());
         match self.form_submit(id, &name, &values, window, cx) {
             Ok(Some(done)) => self.meta_form_finish(id, Ok(done), cx),

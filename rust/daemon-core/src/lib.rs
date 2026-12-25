@@ -81,6 +81,7 @@ mod ownwatch;
 mod phones;
 #[cfg(unix)]
 pub mod piclaude;
+mod pictures;
 mod plain_chats;
 mod platform;
 mod procs;

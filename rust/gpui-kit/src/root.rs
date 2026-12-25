@@ -266,6 +266,7 @@ impl Root {
     /// Create a new Root view.
     pub fn new(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::spare_surfaces::drop_when_hidden(window, cx);
+        crate::scene::keeps_pointer(window, cx);
         crate::motion::watch(window, cx);
         Self {
             previous_focus_handle: None,
@@ -442,6 +443,7 @@ impl Render for Root {
                 .bg(cx.theme().background)
                 .text_color(cx.theme().foreground)
                 .child(crate::press::ends_presses())
+                .children(crate::scene::hears_pointer())
                 .child(self.view.clone()),
         )
     }

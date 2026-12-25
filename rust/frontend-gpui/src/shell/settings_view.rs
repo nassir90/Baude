@@ -141,7 +141,7 @@ impl Shell {
     ) -> AnyElement {
         let look = Look::of(cx);
         let close =
-            kit::round_button("settings-close", "✕").on_click(cx.listener(|this, _, _, cx| {
+            kit::close_button("settings-close").on_click(cx.listener(|this, _, _, cx| {
                 this.area.overlays.clear();
                 cx.notify();
             }));

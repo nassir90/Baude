@@ -7,6 +7,7 @@
 mod loader;
 #[cfg(any(test, not(target_os = "macos")))]
 pub(crate) mod index;
+mod file;
 pub mod pdf;
 pub mod play;
 mod sound;
@@ -22,6 +23,8 @@ mod video;
 #[path = "video.rs"]
 #[allow(dead_code)]
 mod own_video;
+
+pub use file::{EMBEDDED, File, TALL, not_fetched};
 
 use std::{
     path::{Path, PathBuf},

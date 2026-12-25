@@ -674,7 +674,7 @@ pub trait HostPagesOps: HostPagesHost {
                     .into_any_element()
                 })
                 .collect();
-            gpui::deferred(gpui::anchored().child(kit::drop_list(rows, look, 220.)))
+            gpui::deferred(gpui::anchored().child(kit::drop_list("list-add-host", rows, look, 220.)))
                 .with_priority(3)
         });
         let mut rows = vec![
@@ -1915,7 +1915,7 @@ pub trait HostPagesOps: HostPagesHost {
                     anchored()
                         .anchor(gpui::Anchor::TopRight)
                         .snap_to_window_with_margin(px(8.))
-                        .child(kit::drop_list(rows, look, 250.)),
+                        .child(kit::drop_list("list-card-actions", rows, look, 250.)),
                 )
                 .with_priority(2),
             )
@@ -2923,7 +2923,7 @@ pub trait HostPagesOps: HostPagesHost {
                         .text_color(look.fg)
                         .hover(|st| st.bg(look.fg.opacity(0.1)))
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("common.remove", &[])).build(window, cx))
-                        .child("×")
+                        .child(kit::icon("adwaita/window-close-symbolic.svg", 12.).text_color(look.fg))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             cx.stop_propagation();
                             this.access_change(&h, &r, ar::remove(&keys2, &k), chat2, cx);
@@ -3081,7 +3081,7 @@ pub trait HostPagesOps: HostPagesHost {
             deferred(
                 anchored()
                     .snap_to_window_with_margin(px(8.))
-                    .child(kit::drop_list(rows, look, 300.)),
+                    .child(kit::drop_list("list-access-keys", rows, look, 300.)),
             )
             .with_priority(2)
         });

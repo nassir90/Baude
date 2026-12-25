@@ -100,6 +100,11 @@ fun pages(bot: Boolean, hostId: String, memoryHost: String? = if (bot) hostId el
     )
 }
 
+/** A chat screen's way to open another chat in its place, the same one however often it's drawn again (Chat.openers). */
+private class Opener(var open: (String, String) -> Unit) : (String, String) -> Unit {
+    override fun invoke(host: String, sid: String) = open(host, sid)
+}
+
 /** A chat open: its bar (its Bot's picture and name, or its title; where it is), its pages to swipe between (the
  * chat's own with Baude's header controls over it; first: the one shown first), and the bottom bar that's Baude's
  * side panel's switcher (a row that scrolls). On its side, the phone has the shown page's pickers in the bar, as
@@ -112,7 +117,12 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     val c = LocalBaude.current
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val chat = remember(hostId, sid) { Mesh.openChat(hostId, sid) } // (held open while it's shown, in whichever pane)
-    androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.release(chat) } }
+    val opener = remember(chat) { Opener(open) }
+    opener.open = open
+    androidx.compose.runtime.DisposableEffect(chat) {
+        chat.openers.add(opener)
+        onDispose { chat.openers.remove(opener); Mesh.release(chat) }
+    }
     val focused = LocalPaneFoot.current?.active ?: true // (the pane touched last's, or the only one)
     if (focused) Meta.opener = open
     val at = chat.hostId // (where it's reached now: a member's chat moves to a host of yours that's its machine)
@@ -222,14 +232,14 @@ fun ChatShell(hostId: String, sid: String, back: () -> Unit, open: (String, Stri
     }
     val chatControls = @Composable { inBar: Boolean -> // (its model, effort and mode: the chat's own, as Baude's
         if (takes(at, "control"))                     // header has them, not its side panel's pages)
-            ChatControls(at, sid, said = { chat.said.value = it }, open = open, modelSet = modelSet, inBar = inBar, chrome = chat.chrome)
+            ChatControls(at, sid, said = { chat.said.value = it }, open = opener, modelSet = modelSet, inBar = inBar, chrome = chat.chrome)
     }
     @Composable
     fun Page(key: String, here: Boolean, beside: Boolean) {
         when (key) {
             "chat" -> Column(Modifier.fillMaxSize().watchTouches()) {
                 if (!wide && !inPane) chatControls(false)
-                ChatBanner(chat, open, subscriptions = { screen("subscriptions") })
+                ChatBanner(chat, opener, subscriptions = { screen("subscriptions") })
                 Box(Modifier.weight(1f)) {
                     ChatPage(chat, name, stop = { interrupt(chat) }, foot = { StatusBar(chat) { show(it) } }, openPage = { show(it) }, open = open)
                     SignalPopovers(chat)

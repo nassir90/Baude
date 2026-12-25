@@ -2260,7 +2260,6 @@ fn input(
                 match moved {
                     Ok(()) => {
                         server.dirty = true;
-                        crate::accounts::tell(server, session);
                         server.send(conn, crate::server::claude(&sid, &control(&rid, json!({}))));
                         // (heads waiting on its initialize: the new program started for them)
                         if !session.init.is_empty() {

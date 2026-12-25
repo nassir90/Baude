@@ -37,26 +37,72 @@ fn asks(login: &Value) {
 fn it_goes_as_the_chats_moved_to_another_subscription_and_is_back_on_the_first() {
     let lab = Lab::new();
     let work = another(&lab);
+    let (mut open, mut other) = (lab.head(), lab.head());
+    let sid = open.start();
+    other.ask(json!({"op":"attach","session":sid,"live":true}));
+    lab.head().ask(message(&sid, FIRST, "signed out"));
+    asks(&told(&mut open));
+    asks(&told(&mut other));
+    asks(&opened(&lab, &sid));
+    put_on(&lab, &sid, &work);
+    assert_eq!(told(&mut open), Value::Null, "at once, nothing sent");
+    assert_eq!(told(&mut other), Value::Null);
+    assert_eq!(opened(&lab, &sid), Value::Null);
+    put_on(&lab, &sid, "");
+    asks(&told(&mut open));
+    asks(&told(&mut other));
+    asks(&opened(&lab, &sid));
+}
+
+/// A chat whose turn failed for want of signing in to the CLI's own, open in a head that's been told.
+fn failed(lab: &Lab) -> (Head, String) {
     let mut open = lab.head();
     let sid = open.start();
     lab.head().ask(message(&sid, FIRST, "signed out"));
     asks(&told(&mut open));
-    asks(&opened(&lab, &sid));
+    (open, sid)
+}
+
+#[test]
+fn a_sign_in_going_on_is_its_subscriptions_wherever_the_chat_is_as_it_ends() {
+    let lab = Lab::new();
+    let work = another(&lab);
+    let (mut open, sid) = failed(&lab);
+    let (mut same, second) = failed(&lab);
+    let (at, on) = (lab.head(), sid.clone());
+    let signing = std::thread::spawn(move || {
+        let mut at = at;
+        at.ask(json!({"op":"login","session":on}))
+    });
+    assert_eq!(told(&mut open)["state"], "signing_in");
     put_on(&lab, &sid, &work);
-    assert_eq!(told(&mut open), Value::Null, "at once, nothing sent");
-    assert_eq!(opened(&lab, &sid), Value::Null);
+    assert_eq!(told(&mut open), Value::Null);
+    std::fs::write(lab.home.join("signed"), "").unwrap();
+    assert_eq!(signing.join().unwrap()["op"], "login_end");
+    assert_eq!(told(&mut same), Value::Null, "the other chat on it isn't asked any more");
+    assert_eq!(opened(&lab, &second), Value::Null);
     put_on(&lab, &sid, "");
+    assert_eq!(opened(&lab, &sid), Value::Null, "signed in to meanwhile");
+}
+
+#[test]
+fn signing_in_to_the_clis_own_leaves_what_an_account_asks() {
+    let lab = Lab::new();
+    let work = another(&lab);
+    let mut open = lab.head();
+    let sid = open.start();
+    put_on(&lab, &sid, &work);
+    lab.head().ask(message(&sid, FIRST, "signed out"));
     asks(&told(&mut open));
+    std::fs::write(lab.home.join("signed"), "").unwrap();
+    assert_eq!(lab.head().ask(json!({"op":"login","session":sid}))["op"], "login_end");
     asks(&opened(&lab, &sid));
 }
 
 #[test]
 fn it_goes_after_a_turn_that_ends_well() {
     let lab = Lab::new();
-    let mut open = lab.head();
-    let sid = open.start();
-    lab.head().ask(message(&sid, FIRST, "signed out"));
-    asks(&told(&mut open));
+    let (mut open, sid) = failed(&lab);
     lab.head().ask(message(&sid, "aaaaaaaa-0000-4000-8000-000000000009", "and now"));
     assert_eq!(told(&mut open), Value::Null);
 }

@@ -24,7 +24,7 @@ use super::Shell;
 /// This window's own sign-in: the chat it's for, its connection (dropped: stopped), what its card says.
 pub(super) struct Running {
     item: HostItem,
-    /// The subscription the chat was on as it began: its card's hidden while the chat's on another.
+    /// The subscription the chat was on as it began: let go of once the chat's on another.
     on: Option<(&'static str, Option<String>)>,
     sign_in: Option<Arc<chat_login::ChatSignIn>>,
     // Cancel callbacks when this attempt is cancelled or replaced, even
@@ -61,13 +61,14 @@ impl Shell {
         self.own_sign_in().is_some_and(|r| !r.card.done && !r.card.again)
     }
 
+    fn moved_off(&self, r: &Running) -> bool {
+        chat_login::moved(&r.on, &self.network.read(|app| chat_login::subscription_of(app, &r.item)))
+    }
+
     /// This window's sign-in for the open chat, if the chat's still on the subscription it was begun for.
     fn own_sign_in(&self) -> Option<&Running> {
         let open = self.view.selected_chat.as_ref()?;
-        let running = self.login.running.as_ref().filter(|r| &r.item == open)?;
-        // (not listed, its host's link down: nothing to go by)
-        let now = self.network.read(|app| chat_login::subscription_of(app, open));
-        (now.is_none() || now == running.on).then_some(running)
+        self.login.running.as_ref().filter(|r| &r.item == open && !self.moved_off(r))
     }
 
     /// /login (args: claude auth login's), or Sign in: claude auth login run on the open chat's host, for it.
@@ -220,10 +221,12 @@ impl Shell {
         .detach();
     }
 
-    /// As the window's drawn: one of this window's sign-ins that's over, for a chat no longer open or moved to another
-    /// subscription, let go of (its host's say from then on); the code's box made once one asks for it.
+    /// As the window's drawn: one of this window's sign-ins that's over, for a chat no longer open, let go of (its host's
+    /// say from then on), and one whose chat was moved to another subscription, stopped if it's going on; the code's box
+    /// made once one asks for it.
     pub(super) fn login_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.login.running.as_ref().is_some_and(|r| r.card.done || r.card.again) && self.own_sign_in().is_none() {
+        let open = self.view.selected_chat.as_ref();
+        if self.login.running.as_ref().is_some_and(|r| self.moved_off(r) || (r.card.done || r.card.again) && Some(&r.item) != open) {
             self.login.running = None;
         }
         let wants_code = self.login.scene.as_deref() == Some("page") || self.login.running.as_ref().is_some_and(|r| r.card.code_box);

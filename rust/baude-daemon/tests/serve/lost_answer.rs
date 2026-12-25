@@ -7,6 +7,11 @@ use std::{fs, os::unix::fs::PermissionsExt, path::PathBuf, time::Duration};
 
 /// An agent that writes down each message it's given. A turn told to wait ends once the file `go` is there.
 const AGENT: &str = r#"#!/bin/sh
+if [ "$1 $2" = "auth login" ]; then
+    i=0; while [ ! -f "$HOME/signed" ] && [ "$i" -lt 300 ]; do sleep 0.05; i=$((i+1)); done
+    exit 0
+fi
+[ "$1" = auth ] && exit 1
 while IFS= read -r line; do
     case "$line" in
       *'"type":"control_request"'*)

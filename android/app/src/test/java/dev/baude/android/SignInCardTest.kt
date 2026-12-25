@@ -78,6 +78,37 @@ class SignInCardTest {
         assertEquals(listOf("you", "error"), kinds(chat))
     }
 
+    @Test fun oneSaidBeforeTheChatsListedBackStaysOnceSignedIn() {
+        val chat = chat()
+        on("work")
+        Logins.hostSaid(chat, needed) // (moved back, as its host says at once; listed so a moment later)
+        on(null)
+        Logins.follow(chat)
+        Logins.hostSaid(chat, Msg.ChatLogin(state = "signed_in", who = "dev@shop.example"))
+        Logins.follow(chat)
+        assertEquals("signed", card(chat).stage.value)
+    }
+
+    @Test fun oneAskedForHereIsOnlyAboutTheAccountTheChatWasOn() {
+        on("work")
+        val chat = Chat("h", "s")
+        Logins.start(chat, emptyList())
+        Logins.follow(chat)
+        assertEquals("ask", card(chat).stage.value)
+        on(null)
+        Logins.follow(chat)
+        assertEquals(emptyList<String>(), kinds(chat))
+    }
+
+    @Test fun theNextErrorIsShownOnceACardHasGone() {
+        val chat = Chat("h", "s")
+        Logins.hostSaid(chat, needed) // (its error's line not read yet)
+        assertEquals(true, chat.chrome.loginStandsIn)
+        on("work")
+        Logins.hostSaid(chat, null)
+        assertEquals(false, chat.chrome.loginStandsIn)
+    }
+
     private companion object {
         const val WHY = "Failed to authenticate: this login reached its time limit and cannot be renewed."
     }

@@ -151,13 +151,14 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
         back()
     }
 
-    /** Whether it's done with once its chat's on another subscription: a sign-in from here, going on, done or cancelled,
-     * for the one the chat was on. What's its host's to say it says itself (hostSaid), unless it's one that keeps no
-     * sign-in. */
+    /** Whether it's done with, its chat on another subscription: a sign-in asked for here, going on, done or cancelled,
+     * was for the one the chat was on. What's its host's to say it says itself (hostSaid), unless it's one that keeps
+     * no sign-in. */
     fun over(chat: Chat): Boolean {
         val now = subscriptionOf(hostId, sid) ?: return false // (not listed: nothing to go by)
+        if (hosts && chat.chrome.keepsLogin) on = now // (made as its host said so, which may be before it's listed there)
         val was = on ?: now.also { on = it }
-        return was != now && (conn != null || !chat.chrome.keepsLogin || stage.value in setOf("signed", "cancelled"))
+        return was != now
     }
 
     /** Whether its host saying there's nothing to sign in for takes it out: it's there on its host's word, not one asked
@@ -205,6 +206,7 @@ class Login(val hostId: String, val sid: String, first: Msg.ChatLogin?, var retr
     fun saveToken(token: String) {
         val a = this.token ?: return
         if (token.isBlank()) return
+        on = subscriptionOf(hostId, sid)
         stage.value = "checking"
         Mesh.ask(hostId, Msg.Accounts(what = "token", id = a.id.orEmpty(), token = token.trim(), session = sid).json()) { r ->
             val e = if (r.optString("op") == Op.ERROR) Msg.Error.from(r).said else Msg.AccountsReply.from(r).error
@@ -309,6 +311,7 @@ object Logins {
         if (at < 0) return
         login.standsFor?.let { chat.lines[at] = Line("error", it) } ?: chat.lines.removeAt(at)
         login.standsFor = null
+        chat.chrome.loginStandsIn = false // (no card for the next error to be drawn as)
     }
 
     /** The error line a chat's card's in place of, given after the card was made. */

@@ -117,19 +117,14 @@ pub mod host_stream;
 pub mod attach;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod lines;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod main_menu;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod markdown_page;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod mesh_versions;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta_access;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta_forms;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod meta_models;
 pub mod meta_settings;
 pub mod models;
@@ -181,7 +176,6 @@ pub mod when;
 pub use baude_wire as wire;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod voice_route;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod frame;

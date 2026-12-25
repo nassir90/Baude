@@ -108,6 +108,8 @@ pub struct Live {
     pub catalogue: Option<(Instant, BTreeMap<String, Entry>)>,
     /// The catalogue kept isn't all of it yet: its host still looking, or its databases not read.
     pub partial: bool,
+    /// Its host answered: with none (not reached yet, as a chat opens), a list of names asks again.
+    pub answered: bool,
 }
 
 impl Signal {
@@ -340,11 +342,13 @@ impl Signal {
         {
             return cat.clone();
         }
-        let (mut cat, busy) = self.host_catalogue();
+        let reply = self.host_catalogue();
+        let answered = reply.is_some();
+        let (mut cat, busy) = reply.unwrap_or_else(|| (self.catalogue_now(), false));
         add_tables(&mut cat, &self.databases().0);
         let mut live = self.live.lock().unwrap();
         live.catalogue = Some((Instant::now(), cat.clone()));
-        live.partial = busy;
+        (live.partial, live.answered) = (busy, answered);
         cat
     }
 
@@ -353,17 +357,18 @@ impl Signal {
     pub fn catalogue_soon(&self) -> bool {
         if let live = self.live.lock().unwrap()
             && !live.partial
+            && live.answered
             && live.catalogue.as_ref().is_some_and(|(at, _)| at.elapsed() < TTL)
         {
             return false;
         }
-        let (mut cat, _) = self.host_catalogue();
+        let Some((mut cat, _)) = self.host_catalogue() else { return false };
         let mut live = self.live.lock().unwrap();
         if let Some((_, tables, _)) = &live.databases {
             add_tables(&mut cat, tables);
         }
         live.catalogue = Some((Instant::now(), cat));
-        live.partial = true;
+        (live.partial, live.answered) = (true, true);
         true
     }
 
@@ -372,16 +377,11 @@ impl Signal {
         self.live.lock().unwrap().partial
     }
 
-    /// The folder's names from its host, and whether it's still looking; no answer: those had before.
-    fn host_catalogue(&self) -> (BTreeMap<String, Entry>, bool) {
-        let reply = self.ask_wire::<Catalogue, CatalogueReply>(&catalogue_request(&self.folder)).filter(|r| r.error.is_none());
-        match reply {
-            Some(reply) => {
-                let busy = reply.busy == Some(true);
-                (catalogue_entries(reply), busy)
-            }
-            None => (self.catalogue_now(), false),
-        }
+    /// The folder's names from its host, and whether it's still looking. None: no answer.
+    fn host_catalogue(&self) -> Option<(BTreeMap<String, Entry>, bool)> {
+        let reply = self.ask_wire::<Catalogue, CatalogueReply>(&catalogue_request(&self.folder)).filter(|r| r.error.is_none())?;
+        let busy = reply.busy == Some(true);
+        Some((catalogue_entries(reply), busy))
     }
 
     /// The catalogue as it was last read (nothing asked: the main loop's).

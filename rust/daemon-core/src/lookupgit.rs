@@ -410,6 +410,8 @@ struct Repo {
     paused: f64,
     open_due: bool,
     pulls: bool,
+    /// GitHub's been asked for it since the host started, whatever it said.
+    asked: bool,
 }
 
 struct InFolder {
@@ -428,6 +430,16 @@ struct State {
     fails: u32,
     out: bool,
     publishes: usize,
+}
+
+impl State {
+    fn coming(&self, folder: &str, now: f64) -> bool {
+        if self.lists.contains_key(folder) || self.out || now < self.paused {
+            return false;
+        }
+        let known = self.folders.iter().find(|(f, k)| f == folder || k.keys.iter().any(|k| k == folder));
+        known.is_none_or(|(_, k)| k.repos.iter().any(|r| self.repos.get(r).is_none_or(|r| !r.asked && now >= r.paused)))
+    }
 }
 
 /// The pull requests and issues of the GitHub repositories in the folders in use.
@@ -454,6 +466,12 @@ impl GitHub {
     /// The items of the repositories in a folder, as they were last read, or None (NOTHING) if none were.
     pub(crate) fn listed(&self, folder: &str) -> Option<Vec<Item>> {
         self.state.lock().unwrap().lists.get(folder).cloned()
+    }
+
+    /// Whether a folder's first items may still come: its repositories not found yet, or one GitHub hasn't been asked
+    /// for and can be.
+    pub(crate) fn coming(&self, folder: &str) -> bool {
+        self.state.lock().unwrap().coming(folder, crate::state::now())
     }
 
     /// Look at the repositories in use, if it's time to: at once, not waiting for it.
@@ -519,7 +537,11 @@ impl GitHub {
             };
             if due {
                 self.read(repo);
-                publish(&mut self.state.lock().unwrap());
+                let mut st = self.state.lock().unwrap();
+                if let Some(r) = st.repos.get_mut(repo) {
+                    r.asked = true;
+                }
+                publish(&mut st);
             }
         }
     }
@@ -803,6 +825,7 @@ fn load(repo: &str) -> Repo {
         paused: 0.0,
         open_due: false,
         pulls: false,
+        asked: false,
     };
     if let Some(kept) = std::fs::read(path_of(repo)).ok().and_then(|b| crate::given::parse::<Saved>(&b)) {
         r.listing = listing(repo, &kept.recent, &kept.open);
@@ -832,6 +855,23 @@ fn save(repo: &str, r: &Repo) {
 #[cfg(test)]
 mod listing_tests {
     use super::*;
+
+    #[test]
+    fn a_folder_with_nothing_on_github_isnt_waited_for() {
+        let mut st = State::default();
+        assert!(st.coming("/garden", 10.), "not looked at yet");
+        let repos = |repos: &[&str]| InFolder { repos: repos.iter().map(|r| r.to_string()).collect(), at: 0., keys: vec!["/garden".into()], parts: None };
+        st.folders.push(("/garden".into(), repos(&[])));
+        assert!(!st.coming("/garden", 10.), "no repository");
+        st.folders[0].1 = repos(&["acme/no-such-repository"]);
+        st.repos.insert("acme/no-such-repository".into(), load("acme/no-such-repository"));
+        assert!(st.coming("/garden", 10.), "GitHub not asked yet");
+        st.repos.get_mut("acme/no-such-repository").unwrap().asked = true;
+        assert!(!st.coming("/garden", 10.), "asked: it has none, or didn't say");
+        st.repos.get_mut("acme/no-such-repository").unwrap().asked = false;
+        st.out = true;
+        assert!(!st.coming("/garden", 10.), "signed out");
+    }
 
     /// GitHub's items read, kept, saved and listed as the catalogue sent them before it was typed.
     #[test]

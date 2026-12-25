@@ -417,6 +417,11 @@ impl Shell {
     /// A path on a host opened: a folder in Files; what the large view shows there (among beside, Files' folder of it);
     /// any other file brought here, then read as this machine's is. All over the window it was asked for in.
     pub(super) fn open_there(&mut self, from: (String, String), path: PathBuf, beside: Vec<File>, over: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
+        self.open_there_at(from, path, None, beside, over, cx);
+    }
+
+    /// open_there, a file read as code or text at a line of it.
+    pub(super) fn open_there_at(&mut self, from: (String, String), path: PathBuf, line: Option<i64>, beside: Vec<File>, over: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if self.network.client(&from.0).is_none() {
             self.failure = Some(not_fetched(&name, &say("linked_media.host_gone", &[])));
@@ -460,10 +465,10 @@ impl Shell {
                     };
                     let editor = this.area.settings.editor.clone();
                     if frontend_gpui::markdown_file::open(&here, editor.clone(), window, cx) {
-                    } else if this.want_code(&here, None, cx) {
+                    } else if this.want_code(&here, line.and_then(|n| n.try_into().ok()), cx) {
                         this.main_in_front(Some(over), cx);
                     } else {
-                        frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &here, None, cx);
+                        frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &here, line.and_then(|n| n.try_into().ok()), cx);
                     }
                 });
             });

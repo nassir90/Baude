@@ -477,12 +477,12 @@ impl CodeBlock {
                             .child(
                                 div()
                                     .on_scroll(inside)
-                                    .child(Inline::new(
+                                    .child(super::found::scrolling_box(handle.clone(), Inline::new(
                                         "code",
                                         self.state.clone(),
                                         vec![],
                                         self.styles.clone(),
-                                    ).measure_first_line()),
+                                    ).measure_first_line())),
                             ),
                     )
                     // (Copy over the block's corner, not scrolled away with its lines)
@@ -1643,14 +1643,7 @@ impl Node {
                         .id("blockquote")
                         .w_full()
                         // (its bar and words of the text's own colour: a message waiting is grey, and so is its quote)
-                        .map(|block| {
-                            let (ink, theme) = (window.text_style().color, cx.theme());
-                            block
-                                .text_color(ink.opacity(theme.quote_opacity))
-                                .border_l(px(theme.quote_width))
-                                .border_color(ink.opacity(theme.quote_rule_opacity))
-                                .pl(px(theme.quote_padding))
-                        })
+                        .map(|block| super::style::quoted(block, window.text_style().color, cx))
                         .children({
                             let children_len = children.len();
                             children.into_iter().enumerate().map(move |(index, c)| {

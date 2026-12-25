@@ -181,7 +181,7 @@ fn turn(key: String) -> Arc<tokio::sync::Mutex<()>> {
 }
 
 /// A preview its host was away for is made again this long after, or as it's back.
-const ANEW: Duration = Duration::from_secs(30);
+const ANEW: Duration = Duration::from_secs(10);
 
 /// A video's first part's waited for this long.
 const OPENS: Duration = Duration::from_secs(15);

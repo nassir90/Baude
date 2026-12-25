@@ -3083,6 +3083,8 @@ Which one leads the listing?
         page.conflict = dev.baude.android.DocVersion(lines.joinToString("\n").replace("Friday", "Thursday") + "\nThe notes are in Work.", "", "2", "edited")
         show { dev.baude.android.MemoryPage("h1", "conflict", false) }
         repeat(10) { Thread.sleep(20); laidOut() } // (what differs is found off the main thread)
+        page.saving = false // (asked of the host again as the page shows, which there's none of here to answer)
+        laidOut()
         screen(name)
     }
     @Test fun botDocConflict() = docConflict("05zc-bot-doc-conflict")

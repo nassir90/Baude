@@ -9,8 +9,6 @@ import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.ui.unit.dp
@@ -350,7 +348,6 @@ fun VoiceHost() {
 internal fun CallCaption(call: VoiceCall) {
     val turn = listOf(call.pending, call.heard).filter { it.isNotBlank() }.joinToString(" ").replace('\n', ' ')
     if (turn.isEmpty()) return
-    androidx.compose.material3.Text(turn, style = Type.body, color = LocalBaude.current.dim, maxLines = 1, softWrap = false,
-        modifier = androidx.compose.ui.Modifier.padding(horizontal = 6.dp)
-            .horizontalScroll(rememberScrollState(), enabled = false, reverseScrolling = true))
+    androidx.compose.material3.Text(turn, androidx.compose.ui.Modifier.padding(horizontal = 6.dp), style = Type.body,
+        color = LocalBaude.current.dim, maxLines = 1, softWrap = false, overflow = androidx.compose.ui.text.style.TextOverflow.StartEllipsis)
 }

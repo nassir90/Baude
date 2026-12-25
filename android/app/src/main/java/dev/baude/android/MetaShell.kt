@@ -154,7 +154,7 @@ fun MetaShellDrawer(chatHost: String?, full: () -> Unit) {
             .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Icon(Adwaita.Meta, null, tint = c.dim, modifier = Modifier.size(16.dp.icon))
-                Box(Modifier.weight(1f).under({ spill }, centred = true)) {
+                Box(Modifier.weight(1f).under({ spill })) {
                     val sent = MetaShell.sent.value
                     if (text.isEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(if (working && sent != null) sent else Wording.MetaShell.ask, style = Type.body, color = c.dim,

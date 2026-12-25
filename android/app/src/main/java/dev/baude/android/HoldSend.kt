@@ -198,14 +198,18 @@ internal fun BoxButtons(places: Int, spill: (Int) -> Unit, content: @Composable 
     }
 }
 
-/** The text beside [BoxButtons], not drawn where a held key's chip is over it. */
-internal fun Modifier.under(spill: () -> Int, centred: Boolean = false) = drawWithContent {
+/** The text beside [BoxButtons], its lines not drawn where a held key's chip is over them: the last two, which a
+ * button's as tall as, or with the button centred on them, all. */
+internal fun Modifier.under(spill: () -> Int, line: androidx.compose.ui.unit.Dp? = null) = drawWithContent {
     val over = spill()
     if (over == 0) return@drawWithContent drawContent()
-    val tall = Gap.composerButton.toPx()
-    val top = if (centred) (size.height - tall) / 2 else size.height - tall
+    val top = if (line == null) 0f else {
+        val pad = (Gap.composerButton - line).coerceAtLeast(0.dp) / 2
+        val lines = kotlin.math.ceil((Gap.composerButton - pad) / line)
+        size.height - (pad + line * lines).toPx()
+    }
     // (the gap between the buttons and the text, kept beside the chip too)
-    clipRect(size.width - over, top, size.width + 4.dp.toPx(), top + tall, androidx.compose.ui.graphics.ClipOp.Difference) {
+    clipRect(size.width - over, top, size.width + 4.dp.toPx(), size.height, androidx.compose.ui.graphics.ClipOp.Difference) {
         this@drawWithContent.drawContent()
     }
 }

@@ -587,7 +587,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             ReplyBar(chat) // (replying to one of its asks: what's sent goes to it, #499)
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.weight(1f).heightIn(min = Gap.composerButton, max = line * 9 + pad * 2)
-                    .under({ spill }).padding(vertical = pad)) {
+                    .under({ spill }, line).padding(vertical = pad)) {
                     if (call != null && text.isEmpty()) CallCaption(call)
                     Column(Modifier.verticalScroll(scroll, reverseScrolling = followTail)) {
                         BasicTextField(field, { v -> // (made over as the desktop's box is: bullets, lists, wraps; a soft keyboard's Enter taken by a list)

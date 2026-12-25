@@ -194,7 +194,7 @@ pub fn start_error(error: String) -> String {
 /// with a tag is read as the host's, not theirs, and not shown as said).
 pub fn first_message(settings: &Settings, app: &AppState, said: &str) -> String {
     let index = format!("<app_index>\n{}\n</app_index>", index_text(settings, app));
-    fresh_prompt(settings, said, &index)
+    fresh_prompt(settings, app, said, &index)
 }
 
 /// Record has no context meter. Save the actual model limit before
@@ -216,9 +216,11 @@ fn remember_usage(model: &str, usage: &wire::ContextUsage) {
 /// A fresh conversation has no carried history. The daemon owns the actual
 /// usage count. Use the last known window only to decide whether to append
 /// optional app context, never to reject or truncate the user's first turn.
-pub(crate) fn fresh_prompt(settings: &Settings, said: &str, extra: &str) -> String {
+pub(crate) fn fresh_prompt(settings: &Settings, app: &AppState, said: &str, extra: &str) -> String {
     let model = crate::meta_settings::model(settings);
-    with_room(said, extra, crate::chat::windows::at_least(&model))
+    let info = app.hosts.here_alive().and_then(|r| r.info.as_ref());
+    let listed = info.and_then(|info| crate::provider_picker::window(info, &model));
+    with_room(said, extra, crate::chat::windows::likely(&model, listed))
 }
 
 fn with_room(said: &str, extra: &str, window: Option<u64>) -> String {
@@ -1524,6 +1526,14 @@ mod tests {
             assert_eq!((chat.mode.flatten().as_deref(), chat.disallowed_tools), (Some("default"), None), "{model}");
             assert!(crate::record::meta::start(&settings, "/", "hello".into()).is_ok(), "{model}");
         }
+        // (its conversation goes on with that very model: another, or another host's of the name, begins a new one)
+        let session = |model: &str| wire::Session { model: Some(Some(model.into())), ..Default::default() };
+        let mut settings = on("ollama/qwen3:4b");
+        crate::meta_settings::began(&mut settings, "m1", false);
+        let goes_on = |model: &str| crate::meta_settings::compatible(&settings, "m1", Some(&session(model)));
+        assert!(goes_on("ollama/qwen3:4b"));
+        assert!(!goes_on("ollama/big") && !goes_on("openai/mesh-desk-ollama/qwen3:4b") && !goes_on("opus"));
+        assert!(crate::meta_settings::goes_on(&on("opus"), Some(&session("haiku"))));
         let refused = start(&on("antigravity/default"), &AppState::default(), "/", "hello").unwrap_err();
         assert!(refused.contains("Antigravity") && !refused.contains("antigravity/"), "{refused}");
     }

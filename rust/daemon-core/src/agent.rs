@@ -294,10 +294,10 @@ impl Agent {
         command.args(["--resume", sid]);
         // (Meta's: its prompt in place of the program's own, its tools and what it reads files with)
         let meta = session.meta.local_meta();
-        if let Some(system) = &session.meta.options.system {
-            command.args(["--system-prompt", system]);
-        }
         if meta {
+            if let Some(system) = &session.meta.options.system {
+                command.args(["--system-prompt", system]);
+            }
             command.args(["--tools", &crate::agenttools::READS.join(",")]);
         }
         if meta && program == "apple" && let Some(tools) = &tools {

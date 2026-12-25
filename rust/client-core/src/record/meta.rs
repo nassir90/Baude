@@ -307,9 +307,9 @@ impl NotebookContext {
 }
 
 /// The first message of Meta's chat in Record: what was said, then what it's told of where the user is.
-pub fn first_message(settings: &Settings, said: &str, told: &str, brief: &str) -> String {
-    let full = crate::meta::fresh_prompt(settings, said, told);
-    if full == said { crate::meta::fresh_prompt(settings, said, brief) } else { full }
+pub fn first_message(settings: &Settings, app: &crate::state::AppState, said: &str, told: &str, brief: &str) -> String {
+    let full = crate::meta::fresh_prompt(settings, app, said, told);
+    if full == said { crate::meta::fresh_prompt(settings, app, said, brief) } else { full }
 }
 
 // ---- its forms: brought up in Meta's page for the user to finish and submit

@@ -407,10 +407,12 @@ impl ModelChoices {
     /// The key of value's model among these with digest (one another host runs for a chat); None where it isn't told
     /// apart by it.
     pub fn key_with(&self, value: &str, digest: Option<&str>) -> Option<String> {
-        self.models
-            .iter()
-            .find(|m| m.value.eq_ignore_ascii_case(value) && m.digest.is_some() && m.digest.as_deref() == digest)
-            .map(|m| m.key.clone())
+        self.with_digest(value, digest).map(|m| m.key.clone())
+    }
+
+    /// The model of a value and digest: which of two hosts' models of one name.
+    pub fn with_digest(&self, value: &str, digest: Option<&str>) -> Option<&ModelChoice> {
+        self.models.iter().find(|m| m.value.eq_ignore_ascii_case(value) && m.digest.is_some() && m.digest.as_deref() == digest)
     }
 
     /// The hosts (their keys) that offer value, preferred first if it does: where a new session on it can start.

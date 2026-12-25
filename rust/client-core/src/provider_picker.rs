@@ -136,6 +136,33 @@ pub fn routed(info: &Info, value: &str, digest: Option<&str>) -> String {
         .map_or_else(|| value.to_owned(), |e| e.value)
 }
 
+/// A model from's host runs, as to's does: what it is where it runs, then as to reaches that (moved with a chat's
+/// options to another host).
+pub fn moved(from: &Info, to: &Info, value: &str) -> String {
+    let there = elsewhere(from).into_iter().find(|e| e.value == value);
+    match &there {
+        Some(e) if e.member == to.id => e.model.value.clone(),
+        // (the same host still, where both reach it)
+        Some(e) => elsewhere(to)
+            .into_iter()
+            .find(|t| t.member == e.member && t.model.value == e.model.value)
+            .map_or_else(|| routed(to, &e.model.value, e.model.digest.as_deref()), |t| t.value),
+        None => routed(to, value, None),
+    }
+}
+
+/// The context window a provider lists the model run by value with.
+pub(crate) fn window(info: &Info, value: &str) -> Option<u64> {
+    let tokens = |m: &ProviderModel| u64::try_from(m.window.as_ref()?.as_i64()?).ok();
+    info.providers
+        .iter()
+        .flatten()
+        .flat_map(|p| p.models.iter().flatten())
+        .find(|m| m.value == value)
+        .and_then(tokens)
+        .or_else(|| elsewhere(info).iter().find(|e| e.value == value).and_then(|e| tokens(e.model)))
+}
+
 pub fn picker(info: &Info, host: &str, local_id: Option<&str>, value: &str) -> Option<Picker> {
     if crate::models::runs_on(value) != "pi" {
         return None;
@@ -263,6 +290,24 @@ mod tests {
         assert_eq!(routed(&info, "mlx-sample", None), "agent/studio/mlx-sample");
         assert_eq!(routed(&info, "opus", None), "opus");
         assert_eq!(picker(&info, "local", None, "openai/mesh-studio-ollama/big").unwrap().face(), "Studio / ollama");
+    }
+
+    #[test]
+    fn a_draft_moved_to_another_host_keeps_its_model_where_it_is() {
+        let host = |id: &str, own: serde_json::Value, others: serde_json::Value| -> Info {
+            let members: Vec<_> = others.as_object().unwrap().iter().map(|(id, m)| serde_json::json!({"id": id, "providers": m})).collect();
+            serde_json::from_value(serde_json::json!({"id": id, "providers": own, "mesh": {"members": members}})).unwrap()
+        };
+        let has = |model: &str, window: i64| serde_json::json!([{"id": "ollama", "http": true, "models": [
+            {"id": model, "value": format!("ollama/{model}"), "window": window}]}]);
+        let here = host("here", has("small", 4096), serde_json::json!({"studio": has("big", 8192)}));
+        let studio = host("studio", has("big", 8192), serde_json::json!({"here": has("small", 4096)}));
+        let desk = host("desk", serde_json::json!([]), serde_json::json!({"here": has("small", 4096), "studio": has("big", 8192)}));
+        assert_eq!(moved(&here, &studio, "openai/mesh-studio-ollama/big"), "ollama/big", "its own there");
+        assert_eq!(moved(&here, &desk, "openai/mesh-studio-ollama/big"), "openai/mesh-studio-ollama/big");
+        assert_eq!(moved(&here, &studio, "ollama/small"), "openai/mesh-here-ollama/small");
+        assert_eq!(moved(&here, &studio, "opus"), "opus");
+        assert_eq!((window(&here, "ollama/small"), window(&here, "openai/mesh-studio-ollama/big"), window(&here, "opus")), (Some(4096), Some(8192), None));
     }
 
     #[test]

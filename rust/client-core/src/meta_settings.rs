@@ -174,12 +174,21 @@ pub fn uses_codex(settings: &Settings) -> bool {
     crate::models::program(&model(settings)) == "codex"
 }
 
-/// A chat of Meta's keeps its provider and whether it runs commands: either changed since (or not known), Meta needs a
-/// new one.
+/// Whether a chat of Meta's goes on with the model picked now: one of the same program's; on a local model or another
+/// host's, that very one.
+pub fn goes_on(settings: &Settings, current: Option<&crate::wire::types::Session>) -> bool {
+    use crate::models::runs_on;
+    let picked = model(settings);
+    current.and_then(|s| s.model.as_ref()?.as_deref()).is_none_or(|on| {
+        on == picked || runs_on(on) == runs_on(&picked) && !matches!(runs_on(on), "pi" | "apple")
+    })
+}
+
+/// A chat of Meta's keeps its model's program and whether it runs commands: either changed since (or not known), Meta
+/// needs a new one.
 pub fn compatible(settings: &Settings, id: &str, current: Option<&crate::wire::types::Session>) -> bool {
-    let provider = |value: &str| crate::models::runs_on(value) == crate::models::runs_on(&model(settings));
     settings.meta_started.as_ref().and_then(|s| s.get(id)) == Some(&runs_commands(settings))
-        && current.and_then(|s| s.model.as_ref()?.as_deref()).is_none_or(provider)
+        && goes_on(settings, current)
 }
 
 /// A chat of Meta's kept as begun, with whether it runs commands (the last 20: older ones are listed in the left bar

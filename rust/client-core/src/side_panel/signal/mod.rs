@@ -379,7 +379,7 @@ impl Signal {
             if let Some((_, a, b)) = reading {
                 stopped.push(format!(
                     "{}'s reading (replies {a} to {b})",
-                    refs::capitalise(&st.reader.model)
+                    crate::models::unlisted_name(&st.reader.model)
                 ));
             }
             st.reader.stopped = true;
@@ -806,7 +806,7 @@ pub fn options() -> Options {
     let settings = files::settings();
     let model = settings.signal_model.unwrap_or_else(|| "sonnet".into());
     Options {
-        model: refs::capitalise(&model),
+        model: crate::models::unlisted_name(&model),
         reader: settings.signal_reader.unwrap_or(true),
         lsp: settings.signal_lsp.unwrap_or_else(lsp_installed),
         tools: settings.signal_tool_schemas.unwrap_or(false),

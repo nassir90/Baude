@@ -106,7 +106,17 @@ impl Shell {
         if let Some((parent, next)) = self.child_drafts.moved(&chat) {
             return self.replace_child(parent, next, host, cx);
         }
-        let (cwd, options) = (self.new_chat_cwd(&host, self.cwd.clone()), self.moved_options());
+        let (cwd, mut options) = (self.new_chat_cwd(&host, self.cwd.clone()), self.moved_options());
+        // (its model by what the new host runs it as)
+        options.model = options.model.map(|value| {
+            self.network.read(|app| {
+                let info = |host: &str| app.hosts.remotes.get(host).and_then(|r| r.info.as_ref());
+                match (info(&chat.host), info(&host)) {
+                    (Some(from), Some(to)) => client_core::provider_picker::moved(from, to, &value),
+                    _ => value.clone(),
+                }
+            })
+        });
         self.replace_draft(None, cwd, options, host, cx);
     }
 

@@ -1150,7 +1150,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         let model_value = &options.model;
         let provider = self.provider_picker();
         let choice = provider.as_ref().map(|p| &p.choices[p.picked]);
-        let selected = self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref()));
+        let selected = choice
+            .and_then(|c| self.frame.models.with_digest(&c.source, c.digest.as_deref()))
+            .or_else(|| self.frame.models.find(choice.map(|c| c.source.as_str()).or(model_value.as_deref())));
         let model_name = selected.map(|m| m.label.clone())
             .or_else(|| choice.map(|c| c.label.clone()))
             .or_else(|| model_value.as_deref().map(|value| self.frame.models.name(value)))

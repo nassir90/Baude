@@ -104,7 +104,8 @@ pub(crate) fn supports_tools(session: &Session) -> bool {
 pub(crate) const READS: [&str; 3] = ["Read", "Glob", "Grep"];
 
 /// Whether Meta on a local model runs a tool without asking: its head's and the mesh's (as their rules say), and a
-/// look in its own folder. The programs these models run in ask about every call.
+/// look in its own folder, where it has one (not the user's home, which holds everything). The programs these
+/// models run in ask about every call.
 /// (input: the tool's own, any JSON)
 pub(crate) fn runs_unasked(meta: &crate::meta::SessionMeta, tool: &str, input: &Value) -> bool {
     if !meta.local_meta() {
@@ -122,6 +123,10 @@ pub(crate) fn runs_unasked(meta: &crate::meta::SessionMeta, tool: &str, input: &
             _ => false,
         }
     };
+    let home = crate::state::home();
+    if home.canonicalize().unwrap_or(home).starts_with(Path::new(&meta.cwd).canonicalize().unwrap_or_default()) {
+        return false;
+    }
     match tool {
         "Read" => said("file_path").or_else(|| said("path")).is_some_and(within),
         "Grep" => said("path").is_none_or(within),
@@ -252,6 +257,12 @@ mod tests {
         assert!(runs("Glob", json!({"pattern": "**/*.md"})));
         for pattern in ["/etc/*", "~/*", "../*", "x/../../*"] {
             assert!(!runs("Glob", json!({"pattern": pattern})), "{pattern}");
+        }
+        // (begun in the user's home, or above it: nothing there is its own)
+        for at in [crate::state::home(), "/".into()] {
+            let there = crate::meta::SessionMeta { cwd: at.to_string_lossy().into_owned(), ..its.clone() };
+            assert!(runs_unasked(&there, "mcp__app__x", &json!({})));
+            assert!(!runs_unasked(&there, "Grep", &json!({"pattern": "a"})) && !runs_unasked(&there, "Read", &json!({"file_path": ".ssh/id"})));
         }
         // (a chat that isn't Meta, and Meta on a program that asks by its own rules: as they were)
         assert!(!runs_unasked(&meta("ollama/qwen3:4b", &[]), "mcp__app__x", &json!({})));

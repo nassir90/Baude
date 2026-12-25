@@ -200,6 +200,17 @@ mod tests {
         assert_eq!(said(&far, &item).as_deref(), Some("Can't connect to studio at the moment: timed out"));
         change(&mut far, |r| r.deactivated = true);
         assert_eq!(said(&far, &item).as_deref(), Some("studio is deactivated"));
+        // (known by another id than the chat's: by its name still; by none, plain words, never the id)
+        change(&mut far, |r| {
+            r.deactivated = false;
+            r.lost("timed out".into());
+            r.was.insert("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f".into());
+        });
+        let old = |id: &str| HostItem { host: id.into(), id: "c".into() };
+        let was = said(&far, &old("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f"));
+        assert_eq!(was.as_deref(), Some("Can't connect to studio at the moment: timed out"));
+        let unknown = said(&far, &old("11111111-2222-4333-8444-555555555555"));
+        assert_eq!(unknown.as_deref(), Some("Looking for this chat's host on the network…"));
         let (mut here, item) = app(WhereVia::Local, LinkState::Connecting);
         assert_eq!(said(&here, &item).as_deref(), Some("Looking for daemon…"));
         change(&mut here, |r| r.lost("No such file or directory".into()));

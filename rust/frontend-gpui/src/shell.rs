@@ -3609,7 +3609,7 @@ impl Shell {
         let host = item.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
         if let Some(host) = host.filter(|h| here.as_deref() != Some(h.as_str())) {
-            let name = self.frame.hosts.iter().find(|h| h.remote == host).map_or_else(|| host.clone(), |h| h.name.to_string());
+            let name = self.host_label(&host);
             self.failure = Some(say("slash_commands.cd_elsewhere", &[("host", name.into())]));
             cx.notify();
             return false;

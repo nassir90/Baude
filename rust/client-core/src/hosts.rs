@@ -1165,7 +1165,7 @@ mod stopping_tests {
     #[test]
     fn a_host_back_with_a_new_id_is_known_by_the_old_one_too() {
         let (old, new) = ("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f", "7f6e5d4c-3b2a-4f10-8e6d-7c1b2e6f9a0d");
-        let mut book = Book::default();
+        let mut book = HostBook::default();
         book.add(ssh_where("den").unwrap(), true);
         let slot = book.remotes["ssh:den"].slot;
         assert!(book.rekey(slot, old));

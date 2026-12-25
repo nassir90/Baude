@@ -3,6 +3,7 @@
   "messages": {
     "looking": "Looking for {$host} on the network…",
     "this_chats": "this chat's host",
+    "these_notebooks": "these notebooks' host",
     "looking_here": "Looking for daemon…",
     "down": "Can't connect to {$host} at the moment",
     "down_because": "Can't connect to {$host} at the moment: {$why}",

@@ -119,7 +119,6 @@ impl Model {
             return true;
         }
         self.owed.set(false);
-        self.away.set(false);
         if !dialog {
             self.frozen.borrow_mut().take();
         }
@@ -130,14 +129,12 @@ impl Model {
     }
 
     /// Covered: the tab in front's picture taken, then the page put out of sight as the picture's shown in its place.
-    /// Not in within FREEZE_MS (what's over the page mustn't wait for it): the page goes without it, but only moved out
-    /// of the window till it is, as WebKit may never finish the picture of a page hidden meanwhile. A picture come back
-    /// for a tab no longer in front, or once uncovered, let go of.
+    /// Not in within FREEZE_MS (what's over the page mustn't wait for it): the page goes without it, and it's shown once
+    /// it is. A picture come back for a tab no longer in front, or once uncovered, let go of.
     fn freeze(&self) {
         /// Long enough for a page's picture as a rule: hidden before it, every menu and tooltip had the page blink.
         const FREEZE_MS: u64 = 120;
         self.frozen.borrow_mut().take();
-        self.away.set(false);
         let turn = self.freezes.get() + 1;
         self.freezes.set(turn);
         let (tab, cx) = (self.current(), self.cx.borrow().clone());
@@ -155,7 +152,6 @@ impl Model {
                 let Some(me) = still() else { return };
                 *me.frozen.borrow_mut() = picture.and_then(asks::render_picture);
                 me.owed.set(false);
-                me.away.set(false);
                 if let Some(view) = me.current().and_then(|t| t.web.view()) {
                     let _ = view.set_visible(me.shows());
                 }
@@ -165,13 +161,7 @@ impl Model {
             match futures::future::select(shot, late).await {
                 futures::future::Either::Left((picture, _)) => settle(picture.ok()),
                 futures::future::Either::Right((_, shot)) => {
-                    if cfg!(target_os = "macos") {
-                        let Some(me) = still() else { return };
-                        me.away.set(true);
-                        me.refresh();
-                    } else {
-                        settle(None);
-                    }
+                    settle(None);
                     settle(shot.await.ok());
                 }
             }
@@ -209,10 +199,8 @@ pub struct Model {
     hidden: Cell<bool>,
     /// How many times something's covered it: a picture asked for in an earlier one isn't this one's.
     freezes: Cell<u32>,
-    /// Covered, its picture still to come: the page not hidden yet (freeze).
+    /// Covered, its picture still to come and not late yet: the page not hidden yet (freeze).
     owed: Cell<bool>,
-    /// The picture's late: the page laid outside the window till it's in.
-    away: Cell<bool>,
     /// Out of sight because its place isn't drawn this frame (a Bot's browser hosted in Baude, host.rs): shown again
     /// as it's drawn. Apart from hidden (a dialog over it, its pane closed), which a draw doesn't undo.
     unseen: Cell<bool>,
@@ -699,7 +687,6 @@ impl Model {
             unseen: Cell::new(false),
             freezes: Cell::new(0),
             owed: Cell::new(false),
-            away: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
             controller: RefCell::default(),
@@ -2210,21 +2197,6 @@ pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
 
 pub struct Selected;
 impl gpui::EventEmitter<Selected> for EmissionView {}
-
-/// A native page put where the window has its place, or (away) as far beside it as takes it out of the window.
-fn place(page: &wry::WebView, at: gpui::Bounds<gpui::Pixels>, away: bool) {
-    let aside = if away { 10_000. } else { 0. };
-    let _ = page.set_bounds(wry::Rect {
-        position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(
-            f64::from(f32::from(at.origin.x)) - aside,
-            f64::from(f32::from(at.origin.y)),
-        )),
-        size: wry::dpi::Size::Logical(wry::dpi::LogicalSize::new(
-            f64::from(f32::from(at.size.width)),
-            f64::from(f32::from(at.size.height)),
-        )),
-    });
-}
 impl EmissionView {
     /// The banner taken away 8 s after it's told something new.
     fn banner_timer(&mut self, cx: &mut Context<Self>) {
@@ -2263,7 +2235,6 @@ impl EmissionView {
         let (drawn, painted) = (Rc::clone(&self.model), Rc::clone(&self.model));
         let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
-            let shown = v.clone();
             div().track_focus(&self.model.focus).flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
@@ -2272,13 +2243,21 @@ impl EmissionView {
                         if drawn.unseen.replace(false) && drawn.shows() {
                             let _ = v.set_visible(true);
                         }
-                        place(&v, bounds, drawn.away.get());
+                        let _ = v.set_bounds(wry::Rect {
+                            position: wry::dpi::Position::Logical(wry::dpi::LogicalPosition::new(
+                                f64::from(f32::from(bounds.origin.x)),
+                                f64::from(f32::from(bounds.origin.y)),
+                            )),
+                            size: wry::dpi::Size::Logical(wry::dpi::LogicalSize::new(
+                                f64::from(f32::from(bounds.size.width)),
+                                f64::from(f32::from(bounds.size.height)),
+                            )),
+                        });
                     },
                     // (as it's painted: what floats is laid out after it)
                     move |bounds, _, window, cx| {
                         if painted.set_covered(over || cfg!(target_os = "macos") && gpui_kit::above::covers(window, bounds)) {
-                            // (laid out before it was known: back in its place now, its picture gone with the next)
-                            place(&shown, bounds, painted.away.get());
+                            // (drawn before it was known: its picture there or gone in the next)
                             window.defer(cx, |window, _| window.refresh());
                         }
                     },

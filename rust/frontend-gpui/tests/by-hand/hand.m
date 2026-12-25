@@ -1,0 +1,224 @@
+// A person's hand on a Mac window, for tests of what only real input shows (BaudeInternal#763): loaded into an app under
+// test (DYLD_INSERT_LIBRARIES), it gives the app AppKit's own events the way the window server does (NSApp sendEvent:, so
+// key equivalents, the menu and the first responder all have their say), and pictures of its window with its native views.
+//
+// Nothing of whoever's working at the Mac is touched: the app's windows are far off every screen and it's never brought
+// to the front, though it believes it is there; its clipboard is one of its own; and nothing's opened outside it (links,
+// files shown in Finder: said, not done).
+//
+//   HAND=SOCKET: a line in, a line of JSON out: key cmd+c | text WORDS | click X Y | clip | clip WORDS | views | sheet |
+//   press BUTTON | shot PATH | opened | windows. (X, Y from the front window's top left.)
+#import <AppKit/AppKit.h>
+#import <WebKit/WebKit.h>
+#import <dlfcn.h>
+#import <objc/runtime.h>
+#import <sys/socket.h>
+#import <sys/un.h>
+
+static NSPasteboard *mine;
+static NSMutableArray<NSString *> *opened;
+static __weak NSWindow *front;
+
+static void put(Class of, SEL name, id block) {
+    Method m = class_getInstanceMethod(of, name);
+    if (!m) return;
+    IMP imp = imp_implementationWithBlock(block);
+    if (!class_addMethod(of, name, imp, method_getTypeEncoding(m))) method_setImplementation(class_getInstanceMethod(of, name), imp);
+}
+static void put_class(Class of, SEL name, id block) { put(object_getClass(of), name, block); }
+
+static BOOL real(NSWindow *w) { return w.canBecomeKeyWindow && !w.sheetParent; }
+
+static void stay_away(void) {
+    Class window = NSWindow.class, app = NSApplication.class;
+    IMP order = class_getMethodImplementation(window, @selector(orderWindow:relativeTo:));
+    put(window, @selector(constrainFrameRect:toScreen:), ^NSRect(NSWindow *w, NSRect r, NSScreen *s) { return r; });
+    void (^in)(NSWindow *) = ^(NSWindow *w) {
+        w.ignoresMouseEvents = YES;
+        w.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
+        [w setFrameOrigin:NSMakePoint(-30000, 200)];
+        ((void (*)(id, SEL, NSWindowOrderingMode, NSInteger))order)(w, @selector(orderWindow:relativeTo:), NSWindowBelow, 0);
+        [w setFrameOrigin:NSMakePoint(-30000, 200)];
+        if (real(w)) front = w;
+    };
+    put(window, @selector(orderWindow:relativeTo:), ^(NSWindow *w, NSWindowOrderingMode how, NSInteger other) {
+        if (how == NSWindowOut) ((void (*)(id, SEL, NSWindowOrderingMode, NSInteger))order)(w, @selector(orderWindow:relativeTo:), how, other);
+        else in(w);
+    });
+    for (NSString *name in @[@"makeKeyAndOrderFront:", @"orderFront:", @"orderBack:"]) put(window, NSSelectorFromString(name), ^(NSWindow *w, id s) { in(w); });
+    put(window, @selector(orderFrontRegardless), ^(NSWindow *w) { in(w); });
+    put(window, @selector(makeKeyWindow), ^(NSWindow *w) { if (real(w)) front = w; });
+    put(window, @selector(isKeyWindow), ^BOOL(NSWindow *w) { return w == front; });
+    put(window, @selector(isMainWindow), ^BOOL(NSWindow *w) { return w == front; });
+    put(window, @selector(occlusionState), ^NSWindowOcclusionState(NSWindow *w) { return NSWindowOcclusionStateVisible; });
+    put(app, @selector(keyWindow), ^NSWindow *(id a) { return front; });
+    put(app, @selector(mainWindow), ^NSWindow *(id a) { return front; });
+    put(app, @selector(isActive), ^BOOL(id a) { return YES; });
+    put(app, @selector(activateIgnoringOtherApps:), ^(id a, BOOL b) {});
+    put(app, NSSelectorFromString(@"activate"), ^(id a) {});
+    IMP policy = class_getMethodImplementation(app, @selector(setActivationPolicy:));
+    put(app, @selector(setActivationPolicy:), ^BOOL(id a, NSApplicationActivationPolicy p) {
+        return ((BOOL (*)(id, SEL, NSInteger))policy)(a, @selector(setActivationPolicy:), NSApplicationActivationPolicyProhibited);
+    });
+    put(app, @selector(requestUserAttention:), ^NSInteger(id a, NSInteger t) { return 0; });
+}
+
+static void own_clipboard(void) {
+    mine = [NSPasteboard pasteboardWithUniqueName];
+    Class board = NSPasteboard.class;
+    IMP named = method_getImplementation(class_getClassMethod(board, @selector(pasteboardWithName:)));
+    put_class(board, @selector(generalPasteboard), ^NSPasteboard *(id c) { return mine; });
+    put_class(board, @selector(pasteboardWithName:), ^NSPasteboard *(id c, NSString *name) {
+        if ([name isEqualToString:NSPasteboardNameGeneral] || [name isEqualToString:@"Apple CFPasteboard general"]) return mine;
+        return ((id (*)(id, SEL, id))named)(c, @selector(pasteboardWithName:), name);
+    });
+}
+
+static void open_nothing(void) {
+    opened = [NSMutableArray new];
+    Class space = NSWorkspace.class;
+    put(space, @selector(openURL:), ^BOOL(id s, NSURL *u) { [opened addObject:u.absoluteString]; return YES; });
+    put(space, @selector(openURL:configuration:completionHandler:), ^(id s, NSURL *u, id c, id done) { [opened addObject:u.absoluteString]; });
+    put(space, @selector(openURLs:withApplicationAtURL:configuration:completionHandler:), ^(id s, NSArray<NSURL *> *us, id a, id c, id done) { for (NSURL *u in us) [opened addObject:u.absoluteString]; });
+    put(space, @selector(activateFileViewerSelectingURLs:), ^(id s, NSArray<NSURL *> *us) { for (NSURL *u in us) [opened addObject:u.path]; });
+    put(space, @selector(selectFile:inFileViewerRootedAtPath:), ^BOOL(id s, NSString *f, NSString *r) { [opened addObject:f ?: r]; return YES; });
+}
+
+static void key(NSString *chars, NSString *plain, unsigned short code, NSEventModifierFlags flags) {
+    NSWindow *w = front.attachedSheet ?: front;
+    for (NSNumber *kind in @[@(NSEventTypeKeyDown), @(NSEventTypeKeyUp)])
+        [NSApp sendEvent:[NSEvent keyEventWithType:kind.integerValue location:NSZeroPoint modifierFlags:flags timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:w.windowNumber context:nil characters:chars charactersIgnoringModifiers:plain isARepeat:NO keyCode:code]];
+}
+
+static unsigned short code_of(unichar c) {
+    NSString *keys = @"asdfhgzxcv\x01""bqweryt123465=97-80]ou[ip\x01""lj'k;\\,/nm.";
+    NSUInteger at = [keys rangeOfString:[NSString stringWithCharacters:&c length:1]].location;
+    return at == NSNotFound ? (c == ' ' ? 49 : 0) : at;
+}
+
+static void typed(NSString *said) {
+    NSMutableArray<NSString *> *parts = [[said componentsSeparatedByString:@"+"] mutableCopy];
+    NSString *name = parts.lastObject;
+    [parts removeLastObject];
+    NSEventModifierFlags flags = 0;
+    for (NSString *m in parts)
+        flags |= [m isEqual:@"cmd"] ? NSEventModifierFlagCommand : [m isEqual:@"shift"] ? NSEventModifierFlagShift : [m isEqual:@"ctrl"] ? NSEventModifierFlagControl : NSEventModifierFlagOption;
+    NSDictionary *named = @{@"enter": @[@36, @"\r"], @"tab": @[@48, @"\t"], @"escape": @[@53, @"\x1b"], @"backspace": @[@51, @"\x7f"],
+        @"right": @[@124, [NSString stringWithFormat:@"%C", (unichar)NSRightArrowFunctionKey]], @"end": @[@119, [NSString stringWithFormat:@"%C", (unichar)NSEndFunctionKey]]};
+    NSArray *known = named[name];
+    if (known) return key(known[1], known[1], [known[0] unsignedShortValue], flags);
+    key(flags & NSEventModifierFlagShift ? name.uppercaseString : name, name, code_of([name characterAtIndex:0]), flags);
+}
+
+static void click(double x, double y) {
+    NSWindow *w = front;
+    NSPoint at = NSMakePoint(x, w.contentView.frame.size.height - y);
+    static NSInteger n = 0;
+    n++;
+    for (NSNumber *kind in @[@(NSEventTypeMouseMoved), @(NSEventTypeLeftMouseDown), @(NSEventTypeLeftMouseUp)])
+        [NSApp sendEvent:[NSEvent mouseEventWithType:kind.integerValue location:at modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime
+            windowNumber:w.windowNumber context:nil eventNumber:n clickCount:kind.integerValue == NSEventTypeMouseMoved ? 0 : 1 pressure:1]];
+}
+
+static void walk(NSView *v, void (^each)(NSView *)) {
+    each(v);
+    for (NSView *s in v.subviews.copy) walk(s, each);
+}
+
+static id shot(NSString *path) {
+    typedef CGImageRef (*Take)(CGRect, uint32_t, uint32_t, uint32_t);
+    Take take = (Take)dlsym(RTLD_DEFAULT, "CGWindowListCreateImage");
+    if (!take) return @"no window pictures here";
+    CGImageRef image = take(CGRectNull, 1 << 3, (uint32_t)front.windowNumber, 1 << 0);
+    if (!image) return @"no picture of the window";
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc] initWithCGImage:image];
+    CGImageRelease(image);
+    [[rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}] writeToFile:path atomically:YES];
+    return @[@(rep.pixelsWide), @(rep.pixelsHigh)];
+}
+
+static id done(NSString *line) {
+    NSRange gap = [line rangeOfString:@" "];
+    NSString *op = gap.length ? [line substringToIndex:gap.location] : line, *rest = gap.length ? [line substringFromIndex:gap.location + 1] : @"";
+    if (!front) return @"no window yet";
+    if ([op isEqual:@"key"]) typed(rest);
+    else if ([op isEqual:@"text"]) for (NSUInteger i = 0; i < rest.length; i++) { NSString *c = [rest substringWithRange:NSMakeRange(i, 1)]; key(c, c, code_of([c.lowercaseString characterAtIndex:0]), 0); }
+    else if ([op isEqual:@"click"]) { NSArray<NSString *> *at = [rest componentsSeparatedByString:@" "]; click(at[0].doubleValue, at[1].doubleValue); }
+    else if ([op isEqual:@"clip"]) {
+        if (rest.length) { [mine clearContents]; [mine setString:rest forType:NSPasteboardTypeString]; }
+        return [mine stringForType:NSPasteboardTypeString] ?: NSNull.null;
+    } else if ([op isEqual:@"opened"]) return opened;
+    else if ([op isEqual:@"shot"]) return shot(rest);
+    else if ([op isEqual:@"views"]) {
+        NSMutableArray *pages = [NSMutableArray new];
+        double high = front.contentView.frame.size.height;
+        walk(front.contentView, ^(NSView *v) {
+            if (![v isKindOfClass:WKWebView.class]) return;
+            NSRect r = [v convertRect:v.bounds toView:nil];
+            [pages addObject:@{@"url": ((WKWebView *)v).URL.absoluteString ?: @"", @"hidden": @(v.hiddenOrHasHiddenAncestor), @"at": @[@(r.origin.x), @(high - r.origin.y - r.size.height), @(r.size.width), @(r.size.height)]}];
+        });
+        return @{@"pages": pages, @"keys": NSStringFromClass(front.firstResponder.class), @"menu": @(NSApp.mainMenu.numberOfItems)};
+    } else if ([op isEqual:@"sheet"] || [op isEqual:@"press"]) {
+        NSWindow *sheet = front.attachedSheet ?: NSApp.modalWindow;
+        if (!sheet) return NSNull.null;
+        NSMutableArray *said = [NSMutableArray new];
+        __block NSButton *button = nil;
+        walk(sheet.contentView, ^(NSView *v) {
+            if ([v isKindOfClass:NSButton.class]) { [said addObject:[@"button: " stringByAppendingString:((NSButton *)v).title]]; if ([((NSButton *)v).title isEqual:rest]) button = (NSButton *)v; }
+            else if ([v isKindOfClass:NSTextField.class] && ((NSTextField *)v).stringValue.length) [said addObject:((NSTextField *)v).stringValue];
+        });
+        [button performClick:nil];
+        return said;
+    } else if ([op isEqual:@"windows"]) {
+        NSMutableArray *all = [NSMutableArray new];
+        for (NSWindow *w in NSApp.windows) [all addObject:@{@"title": w.title, @"at": NSStringFromRect(w.frame), @"in": @(w.visible)}];
+        return all;
+    } else return @"what?";
+    return @"done";
+}
+
+static void serve(const char *path) {
+    int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+    struct sockaddr_un at = {.sun_family = AF_UNIX};
+    strlcpy(at.sun_path, path, sizeof at.sun_path);
+    if (bind(listener, (struct sockaddr *)&at, sizeof at) || listen(listener, 4)) return perror("hand");
+    [NSThread detachNewThreadWithBlock:^{
+        for (;;) {
+            int fd = accept(listener, NULL, NULL);
+            if (fd < 0) return;
+            FILE *io = fdopen(fd, "r+");
+            char line[4096];
+            while (fgets(line, sizeof line, io)) {
+                NSString *said = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
+                __block NSData *json;
+                // (in the run loop, not a block dispatched to the main queue: an event's handling may run its own)
+                dispatch_semaphore_t over = dispatch_semaphore_create(0);
+                CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{
+                    json = [NSJSONSerialization dataWithJSONObject:@[done(said)] options:0 error:nil];
+                    dispatch_semaphore_signal(over);
+                });
+                CFRunLoopWakeUp(CFRunLoopGetMain());
+                dispatch_semaphore_wait(over, DISPATCH_TIME_FOREVER);
+                fwrite(json.bytes, 1, json.length, io);
+                fputc('\n', io);
+                fflush(io);
+            }
+            fclose(io);
+        }
+    }];
+}
+
+__attribute__((constructor)) static void begin(void) {
+    const char *path = getenv("HAND");
+    if (!path) return;
+    // (the app under test only, not what it starts: its own agents, a Bot's browser)
+    unsetenv("DYLD_INSERT_LIBRARIES");
+    unsetenv("HAND");
+    @autoreleasepool {
+        stay_away();
+        own_clipboard();
+        open_nothing();
+        serve(path);
+    }
+}

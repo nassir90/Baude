@@ -138,7 +138,9 @@ impl Shell {
                     eprintln!("attach: ask's video ready to draw: {} ms", began.elapsed().as_millis());
                     break;
                 }
-                if began.elapsed() > MOST {
+                // (no ask to open: raising it was refused)
+                let none = began.elapsed().as_secs() > 20 && owner.update(cx, |s, _| s.inbox_inputs.open_first).unwrap_or(true);
+                if none || began.elapsed() > MOST {
                     eprintln!("attach: ask's video never came");
                     break;
                 }

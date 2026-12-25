@@ -462,8 +462,8 @@ fn blocker_row<H: AppDialogsHost>(
     let prefix = match &b.bot {
         Some(bot) => {
             let picture = bot.picture.as_ref().and_then(|stamp| {
-                let fetched = || this.ad_restarts().pictures.get(&(bot.chat.clone(), stamp.clone())).cloned().flatten();
-                this.ad_bot_picture(&bot.chat, stamp).or_else(fetched)
+                let had = this.ad_bot_picture(&bot.chat, stamp);
+                had.or_else(|| this.ad_restarts().pictures.get(&(bot.chat.clone(), stamp.clone())).cloned().flatten())
             });
             crate::faces::bot_face(&bot.name, picture, 20.)
         }

@@ -3230,7 +3230,7 @@ impl Record {
     fn settings_view(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::AnyElement {
         use frontend_gpui::prefs_kit as kit;
         let look = kit::Look::of(cx);
-        let close = kit::round_button("record-settings-close", "✕").on_click(cx.listener(|this, _, _, cx| {
+        let close = kit::close_button("record-settings-close").on_click(cx.listener(|this, _, _, cx| {
             this.settings_open = false;
             cx.notify();
         }));
@@ -5451,7 +5451,7 @@ impl Record {
         };
         let mut end = end;
         end.push(
-            kit::round_button(SharedString::from(format!("{id}-close")), "✕")
+            kit::close_button(SharedString::from(format!("{id}-close")))
                 .on_click(cx.listener(|this, _, _, cx| this.close_app_dialog(cx)))
                 .into_any_element(),
         );

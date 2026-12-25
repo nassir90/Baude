@@ -3946,7 +3946,7 @@ fn queued_turns(
             }))
             .child(
                 button(SharedString::from(format!("held-send-{i2}")), say("held.send", &[]))
-                    .child(div().font_weight(FontWeight::BOLD).text_size(px(13.)).text_color(dim).child("↑"))
+                    .child(icon("icons/arrow-up.svg").text_color(dim))
                     .on_click(move |_, _, cx| {
                         let _ = e2.update(cx, |this, cx| this.held_send(c2.clone(), i2.clone(), cx));
                     }),
@@ -3991,7 +3991,7 @@ fn queued_turns(
             }))
             .child(
                 button(SharedString::from(format!("queued-send-{i2}")), say("chat_turns.queued_send_now", &[]))
-                    .child(div().font_weight(FontWeight::BOLD).text_size(px(13.)).text_color(dim).child("↑"))
+                    .child(icon("icons/arrow-up.svg").text_color(dim))
                     .on_click(move |_, _, cx| {
                         let _ = e2.update(cx, |this, cx| this.queue_change(c2.clone(), super::QueueChange::SendNow(i2.clone()), cx));
                     }),

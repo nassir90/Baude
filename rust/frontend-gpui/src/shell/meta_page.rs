@@ -382,6 +382,11 @@ impl meta::Env for GpuiEnv {
     }
 }
 
+/// A link's words and the arrow after them.
+fn onward(words: String, theme: &gpui_kit::Theme) -> gpui::Div {
+    row().gap(px(4.)).child(words).child(super::view::icon("adwaita/go-next-symbolic.svg").text_color(theme.foreground))
+}
+
 impl Shell {
     /// This window counted among those that may answer Meta's tools, and its relayed tool lines listened to.
     pub(super) fn meta_connect(&mut self, cx: &mut Context<Self>) {
@@ -1084,7 +1089,7 @@ impl Shell {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(format!("{title} ›"))
+                    .child(onward(title, &theme))
                     .on_click(cx.listener(|this, _, window, cx| this.open_settings(None, window, cx)))
                     .into_any_element(),
             ),
@@ -1104,7 +1109,7 @@ impl Shell {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
-                    .child(format!("{} ›", say("changelog.title", &[])))
+                    .child(onward(say("changelog.title", &[]), &theme))
                     .on_click(cx.listener(|this, _, _, cx| this.open_changelog(None, cx)))
                     .into_any_element(),
             ),
@@ -1226,7 +1231,11 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.meta_rotate(cx))),
             )
             .child(frontend_gpui::ui::dots_row(dots, cx))
-            .child(div().flex_1().min_w_0().truncate().child(named))
+            .child(
+                row().flex_1().min_w_0().gap(px(4.))
+                    .children(frontend_gpui::model_palette::icon(&model, &named, 14.).map(|i| i.text_color(theme.muted_foreground)))
+                    .child(div().min_w_0().truncate().child(named)),
+            )
             .child(
                 div()
                     .id("meta-cost")

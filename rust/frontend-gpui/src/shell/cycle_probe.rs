@@ -27,7 +27,7 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
 
 /// Whether the scene only measures: its window's never shown.
 pub fn hidden(scene: &[String]) -> bool {
-    rounds(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || super::bar_probe::step(scene).is_some() || scene.iter().any(|s| s == OTHER)
+    rounds(scene).is_some() || super::switch_probe::rounds(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || super::bar_probe::step(scene).is_some() || scene.iter().any(|s| s == OTHER)
 }
 
 /// The scroll-cost:PX scene's step a frame: the chat it opened read to its start, then scrolled down and up again by PX
@@ -171,16 +171,22 @@ pub(super) fn worked() -> Duration {
 }
 
 /// Whether something in the window changed since it was drawn, asked as its screen's next frame would: what was put off
-/// till then is done first. (App::debug_state is the one place that says it.) None: the window's gone.
+/// till then is done first. None: the window's gone.
 #[cfg(feature = "snapshot")]
 pub(super) fn changed(window: AnyWindowHandle, cx: &mut AsyncApp) -> Option<bool> {
     cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx)).ok()?;
-    Some(cx.update(|cx| {
+    Some(dirty(window, cx))
+}
+
+/// Whether the window's to be drawn again. (App::debug_state is the one place that says it.)
+#[cfg(feature = "snapshot")]
+pub(super) fn dirty(window: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
+    cx.update(|cx| {
         let state = cx.debug_state();
         let id = window.window_id().as_u64();
         let ours = state["windows"].as_array().and_then(|all| all.iter().find(|w| w["id"].as_u64() == Some(id)));
         ours.is_some_and(|w| w["frame"]["dirty"] == true)
-    }))
+    })
 }
 /// (only a snapshot build can ask: taken as changed)
 #[cfg(not(feature = "snapshot"))]

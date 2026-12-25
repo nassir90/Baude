@@ -1164,6 +1164,11 @@ impl Shell {
         }
         if let Some((head, why)) = inboxask::proposal_said(ask) {
             let status = inboxask::proposal(ask).map(|p| p.status);
+            // (the model's own icon before its name, which these lines begin with, beside the first line of a long one. A
+            // Bot's own answer has the Bot's name as both: no model's)
+            let head = div().flex().gap(px(6.))
+                .children(inboxask::proposal(ask).filter(|p| p.model != p.name).and_then(|p| frontend_gpui::model_palette::icon(&p.model, &p.name, 16.)).map(|i| i.mt(px(2.)).text_color(theme.foreground)))
+                .child(div().min_w_0().child(head));
             let mut said = div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).rounded(px(10.)).bg(theme.primary.opacity(0.1));
             if status == Some(InboxProposalStatus::Answering) {
                 said = said
@@ -1724,11 +1729,8 @@ impl Shell {
                 .child(div().flex_1().min_w_0().flex().items_center().child(super::fade_text::fade_text_found(client_core::desktop::chat_title(&row.chat), self.inbox_found(cx))))
                 .when(!row.tag.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.tag.clone())))
                 .when_some(row.model.as_ref(), |d, model| {
-                    let mark = client_core::models::icon(&model.value, &model.label);
                     d.child(div().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(theme.muted_foreground)
-                        .when_some(mark, |line, name| line.child(frontend_gpui::prefs_kit::icon(
-                            frontend_gpui::prefs_kit::icon_path(&name), 14.,
-                        ).text_color(theme.muted_foreground)))
+                        .children(frontend_gpui::model_palette::icon(&model.value, &model.label, 14.).map(|i| i.text_color(theme.muted_foreground)))
                         .child(model.label.clone()))
                 })
                 .when(!pending, |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground)
@@ -2216,10 +2218,20 @@ fn sample_inbox(mut inbox: client_core::inbox::Inbox, proposal: bool) -> client_
                      "values": {"channel": "Beta", "note": "Flaky tests: wait for a green run."},
                      "text": "Two flaky tests could hide a real failure; a green run first is cheap."}
     });
+    // (and one a model's still answering, and one it couldn't)
+    let other = |id: &str, title: &str, body: &str, proposal: serde_json::Value| serde_json::json!({
+        "id": id, "session": "sample", "at": client_core::rt::now(), "status": "waiting",
+        "versions": [{"at": client_core::rt::now(), "title": title, "body": body, "pictures": [],
+                      "buttons": [{"label": "Yes", "style": "primary"}, {"label": "No"}], "form": []}],
+        "proposal": proposal
+    });
+    let answering = other("sample-answering", "Archive the finished chats?", "Six have been done for a week.", serde_json::json!({"model": "opus", "name": "Opus", "status": "answering"}));
+    let failed = other("sample-failed", "Rename the Signal page?", "Its tab would say Status.",
+        serde_json::json!({"model": "ollama/qwen3:4b", "name": "qwen3:4b", "status": "failed", "text": "it isn't running"}));
     let made = |ask| AskRef { host: String::new(), ask, asker: "Sample".into(), host_label: String::new(), alive: true, bot_face: None };
-    inbox.asks = [Some(ask), proposal.then_some(answered)]
+    let asks = if proposal { vec![ask, answered, answering, failed] } else { vec![ask] };
+    inbox.asks = asks
         .into_iter()
-        .flatten()
         .filter_map(|a| serde_json::from_value(a).ok())
         .map(made)
         .collect();

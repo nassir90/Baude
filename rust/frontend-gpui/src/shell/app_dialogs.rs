@@ -266,7 +266,7 @@ impl Shell {
     ) -> AnyElement {
         let mut end = end;
         end.push(
-            kit::round_button(SharedString::from(format!("{id}-close")), "✕")
+            kit::close_button(SharedString::from(format!("{id}-close")))
                 .on_click(cx.listener(|this, _, _, cx| this.close_overlay(cx)))
                 .into_any_element(),
         );

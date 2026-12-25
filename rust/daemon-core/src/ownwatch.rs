@@ -384,7 +384,7 @@ pub(crate) fn op(name: &str, seconds: f64) {
 pub(crate) struct ServerLock {
     server: Mutex<Server>,
     runtime: Option<Handle>,
-    /// What never changes while the host runs: read without the lock.
+    /// What never changes while the host runs, and what's published for readers: read without the lock.
     pub fixed: Fixed,
 }
 
@@ -397,6 +397,8 @@ pub(crate) struct Fixed {
     pub deciders: Arc<crate::deciders::Deciders>,
     /// (its own state in it, kept apart from the lock's)
     pub shared: Arc<crate::shared::Shared>,
+    /// The chats, as they were when the lock was last let go of.
+    pub chats: crate::chats::Chats,
 }
 
 /// The host's runtime entered, on a thread that's in none (its own threads are in it already).
@@ -450,7 +452,9 @@ impl ServerLock {
             dir: server.dir.clone(),
             deciders: server.deciders.clone(),
             shared: server.shared.clone(),
+            chats: Default::default(),
         };
+        fixed.chats.publish(&server.sessions);
         Self { server: Mutex::new(server), runtime: Handle::try_current().ok(), fixed }
     }
 
@@ -463,6 +467,7 @@ impl ServerLock {
         let now = Instant::now();
         let held = |guard| Held {
             guard: ManuallyDrop::new(guard),
+            chats: &self.fixed.chats,
             at,
             waited: now - began,
             since: now,
@@ -478,6 +483,7 @@ impl ServerLock {
 /// The server, held; its wait and hold kept as it's let go of.
 pub(crate) struct Held<'a> {
     guard: ManuallyDrop<MutexGuard<'a, Server>>,
+    chats: &'a crate::chats::Chats,
     at: &'static Location<'static>,
     waited: Duration,
     since: Instant,
@@ -499,6 +505,8 @@ impl DerefMut for Held<'_> {
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
+        // (while it's held: whoever holds it next publishes over this, never the other way round)
+        self.chats.publish(&self.guard.sessions);
         let held = self.since.elapsed();
         // SAFETY: the guard is dropped once, here, and never used after.
         unsafe { ManuallyDrop::drop(&mut self.guard) };

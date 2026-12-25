@@ -1225,66 +1225,11 @@ fn session_request(
                 ..Default::default()
             })
         }
-        Request::ChatSize(_) => {
-            // Worked out from its transcript as it is, off the host's lock: never kept. (Its transcript looked for
-            // there too: a stat, or a search of every project's folder for one never found yet.)
-            let finder = session.transcript_finder(&server.dir);
-            let Some(tx) = server.connections.get(&conn).map(|c| c.tx.clone()) else {
-                return Ok(None);
-            };
-            let request = msg.clone();
-            tokio::task::spawn_blocking(move || {
-                let path = finder.find();
-                let answer = match chat_size(path.as_deref()) {
-                    Ok((bytes, messages, images)) => Outgoing::from(wire::ChatSizeReply {
-                        req: crate::server::req_of(&request),
-                        session: sid,
-                        bytes: (bytes as i64).into(),
-                        messages: (messages as i64).into(),
-                        images: (images as i64).into(),
-                        ..Default::default()
-                    }),
-                    Err(issue) => fail_out(req_of(&request), os_text(&issue, None)),
-                };
-                crate::server::send_on(&tx, answer);
-            });
-            return Ok(None);
-        }
-        // (a transcript's pages and its subagents read off the host's lock: only where it is found under it)
-        Request::Transcript(asked) => {
-            let finder = session.transcript_finder(&server.dir);
-            let (offset, limit, exact) = (int(&asked.offset), int(&asked.limit), asked.exact == Some(true));
-            let agent = asked.agent.clone();
-            return Ok(off_lock_reply(server, conn, move || {
-                let mut path = finder.find();
-                if let Some(agent) = &agent {
-                    path = path.and_then(|path| crate::state::subagent_file(&path, agent));
-                    // (not as an empty one: what its page has would be let go of, its chat in another conversation since)
-                    if path.is_none() {
-                        return fail_out(req, format!("No subagent's transcript {agent}"));
-                    }
-                }
-                let mut out = read_lines(path.as_deref(), offset, limit, exact);
-                out.agent = agent;
-                out.req = req;
-                out.session = sid;
-                Outgoing::from(out)
-            }));
-        }
-        Request::Subagents(asked) => {
-            let finder = (!session.keeps_transcript()).then(|| session.transcript_finder(&server.dir));
-            let (have, limit) = (asked.have.clone().unwrap_or_default(), int(&asked.limit));
-            let (name, metas, before) = (asked.name.clone(), asked.metas == Some(true), int(&asked.before));
-            return Ok(off_lock_reply(server, conn, move || {
-                let path = finder.and_then(crate::state::TranscriptFinder::find);
-                let mut out = match (&name, before) {
-                    (Some(name), Some(before)) => crate::state::count_subagent(path.as_deref(), name, before.max(0) as u64),
-                    _ => read_subagents(path.as_deref(), name.as_deref(), metas, &have, limit),
-                };
-                out.req = req;
-                out.session = sid;
-                Outgoing::from(out)
-            }));
+        // (read off the host's lock: only where it is found under it. One of this machine's own apps' takes no lock at
+        // all: chats::read)
+        Request::ChatSize(_) | Request::Transcript(_) | Request::Subagents(_) => {
+            let Some(answer) = crate::chats::transcript_op(&session.meta, &server.dir, request) else { return Ok(None) };
+            return Ok(off_lock_reply(server, conn, answer));
         }
         Request::Seen(seen) => {
             if let Some(ended) = &session.meta.ended
@@ -2868,7 +2813,7 @@ fn note_written(dir: &Path, session: &mut Session) {
 }
 
 /// A chat's size from its transcript as it is now: (bytes, messages, images).
-fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
+pub(crate) fn chat_size(path: Option<&Path>) -> io::Result<(u64, u64, u64)> {
     fn images(content: &Value) -> u64 {
         content
             .as_array()
@@ -3881,7 +3826,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
 }
 
 /// A request's integer, as i64 (None: not given, or past i64).
-fn int(given: &Option<baude_wire::Integer>) -> Option<i64> {
+pub(crate) fn int(given: &Option<baude_wire::Integer>) -> Option<i64> {
     given.as_ref().and_then(baude_wire::Integer::as_i64)
 }
 

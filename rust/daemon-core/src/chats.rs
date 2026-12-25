@@ -1,0 +1,179 @@
+//! What the host keeps of each chat (its meta), published as the lock over its state is let go of: what only reads
+//! that takes no lock (BaudeInternal#618). A reader has the chats as they were when something last wrote to one; the
+//! answer to a write is sent under the lock, so whoever has it finds what it wrote.
+
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering::SeqCst},
+    },
+};
+
+use arc_swap::ArcSwap;
+use baude_wire::{Outgoing, Request, types as wire};
+use serde_json::Value;
+
+use crate::{
+    meta::SessionMeta,
+    outbox::Answerer,
+    server::{Host, req_of},
+    sessions::int,
+    state::{Session, TranscriptFinder, os_text},
+};
+
+/// Some chat's meta may have been written since the chats were last published (meta::Shared, written through).
+static WRITTEN: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn written() {
+    // (looked at first: written to many times over a request)
+    if !WRITTEN.load(SeqCst) {
+        WRITTEN.store(true, SeqCst);
+    }
+}
+
+/// Every chat's meta, in their ids' order, each shared with its Session's until that's written.
+#[derive(Default)]
+pub(crate) struct Chats(ArcSwap<Vec<Arc<SessionMeta>>>);
+
+impl Chats {
+    pub(crate) fn get(&self, sid: &str) -> Option<Arc<SessionMeta>> {
+        let all = self.0.load();
+        all.binary_search_by(|chat| chat.id.as_str().cmp(sid)).ok().map(|at| all[at].clone())
+    }
+
+    /// The chats as they are, for who reads from now on: called with the host's lock held, as it's let go of. Looked
+    /// through only if one was written, or there are more or fewer.
+    pub(crate) fn publish(&self, sessions: &BTreeMap<String, Session>) {
+        let was = self.0.load();
+        if !WRITTEN.swap(false, SeqCst) && was.len() == sessions.len() {
+            return;
+        }
+        let same = was.len() == sessions.len()
+            && was.iter().zip(sessions.values()).all(|(was, is)| Arc::ptr_eq(was, is.meta.shared()));
+        if !same {
+            self.0.store(Arc::new(sessions.values().map(|s| s.meta.shared().clone()).collect()));
+        }
+    }
+}
+
+/// A chat's transcript, its size or its subagents, asked for by one of this machine's own apps (whom every access rule
+/// lets read): read and answered with no lock taken. Whether it was; if not, it's the host's to answer (a chat it
+/// doesn't have, one listed only, another request).
+pub(crate) fn read(host: &Host, answerer: &Answerer, msg: &Value) -> bool {
+    if !matches!(msg["op"].as_str(), Some("transcript" | "chat_size" | "subagents")) {
+        return false;
+    }
+    let Ok(request) = Request::decode(msg) else { return false };
+    let Some(chat) = request.session().and_then(|sid| host.fixed.chats.get(sid)).filter(|chat| !chat.listed_only) else {
+        return false;
+    };
+    let Some(answer) = transcript_op(&chat, &host.fixed.dir, &request) else { return false };
+    let answerer = answerer.clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = answerer.send(answer());
+    });
+    true
+}
+
+/// The answer to one of the requests that read a chat's transcript (transcript, chat_size, subagents), made as it's
+/// called: files read. None for another request.
+pub(crate) fn transcript_op(chat: &SessionMeta, dir: &Path, request: &Request) -> Option<Box<dyn FnOnce() -> Outgoing + Send>> {
+    let sid = chat.id.clone();
+    let finder = TranscriptFinder::of(chat, dir);
+    let req = Some(request.req().cloned());
+    Some(match request {
+        // (worked out from the transcript as it is: never kept)
+        Request::ChatSize(_) => Box::new(move || match crate::sessions::chat_size(finder.find().as_deref()) {
+            Ok((bytes, messages, images)) => wire::ChatSizeReply {
+                req,
+                session: sid,
+                bytes: (bytes as i64).into(),
+                messages: (messages as i64).into(),
+                images: (images as i64).into(),
+                ..Default::default()
+            }
+            .into(),
+            Err(issue) => crate::server::failed(req, os_text(&issue, None)).into(),
+        }),
+        Request::Transcript(asked) => {
+            let (offset, limit, exact) = (int(&asked.offset), int(&asked.limit), asked.exact == Some(true));
+            let agent = asked.agent.clone();
+            Box::new(move || {
+                let mut path = finder.find();
+                if let Some(agent) = &agent {
+                    path = path.and_then(|path| crate::state::subagent_file(&path, agent));
+                    // (not as an empty one: what its page has would be let go of, its chat in another conversation since)
+                    if path.is_none() {
+                        return crate::server::failed(req, format!("No subagent's transcript {agent}")).into();
+                    }
+                }
+                let mut out = crate::state::read_lines(path.as_deref(), offset, limit, exact);
+                out.agent = agent;
+                out.req = req;
+                out.session = sid;
+                out.into()
+            })
+        }
+        Request::Subagents(asked) => {
+            // (one the host keeps the transcript of has none)
+            let finder = Some(finder).filter(|f| matches!(f, TranscriptFinder::Agent { .. }));
+            let (have, limit) = (asked.have.clone().unwrap_or_default(), int(&asked.limit));
+            let (name, metas, before) = (asked.name.clone(), asked.metas == Some(true), int(&asked.before));
+            Box::new(move || {
+                let path = finder.and_then(TranscriptFinder::find);
+                let mut out = match (&name, before) {
+                    (Some(name), Some(before)) => crate::state::count_subagent(path.as_deref(), name, before.max(0) as u64),
+                    _ => crate::state::read_subagents(path.as_deref(), name.as_deref(), metas, &have, limit),
+                };
+                out.req = req;
+                out.session = sid;
+                out.into()
+            })
+        }
+        _ => return None,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn session(id: &str) -> (String, Session) {
+        let mut session = Session::default();
+        session.meta.id = id.to_owned();
+        (id.to_owned(), session)
+    }
+
+    #[test]
+    fn what_was_written_is_there_once_published_and_what_a_reader_has_doesnt_change() {
+        let chats = Chats::default();
+        let mut sessions: BTreeMap<_, _> = ["b", "a", "c"].map(session).into();
+        chats.publish(&sessions);
+        let before = chats.get("b").unwrap();
+        sessions.get_mut("b").unwrap().meta.title = Some("New".into());
+        assert_eq!(chats.get("b").unwrap().title, None, "not till it's published");
+        chats.publish(&sessions);
+        assert_eq!((chats.get("b").unwrap().title.as_deref(), before.title.as_deref()), (Some("New"), None));
+        // (one gone, one new)
+        sessions.remove("a");
+        chats.publish(&sessions);
+        assert!(chats.get("a").is_none());
+        sessions.extend([session("d")]);
+        chats.publish(&sessions);
+        assert_eq!(["b", "c", "d"].map(|id| chats.get(id).unwrap().id.clone()), ["b", "c", "d"]);
+    }
+
+    #[test]
+    fn chats_no_one_wrote_to_are_shared_not_copied() {
+        let chats = Chats::default();
+        let sessions: BTreeMap<_, _> = ["a", "b"].map(session).into();
+        chats.publish(&sessions);
+        assert!(Arc::ptr_eq(&chats.get("a").unwrap(), sessions["a"].meta.shared()));
+        let was = chats.0.load_full();
+        written();
+        chats.publish(&sessions);
+        assert!(Arc::ptr_eq(&was, &chats.0.load_full()), "published again though nothing changed");
+    }
+}

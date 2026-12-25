@@ -467,7 +467,13 @@ pub(crate) struct Shared(std::sync::Arc<SessionMeta>);
 
 impl Shared {
     pub(crate) fn new(meta: SessionMeta) -> Self {
+        crate::chats::written();
         Self(std::sync::Arc::new(meta))
+    }
+
+    /// The meta as it is now, shared.
+    pub(crate) fn shared(&self) -> &std::sync::Arc<SessionMeta> {
+        &self.0
     }
 
     /// The meta as it is now, owned (a copy only if a snapshot holds it too).
@@ -491,6 +497,7 @@ impl std::ops::Deref for Shared {
 
 impl std::ops::DerefMut for Shared {
     fn deref_mut(&mut self) -> &mut SessionMeta {
+        crate::chats::written();
         std::sync::Arc::make_mut(&mut self.0)
     }
 }

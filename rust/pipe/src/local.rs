@@ -224,7 +224,12 @@ mod tests {
             let (client, server) = tokio::join!(connect(&path), beside.accept());
             assert!(crate::owned_by_me(&client.unwrap()).unwrap() && server.is_ok());
             drop((_client, _server, server, beside));
-            assert!(!answers(&path), "no one's let in any more");
+            // (what's dropped is closed as the runtime next turns)
+            let end = std::time::Instant::now() + Duration::from_secs(5);
+            while answers(&path) {
+                assert!(std::time::Instant::now() < end, "no one's let in any more");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             assert!(PipeListener::bind(&path).is_ok(), "clients that haven't closed theirs don't hold it");
         });
         assert!(!answers(&path));

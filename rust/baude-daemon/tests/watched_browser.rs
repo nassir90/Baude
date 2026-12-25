@@ -209,15 +209,20 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
         return println!("skipped: BAUDE_TEST_EMISSION names no Emission");
     };
     assert!(emission.is_file(), "{}", emission.display());
-    let home = tempfile::tempdir().unwrap();
+    let folder = tempfile::tempdir().unwrap();
+    // (as its host has it: how long a socket's path is says where it's put)
+    #[cfg(unix)]
+    let home = &folder.path().canonicalize().unwrap();
+    #[cfg(windows)]
+    let home = folder.path();
     // (the sockets' names are made from these, here as in the host and Emission)
     // SAFETY: the one test of this program, before it starts a thread.
     unsafe {
-        std::env::set_var("BAUDE_RUNTIME_DIR", home.path().join("run"));
-        std::env::set_var("XDG_DATA_HOME", home.path().join("data"));
+        std::env::set_var("BAUDE_RUNTIME_DIR", home.join("run"));
+        std::env::set_var("XDG_DATA_HOME", home.join("data"));
     }
-    let socket = home.path().join("run/host.sock");
-    let _host = host(home.path(), &socket, &emission);
+    let socket = home.join("run/host.sock");
+    let _host = host(home, &socket, &emission);
     let (site, _asked) = site();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -270,7 +275,7 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
     }));
     drop(runtime);
     if ran.is_err() {
-        for entry in std::fs::read_dir(home.path().join("data/baude/emission")).into_iter().flatten().flatten() {
+        for entry in std::fs::read_dir(home.join("data/baude/emission")).into_iter().flatten().flatten() {
             if entry.path().extension().is_some_and(|x| x == "log") {
                 println!("{}:\n{}", entry.path().display(), std::fs::read_to_string(entry.path()).unwrap_or_default());
             }
@@ -282,5 +287,5 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
     }
     left.unwrap();
     #[cfg(windows)]
-    a_second_launch_goes_to_the_first(home.path(), &emission, &site, &_asked);
+    a_second_launch_goes_to_the_first(home, &emission, &site, &_asked);
 }

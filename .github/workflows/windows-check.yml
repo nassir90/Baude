@@ -54,6 +54,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --locked -p baude-pipe
       - run: "cargo test --locked -p client-core --lib -- lines:: emission::"
+        if: ${{ !cancelled() }}
 
   watched:
     name: A page watched on Windows
@@ -71,6 +72,8 @@ jobs:
           export BAUDE_TEST_PICTURES="$(cygpath -w "$RUNNER_TEMP/pictures")"
           export BAUDE_TEST_EMISSION="$(cygpath -w "$PWD/target/debug/emission-gpui.exe")"
           cargo test --locked -p baude-daemon --test watched_browser --test serve -- --nocapture --test-threads=1
+      - run: cargo test --locked -p daemon-core --lib -- a_peek
+        if: ${{ !cancelled() }}
       # (what the watcher was sent)
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}

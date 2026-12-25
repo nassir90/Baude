@@ -4015,6 +4015,34 @@ pub(crate) fn resolve_asks(
 mod tests {
     use super::*;
 
+    /// The first picture an Emission sends is what a peek has, whatever it says before; none when it goes without one,
+    /// or nothing's there.
+    #[test]
+    fn a_peek_is_the_first_picture_sent() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.sock");
+        tokio::runtime::Runtime::new().unwrap().block_on(async {
+            let mut emission = crate::platform::LocalListener::bind(&path).unwrap();
+            let peek = |path: &Path| {
+                let path = path.to_owned();
+                tokio::task::spawn_blocking(move || watch_frame(&path))
+            };
+            let asked = peek(&path);
+            let mut client = BufReader::new(emission.accept().await.unwrap());
+            let mut ask = String::new();
+            client.read_line(&mut ask).await.unwrap();
+            assert_eq!(serde_json::from_str::<Value>(&ask).unwrap()["op"], "watch");
+            client.write_all(b"{\"state\":{}}\n{\"jpeg\":\"abc\",\"w\":240,\"h\":150}\n").await.unwrap();
+            let got = asked.await.unwrap().unwrap();
+            assert_eq!((got.jpeg.as_str(), got.w, got.h), ("abc", Some(240.into()), Some(150.into())));
+            let asked = peek(&path);
+            drop(emission.accept().await.unwrap());
+            assert!(asked.await.unwrap().is_none());
+            assert!(peek(&dir.path().join("none.sock")).await.unwrap().is_none());
+        });
+    }
+
     #[test]
     fn permission_mode_idle_stopping_and_pending_gate() {
         let mut session = Session::default();

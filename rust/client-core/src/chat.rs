@@ -122,6 +122,19 @@ impl ChildDrafts {
         self.0.iter().find(|(_, d)| &d.chat == chat).map(|(p, _)| p.clone())
     }
 
+    /// old is new from now on (the same chat, its host known by another id): as a parent, and as a child.
+    pub fn renamed(&mut self, old: &HostItem, new: &HostItem) {
+        if let Some(draft) = self.0.remove(old) {
+            self.0.insert(new.clone(), draft);
+        }
+        for draft in self.0.values_mut() {
+            if draft.chat == *old {
+                draft.chat = new.clone();
+                draft.child.host = new.host.clone();
+            }
+        }
+    }
+
     pub fn account_selected(&mut self, chat: &HostItem, id: &str) {
         if let Some(saved) = self.0.values_mut().find(|d| &d.chat == chat) {
             saved.child.account = Some(id.to_owned());
@@ -195,6 +208,13 @@ impl<T: AsRef<str>> DraftCache<T> {
 
     pub fn iter(&self) -> impl Iterator<Item = &(HostItem, T)> {
         self.0.iter()
+    }
+
+    /// What's written for old, new's from now on (the same chat, its host known by another id).
+    pub fn renamed(&mut self, old: &HostItem, new: &HostItem) {
+        if self.get(new).is_none() && let Some((key, _)) = self.0.iter_mut().rfind(|(key, _)| key == old) {
+            *key = new.clone();
+        }
     }
 }
 
@@ -1677,6 +1697,20 @@ mod child_draft_tests {
     }
 
     #[test]
+    fn a_chat_whose_hosts_known_by_another_id_keeps_what_was_written() {
+        let at = |host: &str, id: &str| HostItem { host: host.into(), id: id.into() };
+        let mut drafts = DraftCache::default();
+        drafts.insert(at("old", "a"), "half a thought");
+        drafts.insert(at("old", "b"), "another");
+        drafts.renamed(&at("old", "a"), &at("new", "a"));
+        assert_eq!((drafts.get(&at("new", "a")), drafts.get(&at("old", "a"))), (Some(&"half a thought"), None));
+        // (never over what's written there already)
+        drafts.insert(at("new", "b"), "newer");
+        drafts.renamed(&at("old", "b"), &at("new", "b"));
+        assert_eq!(drafts.get(&at("new", "b")), Some(&"newer"));
+    }
+
+#[test]
     fn draft_cache_keeps_the_last_200_nonempty_chats_by_host() {
         let mut drafts = DraftCache::default();
         for n in 0..200 {

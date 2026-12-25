@@ -718,6 +718,17 @@ impl Shell {
         }
     }
 
+    /// What's on its way to old, or back from it, is new's (the same chat, its host known by another id).
+    pub(super) fn outgoing_renamed(&mut self, old: &HostItem, new: &HostItem) {
+        let put = |item: &mut HostItem| if item == old { *item = new.clone() };
+        for m in self.outbox.iter_mut().chain(self.coming_back.iter_mut().map(|b| &mut b.message)) {
+            if let To::Chat(chat) = &mut m.to { put(chat) }
+            if let Some((chat, _)) = &mut m.with.reply { put(chat) }
+            if let Some(chat) = &mut m.with.home { put(chat) }
+        }
+        self.put_in_box.iter_mut().filter_map(|b| b.owner.as_mut()).for_each(put);
+    }
+
     /// A message back in the box it was written in, with what went with it, after anything written there since.
     pub(super) fn give_back(&mut self, m: Message<Parts>, why: Option<String>, cx: &mut Context<Self>) {
         if m.hearing() {

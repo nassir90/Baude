@@ -437,17 +437,41 @@ fn drawn_text(markdown: &str) -> String {
     use pulldown_cmark::{Event, Parser, Tag, TagEnd};
     let mut out = String::new();
     let mut in_picture = false;
+    let mut html = String::new();
     for event in Parser::new(markdown) {
         match event {
             Event::Start(Tag::Image { .. }) => in_picture = true,
             Event::End(TagEnd::Image) => in_picture = false,
             Event::Text(_) | Event::Code(_) if in_picture => {}
             Event::Text(t) | Event::Code(t) => out.push_str(&t),
+            Event::InlineHtml(t) => out.push_str(&html_words(&t)),
+            // (told a line at a time)
+            Event::Html(t) => html.push_str(&t),
+            Event::End(TagEnd::HtmlBlock) => out.push_str(&html_words(&std::mem::take(&mut html))),
             Event::SoftBreak | Event::HardBreak => out.push('\n'),
             Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::CodeBlock) => out.push('\n'),
             _ => {}
         }
     }
+    out
+}
+
+/// What's seen of something in <>s: all of it when it isn't HTML's own (a <path>), else only what's between its tags.
+fn html_words(raw: &str) -> String {
+    if !gpui_kit::text::is_html(raw) {
+        return raw.to_owned();
+    }
+    let mut out = String::new();
+    let mut rest = raw;
+    while let Some(at) = rest.find('<') {
+        out.push_str(&rest[..at]);
+        let close = if rest[at..].starts_with("<!--") { "-->" } else { ">" };
+        match rest[at..].find(close) {
+            Some(end) => rest = &rest[at + end + close.len()..],
+            None => return out,
+        }
+    }
+    out.push_str(rest);
     out
 }
 
@@ -497,6 +521,8 @@ mod tests {
     fn a_links_target_and_marks_arent_counted() {
         assert_eq!(count("see [docs](https://x/login) then **login**", "login"), 1);
         assert_eq!(drawn_text("![the login page](login.png)\n\nIts login").trim(), "Its login");
+        assert_eq!(count("put <login> in <b title=\"login\">login</b>", "login"), 2);
+        assert_eq!(count("<div class=\"login\">\n<!-- the\nlogin --> the login\n</div>", "login"), 1);
     }
 
     #[test]

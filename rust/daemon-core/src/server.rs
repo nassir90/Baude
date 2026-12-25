@@ -214,8 +214,6 @@ pub(crate) fn off_lock(
     });
 }
 
-/// How many times a subscribe's answer is made again off the host's lock before it's made under it.
-const REMADE: usize = 2;
 /// How often the menu bar's item is looked at with no app connected.
 const MENU_LOOK: Duration = Duration::from_secs(2);
 pub(crate) const PING: Duration = Duration::from_secs(constants::PING_S as u64);
@@ -1279,7 +1277,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     listing.extend(crate::plain_chats::listings().into_iter().filter(|l| !have.contains(&l.id)));
                     let said = |s: &wire::Session| s.said.clone().flatten().and_then(|n| n.as_f64()).unwrap_or(0.0);
                     listing.sort_by(|a, b| said(b).total_cmp(&said(a)));
-                    let answer = |info: &Arc<wire::Info>, chats: &Arc<Vec<wire::Session>>, visible: &Option<Visible>| {
+                    let answer = |(info, visible): &(Arc<wire::Info>, Option<Visible>), chats: &Arc<Vec<wire::Session>>| {
                         let visible = visible.as_ref().map(|(readable, ours, others)| {
                             let sees = |id: &String| if ours.contains(id) { readable.contains(id) } else { *others };
                             chats.iter().map(|s| &s.id).filter(|id| sees(id)).cloned().collect()
@@ -1291,34 +1289,17 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                     };
                     // (the same as the last published: that one, shared with every head that's been told it, not a copy
                     // for each to keep)
-                    let mut listing = if listing == *seen { seen.clone() } else { Arc::new(listing) };
-                    // (sent under the lock, as the look publishes: a look that's published a newer listing since (this
-                    // head among those it told) answered with that, never this older one after it; and only what the
-                    // rules let it see now, whatever they let it as this was made. Made again off the lock where it's
-                    // not that any more, and under it only if it still isn't after REMADE times. What it read isn't
-                    // kept as the last published: every other subscribe going on took it for a newer one, and made its
-                    // whole answer again under the lock; and a look that found the same told no one else of it)
-                    let (mut info_now, mut visible, mut seen, mut tries) = (shown_info, visible, seen, 0);
-                    let (answered, _server) = loop {
-                        let answered = answer(&info_now, &listing, &visible);
-                        let server = host.lock().unwrap();
+                    let listing = if listing == *seen { seen.clone() } else { Arc::new(listing) };
+                    let now = |server: &Server| {
                         let info = server.last_info.as_ref().unwrap_or(&info);
-                        let now = (crate::selfupdate::info_shown(&server, conn, info), may_see(&server));
-                        let newer = !Arc::ptr_eq(&server.last_sessions, &seen);
-                        if newer {
-                            listing = server.last_sessions.clone();
-                            seen = listing.clone();
-                        }
-                        if !newer && now.0 == info_now && now.1 == visible {
-                            break (answered, server);
-                        }
-                        (info_now, visible) = now;
-                        if tries == REMADE {
-                            break (answer(&info_now, &listing, &visible), server);
-                        }
-                        tries += 1;
+                        (server.last_sessions.clone(), (crate::selfupdate::info_shown(server, conn, info), may_see(server)))
                     };
-                    let (lines, shown) = answered;
+                    let ((lines, shown), mut server, unpublished) =
+                        crate::subscribed::settled(|| host.lock().unwrap(), now, (listing, seen, (shown_info, visible)), answer);
+                    // (not kept as the last published: every other subscribe going on took it for a newer one, and made
+                    // its whole answer again under the lock. The next look tells every app instead, this one too should
+                    // the chats be back as they were by then)
+                    server.dirty |= unpublished;
                     let mut lines = lines.into_iter();
                     if let Some(first) = lines.next() {
                         let _ = tx.send_whole(first, changes.then_some(shown));

@@ -71,7 +71,15 @@ fn every_app_ends_up_with_the_chats_as_they_are() {
     let (done, over) = (std::sync::atomic::AtomicBool::new(false), std::sync::atomic::Ordering::SeqCst);
     let last: BTreeMap<String, String> =
         (0..CHATS).map(|n| (id(n), (0..RENAMES).rev().find(|r| r % CHATS == n).map_or(format!("Chat {n}"), |r| format!("Renamed {r}")))).collect();
+    /// (the apps told to stop however this ends: one that failed would leave them asking for ever)
+    struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+    impl Drop for Stop<'_> {
+        fn drop(&mut self) {
+            self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
     std::thread::scope(|scope| {
+        let _stop = Stop(&done);
         for _ in 0..APPS {
             scope.spawn(|| {
                 let mut app = App::open(&socket);
@@ -99,6 +107,5 @@ fn every_app_ends_up_with_the_chats_as_they_are() {
             assert_ne!(ask(&mut stream, &mut reader, &line)["op"], "error");
             std::thread::sleep(Duration::from_millis(40));
         }
-        done.store(true, over);
     });
 }

@@ -1069,23 +1069,20 @@ impl Paragraph {
             .map(|text_node| {
                 let mut text = text_node.text.to_string();
                 for (range, style) in &text_node.marks {
-                    // (a look over all of it goes round the looks already there)
-                    let whole = *range == (0..text_node.text.len());
-                    let inside = |text: &str| if whole { text.to_owned() } else { text_node.text[range.clone()].to_owned() };
                     if style.bold {
-                        text = format!("**{}**", inside(&text));
+                        text = format!("**{}**", &text_node.text[range.clone()]);
                     }
                     if style.italic {
-                        text = format!("*{}*", inside(&text));
+                        text = format!("*{}*", &text_node.text[range.clone()]);
                     }
                     if style.strikethrough {
-                        text = format!("~~{}~~", inside(&text));
+                        text = format!("~~{}~~", &text_node.text[range.clone()]);
                     }
                     if style.code {
-                        text = format!("`{}`", inside(&text));
+                        text = format!("`{}`", &text_node.text[range.clone()]);
                     }
                     if let Some(link) = &style.link {
-                        text = format!("[{}]({})", inside(&text), link.url);
+                        text = format!("[{}]({})", &text_node.text[range.clone()], link.url);
                     }
                 }
 

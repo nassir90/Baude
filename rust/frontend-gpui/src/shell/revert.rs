@@ -26,7 +26,7 @@ pub(super) struct Reverting {
 impl Shell {
     pub(super) fn can_revert(&self) -> bool {
         !client_core::main_menu::active_elsewhere(self.current())
-            && self.may_write()
+            && self.current_owned()
             && !self.reverting.as_ref().is_some_and(|r| r.asked)
     }
 

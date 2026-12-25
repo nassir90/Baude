@@ -109,7 +109,7 @@ impl RowFacts {
             taken_up: chat.taken_up != Some(false),
             top: depth == 0,
             can: access::can(chat),
-            keeps: crate::operators::mine(app, chat.operator.as_ref().and_then(Option::as_deref)) || access::has(app, &item.host, Level::HostWrite),
+            keeps: access::owns(app, item),
             starts: access::has(app, &item.host, Level::BaudeWrite),
             runs: access::has(app, &item.host, Level::HostWrite),
             // (claude's, codex's: not Apple's or a local MLX model)

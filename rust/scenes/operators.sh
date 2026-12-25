@@ -94,6 +94,34 @@ at studio 'Studio {"op":"access_set","who":"operator:'"$mina"'","level":"baude_r
 at desk 'Desk {"op":"access_set","who":"operator:'"$ada"'","level":"baude_write"}' 'Desk {"op":"access_set","who":"operator:'"$mina"'","level":"baude_read"}' >/dev/null
 at loft 'Loft {"op":"access_set","who":"operator:'"$ada"'","level":"baude_read"}' >/dev/null
 
+# What's been used on each machine these two months, and this last hour (made up): its telemetry's own files.
+spent() {  # HOST OPERATOR=TOKENS_A_TURN…
+    /usr/bin/python3 -I - "$box/$1/server/telemetry/events" "$@" <<'P'
+import datetime, json, os, random, sys, time
+folder, host, *who = sys.argv[1:]
+os.makedirs(folder, exist_ok=True)
+now, r = time.time(), random.Random(host)
+def turn(at, operator, tokens, seconds, n):
+    day = datetime.date.fromtimestamp(at).isoformat()
+    row = {"at": round(at, 3), "app": "host", "kind": "turn_ended", "host": host, "session": "past", "turn": f"{host}-{n}", "operator": operator,
+           "model": "claude-opus-5-6", "seconds": round(seconds, 1), "tokens_input": int(tokens * .7), "tokens_out": int(tokens * .3)}
+    open(f"{folder}/{day}.jsonl", "a").write(json.dumps(row) + "\n")
+n = 0
+for operator, each in (w.split("=") for w in who):
+    each = float(each)
+    for day in range(60, 0, -1):
+        if datetime.date.fromtimestamp(now - day * 86400).weekday() > 4 and r.random() < .7: continue
+        for _ in range(r.randint(2, 7)):
+            n += 1; turn(now - day * 86400 + r.uniform(-9000, 9000), operator, each * r.uniform(.4, 2), r.uniform(60, 900), n)
+    at = now - 3500
+    while at < now - 60:
+        seconds = r.uniform(60, 420); at += seconds
+        if at < now: n += 1; turn(at, operator, each * seconds / 400 * r.uniform(.5, 1.5), seconds, n)
+        at += r.uniform(30, 700)
+P
+}
+spent studio "$ada=42000" "$sam=16000"; spent desk "$sam=38000" "$ada=9000"; spent loft "$mina=21000"
+
 # Each one's chats, started on their own machine.
 seed() { (as "$1" "$target/seed-scenes" "$box/$1/run/host.sock" "$box/$1.json") 2>>"$box/seed-$1.log" || cat "$box/seed-$1.log" >&2; }
 for h in studio desk loft; do /usr/bin/python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); print(json.dumps({"folders": d["folders"], "chats": d["hosts"][sys.argv[2]], "answers": {}}))' "$root/scenes/operators.json" "$h" >"$box/$h.json"; done

@@ -15,7 +15,7 @@ use client_core::{
 };
 use gpui::{
     AnyElement, AppContext, Context, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement, Styled, Window, div, img, prelude::FluentBuilder, px,
+    Styled, Window, div, img, prelude::FluentBuilder, px,
 };
 use gpui_kit::{Disableable, input::Input};
 
@@ -686,6 +686,11 @@ impl Shell {
     pub(super) fn reads_host(&self) -> bool {
         use client_core::access::{Level, has};
         self.view.selected_chat.as_ref().is_none_or(|item| self.network.read(|app| has(app, &item.host, Level::HostRead)))
+    }
+
+    /// Whether the chat in front is mine to rewind: a Write share isn't enough (access::owns).
+    pub(super) fn current_owned(&self) -> bool {
+        self.view.selected_chat.as_ref().is_none_or(|item| self.network.read(|app| client_core::access::owns(app, item)))
     }
 
     pub(super) fn may_write(&self) -> bool {

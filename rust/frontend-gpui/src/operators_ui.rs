@@ -134,7 +134,7 @@ pub struct OperatorsUi {
 /// What a picker's option does.
 type Pick<T> = Rc<dyn Fn(&mut T, &mut Window, &mut Context<T>)>;
 
-struct Choice<T> {
+pub struct Choice<T> {
     label: String,
     /// What it means, under it.
     note: Option<String>,
@@ -735,9 +735,8 @@ pub trait OperatorsOps: HostPagesHost {
         };
         let Place::Chat { item, .. } = place else { return div().into_any_element() };
         let (item, roster) = (item.clone(), self.roster());
-        let (chat, host) = self.res_network().read(|app| (app.session(&item).cloned(), app.hosts.remotes.get(&item.host).and_then(|r| r.label()).unwrap_or(&state.wire.host).to_owned()));
-        // (whoever may write to a chat may share it, as far as its host lets them: it says)
-        let editable = state.wire.editable || chat.as_ref().is_none_or(|c| access::can(c) == Shared::Write);
+        let (chat, owns, host) = self.res_network().read(|app| (app.session(&item).cloned(), access::owns(app, &item), app.hosts.remotes.get(&item.host).and_then(|r| r.label()).unwrap_or(&state.wire.host).to_owned()));
+        let editable = state.wire.editable || owns;
         let mut shares = state.shares(&roster);
         if let Some(who) = adding.filter(|a| !shares.iter().any(|(w, ..)| w == a)) {
             let person = match &who {

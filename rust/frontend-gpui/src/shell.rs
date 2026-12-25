@@ -2832,7 +2832,7 @@ impl Shell {
         if keep.is_none() {
             self.collapse_room = None;
         }
-        use client_core::history::{self, ChatBlock};
+        use client_core::history;
         use std::sync::Arc;
         let blocks = &self.history.blocks;
         let anew = keep.is_none();

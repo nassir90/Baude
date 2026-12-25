@@ -473,6 +473,13 @@ pub fn may(app: &AppState, item: &HostItem) -> Shared {
     app.session(item).map_or(Shared::Write, can)
 }
 
+/// Whether a chat is whoever's at this app: they started it and may still start chats there, or they have Host Write.
+/// Sharing it, moving it, rewinding it and deleting it are its owner's; a Write share isn't enough.
+pub fn owns(app: &AppState, item: &HostItem) -> bool {
+    let started = || app.session(item).is_none_or(|c| crate::operators::mine(app, c.operator.as_ref().and_then(Option::as_deref)));
+    has(app, &item.host, Level::HostWrite) || (has(app, &item.host, Level::BaudeWrite) && started())
+}
+
 /// Whether whoever's at this app has at least this level on a host, as the host last said. One that hasn't said (an
 /// older host, one just reached) isn't held back: it refuses what it won't do, with why.
 pub fn has(app: &AppState, host: &str, level: Level) -> bool {

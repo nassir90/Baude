@@ -1112,17 +1112,18 @@ fn restored(
 }
 
 /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
-fn dispatch(host: &Host, conn: u64, msg: Value) -> Dispatch {
-    dispatch_as(host, conn, msg, false)
+fn dispatch(host: &Host, conn: u64, msg: Value, decoded: Decoded) -> Dispatch {
+    dispatch_as(host, conn, msg, decoded, false)
 }
 
+/// A line as the request it is, or why it isn't one.
+type Decoded = Result<Request, NotARequest>;
+
 /// (a line as a client sent it, any JSON: decoded here / the wire's line, as it's written)
-fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
+fn dispatch_as(host: &Host, conn: u64, msg: Value, decoded: Decoded, restored: bool) -> Dispatch {
     if msg["op"] == "ping" {
         return Dispatch::Continue;
     }
-    // (decoded before the host's lock is taken: a request's typing needs none of its state)
-    let decoded = Request::decode(&msg);
     let mut server = host.lock().unwrap();
     let mut request = match decoded {
         Ok(request) => request,
@@ -1483,7 +1484,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             crate::phones::answer(&mut server, conn, a);
             None
         }
-        Request::Multiplex(m) => multiplex(&mut server, conn, m),
+        Request::Multiplex(m) => multiplex(server.connections[&conn].tx.answerer(), &server.checkout, m),
         Request::TaskReport(_) | Request::TaskAsk(_) => {
             crate::tasks::script_op(&mut server, conn, &request)
         }
@@ -1504,13 +1505,12 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
 }
 
 /// A Bot's terminal tools' request: Multiplex's terminals here, on a thread of its own.
-fn multiplex(server: &mut Server, conn: u64, asked: &wire::Multiplex) -> Option<baude_wire::Outgoing> {
+pub(crate) fn multiplex(answerer: crate::outbox::Answerer, checkout: &Path, asked: &wire::Multiplex) -> Option<baude_wire::Outgoing> {
     let req = asked.req.clone();
     let (Some(bot), Some(call)) = (asked.bot.clone().filter(|b| !b.id.is_empty()), asked.call.clone()) else {
         return Some(failed(req, "multiplex needs a Bot (its id) and a call").into());
     };
-    let answerer = server.connections.get(&conn)?.tx.answerer();
-    let checkout = server.checkout.clone();
+    let checkout = checkout.to_path_buf();
     tokio::spawn(async move {
         let got =
             tokio::task::spawn_blocking(move || crate::multiplex::call(&call, Some(&bot), &checkout))
@@ -1702,12 +1702,14 @@ where
                     crate::pictures::copied(&host, conn, &request).await;
                 }
                 let (op, began) = (message["op"].as_str().unwrap_or_default().to_owned(), std::time::Instant::now());
-                if own && (crate::chats::read(&host, &answerer, &message) || crate::terminal::own(&host, &answerer, conn, &message)) {
+                // (decoded before the host's lock is taken: a request's typing needs none of its state)
+                let decoded = Request::decode(&message);
+                if own && decoded.as_ref().is_ok_and(|request| crate::reads::answered(&host, &answerer, conn, request)) {
                     crate::ownwatch::op(&op, began.elapsed().as_secs_f64());
                     continue;
                 }
                 own &= op != "hello" || message["as"].is_null() && message["task"].is_null();
-                let mut next = dispatch(&host, conn, message);
+                let mut next = dispatch(&host, conn, message, decoded);
                 // (what was fetched or copied for it above let go of: only these requests have any)
                 if matches!(op.as_str(), "start" | "inbox_raise" | "inbox_revise" | "task_report") {
                     host.fixed.ahead.done(conn);
@@ -1719,7 +1721,8 @@ where
                         .await
                         .unwrap_or(Ok(None));
                     next = if restored(&host, conn, &msg, &sid, &cwd, got) {
-                        dispatch_as(&host, conn, msg, true)
+                        let decoded = Request::decode(&msg);
+                        dispatch_as(&host, conn, msg, decoded, true)
                     } else {
                         Dispatch::Continue
                     };

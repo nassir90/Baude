@@ -1,0 +1,109 @@
+/* the side panel: beside the chat, slid open and shut (180 ms, ease-out cubic), its edge dragged */
+.baude-window { grid-template-columns: 250px minmax(0, 1fr) auto; grid-template-areas: "bar bar bar" "side main panel"; }
+.side-panel { grid-area: panel; position: relative; min-width: 0; min-height: 0; }
+.side-panel:not(.open, .moves) { visibility: hidden; }
+.side-panel.moves { transition: width 180ms cubic-bezier(0.215, 0.61, 0.355, 1); overflow: hidden; }
+.side-panel-column { height: 100%; display: flex; flex-direction: column; gap: 8px; padding: 0 8px 8px; overflow: hidden; }
+.panel-toggle.open button { background: color-mix(in srgb, currentColor 12%, transparent); }
+.split-edge { position: absolute; top: 0; bottom: 0; width: 12px; z-index: 2; cursor: col-resize; touch-action: none; }
+.split-edge.right { left: -6px; }
+.split-edge.left { right: -6px; }
+@media (prefers-reduced-motion: reduce) { .side-panel.moves { transition: none; } }
+
+/* its pages' buttons, sharing the row, each its icon over its name */
+.panel-switcher { flex: none; display: flex; overflow-x: auto; padding: 2px 6px 4px; scrollbar-width: none; }
+.panel-tab { flex: 1 0 32px; min-width: 32px; display: flex; flex-direction: column; align-items: center; gap: 2px;
+    padding: 4px; font-weight: normal; }
+.panel-tab-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    font-size: calc(var(--font-caption) * 0.88); line-height: 1.2; }
+.panel-tab[aria-selected=true] { background: color-mix(in srgb, currentColor 10%, transparent); }
+.chat-tab { display: none; }
+.side-panel-page { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+/* a page's list: its rows in a card, as wide and tall on every page */
+.panel-stack { position: relative; flex: 1; min-height: 0; overflow: hidden; }
+.panel-list { position: absolute; inset: 0; overflow-y: auto; padding: 10px calc(10px + var(--gap-inside)) 10px 10px;
+    display: flex; flex-direction: column; gap: 8px; }
+.panel-list > * { flex: none; }
+.panel-list.covered { visibility: hidden; }
+.panel-rows { list-style: none; margin: 0; padding: 0; }
+.panel-row + .panel-row { border-top: 1px solid var(--baude-rule); }
+.panel-line { position: relative; display: flex; align-items: center; gap: 12px; min-height: 58px; padding: 4px 12px; }
+.panel-row:has(.row-press) .panel-line:hover { background: color-mix(in srgb, currentColor 4%, transparent); }
+.panel-row.finished .panel-line > :not(.panel-buttons, .tree-lines) { opacity: 0.75; }
+.panel-row.finished .panel-sub { opacity: 1; }
+.panel-words { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.row-press { all: unset; cursor: pointer; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row-press::after { content: ""; position: absolute; inset: 0; }
+.row-press:focus-visible { outline: none; }
+.row-press:focus-visible::after { outline: 2px solid var(--libadwaita-accent_color); outline-offset: -2px; border-radius: 6px; }
+.panel-sub { font-size: var(--font-caption); opacity: 0.8; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.panel-buttons { position: relative; z-index: 1; flex: none; display: flex; align-items: center; gap: 2px; }
+.panel-empty { padding: 24px 12px; text-align: center; color: color-mix(in srgb, currentColor 75%, transparent); }
+.row-mark { display: inline-flex; opacity: 0.7; }
+.row-mark.done { color: var(--libadwaita-success_color); opacity: 1; }
+.row-mark.failed { color: var(--libadwaita-error_color); opacity: 1; }
+.row-goes { display: inline-flex; opacity: 0.7; }
+/* a nested row's lines from those that started it: a step in for each, the last with a corner across to it */
+.tree-lines { flex: none; align-self: stretch; margin: -4px -4px -4px 0; display: flex; color: color-mix(in srgb, currentColor 30%, transparent); }
+.tree-lines i { position: relative; width: 18px; }
+.tree-lines i::before { content: ""; position: absolute; left: 8px; top: 0; height: 0; border-left: 1px solid; }
+.tree-lines i.to::before { height: 50%; }
+.tree-lines i.on::before { height: 100%; }
+.tree-lines i.to::after { content: ""; position: absolute; left: 8px; right: -2px; top: 50%; border-top: 1px solid; }
+.artifact-icon { display: inline-flex; color: var(--libadwaita-accent_color); }
+.link-pill { padding: 5px 14px; border-radius: 8px; font-weight: 700; color: inherit; text-decoration: none;
+    background: color-mix(in srgb, currentColor 10%, transparent); }
+.link-pill:hover { background: color-mix(in srgb, currentColor 15%, transparent); }
+.finished-head { align-self: flex-start; display: inline-flex; align-items: center; gap: 2px; padding: 2px; font-weight: normal; }
+.finished-head:hover { background: none; }
+.finished-arrow { display: inline-flex; opacity: 0.75; }
+.finished-arrow.open { opacity: 0; transform: rotate(90deg); }
+.finished-head:hover .finished-arrow, .finished-head:focus-visible .finished-arrow { opacity: 0.75; }
+.process-body { display: flex; flex-direction: column; gap: 8px; padding: 12px; }
+.panel-row .process-body { border-top: 1px solid var(--baude-rule); background: color-mix(in srgb, currentColor 2.5%, transparent); }
+.process-body .code-wrap { margin: 0; }
+.panel-row .process-body .code-wrap { max-height: 50vh; }
+.panel-toast { position: absolute; bottom: 16px; left: 0; right: 0; display: flex; justify-content: center; pointer-events: none; }
+.panel-toast span { padding: 8px 14px; border-radius: 18px; background: var(--libadwaita-dialog_bg_color); border: 1px solid var(--baude-rule); }
+
+/* a subagent's own chat, inset as the main one */
+.agent-talk { display: flex; flex-direction: column; overflow: hidden; }
+
+/* a row's own page, and the row going up to be its header */
+.panel-detail { position: absolute; inset: 0; display: flex; flex-direction: column; }
+.page-head { flex: none; display: flex; align-items: center; gap: 6px; min-height: 52px; padding: 6px 12px 6px 15px; }
+.page-head .panel-words { margin-left: 6px; }
+.page-title { margin: 0; font-size: 1em; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.page-body { flex: 1; min-height: 0; overflow-y: auto; margin: 6px 6px 0 0; }
+@keyframes panel-up { to { transform: translateY(calc(-1 * var(--row-top) - 58px)); } }
+@keyframes panel-down { to { transform: translateY(100vh); } }
+@keyframes panel-away { 60%, to { opacity: 0; } }
+@keyframes panel-head { from { transform: translateY(var(--row-top)); opacity: 0; } 40% { opacity: 0; } }
+@keyframes panel-body { from { clip-path: inset(0 0 100% 0); transform: translateY(var(--row-top)); } to { clip-path: inset(0); } }
+.opening { --panel-ease: cubic-bezier(0.215, 0.61, 0.355, 1); --panel-way: normal; }
+.closing { --panel-ease: cubic-bezier(0.55, 0.055, 0.675, 0.19); --panel-way: reverse; }
+:is(.opening, .closing) :is(.goes-up, .goes-down, .is-it, .page-head, .page-body) {
+    animation: 260ms var(--panel-ease) var(--panel-way) both; pointer-events: none; }
+/* (its rows gone, their card would be left there empty) */
+:is(.opening, .closing) .panel-list .boxed-list { background: none; border-color: transparent; box-shadow: none; }
+:is(.opening, .closing) .goes-up { animation-name: panel-up; }
+:is(.opening, .closing) .goes-down { animation-name: panel-down; }
+:is(.opening, .closing) .is-it { animation-name: panel-away; }
+:is(.opening, .closing) .page-head { animation-name: panel-head; }
+:is(.opening, .closing) .page-body { animation-name: panel-body; }
+
+/* a phone's: the chat's pages, one at a time, their buttons along the foot */
+@media (max-width: 700px) {
+    .baude-window { grid-template-columns: minmax(0, 1fr); grid-template-areas: "bar" "main"; }
+    .panel-toggle, .side-panel { display: none; }
+    .baude-window.has-pages { grid-template-rows: var(--gap-bar) minmax(0, 1fr) auto; grid-template-areas: "bar" "main" "pages"; }
+    .has-pages .side-panel:is(aside) { display: contents; visibility: visible; }
+    .has-pages .side-panel-column { display: contents; }
+    .has-pages .panel-switcher { grid-area: pages; padding: 4px 6px; }
+    .has-pages .side-panel-page { grid-area: main; padding: 0 4px; }
+    .has-pages .chat-tab { display: flex; }
+    .panel-tab { min-height: 48px; justify-content: center; }
+    .has-pages:has(.side-panel.open) .baude-main { display: none; }
+    .split-edge { display: none; }
+}

@@ -34,7 +34,7 @@ pub async fn open(
         *copied = false;
         Ok(())
     };
-    let (attached, read) = tokio::join!(client.attach_only(&chat.id, false), reading);
+    let (attached, read) = futures_util::join!(client.attach_only(&chat.id, false), reading);
     ChatOpenError::check(attached, read)
 }
 

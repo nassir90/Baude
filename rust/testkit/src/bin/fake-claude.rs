@@ -288,6 +288,8 @@ impl Fake {
         self.out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": resp}}));
         let s = self.session.clone();
         match sub {
+            "stop_task" => self.out(json!({"type": "system", "subtype": "task_notification", "task_id": req["task_id"], "status": "stopped",
+                "summary": "Stopped", "output_file": "", "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s})),
             "set_permission_mode" => {
                 self.mode = req["mode"].as_str().unwrap_or("default").to_owned();
                 self.out(json!({"type": "system", "subtype": "status", "status": null, "permissionMode": req["mode"], "session_id": s}));

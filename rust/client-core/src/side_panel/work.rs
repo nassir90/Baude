@@ -1016,6 +1016,11 @@ impl Subagents {
         }
     }
 
+    /// The subagent whose page is open, by its Agent call.
+    pub fn shown(&self) -> Option<&str> {
+        self.shown.as_ref().map(|shown| shown.tool_use_id.as_str())
+    }
+
     /// What the transcript shown is held as, once its file's known: whoever shows it holds on to it (Network::chat_opened)
     /// and lets it go after (chat_left).
     pub fn item(&self) -> Option<&HostItem> {
@@ -1423,15 +1428,20 @@ async fn fetch_whole<F: Future<Output = Result<SubagentsReply, Error>>>(
     }).await.map(drop)
 }
 
-/// The last 6000 bytes of a process's output, through its host (told::output_tail), else from this machine.
+/// The last 6000 bytes of a process's output, through its host (told::output_tail), else from this machine (a browser
+/// has no files of its own: nothing).
 pub async fn output_tail(client: Option<&Client>, session: &str, path: &str) -> String {
     let told = match client {
         Some(client) => super::told::output_tail(client, session, path).await,
         None => None,
     };
-    told.unwrap_or_else(|| local_tail(path, super::told::TAIL))
+    #[cfg(not(target_arch = "wasm32"))]
+    return told.unwrap_or_else(|| local_tail(path, super::told::TAIL));
+    #[cfg(target_arch = "wasm32")]
+    told.unwrap_or_default()
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn local_tail(path: &str, limit: u64) -> String {
     use std::io::{Read, Seek, SeekFrom};
     let Ok(mut file) = std::fs::File::open(path) else {

@@ -1049,8 +1049,8 @@ fn tree_view(
     let home = page.elsewhere.as_ref().map_or_else(|| std::env::var("HOME").ok(), |e| e.home.clone());
     for (i, r) in rows.iter().enumerate() {
         let path = r.entry.path.clone();
-        let lines = tree::Geometry::branch(&r.passing, r.last, r.open && r.has_open_children, core::THUMB as f32 / 2.)
-            .segments(tree::ROW, line);
+        let lines = tree::Geometry::branch(&r.passing, r.last, r.open && r.has_open_children, core::THUMB as f32 / 2.);
+        let lines = tree::drawn(&lines, tree::ROW, line);
         let name = r.entry.name.clone();
         let face: AnyElement = if r.entry.is_dir {
             icon(icon_asset(core::folder_icon(r.open)))

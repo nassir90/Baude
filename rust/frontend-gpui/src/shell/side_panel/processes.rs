@@ -139,9 +139,7 @@ fn rows_of(
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     lists::with(this, cx, |chat, _, _| {
-                        if !chat.procs_open.remove(&tid) {
-                            chat.procs_open.insert(tid.clone());
-                        }
+                        chat.toggle_process(&tid);
                     });
                     cx.notify();
                 }))
@@ -179,9 +177,7 @@ fn rows_of(
                 .when(live, |el| {
                     el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         lists::with(this, cx, |chat, _, _| {
-                            if !chat.procs_open.remove(&tid) {
-                                chat.procs_open.insert(tid.clone());
-                            }
+                            chat.toggle_process(&tid);
                         });
                         cx.notify();
                     }))

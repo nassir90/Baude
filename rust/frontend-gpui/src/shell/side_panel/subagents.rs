@@ -8,8 +8,8 @@ use client_core::{
     copy::say,
     side_panel::{
         Page,
-        rows::{FINISHED, Mark, Row, fold},
-        work::describe,
+        kept::AgentHead,
+        rows::{FINISHED, Row, fold},
     },
 };
 use gpui::{
@@ -121,25 +121,9 @@ pub fn render(
             }
         }
         let folded = fold(rows, &chat.agents_clock, now);
-        let detail = chat.agent_shown.clone().map(|id| {
-            let mut task = chat.work.agent(&id).cloned().unwrap_or_default();
-            // (its numbers, where its stream and notes didn't give them: from its own transcript)
-            if !task.told_usage {
-                task.usage = chat.subagents.files.usage();
-            }
-            let status = chat.work.status(&task, listing).to_owned();
-            let index = folded.live.iter().position(|r| r.id == id).unwrap_or(0);
-            (
-                task.description
-                    .clone()
-                    .filter(|d| !d.is_empty())
-                    .unwrap_or_else(|| say("side_panel.subagent", &[])),
-                describe(&task, &status),
-                Mark::of(&status),
-                !chat.subagents.files.blocks().is_empty(),
-                index,
-                id,
-            )
+        let detail = chat.agent_head(listing, &chat.subagents.files).map(|head| {
+            let index = folded.live.iter().position(|r| r.id == head.id).unwrap_or(0);
+            (head, !chat.subagents.files.blocks().is_empty(), index)
         });
         (folded, chat.agents_finished, detail)
     });
@@ -183,7 +167,7 @@ pub fn render(
         }
         page
     };
-    let Some((title, info, mark, read, index, id)) = detail else {
+    let Some((AgentHead { id, title, info, mark }, read, index)) = detail else {
         if let Some((m, t)) = moving
             && !m.opening
         {

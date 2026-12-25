@@ -164,7 +164,7 @@ impl Shell {
                 if let Place::Page(chat) = &place
                     && let Some(chat) = self.side.lists.chats.get_mut(chat)
                 {
-                    chat.work.take_subagents(&chat.subagents.files);
+                    chat.lists.work.take_subagents(&chat.subagents.files);
                 }
                 self.agent_talk_take_in(&place, cx);
                 self.agent_panes_read(cx);

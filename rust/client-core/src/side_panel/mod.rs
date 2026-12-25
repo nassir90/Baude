@@ -15,6 +15,7 @@ pub mod files;
 pub mod git;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod memory;
+pub mod kept;
 pub mod rows;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod side_questions;
@@ -22,7 +23,6 @@ pub mod side_questions;
 pub mod signal;
 pub mod tasks;
 pub mod told;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod work;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -102,19 +102,18 @@ impl Page {
         }
     }
 
-    /// Its icon, by freedesktop name, then the name to fall back to where a theme hasn't the first (themed_icon).
-    pub fn icon(self) -> (&'static str, &'static str) {
+    /// Its icon, by its name in schema/icons.
+    pub fn icon(self) -> &'static str {
         match self {
-            Page::Memory => ("document-edit-symbolic", "document-edit-symbolic"),
-            Page::Browser => ("web-browser-symbolic", "web-browser-symbolic"),
-            Page::Tasks => ("alarm-symbolic", "alarm-symbolic"),
-            Page::Subagents => ("system-users-symbolic", "system-users-symbolic"),
-            Page::Processes => ("utilities-terminal-symbolic", "utilities-terminal-symbolic"),
-            Page::SideQuestions => ("dialog-question-symbolic", "dialog-question-symbolic"),
-            Page::Artifacts => ("globe-symbolic", "web-browser-symbolic"),
-            Page::Files => ("folder-symbolic", "folder-symbolic"),
-            Page::Git => ("vcs-branch-symbolic", "media-playlist-shuffle-symbolic"),
-            Page::Signal => ("insert-link-symbolic", "emblem-symbolic-link-symbolic"),
+            Page::Memory => "document-edit-symbolic",
+            Page::Browser | Page::Artifacts => "web-browser-symbolic",
+            Page::Tasks => "alarm-symbolic",
+            Page::Subagents => "system-users-symbolic",
+            Page::Processes => "utilities-terminal-symbolic",
+            Page::SideQuestions => "dialog-question-symbolic",
+            Page::Files => "folder-symbolic",
+            Page::Git => "media-playlist-shuffle-symbolic",
+            Page::Signal => "insert-link-symbolic",
         }
     }
 
@@ -178,6 +177,8 @@ pub mod width {
     /// The least a shown panel is (narrower than its pages' switcher, which scrolls;
     /// PR #748). A page that needs more holds it wider.
     pub const LEAST: i32 = 260;
+    /// The least the chat beside the panel can be (its composer's least): the side bars stop there (P115).
+    pub const CHAT_LEAST: i32 = 276;
     /// The least it opens at, and the most a first opening takes (place_split).
     pub const OPEN_LEAST: i32 = 320;
     pub const OPEN_MOST: i32 = 460;

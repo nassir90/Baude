@@ -518,6 +518,21 @@ fn shared(a: &[char], b: &[char]) -> (usize, usize) {
     (start, end)
 }
 
+/// Text put in a chat's box from outside it (what was written in a chat this one takes the place of), as typed there.
+pub fn put_msg(session: &str, text: &str) -> DraftSave {
+    DraftSave {
+        op: DraftSaveOp::Value,
+        req: None,
+        trace: None,
+        session: Some(session.to_owned()),
+        ask: None,
+        text: text.to_owned(),
+        epoch: 0.into(),
+        sent: None,
+        head: None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -14,9 +14,10 @@ use client_core::{
     history::{ChatBlock, ChatHistory},
     side_panel::{
         Page,
-        rows::{Clock, Row, tree_lines},
+        kept::ChatLists,
+        rows::{Row, tree_lines},
         side_questions::ChatQuestions,
-        work::{self, AgentPage, Work},
+        work::{self, AgentPage},
     },
     state::{HostItem, Transcript},
     wire::types::Session,
@@ -38,23 +39,29 @@ use super::super::{
 /// One chat's background work and what its pages keep for it.
 #[derive(Default)]
 pub struct ChatWork {
-    pub work: Work,
+    pub lists: ChatLists,
     /// Its subagents' files, and the transcript of the one whose page is open.
     pub subagents: AgentTalk,
-    pub agents_clock: Clock,
-    pub procs_clock: Clock,
-    pub agent_shown: Option<String>,
-    pub agents_finished: bool,
-    pub procs_finished: bool,
-    pub procs_open: HashSet<String>,
-    pub proc_shown: Option<String>,
-    pub outputs: HashMap<String, String>,
     pub questions: ChatQuestions,
     pub scened: HashSet<String>,
     /// Each side question's own box.
     pub inputs: HashMap<u64, Entity<InputState>>,
     /// The conversations its pages have shown.
     pub threads: HashMap<Whose, Thread>,
+}
+
+impl std::ops::Deref for ChatWork {
+    type Target = ChatLists;
+
+    fn deref(&self) -> &ChatLists {
+        &self.lists
+    }
+}
+
+impl std::ops::DerefMut for ChatWork {
+    fn deref_mut(&mut self) -> &mut ChatLists {
+        &mut self.lists
+    }
 }
 
 /// Whose conversation a page shows: a side question's (its key), or a subagent's.
@@ -137,9 +144,8 @@ impl ChatWork {
     /// subagents are being asked for: what comes is only what's new since those held.
     fn let_go(&mut self) {
         if !self.subagents.fetching {
-            self.work = Work::default();
+            self.lists.let_go();
             self.subagents.files = Default::default();
-            self.outputs = HashMap::new();
         }
     }
 }
@@ -218,14 +224,13 @@ pub fn with<R>(
             .remotes
             .get(&item.host)
             .and_then(|r| r.transcripts.get(&item.id))
-            && chat.work.update(transcript)
         {
-            chat.work.take_subagents(&chat.subagents.files);
+            chat.lists.read(transcript, &chat.subagents.files);
         }
     });
     // (the transcript of the one subagent whose page is open: let go as it's shut, or another chat's opened)
-    let shown = chat.agent_shown.as_deref();
-    let task = shown.and_then(|id| chat.work.agent(id));
+    let shown = chat.lists.agent_shown.as_deref();
+    let task = shown.and_then(|id| chat.lists.work.agent(id));
     let page = shown.map(|call| AgentPage {
         call,
         task: task.map(|t| t.task_id.as_str()),
@@ -276,22 +281,7 @@ pub fn poll_outputs(shell: &mut Shell, cx: &mut Context<Shell>) {
 /// The open chat's processes' output read: those running and those never read (all: every one).
 pub fn read_outputs(shell: &mut Shell, cx: &mut Context<Shell>, all: bool) {
     let Some((asks, item)) = with(shell, cx, |chat, listing, item| {
-        let asks: Vec<(String, String)> = chat
-            .work
-            .tasks
-            .iter()
-            .filter(|t| !t.is_agent())
-            .filter(|t| {
-                all || chat.work.status(t, listing) == "running"
-                    || !chat.outputs.contains_key(&t.task_id)
-            })
-            .filter_map(|t| Some((t.task_id.clone(), t.output_file.clone()?)))
-            .collect();
-        // (asked once: not again till it's answered, however often it's drawn meanwhile)
-        for (tid, _) in &asks {
-            chat.outputs.entry(tid.clone()).or_default();
-        }
-        (asks, item.clone())
+        (chat.ask_outputs(listing, all), item.clone())
     }) else {
         return;
     };
@@ -314,14 +304,7 @@ pub fn read_outputs(shell: &mut Shell, cx: &mut Context<Shell>, all: bool) {
         let Ok(tails) = task.await else { return };
         let _ = weak.update(cx, |this, cx| {
             if let Some(chat) = this.side.lists.chats.get_mut(&item) {
-                let mut changed = false;
-                for (tid, text) in tails {
-                    if chat.outputs.get(&tid) != Some(&text) {
-                        chat.outputs.insert(tid, text);
-                        changed = true;
-                    }
-                }
-                if changed {
+                if chat.took_outputs(tails) {
                     cx.notify();
                 }
             }

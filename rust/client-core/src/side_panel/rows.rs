@@ -3,8 +3,10 @@
 
 use std::{
     collections::{BTreeMap, HashMap},
-    time::{Duration, Instant},
+    time::Duration,
 };
+
+use crate::rt::Instant;
 
 /// A row's status mark: a spinner while it runs, a green ✓ once done, a
 /// grey ✕ for one interrupted, a red ✕ for one failed or killed.

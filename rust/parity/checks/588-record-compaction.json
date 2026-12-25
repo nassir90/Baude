@@ -1,0 +1,9 @@
+{
+ "id": "588-record-compaction",
+ "rows": ["P321-1"],
+ "feature": "A compaction shows in Record's Meta",
+ "check": "Given Record with Meta open, when Meta's conversation is compacted, then a quiet line between two rules says Compacting the conversation, with a spinner, while it runs, and then Conversation compacted automatically with the tokens before and after and how long it took. Under it Summary of the earlier conversation opens and folds the summary; its tools are the heading's tooltip, never text. While an open summary is read with its heading scrolled away, the heading stays at the top of the conversation; a click on it folds the summary and goes back to its mark. A message sent while it runs comes after the one mark; a turn that ends before it is done leaves the mark saying it did not finish. Find looks in the summary only while it's open. A new conversation has none of the last one's. A chat read in Record shows a finished compaction the same way.",
+ "gtk": "",
+ "gpui": "rust/frontend-gpui/tests/chat-marks.sh, cases record-meta, record-meta-running, record-meta-summary, record-meta-find (12 found) and record-meta-find-folded (none)",
+ "tests": "record::transcripts::tests::a_compactions_summary_is_kept_under_its_mark_and_alone_without_one, history::tests::a_compaction_read_before_its_told_live_is_not_left_running, history::tests::a_message_sent_while_it_compacts_comes_after_the_one_mark, chat_marks::tests::the_pinned_heading_is_there_to_click_only_while_its_summary_is_read"
+}

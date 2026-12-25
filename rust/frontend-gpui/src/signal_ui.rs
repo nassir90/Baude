@@ -23,6 +23,7 @@ use gpui::{
     StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div,
     prelude::FluentBuilder, px, svg,
 };
+use gpui_kit::text::{HtmlTag, TextMark};
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable, Theme,
@@ -673,6 +674,8 @@ pub fn reply<H: SignalHost>(
         usize,
     )> = None;
     let mut styles: Vec<Style> = Vec::new();
+    // (HTML's own tags open in the line, <b>: ended by name, apart from Markdown's)
+    let mut tags: Vec<(String, Style)> = Vec::new();
     let addresses = std::cell::RefCell::new(Vec::new());
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut raw_from: Option<(usize, u32)> = None;
@@ -739,6 +742,9 @@ pub fn reply<H: SignalHost>(
             }
             continue;
         }
+        if matches!(event, Event::Start(Tag::Paragraph | Tag::Heading { .. } | Tag::Item)) {
+            tags.clear();
+        }
         match event {
             Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
                 flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
@@ -796,7 +802,7 @@ pub fn reply<H: SignalHost>(
             }
             Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx),
             // (a link as written, on the web: Signal's own are found by name, below)
-            Event::Start(Tag::Link { dest_url, .. }) if ["https://", "http://", "mailto:"].iter().any(|s| dest_url.starts_with(s)) => {
+            Event::Start(Tag::Link { dest_url, .. }) if web_address(&dest_url) => {
                 let mut urls = addresses.borrow_mut();
                 styles.push(Style::Link(urls.len()));
                 urls.push(dest_url.to_string());
@@ -819,13 +825,11 @@ pub fn reply<H: SignalHost>(
                 let at = b.0.len();
                 b.0.push_str(&t);
                 let span = at..b.0.len();
-                for s in &styles {
-                    b.1.push((span.clone(), *s));
-                }
+                b.1.extend(looks(&styles, &tags).map(|s| (span.clone(), s)));
                 if code {
                     b.1.push((span.clone(), Style::Code));
                 }
-                if styles.iter().any(|s| matches!(s, Style::Link(_))) {
+                if looks(&styles, &tags).any(|s| matches!(s, Style::Link(_))) {
                     continue;
                 }
                 // (the Signal links in this stretch of the source, where they land in the plain text)
@@ -849,15 +853,27 @@ pub fn reply<H: SignalHost>(
                     b.0.push('\n');
                 }
             }
-            // (<module>, Vec<String>: seen as they are in the chat's Markdown)
+            // (<module>, Vec<String>: seen as they are in the chat's Markdown; <b>, till its </b>: bold)
             Event::InlineHtml(t) => {
+                match gpui_kit::text::html_tag(&t) {
+                    Some(HtmlTag::Open(name, mark)) if ends(&text[range.end..], &name) => {
+                        let mut urls = addresses.borrow_mut();
+                        tags.push((name, tag_style(mark, &mut urls)));
+                    }
+                    Some(HtmlTag::Close(name)) => {
+                        if let Some(at) = tags.iter().rposition(|(n, _)| *n == name) {
+                            tags.truncate(at);
+                        }
+                    }
+                    _ => {}
+                }
                 let words = between_brackets(&t);
                 if !words.is_empty() {
                     let b = block.get_or_insert_with(|| (String::new(), Vec::new(), Vec::new(), 0, 0));
                     let at = b.0.len();
                     b.0.push_str(words);
                     let span = at..b.0.len();
-                    b.1.extend(styles.iter().map(|s| (span.clone(), *s)));
+                    b.1.extend(looks(&styles, &tags).map(|s| (span.clone(), s)));
                 }
             }
             _ => {}
@@ -865,6 +881,37 @@ pub fn reply<H: SignalHost>(
     }
     flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
     Some(out.into_any_element())
+}
+
+/// The looks on now: Markdown's, and those of the tags open.
+fn looks<'a>(styles: &'a [Style], tags: &'a [(String, Style)]) -> impl Iterator<Item = Style> + 'a {
+    styles.iter().copied().chain(tags.iter().map(|(_, s)| *s))
+}
+
+/// Whether a tag just opened is ended in the paragraph it's in: one that isn't says nothing.
+fn ends(rest: &str, name: &str) -> bool {
+    let paragraph = rest.split("\n\n").next().unwrap_or(rest).to_ascii_lowercase();
+    paragraph.contains(&format!("</{name}>"))
+}
+
+/// A tag's look as this view draws it; a link's address kept with the others.
+fn tag_style(mark: TextMark, addresses: &mut Vec<String>) -> Style {
+    match mark.link {
+        Some(link) if web_address(&link.url) => {
+            addresses.push(link.url.to_string());
+            Style::Link(addresses.len() - 1)
+        }
+        Some(_) => Style::Elsewhere,
+        None if mark.bold => Style::Bold,
+        None if mark.italic => Style::Italic,
+        None if mark.strikethrough => Style::Strike,
+        None => Style::Code,
+    }
+}
+
+/// An address opened on the web, or written to.
+fn web_address(url: &str) -> bool {
+    ["https://", "http://", "mailto:"].iter().any(|s| url.starts_with(s))
 }
 
 /// What's drawn of what Markdown takes for a tag: as it's written where it isn't one of HTML's, a <br>'s new line.

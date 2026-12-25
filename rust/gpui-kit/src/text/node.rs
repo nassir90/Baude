@@ -285,6 +285,20 @@ impl Paragraph {
         self.children.push(text);
     }
 
+    /// What's inside something with a look of its own (bold, a link), put after what's here: mark added to the looks each
+    /// part of it has, so a link, code or bold in italic stays one, and a link's picture opens it.
+    pub(crate) fn push_marked(&mut self, mut inner: Paragraph, mark: &TextMark) {
+        for child in &mut inner.children {
+            if let (Some(image), Some(_)) = (child.image.as_mut(), &mark.link) {
+                image.link = mark.link.clone();
+            }
+            if !child.text.is_empty() {
+                child.marks.push((0..child.text.len(), mark.clone()));
+            }
+        }
+        self.merge(inner);
+    }
+
     pub(crate) fn push_image(&mut self, image: ImageNode) {
         self.children.push(InlineNode::image(image));
     }

@@ -103,6 +103,7 @@ mod tasks;
 mod tailnet;
 mod taskvars;
 mod telemetry;
+mod tunnels;
 mod voicecall;
 mod waits;
 mod terminal;

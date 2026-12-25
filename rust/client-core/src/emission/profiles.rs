@@ -125,6 +125,62 @@ pub fn add_profile(name: &str) -> String {
     })
 }
 
+/// A browser pane's profile, by its number.
+fn pane_name(n: u32) -> String {
+    format!("Browser pane {n}")
+}
+
+/// Where a pane's profile named by its window's number inside the program goes among them: "Frame 4294967297 · 1", and
+/// after all of those "Frame 4294967297 · 1 · 2" (a second Baude's, open beside the first). (Those numbers are all over 32 bits: a person's own "Frame 2 · 1"
+/// isn't one.)
+fn old_pane(name: &str) -> Option<(u32, u64, u32)> {
+    let mut parts = name.strip_prefix("Frame ")?.split(" · ");
+    let window = parts.next()?.parse().ok().filter(|w| *w > u64::from(u32::MAX))?;
+    let slot = parts.next()?.parse().ok()?;
+    let more = parts.next().map_or(Some(1), |m| m.parse().ok())?;
+    parts.next().is_none().then_some((more, window, slot))
+}
+
+/// The panes' profiles named by a window's number given names a person can read, in the same order; each keeps its id,
+/// so its cookies and logins.
+fn name_old_panes() {
+    if !read_profiles().iter().any(|p| old_pane(&p.name).is_some()) {
+        return;
+    }
+    changing(|| {
+        let mut items = read_profiles();
+        let mut old: Vec<_> = items.iter().enumerate().filter_map(|(i, p)| Some((old_pane(&p.name)?, i))).collect();
+        old.sort_unstable();
+        for (_, i) in old {
+            let name = (1..).map(pane_name).find(|n| items.iter().all(|p| p.name != *n));
+            items[i].name = name.unwrap_or_default();
+        }
+        let _ = write_profiles(&items);
+    });
+}
+
+/// The profile a browser pane of a Baude window opens with, its lock taken: name and id. The lowest numbered no other
+/// pane has, in this process or another, so a pane finds the sign-ins it had. None: none can be locked.
+pub fn pane_profile() -> Option<(String, String)> {
+    name_old_panes();
+    let mut refused = 0;
+    for name in (1..).map(pane_name) {
+        let had = profile_id(&name);
+        let new = had.is_none();
+        let id = had.unwrap_or_else(|| add_profile(&name));
+        let taken = held().contains(&id);
+        if !taken && lock_profile(&id) {
+            return Some((name, id));
+        }
+        // (one just made: another Baude was that quick, or no lock can be made here at all)
+        refused += u32::from(new);
+        if refused == 3 {
+            break;
+        }
+    }
+    None
+}
+
 pub fn bot_profile_id(bot_id: &str) -> String {
     named_id(&format!("bot:{bot_id}"))
 }
@@ -459,6 +515,42 @@ mod tests {
         let home = AtHome::take(&std::path::PathBuf::from(at).join("home.sock"), &tx).unwrap();
         println!("\nhas it: {}", home.is_some());
         let _ = std::io::stdin().read_line(&mut String::new());
+    }
+
+    /// Run again as a process with a data folder of its own by the test below.
+    #[test]
+    fn panes_in_a_data_folder_of_its_own() {
+        if std::env::var_os("BAUDE_TEST_PANES").is_none() {
+            return;
+        }
+        // (two panes' as they were called, a second Baude's, out of order, and a person's own profile)
+        let ids: Vec<_> = ["Frame 4294967297 · 1 · 2", "Frame 4294967297 · 2", "Frame 2 · 1", "Frame 4294967297 · 1"].map(add_profile).into();
+        let first = pane_profile().unwrap();
+        assert_eq!(first, ("Browser pane 1".into(), ids[3].clone()), "the first pane has the sign-ins it had");
+        assert_eq!(pane_profile().unwrap(), ("Browser pane 2".into(), ids[1].clone()));
+        assert_eq!(profile_id("Browser pane 3"), Some(ids[0].clone()));
+        assert_eq!(profile_id("Frame 2 · 1"), Some(ids[2].clone()), "a name a person gave is theirs");
+        unlock_profile(&first.1);
+        assert_eq!(pane_profile(), Some(first), "closed and opened again, it's the same one");
+        // (the third is another Baude's)
+        let _other = locked(&data_home().join("profiles").join(format!("{}.lock", ids[0]))).unwrap();
+        assert_eq!(pane_profile().unwrap().0, "Browser pane 4");
+        println!("\nchecked");
+    }
+
+    /// Given browser panes' profiles named by their windows' numbers, when panes are opened, then they're "Browser pane
+    /// 1", 2… with the sign-ins they had, and never one another pane or Baude has open (BaudeInternal#827).
+    #[test]
+    fn a_browser_pane_has_a_readable_profile_and_keeps_its_sign_ins() {
+        let temp = tempfile::tempdir().unwrap();
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["panes_in_a_data_folder_of_its_own", "--nocapture"])
+            .env("BAUDE_TEST_PANES", "1")
+            .env("XDG_DATA_HOME", temp.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success() && said.contains("checked"), "{said}{}", String::from_utf8_lossy(&out.stderr));
     }
 
     #[test]

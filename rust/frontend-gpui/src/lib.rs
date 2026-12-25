@@ -23,6 +23,8 @@ pub mod header;
 #[cfg(feature = "gpui")]
 pub mod alert;
 #[cfg(feature = "gpui")]
+pub mod asked;
+#[cfg(feature = "gpui")]
 pub mod snapshot;
 #[cfg(feature = "gpui")]
 pub mod term;

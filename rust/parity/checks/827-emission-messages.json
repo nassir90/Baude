@@ -1,0 +1,8 @@
+{
+ "id": "827-emission-messages",
+ "rows": [],
+ "feature": "A question or message of Emission's takes Enter and Escape, and a browser pane's profile has a readable name",
+ "check": "Given a message of Emission's with only OK (sign-ins copied), when Enter or Escape is pressed, then it's gone, and nothing typed while it was up is in the page. Given a question whose answer can't be taken back (Clear history, removing a profile), when Escape or Enter is pressed, then nothing is cleared or removed; when Tab is pressed till its other button has the ring and then Enter, then it's done. The box has the window's theme, light or dark. Given a browser pane in Baude's window, then its profile is called Browser pane 1, the next one's Browser pane 2; given a pane signed in to a site by an earlier version, when it's opened again, then it's still signed in.",
+ "gpui": "frontend-gpui with a browser pane; emission-gpui",
+ "tests": "client_core emission::profiles::tests, frontend_gpui::asked::tests"
+}

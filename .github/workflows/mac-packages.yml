@@ -17,7 +17,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: mac-packages
+  # One at a time. (A release run that was replaced while it waited starts this too, with nothing to do: in a group of
+  # its own, as a new run here takes the place of one that's waiting)
+  group: mac-packages${{ github.event.workflow_run.conclusion == 'cancelled' && format('-{0}', github.run_id) || '' }}
 
 env:
   CMAKE_POLICY_VERSION_MINIMUM: "3.5"
@@ -61,10 +63,10 @@ jobs:
     if: needs.missing.outputs.packages != '[]'
     name: ${{ matrix.app }} · ${{ matrix.target }}
     runs-on: ${{ matrix.os }}
-    permissions:
-      contents: write
     strategy:
       fail-fast: false
+      # (GitHub runs a few Mac jobs at once for an account, and the next release needs four)
+      max-parallel: 1
       matrix:
         include: ${{ fromJSON(needs.missing.outputs.packages) }}
     env:
@@ -88,13 +90,37 @@ jobs:
         with:
           app: ${{ matrix.app }}
           target: ${{ matrix.target }}
-      - name: Add it to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FILE: ${{ matrix.file }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.app }}-${{ matrix.target }}
+          path: rust/dist/${{ matrix.file }}
+          if-no-files-found: error
+
+  # (apart from the build, which runs other people's code, crates and their build scripts: it can't write to the repo)
+  attach:
+    needs: [missing, build]
+    # Each package that was built, whether or not the others were.
+    if: ${{ !cancelled() && needs.missing.result == 'success' && needs.missing.outputs.packages != '[]' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.missing.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Add them to the release
         run: |
-          cd rust/dist
-          shasum -a 256 "$FILE" > "$FILE.sha256"
-          # (its checksum last: a package without one isn't taken yet)
-          gh release upload "$TAG" "$FILE" --clobber --repo "$GITHUB_REPOSITORY"
-          gh release upload "$TAG" "$FILE.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+          cd dist 2>/dev/null || { echo "Nothing was built"; exit 0; }
+          for f in baude-*; do
+            [ -e "$f" ] || continue
+            sha256sum "$f" > "$f.sha256"
+            # (its checksum last: a package without one isn't taken yet)
+            gh release upload "$TAG" "$f" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" "$f.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+            echo "Added $f to $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

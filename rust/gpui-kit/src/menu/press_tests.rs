@@ -32,12 +32,19 @@ fn filled(menu: PopupMenu, picked: &Picked) -> PopupMenu {
 
 impl Render for Menus {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (one, two, three) = (self.picked.clone(), self.picked.clone(), self.picked.clone());
+        let (one, two, three, under) = (self.picked.clone(), self.picked.clone(), self.picked.clone(), self.picked.clone());
         div()
             .size_full()
             .child(
                 div().absolute().top_0().left_0().child(
                     Button::new("menu").w(px(80.)).h(px(20.)).dropdown_menu(move |menu, _, _| filled(menu, &one)),
+                ),
+            )
+            .child(
+                // (as a list opened from a row of a menu lies over the menu's other rows)
+                gpui::StatefulInteractiveElement::on_click(
+                    div().id("under").absolute().top(px(20.)).left(px(200.)).w(px(80.)).h(px(40.)),
+                    move |_, _, _| under.borrow_mut().push("under"),
                 ),
             )
             .child(
@@ -199,4 +206,20 @@ fn a_press_ends_with_its_release_whatever_became_of_its_menu(cx: &mut TestAppCon
     up(cx, at, RIGHT);
     assert!(!cx.update(|window, _| press::held(window)));
     assert!(taken(&picked).is_empty());
+}
+
+#[gpui::test]
+fn a_click_on_a_list_isnt_whats_under_its(cx: &mut TestAppContext) {
+    let (picked, cx) = window(cx);
+    let (button, item, below) = (point(px(220.), px(10.)), point(px(220.), px(30.)), point(px(220.), px(50.)));
+    cx.simulate_click(item, Modifiers::default());
+    assert_eq!(taken(&picked), ["under"], "nothing over it");
+    cx.simulate_click(button, Modifiers::default());
+    cx.run_until_parked();
+    cx.simulate_click(item, Modifiers::default());
+    assert_eq!(taken(&picked), ["own"]);
+    down(cx, button, LEFT);
+    up(cx, button, LEFT);
+    cx.simulate_click(below, Modifiers::default());
+    assert_eq!(taken(&picked), ["under"], "past the list's end it's still there to click");
 }

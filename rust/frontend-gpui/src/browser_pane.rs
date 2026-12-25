@@ -1069,7 +1069,8 @@ impl Render for BrowserPane {
                     .border_1()
                     .border_color(theme.border)
                     .bg(theme.popover)
-                    .shadow_md();
+                    .shadow_md()
+                    .occlude();
                 for (i, offer) in self.offers.iter().enumerate() {
                     let url = offer.url.clone();
                     list = list.child(

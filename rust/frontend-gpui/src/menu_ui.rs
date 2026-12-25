@@ -56,7 +56,6 @@ pub fn panel(id: &'static str, width: f32, cx: &gpui::App) -> gpui::Stateful<gpu
         .bg(theme.popover)
         .text_color(theme.popover_foreground)
         .shadow_md()
-        .occlude()
         .picks_on_release()
 }
 

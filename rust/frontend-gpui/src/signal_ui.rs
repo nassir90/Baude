@@ -547,7 +547,6 @@ pub fn header_button<H: SignalHost>(header_ink: Option<gpui::Hsla>, cx: &mut Con
         };
         let body = column()
             .id("signal-menu")
-            .occlude()
             .picks_on_release()
             .w(px(310.))
             .gap(px(10.))

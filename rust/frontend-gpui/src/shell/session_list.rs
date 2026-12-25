@@ -291,7 +291,7 @@ impl Shell {
     fn session_item(&self, look: &Look, at: usize, cx: &mut Context<Self>) -> AnyElement {
         let of = |group: usize| self.frame.groups.get(group);
         let drawn = match look.items.get(at) {
-            Some(Item::Heading { group }) => of(*group).map(|g| self.group_heading(g, look, at == 0, cx)),
+            Some(Item::Heading { group }) => of(*group).map(|g| self.group_heading(g, look, look.items[..at].iter().all(|i| !matches!(i, Item::Heading { .. })), cx)),
             Some(Item::Row { group, row }) => of(*group).map(|g| self.session_row(g, *row, look, None, cx)),
             Some(Item::Card { group, rows, kind, bot }) => of(*group).map(|g| {
                 let ink = look.skin.look.paper_of(kind).map_or(cx.theme().foreground, |p| hsla(p.ink));

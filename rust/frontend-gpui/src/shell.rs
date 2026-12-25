@@ -1484,7 +1484,9 @@ impl Shell {
         shell.voice.scene_connection = launch.scene.iter().find_map(|s| baude_voice::Connection::scene(s.strip_prefix("voice:")?));
         #[cfg(feature = "snapshot")]
         for scene in &launch.scene {
-            if scene == "voice:escape-image" {
+            if let Some(path) = scene.strip_prefix("voice:viewer-mic:") {
+                shell.scene_viewer_mic(path, window, cx);
+            } else if scene == "voice:escape-image" {
                 shell.scene_escape_media(None, window, cx);
             } else if let Some(path) = scene.strip_prefix("voice:escape-media:") {
                 shell.scene_escape_media(Some(path), window, cx);

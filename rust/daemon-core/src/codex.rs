@@ -2795,7 +2795,7 @@ impl CodexWire {
             return; // (each once: Codex repeats its warnings for every request)
         }
         self.said.insert(text.clone(), kind);
-        crate::agentmsg::out::emit(io, Out::Stderr { text });
+        crate::agentmsg::out::emit(io, Out::Stderr { subtype: None, text });
     }
 
     fn forget(&mut self, kinds: &[&str]) {
@@ -2836,7 +2836,7 @@ impl CodexWire {
         );
         let applied = Applied {
             fast_mode: self.choice(&self.model).and_then(|c| c.supports_fast_mode).map(|_| self.fast),
-            model: self.model.clone(),
+            model: Some(self.model.clone()),
             effort: self.effort.clone(),
         };
         let answer = Answer::Initialize {
@@ -3518,7 +3518,7 @@ impl CodexWire {
         let subtype = request.subtype.as_ref().map(|s| s.0.as_str());
         let applied = || Applied {
             fast_mode: self.choice(&self.model).and_then(|c| c.supports_fast_mode).map(|_| self.fast),
-            model: self.model.clone(),
+            model: Some(self.model.clone()),
             effort: self.effort.clone(),
         };
         match subtype {
@@ -3604,7 +3604,7 @@ impl CodexWire {
         if let Some((_, message)) = msg.error() {
             match then {
                 Pending::Inject => {
-                    crate::agentmsg::out::emit(io, Out::Stderr { text: format!("Could not add voice context to Codex: {message}") });
+                    crate::agentmsg::out::emit(io, Out::Stderr { subtype: None, text: format!("Could not add voice context to Codex: {message}") });
                     self.advance(io);
                 }
                 Pending::Initialize => self.fail(io, &message),
@@ -3625,7 +3625,7 @@ impl CodexWire {
                     }
                 }
                 Pending::Steer(msg) => self.refused(io, msg),
-                Pending::Interrupt => crate::agentmsg::out::emit(io, Out::Stderr { text: message }),
+                Pending::Interrupt => crate::agentmsg::out::emit(io, Out::Stderr { subtype: None, text: message }),
             }
             return Ok(());
         }

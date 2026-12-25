@@ -7,11 +7,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// A JSON-RPC (or control request) id: a number or a string, sent back as it came.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 #[serde(untagged)]
 pub(crate) enum RpcId {
     Num(i64),
+    /// Any other number, such as 1.5 or one past 64 bits.
+    Odd(serde_json::Number),
     Text(String),
+}
+
+impl<'de> Deserialize<'de> for RpcId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        // (any JSON first: an untagged enum can't read every number)
+        match Value::deserialize(d)? {
+            Value::Number(n) => Ok(n.as_i64().map_or(RpcId::Odd(n), RpcId::Num)),
+            Value::String(s) => Ok(RpcId::Text(s)),
+            _ => Err(serde::de::Error::custom("an id is a number or text")),
+        }
+    }
 }
 
 impl RpcId {
@@ -19,6 +32,7 @@ impl RpcId {
     pub(crate) fn key(&self) -> String {
         match self {
             RpcId::Num(n) => n.to_string(),
+            RpcId::Odd(n) => n.to_string(),
             RpcId::Text(s) => s.clone(),
         }
     }
@@ -55,7 +69,25 @@ pub(crate) enum Out {
     Result(TurnResult),
     /// What the agent said on stderr (or couldn't say on stdout), for the user.
     #[serde(rename = "_stderr")]
-    Stderr { text: String },
+    Stderr {
+        /// What it's about, where the apps say it their own way (mode_cancelled).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        subtype: Option<&'static str>,
+        text: String,
+    },
+    /// A message the host has taken in, told those attached.
+    #[serde(rename = "_said")]
+    Said {
+        uuid: String,
+        // (the user's message in Claude Code's own stream-json, any JSON, as a head sent it)
+        message: Value,
+    },
+    /// Background tasks gone with the agent that ran them.
+    #[serde(rename = "_tasks_ended")]
+    TasksEnded { task_ids: Vec<String> },
+    /// A turn the host ended.
+    #[serde(rename = "result")]
+    Interrupted { subtype: &'static str, is_error: bool },
     /// It's stopping: the host's not to restart it.
     #[serde(rename = "_stopping")]
     Stopping {},
@@ -252,6 +284,8 @@ pub(crate) enum System {
     BaudeContext {
         usage: ContextUsage,
     },
+    /// A note the apps show in the chat.
+    Informational { content: String },
     /// What pi added to its session, for the host to keep.
     BaudePiSession(crate::proxied::PiNotice),
     /// The same, not as it's known: the host says it couldn't be kept.
@@ -368,12 +402,35 @@ pub(crate) enum Answer {
     Running {
         running: bool,
     },
+    /// How a permission the agent asked for is answered.
+    Decided(Decision),
+    /// The context it keeps of a chat.
+    Context(Box<baude_wire::types::ContextUsage>),
+    /// No context is known yet, of a chat whose window isn't known either.
+    #[serde(rename_all = "camelCase")]
+    NoContext {
+        show_without_limit: bool,
+    },
+    /// The agent's own answer (any JSON), kept or edited by the host.
+    Given(Value),
     Rewound {
         rewound: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
     Empty {},
+}
+
+/// A tool's use allowed, with the input it's to run with, or refused, saying why.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(tag = "behavior", rename_all = "snake_case")]
+pub(crate) enum Decision {
+    Allow {
+        // (the tool's own input, any JSON)
+        #[serde(rename = "updatedInput")]
+        updated_input: Value,
+    },
+    Deny { message: String },
 }
 
 /// A model as pi-claude's initialize lists it.
@@ -390,7 +447,7 @@ pub(crate) struct ModelInfo {
 pub(crate) struct Applied {
     #[serde(rename = "fastMode", skip_serializing_if = "Option::is_none")]
     pub fast_mode: Option<bool>,
-    pub model: String,
+    pub model: Option<String>,
     pub effort: Option<String>,
 }
 
@@ -418,6 +475,28 @@ pub(crate) struct Usage {
     pub cache_creation_input_tokens: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output_tokens: Option<i64>,
+}
+
+impl Out {
+    /// A request answered: done, with what.
+    pub(crate) fn answer(request_id: Option<RpcId>, response: Answer) -> Self {
+        Self::ControlResponse { response: ControlResponse::Success { request_id, response } }
+    }
+
+    /// A permission the agent asked for, answered.
+    pub(crate) fn decided(request_id: Option<RpcId>, decision: Decision) -> Self {
+        Self::answer(request_id, Answer::Decided(decision))
+    }
+
+    /// A request refused, or that failed: why.
+    pub(crate) fn refused(request_id: Option<RpcId>, error: String) -> Self {
+        Self::ControlResponse { response: ControlResponse::Error { request_id, error } }
+    }
+
+    /// (as JSON: what the connection to an agent, and the apps' message, take)
+    pub(crate) fn line(&self) -> Value {
+        serde_json::to_value(self).expect("a message of the host's encodes")
+    }
 }
 
 /// A message as pi-claude writes it on its stdout: its session's id with it (a control message's: none).

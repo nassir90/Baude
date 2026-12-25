@@ -481,7 +481,7 @@ mod tests {
         s.busy = true;
         assert!(can_rotate(&s, true, false).is_err(), "at a turn, even anyway");
         s.busy = false;
-        s.asks.insert("r1".into(), serde_json::json!({}));
+        s.asks.insert("r1".into(), Default::default());
         assert!(can_rotate(&s, false, false).is_err(), "an ask open");
         s.asks.clear();
         assert!(can_rotate(&s, false, true).is_err(), "a task's ask waits on it");

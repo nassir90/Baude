@@ -24,6 +24,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
 use crate::{
+    agentmsg::{input::{ToAgent, Wanted}, out::{Decision, Out, RpcId}},
     agent_access::{self, Writer},
     forms,
     pictures::{self, Copied},
@@ -1439,18 +1440,17 @@ fn answer_question(
         return Err(say("inbox.not_waiting", &[]));
     };
     // (the agent's own AskUserQuestion input, any JSON it sent: answered with its answers in it)
-    let inp = held["request"]["input"].clone();
+    let inp = held.input();
     let decision = if let Some(answers) = answers {
         let mut updated = if inp.is_object() { inp } else { json!({}) };
         updated["answers"] = json!(answers);
-        json!({"behavior": "allow", "updatedInput": updated})
+        Decision::Allow { updated_input: updated }
     } else if let Some(said) = said.filter(|t| !t.is_empty()) {
-        json!({"behavior": "deny", "message": format!("The user didn't pick from your questions; they wrote instead:\n\n{said}")})
+        Decision::Deny { message: format!("The user didn't pick from your questions; they wrote instead:\n\n{said}") }
     } else {
-        json!({"behavior": "deny", "message": "The user chose not to answer. Carry on without their answers, or ask in your reply."})
+        Decision::Deny { message: "The user chose not to answer. Carry on without their answers, or ask in your reply.".into() }
     };
-    process.send(json!({"type": "control_response",
-                        "response": {"subtype": "success", "request_id": rid, "response": decision}}));
+    process.send(Out::decided(Some(RpcId::Text(rid.to_owned())), decision).line());
     session.asks.remove(rid);
     session.ask_due.remove(rid);
     server.dirty = true;
@@ -2115,8 +2115,8 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool, specific: Option<&st
             mut_ask(server, aid).tell = true;
             mut_ask(server, aid).urgent = true;
             if let Some(process) = server.sessions.get(&sid).and_then(|s| s.process.as_ref()) {
-                process.send(json!({"type": "control_request", "request_id": format!("inbox_{}", uuid::Uuid::new_v4()),
-                                    "request": {"subtype": "interrupt"}}));
+                let request_id = format!("inbox_{}", uuid::Uuid::new_v4());
+                process.send(ToAgent::ControlRequest { request_id, request: Wanted::Interrupt }.line());
             }
             return Ok(false);
         }

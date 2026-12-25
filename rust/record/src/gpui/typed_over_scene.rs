@@ -2,6 +2,7 @@
 //! notebook store of its own: it takes what's sent as another machine's Record would (Store::take_changes).
 use super::passage_scene::frame;
 use super::*;
+use std::collections::BTreeMap;
 
 const PAGE: &str = "Plan";
 const WAS: &str = "Bring a map.\n\nMeet at the station on Tuesday.\n\nThe ferry leaves at eight.";
@@ -115,7 +116,7 @@ impl Record {
                 host.writes("eight", "nine");
                 weak.update_in(cx, |this, window, cx| {
                     if mode == "here" {
-                        let (taken, _wait) = std::sync::mpsc::channel();
+                        let (taken, _wait) = tokio::sync::oneshot::channel();
                         let change = hosted::pages_change(id.into(),
                             BTreeMap::from([(PAGE.to_owned(), Some(host.says().to_owned()))]),
                             BTreeMap::from([(PAGE.to_owned(), WAS.to_owned())]));

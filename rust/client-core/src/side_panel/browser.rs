@@ -1241,6 +1241,9 @@ impl Pane {
                 });
             }
             Ok(_) if self.capture_delay == 0 && !self.said.as_ref().is_some_and(|s| s.stopped) => self.said = None,
+            // (no picture of the page before: looked at again now, not once the wait since is over, BaudeInternal#791)
+            Ok(_) if self.capture_delay != 0 && self.watch.is_none()
+                && matches!(op, "navigate" | "select_tab" | "close_tab" | "new_tab") => self.later(Timer::Retry, Duration::ZERO),
             _ => {}
         }
         if let Then::SavePdf(path) = &then {
@@ -1774,6 +1777,11 @@ mod tests {
             pane.answered("click", Then::Nothing, Err("offline".into()));
             pane.answered("click", Then::Nothing, Ok(CallResult::default()));
             assert_eq!(pane.said.as_ref().unwrap().tip.as_deref(), Some("No frame"));
+            // (another tab picked: looked at again at once, the wait after the next failure as it was)
+            assert_eq!(pane.timers[Timer::Retry as usize], previous + 1);
+            pane.answered("select_tab", Then::Nothing, Ok(CallResult::default()));
+            assert_eq!(pane.timers[Timer::Retry as usize], previous + 2);
+            assert_eq!(pane.capture_delay, delay);
         }
         let generation = pane.generation;
         pane.generation += 1; // a retry started before the export replied

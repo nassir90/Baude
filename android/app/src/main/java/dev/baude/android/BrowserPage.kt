@@ -125,6 +125,8 @@ class Watch(
     val status = mutableStateOf("connecting") // (connecting, watching, failed, stopped)
     val why = mutableStateOf<String?>(null)
     @Volatile var size = IntSize(1080, 1600)
+    /** The page gives no picture, its host there all the same: its browser's driven meanwhile (BaudeInternal#791). */
+    val blind = mutableStateOf(false)
     val round = mutableIntStateOf(0) // (one more each watch's first state: the page fitted again for each)
     @Volatile private var fresh = false
     @Volatile var woken = false // (started though it'd be a blank page: an address typed, #484)
@@ -146,12 +148,24 @@ class Watch(
     private fun retryCapture(reason: String? = retry.reason): Boolean {
         if (reason == null) return false
         retry.failed(reason)?.let { later.postDelayed(retryWatch, it) }
+        blind.value = conn?.let(::ready) == true
         return true
+    }
+
+    /** Something was done in the browser (another tab picked, the page read again): looked at again now, not once the
+     * wait since the last failure is over. */
+    fun again() {
+        val c = conn?.takeIf(::ready) ?: return
+        if (!retry.pending) return
+        later.removeCallbacks(retryWatch)
+        retry.resume()
+        ask(c)
     }
 
     private fun resetRetry() {
         later.removeCallbacks(retryWatch)
         retry.clear()
+        blind.value = false
     }
 
     /** The watch asked for: lazily (not started if it'd be a blank page: its host says idle) till it's woken. */
@@ -184,9 +198,11 @@ class Watch(
                 later.removeCallbacks(retryWatch)
                 retry.resume()
                 if (retry.reason == null) status.value = "connecting"
+                blind.value = retry.reason != null
                 ask(c)
             } else {
                 ready = null
+                blind.value = false
                 if (c.state != "down" || status.value != "watching") return@connect
                 status.value = "failed"
                 why.value = Wording.BotBrowser.cantConnect
@@ -302,7 +318,7 @@ internal fun scrolledOn(last: JSONObject?, c: JSONObject): Boolean {
 }
 
 /** The browser's calls (the emission op's), sent one at a time in turn, each answered before the next (Asks). */
-private class Calls(val hostId: String, val bot: Msg.BotRef?, val failed: (String) -> Unit) {
+private class Calls(val hostId: String, val bot: Msg.BotRef?, val went: (String) -> Unit, val failed: (String) -> Unit) {
     var exits by mutableStateOf(emptyList<HostItem>())
     var chosen by mutableStateOf("")
     private val queue = ArrayDeque<JSONObject>()
@@ -337,6 +353,7 @@ private class Calls(val hostId: String, val bot: Msg.BotRef?, val failed: (Strin
             if (error != null && op != "exit_nodes") failed(if (error in setOf("the server isn't there", "the server's gone", "not connected"))
                 Wording.BotBrowser.cantConnect else c.optString("op").let {
                     if (it == "resize") "Couldn't resize the page." else Wording.BotBrowser.couldntDo(op = it) })
+            else if (error == null) went(op)
             next()
         }
     }
@@ -346,12 +363,13 @@ private class Calls(val hostId: String, val bot: Msg.BotRef?, val failed: (Strin
  * from here (a tap clicks, a drag scrolls, the keyboard types into the page), with back, forward, reload, the address,
  * a new tab, its tabs and what its pages ask; Read-only keeps it from being driven. */
 @Composable
-fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profile: Msg.BotRef? = null) {
+fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profile: Msg.BotRef? = null,
+                connect: (String, (Connection, JSONObject) -> Unit, (Connection) -> Unit) -> Connection? = Mesh::watch) {
     var owner by remember(hostId, sid, profile?.id) { mutableStateOf(hostId) }
     var shared by remember(hostId, sid, profile?.id) { mutableStateOf(false) }
     val bot = remember(sid, name, profile?.id) { profile ?: Msg.BotRef(id = sid, name = name) }
     androidx.compose.runtime.key(owner, shared, bot.id, sid) {
-        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { "Chat" }) { node, default ->
+        ProfilePage(owner, sid, here, if (shared) null else bot, bot.name.orEmpty().ifBlank { "Chat" }, connect) { node, default ->
             owner = node
             shared = default
         }
@@ -360,13 +378,14 @@ fun BrowserPage(hostId: String, sid: String, name: String, here: Boolean, profil
 
 @Composable
 private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.BotRef?, chatName: String,
+                        connect: (String, (Connection, JSONObject) -> Unit, (Connection) -> Unit) -> Connection?,
                         select: (String, Boolean) -> Unit) {
     val c = LocalBaude.current
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val watch = remember(hostId, sid) { Watch(hostId, bot) }
+    val watch = remember(hostId, sid) { Watch(hostId, bot, connect) }
     var said by remember { mutableStateOf<String?>(null) }
-    val calls = remember(hostId, sid) { Calls(hostId, bot) { said = it } }
+    val calls = remember(hostId, sid) { Calls(hostId, bot, { if (it in NAVIGATES) watch.again() }) { said = it } }
     val prefs = ctx.getSharedPreferences("browser", Context.MODE_PRIVATE)
     var readOnly by remember(sid) { mutableStateOf(prefs.getBoolean("ro:$sid", false)) }
     var picture by remember { mutableStateOf(IntSize.Zero) }
@@ -403,7 +422,7 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
         calls.call(o)
     }
     val acting = s?.acting == true && s.state == "working"
-    val on = !readOnly && !phoned && watch.status.value == "watching"
+    val on = !readOnly && !phoned && (watch.status.value == "watching" || watch.blind.value)
     LaunchedEffect(on, watch.round.intValue) {
         if (on && bot == null) calls.call(JSONObject().put("op", "exit_nodes"))
     }
@@ -514,6 +533,9 @@ private fun ProfilePage(hostId: String, sid: String, here: Boolean, bot: Msg.Bot
         said?.let { Text(it, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = 10.dp, vertical = 2.dp)) }
     }
 }
+
+/** What changes the page in front, or which one it is. */
+private val NAVIGATES = setOf("navigate", "select_tab", "close_tab", "new_tab")
 
 /** Where a point on the picture is on the page, in its CSS pixels (as the pane works it out: the frame letterboxed in
  * the picture, then the page's own size over the frame's); null outside the frame. */

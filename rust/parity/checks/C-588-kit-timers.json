@@ -2,6 +2,6 @@
  "id": "C-588-kit-timers",
  "rows": [],
  "feature": "The shared widgets' delays run on the app's own scheduler",
- "check": "On Linux, run the desktop app's unit tests. All pass, those that open a window with a text box in it too: none ends with \"Your test is not deterministic\". In the app, a text box's caret still blinks, a notification still goes by itself after about 5 seconds, and a scrollbar still fades after it's used, and a page of Markdown that changes is redrawn a moment after its last change.",
- "gpui": "cargo test -p gpui-kit -p frontend-gpui --features frontend-gpui/runtime-shaders; pick_list::tests"
+ "check": "On Linux, run the desktop app's unit tests. All pass, those that open a window with a text box in it too: none ends with \"Your test is not deterministic\". In the app, a text box's caret still blinks, a notification still goes by itself after about 5 seconds, a scrollbar still fades after it's used, and a page of Markdown that changes is redrawn a moment after its last change.",
+ "gpui": "cargo test -p gpui-kit -p frontend-gpui --features frontend-gpui/runtime-shaders; pick_list::tests, gpui_kit::text::text_view changed_text_is_drawn_after_the_wait"
 }

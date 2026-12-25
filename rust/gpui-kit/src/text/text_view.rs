@@ -1040,6 +1040,46 @@ mod tests {
         assert_eq!(plain, red);
     }
 
+    struct Changing(&'static str);
+
+    impl gpui::Render for Changing {
+        fn render(&mut self, window: &mut Window, cx: &mut gpui::Context<Self>) -> impl IntoElement {
+            div().w(px(900.)).child(div().debug_selector(|| "view".into()).child(TextView::markdown("page", self.0, window, cx)))
+        }
+    }
+
+    /// Text that changes is read again a moment after its last change, on the app's own clock.
+    #[gpui::test]
+    fn changed_text_is_drawn_after_the_wait(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut page = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let made = cx.new(|_| Changing("one"));
+            page = Some(made.clone());
+            crate::Root::new(made, window, cx)
+        });
+        let page = page.unwrap();
+        let mut height = |wait: u64, text: Option<&'static str>| {
+            if let Some(text) = text {
+                page.update(cx, |page, cx| {
+                    page.0 = text;
+                    cx.notify();
+                });
+            }
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(wait));
+            cx.run_until_parked();
+            cx.debug_bounds("view").expect("drawn").size.height
+        };
+        let one = height(0, None);
+        assert_eq!(height(150, Some("one\n\ntwo")), one);
+        // (changed again before the wait's over: it starts over)
+        assert_eq!(height(150, Some("one\n\ntwo\n\nthree")), one);
+        let three = height(100, None);
+        assert!(three > one * 2., "{one:?} {three:?}");
+        assert!(height(250, Some("one\n\ntwo")) < three);
+    }
+
     #[test]
     fn test_text_view_state_selection_bounds() {
         assert_eq!(

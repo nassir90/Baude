@@ -110,7 +110,7 @@ fn a_waiting_start_sent_again_is_the_same_chat() {
     lab.waits(first["session"]["id"].as_str().unwrap(), "Label the boxes");
 }
 
-/// One that isn't kept has no queue to wait in: refused, saying why.
+/// One that isn't kept may be gone before its subscription is back: refused, saying why.
 #[test]
 fn a_chat_thats_not_kept_isnt_started_on_a_disabled_subscription() {
     let lab = Lab::new();

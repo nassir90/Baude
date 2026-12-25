@@ -1,8 +1,8 @@
 //! Messages a chat's host keeps for it from another chat, sent it between its turns: a
 //! task's finished run told its Bot, and the answer of a chat it didn't wait on. Kept in its meta
 //! (reports) till it's taken, so a restart of the host sends them then; each sent once it's idle, with no permission
-//! and no ask of its tasks waiting on it and its subscription neither disabled nor used up, one at a time, oldest first, as a message from its sender. One it can't
-//! take: tried again after AGAIN_S.
+//! and no ask of its tasks waiting on it and its subscription neither disabled nor used up, one at a time, oldest
+//! first, as a message from its sender. One it can't take: tried again after AGAIN_S.
 
 use baude_wire::types as wire;
 use serde_json::json;

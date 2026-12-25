@@ -2110,7 +2110,7 @@ fn input(
             }
             // (what the host gives a chat itself is held back by what gives it: conn 0 here is a queue being sent)
             if (start || conn != 0) && queue_paused(&server.dir, session) {
-                // One that's not kept has no queue to wait in.
+                // One that isn't kept may be gone before it's back, with nobody told: refused, saying why.
                 if start && session.meta.ephemeral {
                     return Err(invalid(out_said(&session.meta)));
                 }

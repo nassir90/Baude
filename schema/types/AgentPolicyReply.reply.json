@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A chat's agent policy as it is now.",
+  "properties": {
+    "op": {
+      "const": "agent_policy_set",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "session": {
+      "type": "string",
+      "description": "The chat's id."
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The profile it's from."
+    },
+    "policy": {
+      "$ref": "AgentPolicy.json",
+      "description": "What it comes to."
+    },
+    "sandbox": {
+      "$ref": "SandboxState.json",
+      "description": "How it's really contained."
+    }
+  },
+  "required": [
+    "op",
+    "session",
+    "policy"
+  ],
+  "additionalProperties": false
+}

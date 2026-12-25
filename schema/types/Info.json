@@ -51,7 +51,10 @@
       "description": "Its process's id."
     },
     "checkout": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "Where its code is (a head here run from elsewhere is told so)."
     },
     "groups": {
@@ -62,19 +65,31 @@
       "description": "Its sessions' groups."
     },
     "init": {
-      "type": ["object", "null"],
+      "type": [
+        "object",
+        "null"
+      ],
       "description": "What a session's program last said to initialize, with every model it can run in it."
     },
     "commit": {
-      "type": ["string", "null"],
+      "type": [
+        "string",
+        "null"
+      ],
       "description": "The git commit its code was as it started (null: not a checkout)."
     },
     "made": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "description": "When that commit was made, in seconds (null: not a checkout)."
     },
     "behind": {
-      "type": ["integer", "null"],
+      "type": [
+        "integer",
+        "null"
+      ],
       "description": "How many commits it lacks of the mesh's newest code (mesh's newest), as its git counts them (null: it can't)."
     },
     "heads": {
@@ -147,13 +162,31 @@
       },
       "description": "The chats in front on its machine now, as its apps' telemetry says (each one's last chat_front, till its chat_left or the app's gone): none while its telemetry's off. No head notifies of a chat in front on any machine of the mesh."
     },
-    "health": {"$ref": "Health.json", "description": "Its machine's health, as every head's light shows it (hosthealth)."},
-    "usage_alerts": {"type": "array", "items": {"$ref": "UsageAlert.json"}, "description": "Its subscriptions at 95% or more of a whole window, not dismissed: every head's Inbox Warnings (usagealerts)."},
+    "health": {
+      "$ref": "Health.json",
+      "description": "Its machine's health, as every head's light shows it (hosthealth)."
+    },
+    "usage_alerts": {
+      "type": "array",
+      "items": {
+        "$ref": "UsageAlert.json"
+      },
+      "description": "Its subscriptions at 95% or more of a whole window, not dismissed: every head's Inbox Warnings (usagealerts)."
+    },
     "tool_names": {
       "$ref": "ToolNames.json",
       "description": "How its MCP tools are named: what every head shows for one (\"Mesh / Tasks\")."
+    },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The id of the operator whose machine it is (its mesh's operators)."
     }
   },
-  "required": ["id"],
+  "required": [
+    "id"
+  ],
   "additionalProperties": false
 }

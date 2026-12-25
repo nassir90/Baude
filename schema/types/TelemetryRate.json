@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Tokens used in one minute, each turn's spread evenly over how long it took.",
+  "properties": {
+    "at": {
+      "type": "number",
+      "description": "The minute's start, in seconds since the epoch."
+    },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Whose turns."
+    },
+    "tokens": {
+      "type": "integer",
+      "description": "Every token of them."
+    }
+  },
+  "required": [
+    "at",
+    "tokens"
+  ],
+  "additionalProperties": false
+}

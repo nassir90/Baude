@@ -4,7 +4,13 @@
   "description": "Who a message to a session is from, if not its user, filled in by the host from what it knows itself (wire.clean_sender: words, cut short).",
   "properties": {
     "kind": {
-      "enum": ["bot", "chat", "subagent", "host"],
+      "enum": [
+        "bot",
+        "chat",
+        "subagent",
+        "host",
+        "operator"
+      ],
       "description": "What it is."
     },
     "name": {
@@ -40,10 +46,23 @@
       "description": "A task's run's: the id of the run, on its Bot's Tasks page (its Bot: bot, else its session)."
     },
     "over": {
-      "enum": ["finished", "stopped", "failed"],
+      "enum": [
+        "finished",
+        "stopped",
+        "failed"
+      ],
       "description": "A chat a task's run started, or one this chat started or messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did)."
+    },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The operator whose words they are (kind operator), or whose chat, Bot or machine sent it."
     }
   },
-  "required": ["kind"],
+  "required": [
+    "kind"
+  ],
   "additionalProperties": false
 }

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A chat's or Bot's agent policy: a profile's (profile), its own (policy), or neither, for its host's default. It's its agent's from its next launch. Needs host_write.",
+  "properties": {
+    "op": {
+      "const": "agent_policy_set",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "session": {
+      "type": "string",
+      "description": "The chat's id."
+    },
+    "profile": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A profile's name."
+    },
+    "policy": {
+      "anyOf": [
+        {
+          "$ref": "AgentPolicy.json"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "One of its own."
+    }
+  },
+  "required": [
+    "op",
+    "session"
+  ],
+  "additionalProperties": false
+}

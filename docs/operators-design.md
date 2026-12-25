@@ -1,0 +1,121 @@
+# Operators
+
+Baude was made for one person on several machines. This makes it work for several people. An **operator** is a person
+who uses Baude: a name, a colour, a picture and a key. Every machine, app connection, message, chat and access rule
+belongs to one. The aim is shared context: seeing who is where, reading what somebody's agent knows, and asking it.
+
+The wire types are in `schema/types` (`Operator`, `Grant`, `Share`, `Presence`, `AgentPolicy` and the ops named below).
+
+## Identity
+
+- An operator is an Ed25519 key and a profile `{id, name, color, picture, at}` signed with it. The key stays on the
+  machine where the operator was made (`operator-key`, readable only by its user).
+- A machine acts for **one** operator. Its card (`OperatorCard`), carried in its mesh record, holds the signed profile
+  and a certificate: "this member, with this key, acts for this operator". Records pass through other people's hosts,
+  so a host believes a card only if both signatures check, the certificate names the member and key it has pinned, and
+  the operator's key is the one it saw first.
+- **Your own machines:** the machine with your key signs a card for another of your machines (`operator_claim`). That
+  machine takes it from its own user, or, while it has no operator, from one who already has Host Write there.
+- **Somebody new:** `operator_invite` makes a code for one use within a day, carrying the level they'll have.
+  `operator_join` on their machine uses it. Their machine links to the host that made it; no ssh account is involved.
+- **Who a connection is:** an app on the machine itself, over ssh, or through a Baude server paired with it is the
+  machine's operator: it could read the files anyway. One through the mesh is the operator of the signed tunnel's
+  member. An unsigned tunnel is nobody, and gets nothing.
+- A machine has one operator because its OS user does. Two people sharing one OS account can't be told apart by
+  anything Baude checks, so it doesn't pretend to.
+
+## Access: one ladder
+
+The 17 capabilities pretended to separate things that aren't separate. Docker could be refused to somebody with a
+shell; Access Rules could be refused to somebody who could edit the file they're in. What can really be told apart is
+four levels, and each contains the ones before it because it can reach them anyway:
+
+| Level | What it is | Why it contains the one before |
+|---|---|---|
+| **Baude Read** | Chats, transcripts, Bots' browsers watched, usage, these rules read | |
+| **Host Read** | Files, Git, Kubernetes, Docker and databases read | Transcripts are files on the machine |
+| **Baude Write** | Start chats, whose agents are sandboxed; use its models | An agent reads the machine for whoever it works for |
+| **Host Write** | A shell, any agent without a sandbox, changing clusters, containers, subscriptions, themes, updates, and these rules | A shell can do all of it, and can edit the rules |
+
+A host has an owner (its operator, never refused) and a list of grants: an operator, every operator, one machine, or
+machines with no operator, each with a level. There are no denials and no order: the highest that applies counts.
+
+**Baude Write only means something because of the sandbox.** Chats started at that level get a sandboxed policy the
+starter can't loosen, on programs that have a sandbox (Claude Code and Codex); others are refused with the reason.
+They may not start in the home folder or above it. What's left is said wherever the level is offered: files changed in
+the chat's folder run when somebody runs them.
+
+**Old rules** become grants when a host first starts with this: each member gets the highest level their old
+capabilities really reached (Shell or Access Rules write: Host Write; Agent Spawn, Agent Management write or
+Providers: Baude Write; Kubernetes, Docker or Databases read: Host Read; the rest: Baude Read). "Everybody" becomes
+"machines with no operator", so nothing stops working, and nobody invited later inherits it.
+
+## Sharing a chat or a Bot
+
+Shares add to what the host allows, for one chat, or for a Bot with its memory and past threads:
+
+| Share | What they get |
+|---|---|
+| **Read** | All of it, live |
+| **Ask** | Read, and questions answered on the side by a copy of the chat with no tools. Nothing enters the chat or its context, so its owner isn't interrupted |
+| **Write** | Message it, answer it, stop it. Its agent then does for them whatever it can do for its owner |
+
+- Ask is `/btw` for somebody else: an ephemeral fork. The host itself forces plan mode and no tools for it, because a
+  copy with tools would make Ask the same as Host Read.
+- Write lends the agent. If the agent has no sandbox that is Host Write on that machine, and the dialog says so.
+- **Only people it's shared with** keeps a chat from those with Baude Read. It can't keep it from Host Read or above.
+- Whoever started a chat may share it. So may anyone with Host Write.
+
+## Agents
+
+An agent acts for the operator who started its chat, never with more than they have. Its own `AgentPolicy` narrows
+that: `sandbox` (none, workspace, read only) and `level`, the most its mesh tools may do. A policy comes from a named
+profile kept on the host, or is the chat's own. Built in: **Unrestricted** (what every agent has today), **Workspace**
+and **Read Only**.
+
+- An agent with no sandbox has Host Write on its machine whatever its level says: it can run a shell, and a shell can
+  open the host's socket. The app shows that instead of the level.
+- The CLIs have sandboxes of their own. `SandboxState` says what the running program really does (`on`, `by`, `why`),
+  apart from what the policy asks, so the two are never confused.
+
+## Asking what a rule means
+
+`access_explain` answers, on the host, from the same code that enforces:
+
+- who may do what on a host or with a chat, and why (`people`);
+- what a change would do, without making it (`set` → `changes`: what each person gains and loses);
+- what else to know (`warnings`: an agent with no sandbox, machines with no operator).
+
+Settings shows it under a change before it's made. Agents have it as the mesh tool `access`, so "who can use this?"
+and "what happens if I give Sam Baude Write?" work in Meta and in any chat. The tool reads and tries; it doesn't set.
+Every change is kept in `access-log.jsonl` with who made it, and any one can be undone.
+
+## What belongs to whom
+
+| Per operator | The chat's, shared | Per connection, never stored |
+|---|---|---|
+| Draft in the box; read and unread; notifications; settings | Transcript, queue, mode, model, title, permission prompts | Presence, typing |
+
+- **Authorship.** Each message's sender is already kept by its uuid beside the chat (`senders/<chat>.json`, from #314):
+  that is the way to attach data to a chat's messages without touching the agent's transcript. Senders get the kind
+  `operator`. A message's operator is always recorded, its owner's too; each app decides which are "you".
+- **The agent is told** who is speaking when it isn't its owner, in the hidden line Bots' messages have.
+- **Prompts** (permission, questions) go to everybody who may write. The first answer counts and says who gave it.
+- **Drafts** are per operator, so two people writing in one chat don't overwrite each other.
+
+## Presence
+
+An app says which chat is in front and whether its box is being written in (`presence_set`). The host tells every app
+that may read that chat (`presence`). It lives with the connection: closing the app or losing the link ends it, and
+typing ends 6 seconds after it was last said. Nothing of it is written down.
+
+## Usage
+
+A turn's tokens are kept with the operator whose message began it. `usage` adds them up by operator and day, and by
+minute for the last hour, each turn spread over the time it took. Apps add up the hosts they may read: burn rate now;
+week, month and year; a leaderboard.
+
+## Which hosts show where
+
+- **New session:** hosts where you have Baude Write or more.
+- **Mesh:** every host of every operator, grouped by operator, with your level on each.

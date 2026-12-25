@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A change to a host's access to try (access_explain): as access_set takes one.",
+  "properties": {
+    "session": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A chat of the host's: its shares, not the host's levels."
+    },
+    "who": {
+      "type": "string",
+      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine with no operator), \"operators\" (every operator but the host's own) or \"unclaimed\" (every machine with no operator)."
+    },
+    "level": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "none",
+            "baude_read",
+            "host_read",
+            "baude_write",
+            "host_write"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "Their level on the host (null: none set)."
+    },
+    "share": {
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "read",
+            "ask",
+            "write"
+          ]
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "description": "A chat's: their level on it (null: not shared with them)."
+    },
+    "only": {
+      "type": "boolean",
+      "description": "A chat's: only those it's shared with."
+    }
+  },
+  "required": [],
+  "additionalProperties": false
+}

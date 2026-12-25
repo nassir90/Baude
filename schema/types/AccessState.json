@@ -1,42 +1,60 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A host's access rules, as access and access_set answer them.",
+  "description": "A host's access, as access and access_set answer it.",
   "properties": {
     "host": {
       "type": "string",
       "description": "The host's name."
     },
-    "rules": {
-      "$ref": "AccessRules.json",
-      "description": "Each capability's."
+    "owner": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The operator whose machine it is: never refused. Null: no operator yet."
     },
-    "members": {
+    "grants": {
+      "type": "array",
+      "items": {
+        "$ref": "Grant.json"
+      },
+      "description": "What everyone else may do."
+    },
+    "operators": {
+      "type": "array",
+      "items": {
+        "$ref": "Operator.json"
+      },
+      "description": "Every operator it knows, its own first."
+    },
+    "machines": {
       "type": "array",
       "items": {
         "$ref": "AccessMember.json"
       },
-      "description": "The members its rules can name, by name."
+      "description": "The machines it knows that have no operator."
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "none",
+        "baude_read",
+        "host_read",
+        "baude_write",
+        "host_write"
+      ],
+      "description": "What the connection asking may do."
     },
     "editable": {
       "type": "boolean",
-      "description": "The connection asking may change them (access_set): a head on its machine or over ssh, else a member the access_write rule allows."
-    },
-    "groups": {
-      "type": "object",
-      "additionalProperties": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        }
-      },
-      "description": "The host's groups of hosts (BaudeInternal#319): each by its name, its members' ids. A rule's members name one as \"group:<name>\"."
+      "description": "The connection asking may change them: it has host_write."
     }
   },
   "required": [
     "host",
-    "rules",
-    "members",
+    "grants",
+    "level",
     "editable"
   ],
   "additionalProperties": false

@@ -20,8 +20,9 @@ pub static HEADING_RE: LazyLock<Regex> =
 /// [label](address), not an image.
 pub static MD_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\(([^)\s]+)\)").unwrap());
+/// An address as it's written in a line: not the full stop, or the * of what's bold, after it.
 pub static URL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)]"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)*_~]"#).unwrap());
 /// + and what's typed after it, at the caret: +'s list of pages.
 pub static LINKING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|\s)\+([\w.\-:]*)$").unwrap());

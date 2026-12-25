@@ -1644,6 +1644,9 @@ impl Shell {
             async move { timer.await }
         })
         .detach();
+        if client_core::unsaved_pages::any() {
+            side_panel::memory::pane(&mut shell, cx);
+        }
         // (the Memory and Shared pages' writing saved as the app quits, not left to their debounce)
         cx.on_app_quit(|this, cx| {
             if let Some(pane) = this.shared.clone() {

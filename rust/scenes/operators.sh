@@ -171,7 +171,7 @@ for mode in ${MODES:-light dark}; do
             access) shot access "$mode" --session "$plan" --open settings:access --scene "$settle" ;;
             try) shot try "$mode" --session "$plan" --open "access-try:$sam:host_write" --scene "$settle" ;;
             # (the whole page: its history under the profiles, each change with who made it and Undo)
-            changes) SIZE=1250x1700 shot changes "$mode" --session "$plan" --open settings:access --scene "$settle" ;;
+            changes) SIZE=1250x1240 shot changes "$mode" --session "$plan" --open settings:access --scene "$settle" ;;
             invite) shot invite "$mode" --session "$plan" --open invite:baude_read --scene "$settle" ;;
             # (where Ada may start one: not on Mina's)
             hosts) shot hosts "$mode" --session "$plan" --open new-hosts --scene "$settle" ;;

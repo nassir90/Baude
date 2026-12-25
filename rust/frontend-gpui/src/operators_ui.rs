@@ -903,6 +903,7 @@ pub trait OperatorsOps: HostPagesHost {
                 .gap(px(8.))
                 .child(
                     div()
+                        .id("invite-code-box")
                         .p(px(12.))
                         .rounded(px(kit::CARD_RADIUS))
                         .bg(look.card)
@@ -910,8 +911,9 @@ pub trait OperatorsOps: HostPagesHost {
                         .border_color(look.border)
                         .font_family("monospace")
                         .text_size(px(12.))
-                        .max_h(px(140.))
-                        .overflow_hidden()
+                        // (all of it, however many addresses it names; one very long scrolls)
+                        .max_h(px(280.))
+                        .overflow_y_scroll()
                         .child(crate::words::words("invite-code", code)),
                 )
                 .children(until.map(|t| note(say("operators.invite_until", &[("time", when::clock_ahead(t, when::now()).into())]), look)));

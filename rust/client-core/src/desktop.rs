@@ -449,7 +449,7 @@ const WORKTREES: &str = "/.claude/worktrees/";
 /// it's there; deactivated; out of reach, and why; not known yet (forgotten, or a member not listed yet), looked for.
 /// name: what it was called when it was picked, for one not known.
 pub fn host_state(app: &AppState, key: &str, name: &str) -> Option<String> {
-    match app.hosts.remotes.get(key) {
+    match app.hosts.known(key) {
         Some(r) => r.in_the_way(r.label().unwrap_or(name)),
         None => Some(say("hosts.looking", &[("host", name.into())])),
     }

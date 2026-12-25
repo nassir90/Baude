@@ -1161,7 +1161,9 @@ impl Record {
         if key == HERE_HOST {
             return None;
         }
-        let name = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map_or(key.clone(), |(_, n, _)| n);
+        let name = self.note_hosts().into_iter().find(|(k, ..)| *k == key).map(|(_, n, _)| n)
+            .or_else(|| self.network.read(|app| app.hosts.name_of(&key).map(str::to_owned)))
+            .unwrap_or_else(|| say("hosts.these_notebooks", &[]));
         self.network.read(|app| hosted::host_said(app.hosts.remotes.get(&key), &name))
     }
 

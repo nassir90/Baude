@@ -44,7 +44,7 @@ const APPS: [App; 4] = [
     },
     App {
         name: "Record",
-        id: "dev.baude.Record",
+        id: crate::record::APP_ID,
         icon: "record",
         follows_accent: true,
         command: &["record"],
@@ -270,14 +270,15 @@ pub fn baude_logo(accent: Option<&str>) -> String {
 }
 
 /// Keep the file alive until notify-send --wait returns. Show in Applications
-/// is optional, so the desktop may have no hicolor icon for Baude.
-pub fn notification_logo(accent: Option<&str>) -> io::Result<Option<tempfile::NamedTempFile>> {
+/// is optional, so the desktop may have no hicolor icon for the app (id).
+pub fn notification_logo(id: &str, accent: Option<&str>) -> io::Result<Option<tempfile::NamedTempFile>> {
     use std::io::Write;
-    if launchers(&APPS[0], false).get(1).is_some_and(|icon| icon.is_file()) {
+    let app = APPS.iter().find(|app| app.id == id).unwrap_or(&APPS[0]);
+    if launchers(app, false).get(1).is_some_and(|icon| icon.is_file()) {
         return Ok(None);
     }
     let mut file = tempfile::Builder::new().suffix(".svg").tempfile()?;
-    file.write_all(baude_logo(accent).as_bytes())?;
+    file.write_all(app_logo(app, accent).as_bytes())?;
     Ok(Some(file))
 }
 
@@ -613,12 +614,6 @@ fn install_bins_from(from: Option<&Path>) -> io::Result<Vec<PathBuf>> {
         written.push(path);
     }
     Ok(written)
-}
-
-/// The commands written from a package just put in place (its programs' folder): what an update does before the
-/// version before is let go of, so no command runs a folder that's gone.
-pub fn refresh_bins_from(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    install_bins_from(Some(dir))
 }
 
 fn install_bins() -> io::Result<Vec<PathBuf>> {
@@ -1079,7 +1074,7 @@ mod tests {
         for name in ["frontend-gpui", "record-gpui", "emission-gpui", "multiplex-gpui"] {
             program(&package.join(format!("{name}{x}")));
         }
-        refresh_bins_from(&package).unwrap();
+        install_bins_from(Some(&package)).unwrap();
         assert_eq!(wrapper_target(&command("baude")), Some(package.join(format!("frontend-gpui{x}"))));
         assert_eq!(wrapper_target(&command("multiplex")), Some(package.join(format!("multiplex-gpui{x}"))));
         // (no launchers yet: not ok, though every command runs)
@@ -1103,7 +1098,7 @@ mod tests {
         for name in ["frontend-gpui", "record-gpui", "emission-gpui", "multiplex-gpui"] {
             program(&newer.join(format!("{name}{x}")));
         }
-        refresh_bins_from(&newer).unwrap();
+        install_bins_from(Some(&newer)).unwrap();
         assert!(health().all_ok(), "{:?}", health());
         unsafe {
             std::env::remove_var("BAUDE_BINS");

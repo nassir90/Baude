@@ -1,0 +1,9 @@
+{
+ "id": "588-record-notifies",
+ "rows": ["P467-2"],
+ "feature": "Record says when Meta has answered",
+ "check": "Given Record with Settings → Notifications on, when Meta finishes a turn, or waits for you, while Record isn't in front or its Meta page isn't shown, then the desktop shows a notification from Record, with Record's name and logo: Meta, and under it the first words of the reply (or what it's waiting for). A click on it, or its Open, brings Record's window up with Meta shown and the keys in its box; Settings, a dialog of ☰'s and the terminal over the window make way for it, while Kubernetes, Docker or Databases stays open (closing one stops its shells). Any of them over Meta counts as Meta not being shown. Once Record has been started again, Meta's conversation is a new one: a click on an older notification shows that. With Meta in front of you nothing is posted; with Notifications off nothing is either. A newer one takes the older one's place.",
+ "gtk": "",
+ "gpui": "record-gpui --snapshot OUT --scene meta-behind:WORDS --scene wait:9000, against a host with fake-claude (rust/frontend-gpui/tests/chat-marks.sh, case record-notified: said on stderr, in the case's log)",
+ "tests": "notices::notifier::tests"
+}

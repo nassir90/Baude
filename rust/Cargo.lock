@@ -1082,6 +1082,7 @@ dependencies = [
  "baude-mcp",
  "baude-providers",
  "baude-telemetry",
+ "client-core",
  "daemon-core",
  "serde_json",
  "tempfile",
@@ -5403,6 +5404,7 @@ dependencies = [
  "tree-sitter-json",
  "unicode-segmentation",
  "uuid",
+ "windows-sys 0.61.2",
  "zed-sum-tree",
 ]
 

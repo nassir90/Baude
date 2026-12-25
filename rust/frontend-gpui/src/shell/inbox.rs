@@ -133,8 +133,10 @@ pub(super) struct InboxInputs {
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
     registered: BTreeMap<(gpui::WindowId, String, String), usize>,
-    sources: BTreeMap<String, (String, String, usize, String)>,
-    picture_paths: BTreeMap<(String, String, usize, String), std::path::PathBuf>,
+    sources: BTreeMap<String, PictureKey>,
+    /// Each ask's picture's place here, and when it was last asked for (asks counts them).
+    picture_paths: std::collections::HashMap<PictureKey, (std::path::PathBuf, u64)>,
+    asks: u64,
     ready: std::collections::BTreeSet<std::path::PathBuf>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
@@ -153,6 +155,53 @@ pub(super) struct InboxInputs {
     pub(super) forward_scene: bool,
     /// The proposal each ask's form was last filled from: filled once as it comes, what's typed after it kept.
     filled_from: BTreeMap<String, String>,
+}
+
+/// An ask's picture: its host, the ask, which version of it, the picture's name.
+type PictureKey = (String, String, usize, String);
+
+/// The Inbox's pictures known at a time: more than any window draws.
+const PICTURES: usize = 4096;
+
+impl InboxInputs {
+    /// Where an ask's picture is kept here.
+    fn picture_path(&mut self, key: PictureKey) -> std::path::PathBuf {
+        self.asks += 1;
+        if let Some((path, asked)) = self.picture_paths.get_mut(&key) {
+            *asked = self.asks;
+            return path.clone();
+        }
+        let path = inboxask::kept_picture(&key.0, &key.1, key.2, &key.3);
+        let path = if frontend_gpui::looping_video::is_video(&path) { frontend_gpui::looping_video::looping_path(&path) } else { path };
+        self.sources.insert(path.to_string_lossy().into_owned(), key.clone());
+        self.picture_paths.insert(key, (path.clone(), self.asks));
+        if self.picture_paths.len() > PICTURES {
+            super::linked_media::trim(&mut self.picture_paths, PICTURES, |(_, asked)| *asked);
+            self.sources.retain(|_, key| self.picture_paths.contains_key(key));
+            self.ready.retain(|path| self.sources.contains_key(path.to_string_lossy().as_ref()));
+            // (an ask whose pictures went is told of again as it's next drawn)
+            self.registered.clear();
+        }
+        path
+    }
+}
+
+#[test]
+fn only_the_pictures_lately_asked_for_are_known() {
+    let mut inputs = InboxInputs::default();
+    let key = |n: usize| ("host".to_owned(), "ask".to_owned(), 1, format!("{n}.png"));
+    let first = inputs.picture_path(key(0));
+    inputs.ready.insert(first.clone());
+    let second = inputs.picture_path(key(1));
+    inputs.ready.insert(second.clone());
+    for n in 2..PICTURES * 3 {
+        inputs.picture_path(key(n));
+        assert_eq!(inputs.picture_path(key(0)), first);
+        assert!(inputs.picture_paths.len() <= PICTURES && inputs.sources.len() == inputs.picture_paths.len());
+    }
+    assert!(inputs.ready.contains(&first) && !inputs.ready.contains(&second));
+    assert_eq!(inputs.sources.get(first.to_string_lossy().as_ref()), Some(&key(0)));
+    assert_eq!(inputs.picture_path(key(1)), second, "asked for again, it's known again");
 }
 
 type Position = gpui::Point<gpui::Pixels>;
@@ -1908,13 +1957,7 @@ impl Shell {
     /// An ask's picture fetched from its host and kept (inboxask::kept_picture), the page drawn again once it's here;
     /// each asked once.
     fn register_picture(&mut self, host: &str, ask: &str, number: usize, name: &str) -> std::path::PathBuf {
-        let key = (host.to_owned(), ask.to_owned(), number, name.to_owned());
-        if let Some(path) = self.inbox_inputs.picture_paths.get(&key) { return path.clone(); }
-        let path = inboxask::kept_picture(host, ask, number, name);
-        let path = if frontend_gpui::looping_video::is_video(&path) { frontend_gpui::looping_video::looping_path(&path) } else { path };
-        self.inbox_inputs.sources.insert(path.to_string_lossy().into_owned(), key.clone());
-        self.inbox_inputs.picture_paths.insert(key, path.clone());
-        path
+        self.inbox_inputs.picture_path((host.to_owned(), ask.to_owned(), number, name.to_owned()))
     }
 
     fn picture_failed(&self, host: &str, ask: &str, number: usize, name: &str) -> bool {

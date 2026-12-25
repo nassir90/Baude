@@ -694,11 +694,20 @@ pub(crate) fn reap(server: &mut Server) {
 
 /// Each terminal running that someone's attached to, as a pending restart lists it (RestartBlocker).
 pub(crate) fn blocking(server: &Server) -> Vec<wire::RestartBlocker> {
+    listed(server, true)
+}
+
+/// Each terminal running that no one's attached to: a restart doesn't wait for it, and ends it.
+pub(crate) fn left(server: &Server) -> Vec<wire::RestartBlocker> {
+    listed(server, false)
+}
+
+fn listed(server: &Server, attached: bool) -> Vec<wire::RestartBlocker> {
     server
         .terminals
         .terms
         .iter()
-        .filter(|t| !t.viewers.is_empty() && t.status.is_none())
+        .filter(|t| t.viewers.is_empty() != attached && t.status.is_none())
         .map(|t| wire::RestartBlocker {
             kind: wire::RestartBlockerKind::Terminal,
             terminal: Some(t.id.clone()),

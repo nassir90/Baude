@@ -127,6 +127,15 @@ pub fn system_prompt(app: &str, commands: bool) -> String {
     out
 }
 
+/// Meta's model (Settings → Meta), or why Meta doesn't run on it.
+pub(crate) fn runnable(settings: &Settings) -> Result<String, String> {
+    let model = crate::meta_settings::model(settings);
+    if crate::models::runs_on(&model) == "antigravity" {
+        return Err(say("meta_prompt.not_antigravity", &[("model", crate::models::unlisted_name(&model).into())]));
+    }
+    Ok(model)
+}
+
 /// Claude Code's own tools Meta acts with (Run commands).
 const COMMAND_TOOLS: [&str; 6] = ["Bash", "PowerShell", "Edit", "Write", "WebFetch", "WebSearch"];
 /// Those Meta never has: a question's asked in its reply, its plan is its answer, and it starts agents with the app's
@@ -147,10 +156,8 @@ pub fn withheld(model: &str, commands: bool) -> Option<Vec<String>> {
 /// head, its prompt and the app's index with the user's first message. (Not as_meta: that marks a message Meta sends
 /// another chat, said to it as from Meta, not from its user.)
 pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -> Result<wire::Start, String> {
-    let model = crate::meta_settings::model(settings);
-    if !matches!(crate::models::runs_on(&model), "claude" | "codex") {
-        return Err(say("meta_prompt.claude_only", &[("model", model.as_str().into())]));
-    }
+    let model = runnable(settings)?;
+    // (a local model only reads: it runs no commands)
     let commands = crate::meta_settings::runs_commands(settings);
     Ok(wire::Start {
         op: wire::StartOp::Value,
@@ -174,6 +181,8 @@ pub fn start(settings: &Settings, app_state: &AppState, cwd: &str, said: &str) -
 pub fn start_error(error: String) -> String {
     if error.contains("app_tools require a provider adapter")
         || error.contains("app_tools are a head's, for a claude here")
+        || error.contains("app_tools require Claude or the Codex Meta relay")
+        || error.starts_with("system: claude's, not ")
     {
         "Update and restart the Baude daemon on this host to use Meta with this model.".into()
     } else {
@@ -185,7 +194,7 @@ pub fn start_error(error: String) -> String {
 /// with a tag is read as the host's, not theirs, and not shown as said).
 pub fn first_message(settings: &Settings, app: &AppState, said: &str) -> String {
     let index = format!("<app_index>\n{}\n</app_index>", index_text(settings, app));
-    fresh_prompt(settings, said, &index)
+    fresh_prompt(settings, app, said, &index)
 }
 
 /// Record has no context meter. Save the actual model limit before
@@ -207,9 +216,11 @@ fn remember_usage(model: &str, usage: &wire::ContextUsage) {
 /// A fresh conversation has no carried history. The daemon owns the actual
 /// usage count. Use the last known window only to decide whether to append
 /// optional app context, never to reject or truncate the user's first turn.
-pub(crate) fn fresh_prompt(settings: &Settings, said: &str, extra: &str) -> String {
+pub(crate) fn fresh_prompt(settings: &Settings, app: &AppState, said: &str, extra: &str) -> String {
     let model = crate::meta_settings::model(settings);
-    with_room(said, extra, crate::chat::windows::said(&model))
+    let info = app.hosts.here_alive().and_then(|r| r.info.as_ref());
+    let listed = info.and_then(|info| crate::provider_picker::window(info, &model));
+    with_room(said, extra, crate::chat::windows::likely(&model, listed))
 }
 
 fn with_room(said: &str, extra: &str, window: Option<u64>) -> String {
@@ -1271,7 +1282,7 @@ mod tests {
         let usage = serde_json::from_value(serde_json::json!({"totalTokens": 999, "maxTokens": 10})).unwrap();
         super::remember_usage(&model, &usage);
         let settings = crate::state::Settings { meta_model: Some(model), ..Default::default() };
-        let request = crate::record::meta::first_message(&settings, "hello", &"x".repeat(60), "notebook");
+        let request = crate::record::meta::first_message(&settings, &AppState::default(), "hello", &"x".repeat(60), "notebook");
         assert_eq!(request, "hello\n\nnotebook");
     }
 
@@ -1501,6 +1512,30 @@ mod tests {
             assert_eq!((start.mode.flatten().as_deref(), start.disallowed_tools), (Some("default"), None));
         }
         assert!(!crate::meta_settings::uses_codex(&Settings::default()));
+    }
+
+    #[test]
+    fn a_local_model_runs_meta_with_its_tools_and_no_commands() {
+        let on = |model: &str| Settings { meta_model: Some(model.into()), ..Default::default() };
+        for model in ["apple", "ollama/qwen3:4b", "openai/desk/qwen3:4b", "mlx-qwen", "agent/studio/mlx-qwen", "agent/studio/apple"] {
+            let settings = on(model);
+            let chat = start(&settings, &AppState::default(), "/", "hello").unwrap();
+            assert_eq!(chat.model.flatten().as_deref(), Some(model));
+            assert_eq!(chat.app_tools, Some(vec![SERVER.to_owned()]), "{model}");
+            assert_eq!(chat.system, Some(system_prompt("Baude", false)), "{model}");
+            assert_eq!((chat.mode.flatten().as_deref(), chat.disallowed_tools), (Some("default"), None), "{model}");
+            assert!(crate::record::meta::start(&settings, "/", "hello".into()).is_ok(), "{model}");
+        }
+        // (its conversation goes on with that very model: another, or another host's of the name, begins a new one)
+        let session = |model: &str| wire::Session { model: Some(Some(model.into())), ..Default::default() };
+        let mut settings = on("ollama/qwen3:4b");
+        crate::meta_settings::began(&mut settings, "m1", false);
+        let goes_on = |model: &str| crate::meta_settings::compatible(&settings, "m1", Some(&session(model)));
+        assert!(goes_on("ollama/qwen3:4b"));
+        assert!(!goes_on("ollama/big") && !goes_on("openai/mesh-desk-ollama/qwen3:4b") && !goes_on("opus"));
+        assert!(crate::meta_settings::goes_on(&on("opus"), Some(&session("haiku"))));
+        let refused = start(&on("antigravity/default"), &AppState::default(), "/", "hello").unwrap_err();
+        assert!(refused.contains("Antigravity") && !refused.contains("antigravity/"), "{refused}");
     }
 
     #[test]

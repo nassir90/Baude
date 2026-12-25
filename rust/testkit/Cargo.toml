@@ -26,3 +26,7 @@ path = "src/bin/seed-scenes.rs"
 [[bin]]
 name = "lossy-host"
 path = "src/bin/lossy-host.rs"
+
+[[bin]]
+name = "fake-ollama"
+path = "src/bin/fake-ollama.rs"

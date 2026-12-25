@@ -21,7 +21,7 @@ fn sent() -> u64 {
 
 impl Shell {
     pub(super) fn scene_attach_file(&mut self, spec: String, window: &mut Window, cx: &mut Context<Self>) {
-        super::cycle_probe::stay_awake();
+        frontend_gpui::snapshot::stay_awake();
         cx.spawn_in(window, async move |owner, cx| {
             let (name, path) = spec.split_once(':').expect("send-file:HOST:PATH");
             let shoot = |label: &str, cx: &mut gpui::AsyncWindowContext| {

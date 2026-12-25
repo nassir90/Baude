@@ -325,9 +325,13 @@ impl Render for Shell {
         if !self.put_in_box.is_empty() {
             self.put_back(window, cx);
         }
-        if let Some(path) = self.scene_path.take() {
-            if self.scene_host_hold {
-                self.begin_host_press(gpui::point(px(207.), px(76.)), window, cx);
+        // (host-hold: once its button is drawn)
+        let button = self.host_button_bounds.get();
+        if self.scene_path.is_some() && self.scene_host_hold && button.is_none() {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        } else if let Some(path) = self.scene_path.take() {
+            if self.scene_host_hold && let Some(button) = button {
+                self.begin_host_press(button.center(), window, cx);
             }
             self.area_ready(path, window, cx);
         }

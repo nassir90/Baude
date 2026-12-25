@@ -540,3 +540,46 @@ fn a_members_ask_shows_no_file_of_the_host() {
     let given = revise(json!({"name": "dot.png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAA="}));
     assert_eq!(given["op"], "inbox_raised", "{given}");
 }
+
+/// The host that keeps the Shared docs gone, another still there: the one that read them goes on showing its last copy,
+/// to read only, and still does started again; never an empty notebook in their place, nor one begun beside them.
+#[test]
+fn shared_docs_stay_to_be_read_while_the_host_that_keeps_them_is_gone() {
+    let lab = Lab::new();
+    for name in ["a", "attic", "c"] {
+        lab.host(name, false);
+    }
+    let docs = |host: &str, more: Value| {
+        let mut ask = json!({"op": "bot_docs", "session": "shared", "req": 1});
+        ask.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        lab.ask(host, None, &ask).unwrap()
+    };
+    let wrote = docs("attic", json!({"action": "write", "path": "Plans.md", "text": "Sow in March"}));
+    assert_eq!(wrote["op"], "bot_docs", "{wrote}");
+    lab.link("a", "attic");
+    lab.link("a", "c");
+    let copied = || docs("a", json!({"action": "read", "path": "Plans.md", "copy": true}));
+    lab.until(60, "the docs read by a", || copied()["text"] == "Sow in March");
+    let read_only = || {
+        let got = copied();
+        assert_eq!((&got["text"], &got["copy_of"]), (&json!("Sow in March"), &json!("attic")), "{got}");
+        let refused = docs("a", json!({"action": "write", "path": "New.md", "text": "mine"}));
+        assert_eq!(refused["op"], "error", "{refused}");
+        assert!(refused["error"].as_str().unwrap().contains("attic keeps the Shared docs"), "{refused}");
+    };
+    read_only();
+    // (an app that doesn't ask for a copy isn't given one for the notebook itself)
+    assert_eq!(docs("a", json!({"action": "list"}))["copy_of"], Value::Null);
+    lab.kill("attic");
+    lab.kill("a");
+    lab.host("a", false);
+    lab.until(20, "a and c linked again", || lab.hops("a", "c") == Some(1));
+    read_only();
+    // (looked for again with c there, which has none: 20 s after it started)
+    thread::sleep(Duration::from_secs(25));
+    read_only();
+    // (its keeper back, and what's changed there read)
+    lab.host("attic", false);
+    docs("attic", json!({"action": "write", "path": "Plans.md", "text": "Sow in April"}));
+    lab.until(90, "the change read by a", || copied()["text"] == "Sow in April");
+}

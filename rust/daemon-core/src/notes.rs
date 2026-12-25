@@ -606,12 +606,18 @@ async fn notes(host: &Host, asked: wire::Notes) -> Result<wire::NotesReply, Stri
                     .map(|session| crate::meta::SessionMeta::clone(&session.meta)));
                 (server.dir.clone(), metas)
             };
+            let (kept, me) = (host.fixed.shared.clone(), host.fixed.id.clone());
             let wrote = tokio::task::spawn_blocking(move || {
-                crate::docs::one_at_a_time(|| write_bot_notebooks(&dir, &metas))
+                // (the Shared docs another host keeps aren't written here: the rest is)
+                let mut metas = metas;
+                let refused = metas.iter().any(|(_, m)| m.shared).then(|| kept.refused(&dir, &me)).flatten();
+                metas.retain(|(_, m)| !m.shared || refused.is_none());
+                crate::docs::one_at_a_time(|| write_bot_notebooks(&dir, &metas)).map(|wrote| (wrote, refused))
             })
             .await
             .unwrap_or_else(|e| Err(e.to_string()));
-            let (more, shared, conflicts, partial) = wrote?;
+            let ((more, shared, conflicts, partial), refused) = wrote?;
+            reply.error = refused;
             if !partial.is_empty() { reply.written_pages = Some(partial); }
             if let Some(page) = conflicts.values().next() {
                 reply.error = Some(crate::wording::say_with("hosts.page_conflict", &[("page", page.as_str().into())]));

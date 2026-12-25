@@ -722,6 +722,8 @@ struct Shell {
     shared: Option<Entity<docs_pane::DocsPane>>,
     shared_looking: u32,
     shared_target: Option<client_core::docs::DocsTarget>,
+    /// The hosts reached when the one that keeps the Shared docs was last looked for.
+    shared_hosts: Vec<String>,
     /// The queued:TEXT scene: messages drawn as queued (\n a new line).
     scene_queued: Vec<client_core::wire::types::QueuedMessage>,
     /// The held:TEXT scene: answers drawn as held for the open chat, from a subagent (\n a new line).
@@ -1323,6 +1325,7 @@ impl Shell {
             shared: None,
             shared_looking: 0,
             shared_target: None,
+            shared_hosts: Vec::new(),
             // (made once, ids steady: made again each frame, the rows' hover state was lost)
             scene_queued: launch
                 .scene
@@ -2354,9 +2357,12 @@ impl Shell {
         self.read_task_outputs(cx);
         // (the open chat's Signal: its two switches, and the replies it links)
         side_panel::signal::window(self, cx);
-        // (the Shared page open with no notebook found yet, a host come back: looked for again)
-        if self.aside == Some(Aside::Shared) && self.shared_target.is_none() && !self.frame.hosts.iter().all(|h| !h.alive) {
-            self.show_shared(cx);
+        // (the Shared page open and a host come back or gone: the one that keeps them looked for again, else a copy)
+        if self.aside == Some(Aside::Shared) {
+            let reached = self.reached_hosts();
+            if !reached.is_empty() && reached != self.shared_hosts {
+                self.show_shared(cx);
+            }
         }
         cx.notify();
     }
@@ -3485,8 +3491,14 @@ impl Shell {
         cx.notify();
     }
 
-    /// The Shared notebook shown from the host that keeps it (as GTK's): this machine's if
-    /// its own has pages, else the first host's that has, else this machine's; looked for again each time it's opened.
+    /// The hosts reached now, by key.
+    fn reached_hosts(&self) -> Vec<String> {
+        self.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| r.alive()).map(|(k, _)| k.clone()).collect())
+    }
+
+    /// The Shared notebook shown from the host that keeps it: this machine's if its own has pages, else the first
+    /// host's that has, else (that one out of reach) the first with a copy, to read, else this machine's; looked for
+    /// again each time it's opened, and as hosts come and go.
     fn show_shared(&mut self, cx: &mut Context<Self>) {
         let hosts: Vec<(String, Option<client_core::connection::Client>)> = self.network.read(|app| {
             let mut alive: Vec<_> = app.hosts.remotes.iter().filter(|(_, r)| r.alive()).collect();
@@ -3507,6 +3519,7 @@ impl Shell {
                 });
             }
         }
+        self.shared_hosts = self.reached_hosts();
         self.shared_looking = self.shared_looking.wrapping_add(1);
         let looking = self.shared_looking;
         if hosts.is_empty() {
@@ -3519,16 +3532,16 @@ impl Shell {
                 .into_iter()
                 .map(|client| {
                     tokio::spawn(async move {
-                        let Some(c) = client else { return false };
-                        tokio::time::timeout(Duration::from_secs(5), client_core::docs::shared_has_pages(&c))
+                        let Some(c) = client else { return Default::default() };
+                        tokio::time::timeout(Duration::from_secs(5), client_core::docs::shared_at(&c))
                             .await
-                            .unwrap_or(false)
+                            .unwrap_or_default()
                     })
                 })
                 .collect();
             let mut has = Vec::new();
             for task in asked {
-                has.push(task.await.unwrap_or(false));
+                has.push(task.await.unwrap_or_default());
             }
             has
         });
@@ -3545,12 +3558,15 @@ impl Shell {
                 let pane = this.shared.get_or_insert_with(|| cx.new(|cx| docs_pane::DocsPane::new(network, runtime, cx))).clone();
                 if this.shared_target.as_ref() == Some(&target) {
                     pane.update(cx, |p, cx| p.recheck(cx));
-                } else {
+                } else if pane.read(cx).saved() {
                     this.shared_target = Some(target.clone());
                     pane.update(cx, |p, cx| {
-                        p.show(Some(target), cx);
+                        p.move_to(target, cx);
                         p.show_pages(true, cx);
                     });
+                } else {
+                    // (written in and not saved yet: left where it is till its host has that)
+                    pane.update(cx, |p, cx| p.recheck(cx));
                 }
                 cx.notify();
             });

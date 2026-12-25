@@ -267,6 +267,18 @@ impl DocsPane {
         self.after(cx);
     }
 
+    /// The same notebook, shown from another host: on the page it was on.
+    pub fn move_to(&mut self, target: DocsTarget, cx: &mut Context<Self>) {
+        let page = self.core.shown_page().to_owned();
+        self.show(Some(target), cx);
+        self.pick(page, cx);
+    }
+
+    /// Whether everything written in it is on its host.
+    pub fn saved(&self) -> bool {
+        self.core.unsaved().is_empty()
+    }
+
     /// Read again, its host's reach looked at again (the page opened once more).
     pub fn recheck(&mut self, cx: &mut Context<Self>) {
         self.look();
@@ -1334,7 +1346,7 @@ mod tests {
         let network = Network::start(options).unwrap();
         let read = |asks: Vec<Ask>| asks.into_iter().find(|a| matches!(a.request, DocsRequest::Memory(_))).unwrap().token;
         let memory = |text: &str| Ok(DocsReply::Memory(MemoryReply {
-            op: MemoryReplyOp::Value, req: None, session: "s".into(), path: None, mtime: None,
+            op: MemoryReplyOp::Value, req: None, session: "s".into(), path: None, mtime: None, copy_of: None,
             text: Some(text.into()), seen: Some(Some(text.into())),
         }));
         for (now, here, waiting) in [

@@ -71,6 +71,7 @@ impl File {
     }
 }
 
+/// What's said of a file that couldn't be brought here from its host.
 pub fn not_fetched(name: &str, why: &str) -> String {
     say("linked_media.not_fetched", &[("name", name.into()), ("why", why.into())])
 }

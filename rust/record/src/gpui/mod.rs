@@ -4230,6 +4230,7 @@ impl Record {
 
 impl Render for Record {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        frontend_gpui::large_view::new_frame();
         // The input records its new line bounds in paint. Defer from this
         // render rather than guessing when a display callback will run.
         if let Some((input, at, before, expected, remaining)) = self.zoom_anchor.take() {
@@ -4643,6 +4644,10 @@ impl Render for Record {
             .capture_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, window, cx| {
                 // (the terminal over the window has its own Cmd+W, Cmd+T…: not the notebook's behind it)
                 if this.terminal.as_ref().is_some_and(|t| t.read(cx).over_window()) {
+                    return;
+                }
+                // (a picture open large has the keys: nothing behind it closed or moved)
+                if frontend_gpui::large_view::LargeView::lightbox_focus(this, window).is_some() {
                     return;
                 }
                 // (Ctrl+Shift+Enter: Maximise the Chat, as Baude's: P344-2)

@@ -4,6 +4,8 @@
 //! they're looked for, read and drawn small off the window's thread, a host's brought here first
 //! (client_core::host_files), but for a video, of which only its start and its index are read (Stream::peek); opened large by lightbox.rs.
 
+#[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use std::{
     cell::RefCell,
     collections::{BTreeMap, HashMap},

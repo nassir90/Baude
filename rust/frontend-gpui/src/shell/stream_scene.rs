@@ -3,6 +3,8 @@
 //! each with how much its host had sent by then (BAUDE_SCENE_SENT: a file the throttled link keeps its count in).
 //! BAUDE_SCENE_SHOTS=DIR: the window drawn there at each. Run by rust/scenes/stream.sh. Muted (BAUDE_SNAPSHOT_RENDER).
 
+#[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use std::{path::PathBuf, time::{Duration, Instant}};
 
 use gpui::{Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Window, point, px};

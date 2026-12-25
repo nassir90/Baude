@@ -1,5 +1,7 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
+#[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use super::*;
 use frontend_gpui::composer_corner::Corner;
 use baude_voice::picker::{Account, Choice, Settings};

@@ -6,6 +6,8 @@
 //! the same code with its state swapped in for the while (draw_well, with_well), focus-only work (marking seen,
 //! telling the desktop, the host's draft) skipped. Clicking or focusing a well makes it the active one.
 
+#[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use std::{
     cell::{Cell, RefCell},
     collections::BTreeSet,

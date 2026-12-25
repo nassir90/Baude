@@ -15,7 +15,7 @@ use std::{
 };
 
 use baude_wire::types::{
-    BotDocs, BotDocsAction, BotDocsOp, BotDocsReply, BotDocsReplyChange, BotDocsReplyOp,
+    BotDocs, BotDocsAction, BotDocsOp, BotDocsReply, BotDocsReplyChange,
     Error as WireError, Memory, MemoryOp, MemoryReply, MemoryReplyOp,
 };
 
@@ -1502,7 +1502,7 @@ pub fn set_kept(tracked: &mut Tracked, new: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use baude_wire::types::ErrorOp;
+    use baude_wire::types::{BotDocsReplyOp, ErrorOp};
 
     fn target() -> Option<DocsTarget> {
         Some(DocsTarget {
@@ -2118,7 +2118,9 @@ mod tests {
         }
 
         fn has(&self, word: &str) -> bool {
-            self.pages.iter().any(|(text, seen, _)| [text, seen].into_iter().flatten().any(|t| t.contains(word)))
+            // (a person's own, accepted)
+            let own = word.starts_with('p');
+            self.pages.iter().any(|(text, seen, _)| [text.as_ref().filter(|_| !own), seen.as_ref()].into_iter().flatten().any(|t| t.contains(word)))
         }
     }
 
@@ -2187,9 +2189,10 @@ mod tests {
                         let before = [view.tracked().kept.clone(), view.tracked().written(), sim.pages[1].0.clone().unwrap_or_default()].concat();
                         let (accept, all) = (sim.roll(2) == 0, sim.roll(2) == 0);
                         let decided = view.decide(accept, all, now);
-                        let after = [view.tracked().kept.clone(), view.tracked().written()].concat();
+                        let (kept, written) = (view.tracked().kept.clone(), view.tracked().written());
                         let whole = !decided.is_empty();
-                        sim.words.retain(|w| !before.contains(w) || (!whole && after.contains(w)));
+                        let after = |w: &str| kept.contains(w) || !w.starts_with('p') && written.contains(w);
+                        sim.words.retain(|w| !before.contains(w) || (!whole && after(w)));
                         log.push(format!("decide {accept} {all} {:?}", view.tracked()));
                         asks.extend(decided);
                     }

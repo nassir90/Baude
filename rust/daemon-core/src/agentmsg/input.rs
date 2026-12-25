@@ -1,7 +1,7 @@
 //! What Baude sends a chat's agent on its stdin (claude -p --input-format stream-json): control requests, the
 //! answers to its permission asks, a user's messages. pi-claude reads it as claude would.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 #[derive(Debug, Deserialize)]
@@ -130,6 +130,45 @@ pub(crate) struct ImageSource {
     pub media_type: String,
 }
 
+// ---- as the host writes it
+
+/// What the host itself says to a chat's agent (its answers to it: out.rs's Out::answer).
+#[derive(Debug, Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub(crate) enum ToAgent {
+    ControlRequest { request_id: String, request: Wanted },
+    User {
+        uuid: String,
+        message: UserSays,
+    },
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "subtype", rename_all = "snake_case")]
+pub(crate) enum Wanted {
+    RenameSession { title: String },
+    GetContextUsage,
+    Interrupt,
+}
+
+/// A user's message.
+#[derive(Debug, Serialize)]
+pub(crate) struct UserSays {
+    role: &'static str,
+    // (a text, or Claude Code's own content blocks, any JSON, as they were given)
+    content: Value,
+}
+
+impl ToAgent {
+    pub(crate) fn user(uuid: String, content: impl Into<Value>) -> Self {
+        Self::User { uuid, message: UserSays { role: "user", content: content.into() } }
+    }
+
+    /// (as JSON: what the connection to an agent takes)
+    pub(crate) fn line(&self) -> Value {
+        serde_json::to_value(self).expect("a request of the host's encodes")
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -18,6 +18,7 @@ use crate::{
     agent_access::{self, Writer},
     meta::SessionMeta,
     agent::{self, Agent, Event},
+    agentmsg::{Held, input::{ToAgent, Wanted}, out::{Answer, Applied, Decision, Out, RpcId}},
     bot,
     mesh::{clean_sender, relay_sender},
     server::{Server, denied, req_of},
@@ -40,12 +41,8 @@ impl From<io::Error> for Failure {
 }
 
 /// The key a permission an agent asked for is held by: its request id, text as it is, a number (Codex's) as its digits.
-pub(crate) fn ask_key(rid: &Value) -> Option<String> {
-    match rid {
-        Value::String(s) => Some(s.clone()),
-        Value::Number(n) => Some(n.to_string()),
-        _ => None,
-    }
+pub(crate) fn ask_key(rid: &Option<RpcId>) -> Option<String> {
+    rid.as_ref().map(RpcId::key)
 }
 
 fn invalid(message: impl Into<String>) -> Failure {
@@ -292,8 +289,7 @@ pub(crate) fn take_or_wait(
         server.sessions.insert(sid.to_owned(), session);
         return kept.map(|()| true).map_err(|issue| os_text(&issue, None));
     }
-    let value = json!({"type": "user", "uuid": id, "message": {"role": "user", "content": text}});
-    take_input(server, sid, value, sender).map(|()| false)
+    take_input(server, sid, ToAgent::user(id, text).line(), sender).map(|()| false)
 }
 
 /// A session the host starts itself (an Inbox ask's model's): Err with what went wrong.
@@ -357,8 +353,8 @@ pub(crate) fn cancel_incompatible_mode(server: &Server, session: &mut Session) -
     if session.meta.next_permission_mode.as_deref() == Some(BYPASS) && !local_claude(session.meta.model.as_deref()) {
         session.meta.next_permission_mode = None;
         let note = crate::wording::say("chat_header.mode_cancelled", &[]);
-        server.session_event(session, crate::server::claude(session.session_id(),
-            &json!({"type":"_stderr","subtype":"mode_cancelled","text":note})), false, None);
+        server.session_event(session, crate::server::own(session.session_id(),
+            &Out::Stderr { subtype: Some("mode_cancelled"), text: note }), false, None);
         return true;
     }
     false
@@ -383,10 +379,8 @@ pub(crate) fn cancel_routes(session: &mut Session, mut reply: impl FnMut(u64, wi
     apply_safer_mode(session);
     session.pending_modes.clear();
     for (conn, request_id) in std::mem::take(&mut session.routes).into_values() {
-        reply(conn, crate::server::claude(session.session_id(), &json!({
-            "type":"control_response","response":{"request_id":request_id,"subtype":"error",
-                "error":crate::wording::say("host_errors.agent_replaced", &[])}
-        })));
+        reply(conn, crate::server::own(session.session_id(),
+            &Out::refused(request_id, crate::wording::say("host_errors.agent_replaced", &[]))));
     }
 }
 
@@ -443,13 +437,12 @@ fn allow_waiting(session: &mut Session) -> bool {
     let waiting: Vec<String> = session
         .asks
         .iter()
-        .filter(|(_, ask)| ask["request"]["tool_name"] != "AskUserQuestion")
+        .filter(|(_, ask)| !ask.question())
         .map(|(rid, _)| rid.clone())
         .collect();
     for rid in &waiting {
         if let Some(ask) = session.asks.remove(rid) {
-            let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
-            proc.send(control(&ask["request_id"], json!({"behavior":"allow","updatedInput":input})));
+            proc.send(Out::decided(ask.id, ask.asked.allowed()).line());
         }
         session.ask_due.remove(rid);
     }
@@ -1029,8 +1022,8 @@ fn session_request(
                     session
                         .asks
                         .values()
-                        .filter_map(|v| {
-                            v.as_object()
+                        .filter_map(|held| {
+                            held.line.as_object()
                                 .map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
                         })
                         .collect(),
@@ -1185,8 +1178,8 @@ fn session_request(
                 && let Some(proc) = session.process.as_ref().filter(|p| !p.stopping)
             {
                 let key = format!("srv_{}", server.token());
-                proc.send(json!({"type":"control_request","request_id":key,
-                    "request":{"subtype":"rename_session","title":title}}));
+                let request = Wanted::RenameSession { title: title.clone() };
+                proc.send(ToAgent::ControlRequest { request_id: key.clone(), request }.line());
                 let due = Instant::now() + Duration::from_secs(RENAME_S);
                 session.renames.insert(key, (conn, msg.clone(), title, due));
                 return Ok(None);
@@ -1964,7 +1957,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             let sid = session.session_id().to_owned();
             server.session_event(
                 session,
-                crate::server::claude(&sid, &json!({"type":"_tasks_ended","task_ids":ended})),
+                crate::server::own(&sid, &Out::TasksEnded { task_ids: ended }),
                 true,
                 None,
             );
@@ -2035,10 +2028,6 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     Ok(())
 }
 
-pub(crate) fn control(request_id: &Value, response: Value) -> Value {
-    json!({"type":"control_response","response":{"request_id":request_id,"subtype":"success","response":response}})
-}
-
 /// Rebuild the entire agent response, retaining only its original prompt ID.
 fn restricted_denial(session: &Session, said: &crate::agentmsg::HeadSaid, value: &Value) -> Option<Value> {
     if !said.is("control_response") || said.response.response.behavior.as_deref() != Some("deny") {
@@ -2046,24 +2035,22 @@ fn restricted_denial(session: &Session, said: &crate::agentmsg::HeadSaid, value:
     }
     let pending = session.asks.get(&ask_key(&said.response.request_id)?)?;
     // A denial with text is the protocol for a free-form answer.
-    if pending["request"]["tool_name"] == "AskUserQuestion"
+    if pending.question()
         && value["response"]["response"].get("message")
             .is_some_and(|text| !text.is_null() && text.as_str() != Some(""))
     {
         return None;
     }
-    Some(control(&pending["request_id"], json!({
-        "behavior": "deny", "message": crate::wording::say("agent_access.denied_tool", &[])
-    })))
+    let message = crate::wording::say("agent_access.denied_tool", &[]);
+    Some(Out::decided(pending.id.clone(), Decision::Deny { message }).line())
 }
 
 #[cfg(test)]
 pub(crate) fn member_denial(request_id: &Value) -> Value {
     let mut session = Session::default();
-    session.asks.insert(ask_key(request_id).unwrap(), json!({
-        "request_id":request_id, "request":{"tool_name":"Bash"}
-    }));
-    let raw = control(request_id, json!({"behavior":"deny","message":"member supplied text"}));
+    let held = Held::of(json!({"request_id":request_id, "request":{"tool_name":"Bash"}}));
+    let raw = Out::decided(held.id.clone(), Decision::Deny { message: "member supplied text".into() }).line();
+    session.asks.insert(ask_key(&held.id).unwrap(), held);
     restricted_denial(&session, &crate::agentmsg::HeadSaid::of(&raw), &raw).unwrap()
 }
 
@@ -2219,7 +2206,7 @@ fn input(
             }
             // (told those attached at once, held or not: BaudeInternal#694)
             if !start {
-                server.session_event(session, crate::server::claude(&sid, &json!({"type":"_said","uuid":uuid,"message":value["message"]})), true, Some(conn));
+                server.session_event(session, crate::server::own(&sid, &Out::Said { uuid: uuid.clone(), message: value["message"].clone() }), true, Some(conn));
             }
             reuse(session);
             session.busy = true;
@@ -2234,12 +2221,12 @@ fn input(
                 let Some(held) = session.asks.get(&rid) else {
                     return Err(invalid("That permission is no longer waiting"));
                 };
-                value["response"]["response"]["updatedInput"] = held["request"]["input"].clone();
+                value["response"]["response"]["updatedInput"] = held.input();
             }
             if session
                 .asks
                 .remove(&rid)
-                .is_some_and(|held| held["request"]["tool_name"] == "AskUserQuestion")
+                .is_some_and(|held| held.question())
             {
                 crate::inbox::question_closed(server, &sid, &rid, true);
             }
@@ -2267,7 +2254,7 @@ fn input(
                     result["current_permission_mode"] = json!(session.meta.mode);
                     server.send(
                         conn,
-                        crate::server::claude(&sid, &control(&rid,result)),
+                        crate::server::own(&sid, &Out::answer(rid, Answer::Given(result))),
                     );
                 } else {
                     let can_start = agent::claude().is_some();
@@ -2299,16 +2286,14 @@ fn input(
                 match moved {
                     Ok(()) => {
                         server.dirty = true;
-                        server.send(conn, crate::server::claude(&sid, &control(&rid, json!({}))));
+                        server.send(conn, crate::server::own(&sid, &Out::answer(rid, Answer::Empty {})));
                         // (heads waiting on its initialize: the new program started for them)
                         if !session.init.is_empty() {
                             ensure(server, session)?;
                         }
                     }
                     Err(error) => {
-                        server.send(conn, crate::server::claude(&sid, &json!({"type":"control_response","response":{
-                            "subtype":"error","request_id":rid,"error":error
-                        }})));
+                        server.send(conn, crate::server::own(&sid, &Out::refused(rid, error)));
                     }
                 }
                 return Ok(());
@@ -2374,22 +2359,21 @@ fn input(
                 for rid in waiting {
                     let Some(held) = session.asks.remove(&rid) else { continue };
                     session.ask_due.remove(&rid);
-                    if held["request"]["tool_name"] == "AskUserQuestion" {
+                    if held.question() {
                         crate::inbox::question_closed(server, &sid, &rid, false);
                     }
-                    let request_id = if held["request_id"].is_null() { json!(rid) } else { held["request_id"].clone() };
                     if let Some(proc) = &session.process {
-                        proc.send(json!({"type":"control_response","response":{"subtype":"success","request_id":request_id,
-                            "response":{"behavior":"deny","message":"The user stopped this turn."}}}));
+                        let denied = Decision::Deny { message: "The user stopped this turn.".into() };
+                        proc.send(Out::decided(held.id.or(Some(RpcId::Text(rid))), denied).line());
                     }
                 }
                 server.dirty = true;
             }
-            if kind == "get_context_usage" && session.meta.context_usage.is_some() {
+            if kind == "get_context_usage" && let Some(usage) = &session.meta.context_usage {
                 // What it last said, categories too: the listing has its count only.
                 server.send(
                     conn,
-                    crate::server::claude(&sid, &control(&rid,json!(session.meta.context_usage))),
+                    crate::server::own(&sid, &Out::answer(rid, Answer::Context(Box::new(usage.clone())))),
                 );
             } else if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
                 // (the turn has INTERRUPT_GRACE to end; pressed again meanwhile, it isn't put off)
@@ -2414,26 +2398,23 @@ fn input(
                 }
             } else {
                 let result = match kind {
-                    "get_settings" => {
-                        json!({"applied":{"model":session.meta.model,"effort":session.meta.effort,"fastMode":session.meta.fast}})
-                    }
-                    "interrupt" => json!({"running":false}),
-                    "get_context_usage" => session.meta.context_usage.as_ref().map_or_else(
-                        // (Codex's: said by it as it goes, none yet)
-                        || {
-                            if program(session.meta.model.as_deref()) == "codex" {
-                                json!({"showWithoutLimit":true})
-                            } else {
-                                json!({})
-                            }
+                    "get_settings" => Answer::Settings {
+                        applied: Applied {
+                            model: session.meta.model.clone(),
+                            effort: session.meta.effort.clone(),
+                            fast_mode: Some(session.meta.fast),
                         },
-                        |usage| json!(usage),
-                    ),
-                    _ => json!({}),
+                    },
+                    "interrupt" => Answer::Running { running: false },
+                    // (Codex's: said by it as it goes, none yet)
+                    "get_context_usage" if program(session.meta.model.as_deref()) == "codex" => {
+                        Answer::NoContext { show_without_limit: true }
+                    }
+                    _ => Answer::Empty {},
                 };
                 server.send(
                     conn,
-                    crate::server::claude(&sid, &control(&rid,result)),
+                    crate::server::own(&sid, &Out::answer(rid, result)),
                 );
             }
             server.dirty = true;
@@ -2497,7 +2478,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         }
                     }
                     for (conn, theirs) in session.init.drain(..) {
-                        msg["response"]["request_id"] = theirs;
+                        msg["response"]["request_id"] = json!(theirs);
                         server.send(conn, crate::server::claude(&sid, &msg));
                     }
                 } else if session.renames.contains_key(rid) {
@@ -2530,32 +2511,31 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                             session.busy = false;
                             session.interrupted = None;
                         }
-                        msg["response"]["request_id"] = theirs;
+                        msg["response"]["request_id"] = json!(theirs);
                         server.send(conn, crate::server::claude(&sid, &msg));
                     }
                 }
             } else if kind == "control_request" {
                 // (its number said back as it came: a string or a number)
-                let rid = &msg["request_id"];
-                let request = said.request.unwrap_or_default();
+                let held = Held::of(msg.clone());
+                let request = &held.asked;
                 if request.subtype.as_deref() != Some("can_use_tool") {
-                    proc.send(json!({"type":"control_response","response":{"subtype":"error","request_id":rid,
-                        "error":format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]))}}));
+                    let error = format!("baude-server: unsupported {}", display(&msg["request"]["subtype"]));
+                    proc.send(Out::refused(held.id, error).line());
                 } else if request.tool_name.as_deref().is_some_and(|tool| {
                     let input = request.input.as_ref().and_then(Option::as_ref).unwrap_or(&Value::Null);
                     session.allowed.contains(tool) || crate::agenttools::runs_unasked(&session.meta, tool, input)
                         || crate::attached::reads(&server.dir, &sid, tool, input)
                 }) {
-                    proc.send(control(rid, json!({"behavior":"allow","updatedInput":match &request.input {
-                        None => json!({}),
-                        Some(given) => given.clone().unwrap_or(Value::Null),
-                    }})));
-                } else if let Some(rid) = ask_key(rid) {
+                    proc.send(Out::decided(held.id, held.asked.allowed()).line());
+                } else if let Some(rid) = ask_key(&held.id) {
                     let rid = rid.as_str();
-                    session.asks.insert(rid.to_owned(), msg.clone());
-                    if request.tool_name.as_deref() == Some("AskUserQuestion") {
+                    let question = held.question();
+                    let input = held.input();
+                    session.asks.insert(rid.to_owned(), held);
+                    if question {
                         // (its questions in the Inbox too)
-                        let input = request.input.clone().flatten().and_then(|i| crate::given::read_as(&i).ok()).unwrap_or_default();
+                        let input = crate::given::read_as(&input).unwrap_or_default();
                         crate::inbox::question(server, &session, rid, &input);
                     }
                     if let Some(wait) = ask_timeout(&session) {
@@ -2791,7 +2771,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             if restarting && !ended.is_empty() && !server.stopped {
                 server.session_event(
                     &session,
-                    crate::server::claude(&sid, &json!({"type":"_tasks_ended","task_ids":ended})),
+                    crate::server::own(&sid, &Out::TasksEnded { task_ids: ended }),
                     true,
                     None,
                 );
@@ -2805,9 +2785,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             for (conn, theirs) in session.init.drain(..) {
                 server.send(
                     conn,
-                    crate::server::claude(&sid, &json!({"type":"control_response","response":{
-                        "subtype":"error","request_id":theirs,"error":error
-                    }})),
+                    crate::server::own(&sid, &Out::refused(theirs, error.clone())),
                 );
             }
             // An idle exit must not claim another writer's growth.
@@ -3070,7 +3048,7 @@ fn ask_context(server: &mut Server, session: &mut Session) {
     if let Some(proc) = session.process.as_ref().filter(|p| !p.stopping) {
         session.context_pending = false;
         session.context_route = Some(key.clone());
-        proc.send(json!({"type":"control_request","request_id":key,"request":{"subtype":"get_context_usage"}}));
+        proc.send(ToAgent::ControlRequest { request_id: key, request: Wanted::GetContextUsage }.line());
     }
 }
 
@@ -3855,7 +3833,7 @@ pub(crate) fn send_queue(server: &mut Server, session: &mut Session) -> io::Resu
             0,
             &json!({"_sender": run[0].sender.clone().flatten()}),
             session,
-            json!({"type":"user","uuid":uuid,"message":{"role":"user","content":content}}),
+            ToAgent::user(uuid, content).line(),
             false,
         );
         if result.is_err() {
@@ -3901,9 +3879,8 @@ fn known(session: &Session, id: &str) -> bool {
     session.meta.taken.iter().any(|t| t == id) || session.meta.queue.iter().flat_map(|q| &q.turns).any(|t| t.id == id)
 }
 
-fn shell_tool(tool: &Value) -> bool {
-    tool.as_str()
-        .is_some_and(|t| matches!(t.split('(').next(), Some("Bash" | "PowerShell")))
+fn shell_tool(tool: &str) -> bool {
+    matches!(tool.split('(').next(), Some("Bash" | "PowerShell"))
 }
 
 /// None for reads, stopping and reducing permissions. Other requests
@@ -3917,7 +3894,7 @@ fn input_access(session: &Session, said: &crate::agentmsg::HeadSaid, raw: &Value
         Some("control_response") if said.response.response.behavior.as_deref() == Some("deny") => false,
         Some("control_response") => ask_key(&said.response.request_id)
                 .and_then(|id| session.asks.get(&id))
-                .is_none_or(|ask| shell_tool(&ask["request"]["tool_name"])),
+                .is_none_or(|ask| ask.asked.tool_name.as_deref().is_some_and(shell_tool)),
         Some("control_request") => match said.request.subtype.as_deref() {
             Some("get_settings" | "get_context_usage" | "interrupt" | "stop_task" | "initialize") => return None,
             Some("set_permission_mode") if said.request.mode.is_some() && safe_mode(said.request.mode.as_deref()) => return None,
@@ -3946,7 +3923,7 @@ pub(crate) fn unsafe_session(session: &Session) -> bool {
         || session.meta.bot.is_some()
         || session.allowed.contains("Bash")
         || session.allowed.contains("PowerShell")
-        || session.meta.options.allowed_tools.iter().any(|t| shell_tool(&json!(t)))
+        || session.meta.options.allowed_tools.iter().any(|t| shell_tool(t))
 }
 
 fn ask_timeout(session: &Session) -> Option<Duration> {
@@ -3960,7 +3937,7 @@ fn ask_timeout(session: &Session) -> Option<Duration> {
 fn asks_gone(server: &mut Server, session: &mut Session) {
     let sid = session.session_id().to_owned();
     for (rid, held) in std::mem::take(&mut session.asks) {
-        if held["request"]["tool_name"] == "AskUserQuestion" {
+        if held.question() {
             crate::inbox::question_closed(server, &sid, &rid, false);
         }
     }
@@ -3977,12 +3954,11 @@ fn someone_answers(attached: bool, left: Option<Instant>, now: Instant) -> bool 
 }
 
 /// An ask nobody answered in time, answered as its chat's ask_default says: allowed as asked, or refused saying why.
-fn unanswered(ask: &Value, allow: bool, wait: Duration) -> Value {
-    let input = ask["request"].get("input").cloned().unwrap_or_else(|| json!({}));
+fn unanswered(ask: &Held, allow: bool, wait: Duration) -> Decision {
     if allow {
-        json!({"behavior":"allow","updatedInput":input})
+        ask.asked.allowed()
     } else {
-        json!({"behavior":"deny","message":format!("Nobody answered within {} s.",wait.as_secs_f64())})
+        Decision::Deny { message: format!("Nobody answered within {} s.", wait.as_secs_f64()) }
     }
 }
 
@@ -4013,10 +3989,11 @@ pub(crate) fn resolve_asks(
                 return true;
             }
             if let Some(ask) = session.asks.remove(rid) {
-                if ask["request"]["tool_name"] == "AskUserQuestion" {
+                if ask.question() {
                     closed.push((sid.clone(), rid.clone()));
                 }
-                proc.send(control(&ask["request_id"], unanswered(&ask, allow, wait)));
+                let decision = unanswered(&ask, allow, wait);
+                proc.send(Out::decided(ask.id, decision).line());
                 changed = true;
             }
             false
@@ -4055,7 +4032,7 @@ mod tests {
         session.meta.mode = Some("default".into());
         let (input, mut sent) = tokio::sync::mpsc::unbounded_channel();
         session.process = Some(agent::Agent::proxied(1, input));
-        session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
+        session.asks.insert("waiting".into(), Held::of(json!({"request_id":"waiting","request":{"tool_name":"Read"}})));
         request_mode(&mut session.pending_modes, "one".into(), "bypassPermissions".into(), true);
         assert!(!finish_mode(&mut session, "one", false, Some("denied by policy")));
         assert!(session.meta.next_permission_mode.is_none());
@@ -4089,7 +4066,7 @@ mod tests {
     #[test]
     fn permission_mode_replacement_replies_to_each_waiting_route() {
         let mut session = Session::default();
-        session.routes.insert("route".into(), (22, json!("mode-request")));
+        session.routes.insert("route".into(), (22, Some(RpcId::Text("mode-request".into()))));
         request_mode(&mut session.pending_modes, "route".into(), "bypassPermissions".into(), true);
         let mut replies = Vec::new();
         cancel_routes(&mut session, |conn, frame| replies.push((conn, frame)));
@@ -4107,8 +4084,8 @@ mod tests {
         session.meta.mode = Some("default".into());
         let (input, mut sent) = tokio::sync::mpsc::unbounded_channel();
         session.process = Some(agent::Agent::proxied(1, input));
-        session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
-        session.asks.insert("question".into(), json!({"request_id":"question","request":{"tool_name":"AskUserQuestion"}}));
+        session.asks.insert("waiting".into(), Held::of(json!({"request_id":"waiting","request":{"tool_name":"Read"}})));
+        session.asks.insert("question".into(), Held::of(json!({"request_id":"question","request":{"tool_name":"AskUserQuestion"}})));
         request_mode(&mut session.pending_modes, "one".into(), "bypassPermissions".into(), true);
         assert_eq!(session.meta.mode.as_deref(), Some("default"));
         assert!(!finish_mode(&mut session, "other", true, None));
@@ -4139,7 +4116,7 @@ mod tests {
             session.process = Some(agent::Agent::proxied(1, input));
             session.meta.mode = Some(if saved { "default" } else { BYPASS }.into());
             session.meta.next_permission_mode = saved.then(|| BYPASS.into());
-            session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
+            session.asks.insert("waiting".into(), Held::of(json!({"request_id":"waiting","request":{"tool_name":"Read"}})));
             prepare_mode(&mut session, "plan".into());
             request_mode(&mut session.pending_modes, "plan".into(), "plan".into(), false);
             assert_eq!(session.meta.next_permission_mode.as_deref(), Some("plan"));
@@ -4160,7 +4137,7 @@ mod tests {
             let mut session = Session::default();
             let (input, mut sent) = tokio::sync::mpsc::unbounded_channel();
             session.process = Some(agent::Agent::proxied(1, input));
-            session.asks.insert("waiting".into(), json!({"request_id":"waiting","request":{"tool_name":"Read"}}));
+            session.asks.insert("waiting".into(), Held::of(json!({"request_id":"waiting","request":{"tool_name":"Read"}})));
             request_mode(&mut session.pending_modes, "old".into(), "bypassPermissions".into(), true);
             request_mode(&mut session.pending_modes, "new".into(), "plan".into(), true);
             let order = if newer_first { ["new", "old"] } else { ["old", "new"] };
@@ -4260,10 +4237,10 @@ pub(crate) fn interrupts_overdue(server: &mut crate::server::Server) {
         };
         let note = crate::wording::say("chat_notes.interrupt_overdue", &[("program", name.into())]);
         let session = &server.sessions[&sid];
-        server.session_event(session, crate::server::claude(&sid, &json!({"type": "_stderr", "text": note})), false, None);
+        server.session_event(session, crate::server::own(&sid, &Out::Stderr { subtype: None, text: note }), false, None);
         server.session_event(
             session,
-            crate::server::claude(&sid, &json!({"type": "result", "subtype": "interrupted", "is_error": false})),
+            crate::server::own(&sid, &Out::Interrupted { subtype: "interrupted", is_error: false }),
             false,
             None,
         );
@@ -4356,10 +4333,10 @@ mod unanswered_asks {
     #[test]
     fn an_ask_nobody_answers_in_time_is_answered_as_its_default_says() {
         // (P123: ask_timeout and ask_default)
-        let ask = json!({"request_id": "r1", "request": {"tool_name": "Bash", "input": {"command": "ls"}}});
+        let ask = Held::of(json!({"request_id": "r1", "request": {"tool_name": "Bash", "input": {"command": "ls"}}}));
         let wait = Duration::from_secs(90);
-        assert_eq!(unanswered(&ask, true, wait), json!({"behavior": "allow", "updatedInput": {"command": "ls"}}));
-        assert_eq!(unanswered(&ask, false, wait), json!({"behavior": "deny", "message": "Nobody answered within 90 s."}));
+        assert_eq!(json!(unanswered(&ask, true, wait)), json!({"behavior": "allow", "updatedInput": {"command": "ls"}}));
+        assert_eq!(json!(unanswered(&ask, false, wait)), json!({"behavior": "deny", "message": "Nobody answered within 90 s."}));
         let mut session = Session::default();
         assert_eq!(ask_timeout(&session), None, "none set: asks wait");
         session.meta.ask_timeout = Some(90.0);
@@ -4438,7 +4415,7 @@ fn desktop_guard_checks_at_delivery_and_exempts_host_turns() {
     session.busy = true;
     assert!(desktop_changed(&session).is_ok());
     session.busy = false;
-    session.asks.insert("question".into(), Value::Null);
+    session.asks.insert("question".into(), Held::default());
     assert!(desktop_changed(&session).is_ok());
 
 }

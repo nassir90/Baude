@@ -91,7 +91,7 @@ class DocsHostTest {
 
     private fun opened(d: DocsState, page: String) { d.list(); settled(d); d.open(page) {}; settled(d) }
 
-    private fun type(d: DocsState, text: String) { d.edit(text); d.save {}; settled(d) }
+    private fun type(d: DocsState, text: String) { d.edit(text); d.save({}); settled(d) }
 
     private fun both(name: String, text: String) { pages[name] = text; seen[name] = text }
 

@@ -4,6 +4,6 @@
  "feature": "Record says when Meta has answered",
  "check": "Given Record with Settings → Notifications on, when Meta finishes a turn, or waits for you, while Record isn't in front or its Meta page isn't shown, then the desktop shows a notification from Record, with Record's name and logo: Meta, and under it the first words of the reply (or what it's waiting for). A click on it, or its Open, brings Record's window up with Meta shown and the keys in its box. With Meta in front of you nothing is posted; with Notifications off nothing is either. A newer one takes the older one's place.",
  "gtk": "",
- "gpui": "record-gpui --snapshot OUT --scene meta:WORDS --scene right-page:1 (said on stderr)",
+ "gpui": "record-gpui --snapshot OUT --scene meta:WORDS --scene right:git (said on stderr)",
  "tests": "notices::notifier::tests"
 }

@@ -1900,6 +1900,7 @@ fn trash_in(path: &Path, base: &Path, mac: PathBuf) -> io::Result<PathBuf> {
 fn needs_launch(server: &Server, session: &Session) -> bool {
     session.process.as_ref().is_none_or(|proc| proc.stopping)
         || (session.tools_changed && !bot::at_work(server, session, 0))
+        || (!session.busy && crate::accounts::unsettled(&session.meta))
 }
 
 fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
@@ -1914,6 +1915,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
             proc.stop(true, true);
         }
     }
+    crate::accounts::settle(server, session);
     apply_safer_mode(session);
     if cancel_incompatible_mode(server, session) {
         session.save(&server.dir)?;

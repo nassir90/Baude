@@ -1772,17 +1772,15 @@ fn callback(server: &Server, conn: u64, a: &wire::Accounts, tx: Sender) {
 
 // ---- a chat on a subscription
 
-/// The account a chat on program's models goes on under, picked for it while it waits for its turn's end.
-static ACCOUNT_TO: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
-
-/// The id of the account a chat's agent runs under ("": the CLI's own sign-in, or a model on no subscription).
+/// The id of the account a chat's on ("": the CLI's own sign-in, or a model on no subscription): its agent's, or the one
+/// picked for it since that was started.
 pub(crate) fn profile(meta: &crate::meta::SessionMeta) -> String {
     let program = crate::sessions::program(meta.model.as_deref());
     if !store::PROVIDERS.contains(&program) {
         return String::new();
     }
-    if let Some(to) = ACCOUNT_TO.lock().unwrap().get(&meta.id).cloned() {
-        return to;
+    if let Some(next) = meta.account_next.as_ref().filter(|n| n.program == program) {
+        return next.id.clone();
     }
     meta.profiles.get(program).cloned().unwrap_or_default()
 }
@@ -1793,6 +1791,13 @@ pub(crate) fn subscription(meta: &crate::meta::SessionMeta) -> Option<String> {
     store::PROVIDERS
         .contains(&program)
         .then(|| store::usage_key(program, &profile(meta)))
+}
+
+/// The usage key of the subscription a chat's agent runs on: what it says of its limits is that one's, whatever's been
+/// picked for the chat since.
+pub(crate) fn agent_subscription(server: &Server, session: &crate::state::Session) -> Option<String> {
+    let on = subscription(&session.meta)?;
+    Some(server.setup.chat_logins.get(session.session_id()).and_then(|c| c.runs_on.clone()).unwrap_or(on))
 }
 
 /// What a session's listing says of its account: (account, account_gone, account_disabled).
@@ -1866,13 +1871,14 @@ pub(crate) fn subscription_disabled(server: &mut Server, key: &str) {
     server.dirty = true;
 }
 
-/// A chat moved onto another of its host's accounts for its model's provider.
+/// A chat moved onto another of its host's accounts for its model's provider: now, or, while a turn's going, as its agent
+/// is next started (settle), which is before its next message.
 fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> {
     let (program, was, transcript, thread) = {
         let mut server = host.lock().unwrap();
         let dir = server.dir.clone();
-        let s = server.sessions.get(sid);
-        let program = s.map(|s| crate::sessions::program(s.meta.model.as_deref()));
+        let s = server.sessions.get_mut(sid);
+        let program = s.as_ref().map(|s| crate::sessions::program(s.meta.model.as_deref()));
         let Some(program) = program.filter(|p| store::PROVIDERS.contains(p)) else {
             return Err(StoreError::Say("subscriptions.no_account_here"));
         };
@@ -1880,11 +1886,12 @@ fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> 
         if !profile.is_empty() && store::account(profile).is_none_or(|a| a.provider != program) {
             return Err(StoreError::Say("subscriptions.gone"));
         }
-        let sid = s.session_id().to_owned();
         let was = s.meta.profiles.get(program).cloned().unwrap_or_default();
         if profile == was {
-            ACCOUNT_TO.lock().unwrap().remove(&sid);
-            tell_login(&mut server, &sid);
+            if s.meta.account_next.take().is_some() {
+                let _ = s.save(&dir);
+            }
+            tell_login(&mut server, sid);
             account_kept(&mut server, program, profile);
             return Ok(());
         }
@@ -1892,25 +1899,11 @@ fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> 
             return Err(StoreError::Say("subscriptions.antigravity_switch_existing"));
         }
         if s.busy {
-            // (mid-turn: moved once it's over)
-            ACCOUNT_TO.lock().unwrap().insert(sid.clone(), profile.to_owned());
-            tell_login(&mut server, &sid);
-            server.dirty = true;
+            picked_at_turn(&mut server, sid, program, profile);
             return Ok(());
         }
-        let transcript = if program == "claude" && !s.keeps_transcript() {
-            s.transcript(&dir)
-        } else {
-            None
-        };
-        (
-            program,
-            was,
-            transcript,
-            s.meta.cli_id.as_deref().map(str::to_owned),
-        )
+        (program, was, own_transcript(&dir, s, program), s.meta.cli_id.as_deref().map(str::to_owned))
     };
-    let sid = sid.to_owned();
     let path = carry_chat(
         program,
         thread.as_deref(),
@@ -1924,28 +1917,85 @@ fn use_account(host: &Host, sid: &str, profile: &str) -> Result<(), StoreError> 
     })?;
     let mut server = host.lock().unwrap();
     let dir = server.dir.clone();
-    let Some(s) = server.sessions.get_mut(&sid) else {
+    let Some(s) = server.sessions.get_mut(sid) else {
         return Ok(());
     };
-    s.meta.profiles.insert(program.to_string(), profile.to_string());
-    if program == "antigravity" {
-        s.meta.cli_id = Default::default();
+    if s.busy {
+        // (a turn begun as it was carried: what that writes is carried once it's over)
+        picked_at_turn(&mut server, sid, program, profile);
+        return Ok(());
     }
-    s.meta.account_picked = true;
-    ACCOUNT_TO.lock().unwrap().remove(&sid);
-    if program == "claude" {
-        let _ = store::use_claude_session(&sid, profile);
-        if let Some(path) = path {
-            s.meta.path = Some(path);
-        }
-    }
+    moved_to(s, program, profile, path);
     if let Some(proc) = s.process.as_mut().filter(|p| !p.stopping) {
         proc.stop(false, false);
     }
     let _ = s.save(&dir);
-    tell_login(&mut server, &sid);
+    tell_login(&mut server, sid);
     account_kept(&mut server, program, profile);
     Ok(())
+}
+
+/// An account picked for a chat whose turn's going: kept with it, so a restart doesn't lose it.
+fn picked_at_turn(server: &mut Server, sid: &str, program: &str, profile: &str) {
+    let dir = server.dir.clone();
+    if let Some(s) = server.sessions.get_mut(sid) {
+        s.meta.account_next = Some(crate::meta::AccountNext { program: program.to_owned(), id: profile.to_owned() });
+        let _ = s.save(&dir);
+    }
+    tell_login(server, sid);
+    server.dirty = true;
+}
+
+/// The transcript claude itself keeps for a chat, which goes with it to another account.
+fn own_transcript(dir: &Path, s: &crate::state::Session, program: &str) -> Option<PathBuf> {
+    (program == "claude" && !s.keeps_transcript()).then(|| s.transcript(dir)).flatten()
+}
+
+/// A chat on another account from now, its record carried there (path: claude's transcript, if it was).
+fn moved_to(s: &mut crate::state::Session, program: &str, profile: &str, path: Option<String>) {
+    s.meta.profiles.insert(program.to_owned(), profile.to_owned());
+    if program == "antigravity" {
+        s.meta.cli_id = Default::default();
+    }
+    s.meta.account_picked = true;
+    s.meta.account_next = None;
+    if program == "claude" {
+        let _ = store::use_claude_session(s.session_id(), profile);
+        if let Some(path) = path {
+            s.meta.path = Some(path);
+        }
+    }
+}
+
+/// Whether an account picked for a chat while a turn was going is still to be carried out.
+pub(crate) fn unsettled(meta: &crate::meta::SessionMeta) -> bool {
+    let program = crate::sessions::program(meta.model.as_deref());
+    meta.account_next.as_ref().is_some_and(|next| next.program == program)
+}
+
+/// An account picked for a chat while a turn was going carried out, as its agent's about to be started.
+pub(crate) fn settle(server: &mut Server, session: &mut crate::state::Session) {
+    if !unsettled(&session.meta) {
+        return;
+    }
+    let Some(next) = session.meta.account_next.take() else { return };
+    let program = crate::sessions::program(session.meta.model.as_deref());
+    let was = session.meta.profiles.get(program).cloned().unwrap_or_default();
+    let gone = !next.id.is_empty() && store::account(&next.id).is_none_or(|a| a.provider != program);
+    let dir = server.dir.clone();
+    let carried = if gone {
+        Err("it's gone".to_owned())
+    } else {
+        carry_chat(program, session.meta.cli_id.as_deref(), own_transcript(&dir, session, program).as_deref(), &was, &next.id)
+    };
+    match carried {
+        Ok(path) => moved_to(session, program, &next.id, path),
+        // (it goes on where it was, and is listed so)
+        Err(e) => eprintln!("baude-server: {}: not moved to another account: {e}", session.session_id()),
+    }
+    let _ = session.save(&dir);
+    tell(server, session);
+    account_kept(server, program, &session.meta.profiles.get(program).cloned().unwrap_or_default());
 }
 
 /// A chat's own record carried from the account it ran under to the one it goes on under:
@@ -2138,7 +2188,8 @@ pub(crate) fn claude_message(
     if crate::sessions::program(session.meta.model.as_deref()) != "claude" {
         return false;
     }
-    let profile = profile(&session.meta);
+    // (the agent's own, not one picked since it was started)
+    let profile = session.meta.profiles.get("claude").cloned().unwrap_or_default();
     if said.is("system")
         && said.subtype_is("init")
         && let Some(cli) = said.session_id.as_deref().filter(|c| !c.is_empty())
@@ -2154,7 +2205,7 @@ pub(crate) fn claude_message(
         tell_parent(server, &sid, session.title(), parent.as_deref(), ChildStopped::Limit(Some(reset)));
     }
     if said.is("rate_limit_event") {
-        let key = store::usage_key("claude", &profile);
+        let key = agent_subscription(server, session).unwrap_or_else(|| store::usage_key("claude", &profile));
         let reset = server.setup.limit_resets.get(&sid).copied();
         let until = reset.map(crate::hostresume::after);
         if said.rate_limit_info.as_ref().is_some_and(|info| note_limits(&server.dir, &key, info))
@@ -2195,7 +2246,7 @@ fn limit_reached(
     reset: Option<f64>,
 ) {
     let sid = session.session_id().to_owned();
-    if subscription(&session.meta).as_deref() == Some(key)
+    if agent_subscription(server, session).as_deref() == Some(key)
         && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
     {
         proc.stop(false, false);

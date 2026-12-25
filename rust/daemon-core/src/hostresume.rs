@@ -173,7 +173,7 @@ pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>
         {
             let _ = s.save(&server.dir);
         }
-        if let Some(key) = crate::accounts::subscription(&s.meta) {
+        if let Some(key) = crate::accounts::agent_subscription(server, s) {
             let f = family(&key, model.as_deref());
             if LIMIT_SAID
                 .lock()
@@ -193,7 +193,7 @@ pub(crate) fn turn_over(server: &mut Server, s: &mut Session, reset: Option<f64>
         return;
     }
     let reset = reset.or_else(|| said.result_str().and_then(|r| said_reset(r, None)));
-    let (Some(reset), Some(key)) = (reset, crate::accounts::subscription(&s.meta)) else {
+    let (Some(reset), Some(key)) = (reset, crate::accounts::agent_subscription(server, s)) else {
         return;
     };
     let f = family(&key, model.as_deref());

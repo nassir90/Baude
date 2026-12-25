@@ -1,5 +1,9 @@
 //! What Baude's companion programs (Emission, Multiplex, Record) do alike as they start: a window's size read from
-//! their command line, and a virtual display made where there's none.
+//! their command line, a virtual display made where there's none, and (Baude too) a graphics driver that can't draw
+//! their windows left out.
+
+#[cfg(target_os = "linux")]
+pub use graphics::{can_draw as graphics_can_draw, left_out as graphics_left_out};
 
 /// --size's WIDTHxHEIGHT, both more than nothing.
 pub fn window_size(text: &str) -> Result<(i32, i32), String> {
@@ -52,6 +56,147 @@ impl VirtualDisplay {
     #[cfg(not(unix))]
     fn run_again(&self) -> Option<String> {
         None
+    }
+}
+
+/// Mesa's software Vulkan driver (lavapipe: what draws where there's no graphics card) sends an X11 window 24-bit
+/// pictures whatever its depth up to Mesa 23.3, and GPUI's windows are 32-bit: each is refused, and the window stays
+/// black (BaudeInternal#789: Debian 12, Ubuntu 22.04). With it left out GPUI draws by OpenGL there, in software too.
+#[cfg(target_os = "linux")]
+mod graphics {
+    use std::{
+        env, fs,
+        ffi::OsString,
+        path::{Path, PathBuf},
+        sync::OnceLock,
+    };
+
+    /// What Vulkan takes its drivers from in place of looking for them: their manifests, a colon between each. The
+    /// second's its newer name, which wins.
+    const DRIVERS: [&str; 2] = ["VK_ICD_FILENAMES", "VK_DRIVER_FILES"];
+    /// The Vulkan headers' version of Mesa 24.0, the first that's right: a manifest's api_version ends in it.
+    const RIGHT: u32 = 274;
+
+    static LEFT_OUT: OnceLock<()> = OnceLock::new();
+
+    #[derive(serde::Deserialize)]
+    struct Manifest {
+        #[serde(rename = "ICD")]
+        icd: Driver,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct Driver {
+        library_path: String,
+        api_version: String,
+    }
+
+    impl Driver {
+        fn cant_draw(&self) -> bool {
+            self.library_path.contains("vulkan_lvp") && self.api_version.rsplit('.').next().and_then(|v| v.parse().ok()).is_some_and(|v: u32| v < RIGHT)
+        }
+    }
+
+    /// The driver that can't draw a window left out, if it's here. For the start of a program that has windows, before
+    /// any thread of its own is started.
+    pub fn can_draw() {
+        let set = |key: &str| env::var_os(key).filter(|v| !v.is_empty());
+        // (a Wayland window's pictures are right, and drivers someone has picked stay picked)
+        if set("DISPLAY").is_none() || ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().chain(&DRIVERS).any(|key| set(key).is_some()) {
+            return;
+        }
+        if let Some(others) = others(&folders(set)) {
+            // SAFETY: before any thread is started.
+            unsafe { env::set_var(DRIVERS[0], others) };
+            let _ = LEFT_OUT.set(());
+        }
+    }
+
+    /// What can_draw set, not for the programs run in a terminal: theirs is the system's own.
+    pub fn left_out() -> Option<&'static str> {
+        LEFT_OUT.get().map(|()| DRIVERS[0])
+    }
+
+    /// Where Vulkan looks for manifests, in its order.
+    fn folders(set: impl Fn(&str) -> Option<OsString>) -> Vec<PathBuf> {
+        let home = |key: &str, under: &str| set(key).map(PathBuf::from).or_else(|| Some(PathBuf::from(set("HOME")?).join(under)));
+        let each = |key: &str, or: &str| env::split_paths(&set(key).unwrap_or_else(|| or.into())).collect::<Vec<_>>();
+        home("XDG_CONFIG_HOME", ".config")
+            .into_iter()
+            .chain(each("XDG_CONFIG_DIRS", "/etc/xdg"))
+            .chain(["/usr/local/etc".into(), "/etc".into()])
+            .chain(home("XDG_DATA_HOME", ".local/share"))
+            .chain(each("XDG_DATA_DIRS", "/usr/local/share:/usr/share"))
+            .map(|at| at.join("vulkan/icd.d"))
+            .collect()
+    }
+
+    /// The manifests in folders but those of drivers that can't draw; None: there's none of those.
+    fn others(folders: &[PathBuf]) -> Option<OsString> {
+        let all: Vec<PathBuf> = folders
+            .iter()
+            .flat_map(|folder| fs::read_dir(folder).into_iter().flatten().flatten())
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|e| e == "json"))
+            .collect();
+        let cant = |path: &Path| fs::read(path).ok().and_then(|text| serde_json::from_slice::<Manifest>(&text).ok()).is_some_and(|m| m.icd.cant_draw());
+        let (left_out, mut kept): (Vec<PathBuf>, Vec<PathBuf>) = all.into_iter().partition(|path| cant(path));
+        if left_out.is_empty() {
+            return None;
+        }
+        if kept.is_empty() {
+            // (nothing at all would be: look for them)
+            kept.push("/dev/null".into());
+        }
+        env::join_paths(kept).ok()
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        fn manifest(folder: &Path, name: &str, version: &str) -> PathBuf {
+            fs::create_dir_all(folder).unwrap();
+            let path = folder.join(format!("{name}_icd.x86_64.json"));
+            fs::write(&path, format!(r#"{{"ICD": {{"api_version": "{version}", "library_path": "/usr/lib/libvulkan_{name}.so"}}, "file_format_version": "1.0.0"}}"#)).unwrap();
+            path
+        }
+
+        #[test]
+        fn a_software_driver_too_old_to_draw_is_left_out_and_every_other_kept() {
+            let at = tempfile::tempdir().unwrap();
+            let (system, card) = (at.path().join("share"), at.path().join("etc"));
+            let folders = [card.clone(), at.path().join("none"), system.clone()];
+            assert_eq!(others(&folders), None);
+            let radeon = manifest(&system, "radeon", "1.3.230");
+            assert_eq!(others(&folders), None);
+            // (Debian 12's, Ubuntu 22.04's; then Mesa 24.0's and Debian 13's)
+            for old in ["1.1.230", "1.1.255"] {
+                manifest(&system, "lvp", old);
+                assert_eq!(others(&folders), Some(radeon.clone().into_os_string()));
+            }
+            let nvidia = manifest(&card, "nvidia", "1.3.242");
+            assert_eq!(others(&folders), Some(env::join_paths([&nvidia, &radeon]).unwrap()));
+            for new in ["1.3.274", "1.4.305"] {
+                manifest(&system, "lvp", new);
+                assert_eq!(others(&folders), None);
+            }
+            // (alone: none's named, not no names)
+            fs::remove_file(nvidia).unwrap();
+            fs::remove_file(radeon).unwrap();
+            manifest(&system, "lvp", "1.1.230");
+            assert_eq!(others(&folders), Some("/dev/null".into()));
+        }
+
+        #[test]
+        fn manifests_are_looked_for_where_vulkan_does() {
+            let at = |set: &'static [(&'static str, &'static str)]| -> Vec<String> {
+                let set = |key: &str| set.iter().find(|(k, _)| *k == key).map(|(_, v)| OsString::from(v));
+                folders(set).iter().map(|f| f.to_string_lossy().trim_end_matches("/vulkan/icd.d").to_owned()).collect()
+            };
+            assert_eq!(at(&[("HOME", "/h")]), ["/h/.config", "/etc/xdg", "/usr/local/etc", "/etc", "/h/.local/share", "/usr/local/share", "/usr/share"]);
+            assert_eq!(at(&[("XDG_DATA_DIRS", "/a:/b"), ("XDG_DATA_HOME", "/d")]), ["/etc/xdg", "/usr/local/etc", "/etc", "/d", "/a", "/b"]);
+        }
     }
 }
 

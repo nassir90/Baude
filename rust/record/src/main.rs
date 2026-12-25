@@ -95,6 +95,8 @@ fn main() -> ExitCode {
     if let Some(command) = launch.launcher {
         return command.exit_code("record");
     }
+    #[cfg(target_os = "linux")]
+    client_core::startup::graphics_can_draw();
     // (a Record's running here already: what this one was started for handed to it, as two would each save
     // records.json over the other's)
     let open = match (&launch.chat, &launch.notebook) {

@@ -445,6 +445,17 @@ impl Network {
         }
     }
 
+    /// A scene's only: what a chat's agent says (its stream-json), as if its host had just relayed it.
+    #[cfg(feature = "meta-scenes")]
+    pub fn scene_frames(&self, item: &crate::state::HostItem, frames: Vec<serde_json::Value>) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host) {
+            let transcript = remote.transcripts.entry(item.id.clone()).or_default();
+            frames.into_iter().for_each(|frame| transcript.push_live(frame));
+            self.shared.changed(&mut inner);
+        }
+    }
+
     /// Revalidate and install under one lock so incoming host bytes win.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn seed_transcript(

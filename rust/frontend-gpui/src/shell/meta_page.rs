@@ -68,7 +68,7 @@ pub(super) struct MetaAsk {
 }
 
 pub(super) struct MetaPage {
-    link: Rc<Link>,
+    pub(super) link: Rc<Link>,
     pub(super) journal: Rc<Journal>,
     pub input: Entity<InputState>,
     list: ListState,

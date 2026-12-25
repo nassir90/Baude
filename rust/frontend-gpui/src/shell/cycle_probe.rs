@@ -27,7 +27,7 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
 
 /// Whether the scene only measures: its window's never shown.
 pub fn hidden(scene: &[String]) -> bool {
-    rounds(scene).is_some() || super::switch_probe::rounds(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || scene.iter().any(|s| s == OTHER)
+    rounds(scene).is_some() || super::switch_probe::rounds(scene).is_some() || super::meta_long_probe::turns(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || scene.iter().any(|s| s == OTHER)
 }
 
 /// The scroll-cost:PX scene's step a frame: the chat it opened read to its start, then scrolled down and up again by PX

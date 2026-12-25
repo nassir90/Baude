@@ -103,6 +103,7 @@ mod row_menu;
 mod scene;
 mod cycle_probe;
 mod switch_probe;
+mod meta_long_probe;
 mod panels_scene;
 #[cfg(any(test, feature = "snapshot"))]
 mod disclosure_probe;
@@ -311,7 +312,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
                 || cycle_probe::rest(&launch.scene).is_some()
-                || switch_probe::rounds(&launch.scene).is_some();
+                || switch_probe::rounds(&launch.scene).is_some()
+                || meta_long_probe::turns(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "voice:send-on:frame" || s == "voice:send-on:viewer:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame" || s == "copy-tags:frame");
@@ -1837,6 +1839,10 @@ impl Shell {
         shell.side.scene_running = panels_scene::running(&launch.scene);
         if let Some(rounds) = switch_probe::rounds(&launch.scene) {
             Self::switch_chats(rounds, &launch.scene, window.window_handle(), cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(turns) = meta_long_probe::turns(&launch.scene) {
+            Self::meta_long(turns, window.window_handle(), cx);
         }
         if let Some(rounds) = cycle_probe::rounds(&launch.scene).or(cycle_probe::rest(&launch.scene).map(|_| 0)) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);

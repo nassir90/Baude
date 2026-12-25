@@ -25,14 +25,14 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
 
 /// How long this thread's been at work since it started.
 #[cfg(unix)]
-fn worked() -> Duration {
+pub(super) fn worked() -> Duration {
     let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
     // SAFETY: a clock every Unix here has, written into a value of ours.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
     Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
 }
 #[cfg(not(unix))]
-fn worked() -> Duration {
+pub(super) fn worked() -> Duration {
     Duration::ZERO
 }
 
@@ -74,7 +74,7 @@ impl Watch {
     }
 }
 
-fn ms(d: Duration) -> f64 {
+pub(super) fn ms(d: Duration) -> f64 {
     d.as_secs_f64() * 1000.
 }
 

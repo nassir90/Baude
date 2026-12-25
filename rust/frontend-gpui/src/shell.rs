@@ -213,12 +213,16 @@ impl Launch {
 /// over), and crash once its library's own statics are gone (BaudeInternal#796). Asked for only now, as what's asked
 /// for last goes first, before those statics.
 fn leave_at_exit() {
+    // SAFETY: the C library's, on every system.
+    unsafe extern "C" {
+        fn atexit(run: extern "C" fn()) -> std::ffi::c_int;
+        safe fn _exit(status: std::ffi::c_int) -> !;
+    }
     extern "C" fn leave() {
-        // SAFETY: ends the process.
-        unsafe { libc::_exit(0) }
+        _exit(0)
     }
     // SAFETY: a function that's there as long as the process.
-    unsafe { libc::atexit(leave) };
+    unsafe { atexit(leave) };
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {

@@ -104,6 +104,8 @@ fn main() -> ExitCode {
         eprintln!("{why}");
         return ExitCode::FAILURE;
     }
+    #[cfg(target_os = "linux")]
+    client_core::startup::graphics_can_draw();
     if let Some(bot) = &launch.bot {
         let pid = bot_profile(bot, launch.name.as_deref());
         launch.profile = profiles()

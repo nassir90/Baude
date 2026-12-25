@@ -352,6 +352,7 @@ pub struct InputState {
     page_inserts: Option<Rc<std::cell::RefCell<Vec<(usize, super::Insert)>>>>,
     page_rooms: Option<Rc<std::cell::RefCell<Vec<(usize, Pixels)>>>>,
     page_delta: Option<(Range<usize>,usize)>,
+    pub(super) page_cells: Option<crate::text::CellWords>,
     pub(super) page_changes: Option<Rc<dyn Fn(&InputState) -> Vec<Range<usize>>>>,
     format_paste: Option<fn(&str, Range<usize>, &str) -> String>,
 }
@@ -515,6 +516,7 @@ impl InputState {
             page_inserts: None,
             page_rooms: None,
             page_changes: None,
+            page_cells: None,
             format_paste: None,
         }
     }
@@ -546,6 +548,12 @@ impl InputState {
     /// Keep a rendered table from covering tracked changes in its source.
     pub fn page_changes(mut self, ranges: impl Fn(&InputState) -> Vec<Range<usize>> + 'static) -> Self {
         self.page_changes = Some(Rc::new(ranges));
+        self
+    }
+
+    /// What a rendered table's cells have that its Markdown doesn't say (a [[page]], an @name), as the page draws it.
+    pub fn page_cells(mut self, words: impl Fn(&str, &App) -> Vec<crate::text::CellWord> + 'static) -> Self {
+        self.page_cells = Some(Rc::new(words));
         self
     }
 

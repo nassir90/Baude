@@ -361,6 +361,11 @@ impl Record {
                     let p=table.origin+gpui::point(px(*x as f32),px(first));
                     cx.update(|_,c| input.read(c).page_hit(p).is_some_and(|i|raw[i..].starts_with("Maps"))).unwrap()
                 }).expect("mixed-format Maps link");
+                // (each letter of a link's label before it, past its escaped bar)
+                assert!((8..240).any(|x| {
+                    let p=table.origin+gpui::point(px(x as f32),px(first));
+                    cx.update(|_,c| input.read(c).page_hit(p).is_some_and(|i|raw[i..].starts_with("本"))).unwrap()
+                }));
                 let home=raw.find("Maps").unwrap();
                 let name=hit(second, cx);
                 eprintln!("cell offsets {home} {name}");

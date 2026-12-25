@@ -92,10 +92,12 @@ pub struct KeptMeta {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ReadAt {
-    /// Your last message at the view's top or above it, by its uuid (None: there's none).
+    /// Your last message at the view's top or above it, by its uuid; with none held there, the next below it (None:
+    /// the conversation has none above, and starts there).
     pub after: Option<String>,
-    /// The row at the view's top, counted from that message (or from the first), and how far down it that is.
-    pub rows: usize,
+    /// The row at the view's top, counted from that message (or from the first; less than nothing: it's above), and how
+    /// far down it that is.
+    pub rows: i64,
     pub into: f32,
 }
 

@@ -79,10 +79,8 @@ struct Sending {
     undone: bool,
 }
 
-/// How long after a conversation couldn't be attached to again it's tried once more, and how long after it was the place
-/// it was read at is looked for.
+/// How long after a conversation couldn't be attached to again it's tried once more.
 const ATTACH_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
-const SETTLES: std::time::Duration = std::time::Duration::from_secs(10);
 /// How long a message waits for the names of the project it quotes: then it goes without them.
 const NAMES_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -156,7 +154,7 @@ pub(super) struct MetaPanel {
     /// What the user did that it's told of with the next message: a form submitted, a turn undone.
     told: Vec<String>,
     /// The conversation's from before a restart, not attached to again yet; and where it was read then, till that's
-    /// held.
+    /// held, or it's scrolled elsewhere.
     attach: bool,
     /// What's been sent and not answered for yet, with what Meta was told beside it: kept by a restart meanwhile.
     sending: Option<(MetaDraft, Vec<String>)>,
@@ -178,6 +176,11 @@ impl MetaPanel {
         });
         message_box::follow_bullets(&input, window, cx);
         // (its send button comes and goes with what's in it)
+        let (list, record) = (talk_list::new_list(), cx.entity().downgrade());
+        // (a wheel's scrolls alone; where it was read before a restart no longer looked for)
+        list.set_scroll_handler(move |_, _, cx| {
+            let _ = record.update(cx, |this, _| this.meta.read_at = None);
+        });
         cx.subscribe_in(&input, window, |_: &mut Record, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -211,7 +214,7 @@ impl MetaPanel {
             undone: false,
             lit: Vec::new(),
             summaries: Default::default(),
-            list: talk_list::new_list(),
+            list,
             measured: px(0.),
             unmeasured: false,
             focus: cx.focus_handle(),
@@ -238,8 +241,7 @@ impl MetaPanel {
 
     /// The rows brought up to blocks; front: an earlier page may have come in front, what's in sight kept there.
     fn put(&mut self, blocks: Vec<Arc<ChatBlock>>, front: bool) {
-        let reshape = || talk_list::reshape_rows(&self.list, &self.blocks, &blocks);
-        if front { talk_list::keep_in_sight(&self.list, reshape) } else { reshape() }
+        talk_list::renew_rows(&self.list, &self.blocks, &blocks, front);
         self.keys = Rc::new(talk_list::block_keys(&blocks));
         self.edits = Rc::new(record_meta::EditCards::for_blocks(&blocks));
         self.blocks = Rc::new(blocks);
@@ -259,10 +261,12 @@ impl MetaPanel {
             return None;
         }
         let top = self.list.logical_scroll_top();
-        let after = self.own.range(..=top.item_ix).next_back();
+        let above = self.own.range(..=top.item_ix).next_back();
+        // (none of yours held above, though there may be: told by the next, or not at all)
+        let after = if above.is_none() && self.talk.has_earlier() { Some(self.own.iter().next()?) } else { above };
         Some(ReadAt {
             after: after.map(|(_, uuid)| uuid.clone()),
-            rows: top.item_ix - after.map_or(0, |(at, _)| *at),
+            rows: top.item_ix as i64 - after.map_or(0, |(at, _)| *at as i64),
             into: top.offset_in_item.into(),
         })
     }
@@ -275,10 +279,13 @@ impl MetaPanel {
             Some(uuid) => self.own.iter().find(|(_, own)| *own == uuid).map(|(at, _)| *at),
             None => whole.then_some(0),
         };
-        if let Some(from) = from {
-            self.list.scroll_to(ListOffset { item_ix: from + at.rows, offset_in_item: px(at.into) });
+        let row = from.map(|from| from as i64 + at.rows);
+        // (a row above that message, not held yet)
+        let short = row.is_some_and(|row| row < 0) && !whole;
+        if let Some(row) = row.filter(|_| !short) {
+            self.list.scroll_to(ListOffset { item_ix: row.max(0) as usize, offset_in_item: px(at.into) });
         }
-        if from.is_some() || whole {
+        if row.is_some() && !short || whole {
             self.read_at = None;
         }
     }
@@ -408,10 +415,11 @@ impl Record {
         .detach();
     }
 
-    /// The meta-back:CHAT@UUID scene's place: the row after that message of yours at the top.
+    /// The meta-back:CHAT@UUID:ROWS scene's place: the row that many from that message of yours at the top.
     #[cfg(feature = "snapshot")]
-    pub(super) fn meta_read_at_scene(&mut self, uuid: Option<&str>) {
-        self.meta.read_at = uuid.map(|uuid| ReadAt { after: Some(uuid.to_owned()), rows: 1, into: 0. });
+    pub(super) fn meta_read_at_scene(&mut self, at: Option<&str>) {
+        self.meta.read_at = at.and_then(|at| at.split_once(':'))
+            .map(|(uuid, rows)| ReadAt { after: Some(uuid.to_owned()), rows: rows.parse().unwrap_or(0), into: 0. });
     }
 
     /// The meta-open:CHAT scene (frontend_gpui::opening_probe): the conversation taken up again as a restart does, and
@@ -584,14 +592,14 @@ impl Record {
                 this.meta_refresh(cx);
                 cx.notify();
             });
-            // (what it read may be taken in a moment after)
-            cx.background_executor().timer(if again { ATTACH_AGAIN } else { SETTLES }).await;
+            if !again {
+                return;
+            }
+            cx.background_executor().timer(ATTACH_AGAIN).await;
             let _ = weak.update(cx, |this, cx| {
-                if again && this.meta.chat().as_ref() == Some(&chat) {
+                if this.meta.chat().as_ref() == Some(&chat) {
                     this.meta.attach = true;
                     this.meta_attach(cx);
-                } else {
-                    this.meta.read_at = None;
                 }
             });
         })
@@ -1462,7 +1470,7 @@ impl Record {
         // (its new rows' heights are known once they've been laid out)
         if std::mem::take(&mut self.meta.unmeasured) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
-        } else if earlier && !blocks.is_empty() && (self.meta.looks_further() || talk_list::wants_earlier(&self.meta.list, find.as_ref(), cx)) {
+        } else if earlier && (self.meta.looks_further() || talk_list::wants_earlier(&self.meta.list, find.as_ref(), cx)) {
             self.meta_older(cx);
         }
         if let Some(find) = &find {
@@ -1500,6 +1508,9 @@ impl Record {
         .min_h_0()
         .w_full()
         .pt(px(8.));
+        // (nothing of it held yet, and answering)
+        let alone = (working && self.meta.blocks.is_empty())
+            .then(|| div().flex_none().px(px(12.)).pt(px(8.)).text_size(reading_size).child(quiet(&theme, "•••".to_owned())));
         // (an open summary's heading kept in view while it's read; folded from there: its mark at the top)
         let weak = cx.entity().downgrade();
         // (on what the panel's painted: side_pages::panel)
@@ -1565,6 +1576,7 @@ impl Record {
             .flex()
             .flex_col()
             .children(find)
+            .children(alone)
             .child(conversation)
             .children(changes)
             .children(note)

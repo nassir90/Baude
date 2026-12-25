@@ -134,11 +134,11 @@ case $case in
         exit
         ;;
     # (Record's Meta come back to after a restart, a long conversation: at its end; -up: BAUDE_POINTER's wheel up it;
-    # -place: read at question PLACE before it)
+    # -place: read ROWS rows from question PLACE before it)
     record-meta-long*)
         serve
         at=
-        case $case in *place*) at=$(printf '@00000000-0000-4000-8002-%012d' "${PLACE:-1000}") ;; esac
+        case $case in *place*) at=$(printf '@00000000-0000-4000-8002-%012d:%d' "${PLACE:-1000}" "${ROWS:-1}") ;; esac
         case $case in *up*) export BAUDE_POINTER="${POINTER:-850:300 wheel=900 wait=1500}" ;; esac
         draw "$bin/record-gpui" --snapshot "$sandbox/check.png" --size 1000x700 --scene "$theme" --scene "meta-back:$long$at" --scene wait:9000
         exit

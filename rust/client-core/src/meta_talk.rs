@@ -32,9 +32,11 @@ pub struct InFront {
 }
 
 impl Shown {
-    /// before: what was shown, and your messages in it, of which the first held then says where it is now.
+    /// before: what was shown, and your messages in it, of which the first held then says where it is now; with none,
+    /// the first row that's still there. Nothing was shown: all of it.
     pub fn in_front_of(&self, before: &[Arc<ChatBlock>], own: &BTreeMap<usize, String>) -> InFront {
         let now = own.iter().next().and_then(|(was, uuid)| Some((*was, *self.own.iter().find(|(_, now)| *now == uuid)?.0)));
+        let now = now.or_else(|| if before.is_empty() { Some((0, self.blocks.len())) } else { history::still_there(before, &self.blocks, 0) });
         let Some((was, now)) = now else { return InFront::default() };
         let replies = |blocks: &[Arc<ChatBlock>]| blocks.iter().filter(|b| matches!(b.as_ref(), ChatBlock::Reply(_))).count();
         InFront { rows: now.saturating_sub(was), replies: replies(&self.blocks[..now]).saturating_sub(replies(&before[..was.min(before.len())])) }
@@ -78,6 +80,11 @@ impl Conversation {
 
     pub fn history(&self) -> Option<&ChatHistory> {
         self.reader.as_ref().map(Reader::history)
+    }
+
+    /// Whether what it opens with is still being read: what's shown then isn't what was said last.
+    pub fn opening(&self) -> bool {
+        self.reader.as_ref().is_some_and(Reader::opening)
     }
 
     /// Whether there's more of it before what's held.
@@ -256,6 +263,9 @@ mod tests {
         assert_eq!(words(&now.blocks), ["one", "1", "two", "2", "three"]);
         assert_eq!(now.in_front_of(&before.blocks, &before.own), InFront { rows: 2, replies: 1 });
         assert!(before.blocks.iter().zip(&now.blocks[2..]).all(|(a, b)| Arc::ptr_eq(a, b)));
+        // (none of yours among what was shown; nothing shown at all)
+        assert_eq!(now.in_front_of(&before.blocks[1..], &BTreeMap::new()), InFront { rows: 3, replies: 1 });
+        assert_eq!(now.in_front_of(&[], &BTreeMap::new()), InFront { rows: 5, replies: 2 });
         assert!(!talk.has_earlier() && talk.is_first(&now.own, "u1") && !talk.is_first(&now.own, "u2"));
     }
 

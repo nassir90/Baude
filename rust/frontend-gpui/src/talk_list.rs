@@ -39,14 +39,30 @@ pub fn reshape_rows(list: &ListState, old: &[Arc<ChatBlock>], new: &[Arc<ChatBlo
     splice_rows(list, old.len(), new.len(), head, tail);
 }
 
-/// Rows made anew by reshape, an earlier page come in front: what's in sight stays, the same block counted from the end at
-/// the same place, unless the list's following its end. (The splice alone slips where the first block held changed, a run
-/// of calls joined across the page's edge.)
-pub fn keep_in_sight(list: &ListState, reshape: impl FnOnce()) {
-    let (old, top, following) = (list.item_count(), list.logical_scroll_top(), list.is_following_tail());
-    reshape();
-    if !following && old > 0 {
-        let item_ix = list.item_count().saturating_sub(old.saturating_sub(top.item_ix));
+/// The rows of a transcript as they were, those now; rebuilt: all of it read again, an earlier page come in front.
+pub fn renew_rows(list: &ListState, old: &[Arc<ChatBlock>], new: &[Arc<ChatBlock>], rebuilt: bool) {
+    let top = rebuilt.then(|| InSight::of(list));
+    reshape_rows(list, old, new);
+    if let Some(top) = top {
+        top.keep(list, old, new);
+    }
+}
+
+/// What's in sight of a list before its rows are made anew, an earlier page come in front: it stays, the same block at
+/// the same place, unless the list's following its end. (The splice alone slips where the first block held changed, a
+/// run of calls joined across the page's edge.)
+pub struct InSight(Option<ListOffset>);
+
+impl InSight {
+    pub fn of(list: &ListState) -> Self {
+        Self((!list.is_following_tail()).then(|| list.logical_scroll_top()))
+    }
+
+    pub fn keep(self, list: &ListState, old: &[Arc<ChatBlock>], new: &[Arc<ChatBlock>]) {
+        let Some(top) = self.0.filter(|_| !old.is_empty()) else { return };
+        // (told by the first from there on that's still the same: what's new may be at the end too; else from the end)
+        let (was, now) = client_core::history::still_there(old, new, top.item_ix).unwrap_or((old.len(), new.len()));
+        let item_ix = (now + top.item_ix.min(was)).saturating_sub(was);
         list.scroll_to(ListOffset { item_ix, offset_in_item: top.offset_in_item });
     }
 }
@@ -173,9 +189,15 @@ mod tests {
         // (at the block that changed, its other half come with the page)
         let list = ListState::new(3, ListAlignment::Top, px(800.));
         list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(7.) });
-        keep_in_sight(&list, || reshape_rows(&list, &old, &new));
+        renew_rows(&list, &old, &new, true);
         let top = list.logical_scroll_top();
         assert_eq!((list.item_count(), top.item_ix, top.offset_in_item), (8, 5, px(7.)));
+        // (and as more's said at its end meanwhile)
+        let list = ListState::new(3, ListAlignment::Top, px(800.));
+        list.scroll_to(ListOffset { item_ix: 1, offset_in_item: px(7.) });
+        let more: Vec<_> = new.into_iter().chain([said("d"), said("e")]).collect();
+        renew_rows(&list, &old, &more, true);
+        assert_eq!((list.item_count(), list.logical_scroll_top().item_ix), (10, 6));
     }
 
     #[test]

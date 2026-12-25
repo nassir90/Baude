@@ -2041,6 +2041,8 @@ impl Shell {
         let pending = working
             || self.meta.starting
             || self.meta.resuming
+            // (what's in it already is no answer to what's said now)
+            || self.meta.talk.opening()
             || !self.meta.input.read(cx).value().is_empty();
         while let Some(call) = self.voice.call.as_mut() {
             match call.try_event(false, None) {

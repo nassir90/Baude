@@ -88,8 +88,7 @@ impl AgentTalk {
     fn reshape(&mut self) {
         let Some(rebuilt) = self.files.reader().and_then(|reader| reader.changed()) else { return };
         let new = self.files.blocks().to_vec();
-        let reshape = || talk_list::reshape_rows(&self.list, &self.shown, &new);
-        if rebuilt { talk_list::keep_in_sight(&self.list, reshape) } else { reshape() }
+        talk_list::renew_rows(&self.list, &self.shown, &new, rebuilt);
         self.keys = Rc::new(talk_list::block_keys(&new));
         self.shown = Rc::new(new);
         self.unmeasured = true;
@@ -203,7 +202,7 @@ impl Shell {
         // (its new rows' heights are known once they've been laid out)
         if std::mem::take(&mut talk.unmeasured) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
-        } else if earlier && !shown.is_empty() && talk_list::wants_earlier(&rows, find.as_ref(), cx) {
+        } else if earlier && talk_list::wants_earlier(&rows, find.as_ref(), cx) {
             self.agent_talk_older(place, find.as_ref(), cx);
         }
         if let Some(find) = &find {

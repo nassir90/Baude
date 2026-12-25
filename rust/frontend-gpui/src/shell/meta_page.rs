@@ -73,7 +73,7 @@ pub(super) struct MetaPage {
     pub input: Entity<InputState>,
     list: ListState,
     /// What's been read of it.
-    talk: client_core::meta_talk::Conversation,
+    pub(super) talk: client_core::meta_talk::Conversation,
     /// The conversation as last drawn (the index taken off the first message: said_of).
     pub(super) blocks: Rc<Vec<Arc<ChatBlock>>>,
     /// What their Markdown views are kept by (talk_list::block_keys), an earlier page come in front or not.
@@ -900,8 +900,7 @@ impl Shell {
             drop(self.runtime.spawn(async move { revert::read_on(&network, &chat, "\"user\"").await }));
         }
         // (what's as it was kept, so it isn't measured again and the place it's scrolled to stays: as the chat's)
-        let reshape = || talk_list::reshape_rows(&self.meta.list, &old, &shown.blocks);
-        if rebuilt { talk_list::keep_in_sight(&self.meta.list, reshape) } else { reshape() }
+        talk_list::renew_rows(&self.meta.list, &old, &shown.blocks, rebuilt);
         if rebuilt {
             // (what's from before is no answer to what's been said since)
             let front = shown.in_front_of(&old, &self.meta.own);
@@ -1043,7 +1042,7 @@ impl Shell {
         // (its new rows' heights are known once they've been laid out)
         if std::mem::take(&mut self.meta.unmeasured) {
             cx.on_next_frame(window, |_, _, cx| cx.notify());
-        } else if earlier && !blocks.is_empty() && talk_list::wants_earlier(&self.meta.list, find.as_ref(), cx) {
+        } else if earlier && talk_list::wants_earlier(&self.meta.list, find.as_ref(), cx) {
             self.meta_older(cx);
         }
         if let Some(find) = &find {

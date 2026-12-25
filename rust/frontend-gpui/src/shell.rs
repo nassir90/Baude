@@ -2557,13 +2557,14 @@ impl Shell {
             self.list.set_follow_mode(gpui::FollowMode::Tail);
         } else if self.history.rebuilds != rebuilds {
             // (read again from the start, an earlier page come: every block may differ, but the newest are as they
-            // were, so what's in sight is kept in sight: the same block, counted from the chat's end, at the same
+            // were, so what's in sight is kept in sight: the same block at the same
             // place, as GTK's scroll anchoring. Reset to the top instead, the view jumped to the chat's start)
             // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
             // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
             // 50-70 ms on each older page)
-            let list = self.list.clone();
-            frontend_gpui::talk_list::keep_in_sight(&list, || self.reshape_rebuilt());
+            let (top, old) = (frontend_gpui::talk_list::InSight::of(&self.list), Rc::clone(&self.shown));
+            self.reshape_rebuilt();
+            top.keep(&self.list, &old, &self.shown);
         } else if grew {
             // (the blocks streaming in again too: a reply grows in place)
             self.reshape(Some(settled.min(before).min(now)));
@@ -3054,7 +3055,7 @@ impl Shell {
         }
         // (or its find's looking in it)
         let wanted = self.find.clone().filter(|find| find.read(cx).wants_earlier());
-        if !self.shown.is_empty() && (frontend_gpui::talk_list::near_top(&self.list) || wanted.is_some()) {
+        if (!self.shown.is_empty() || self.history.starts_partway()) && (frontend_gpui::talk_list::near_top(&self.list) || wanted.is_some()) {
             self.fetch_older(cx);
         }
         if let Some(find) = wanted {

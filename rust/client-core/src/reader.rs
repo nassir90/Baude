@@ -214,6 +214,11 @@ impl Reader {
         self.changed.take()
     }
 
+    /// Whether what it opens with is still being read.
+    pub fn opening(&self) -> bool {
+        self.reading.is_some() && self.has.is_none()
+    }
+
     fn first(&self) -> u64 {
         self.has.as_ref().and_then(|has| has.held).map_or(0, |(first, _)| first)
     }

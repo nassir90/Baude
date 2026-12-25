@@ -6,7 +6,7 @@
 # the app had. No ssh, no agent, nothing of yours read; only the processes it starts are stopped.
 #
 #   rust/scenes/stream.sh VIDEO [RATE]     SHOTS=DIR: the window drawn there at each step; DARK=1; PLAYS=SECONDS;
-#   AWAY=SECONDS (with CUT=1): and nothing reaches Desk till then;
+#   AWAY=SECONDS: nothing reaches Desk for so long once it plays;
 #   CUT=1: the link goes quiet once it plays, is back once that's said, and ▶ is pressed; OLD=1: Desk answers as a host too old to say where a part starts does
 #
 # Needs cargo build -p baude-daemon -p baude-testkit and -p frontend-gpui --features snapshot (macOS: and
@@ -20,11 +20,12 @@ python=$(command -v python3)
 
 box=$(mktemp -d /tmp/bst.XXXXXX); pids=()
 cleanup() {
+    [ -n "${KEEP_LOG:-}" ] && cp "$box/app.log" "$KEEP_LOG"
     for p in ${pids[@]+"${pids[@]}"}; do kill "$p" 2>/dev/null; done; sleep 0.5
     for p in ${pids[@]+"${pids[@]}"}; do kill -9 "$p" 2>/dev/null; done; wait 2>/dev/null
     rm -rf "$box"
 }
-trap cleanup EXIT
+trap cleanup EXIT; trap 'exit 1' TERM INT
 for h in studio desk; do mkdir -p "$box/$h"/{home,config,data,state,cache,claude}; mkdir -m 700 "$box/$h"/{run,xrun}; done
 mkdir "$box/desk/home/clips"
 ln "$video" "$box/desk/home/clips/" 2>/dev/null || cp "$video" "$box/desk/home/clips/"
@@ -73,9 +74,10 @@ while kill -0 "$ui" 2>/dev/null; do
     [ -z "$first" ] && grep -q "link up" "$box/app.log" && first=$now
     [ "${now:-0}" -gt "$most" ] && most=$now
     # (CUT=1: the link goes quiet once it's playing, till the scene says it's back)
-    if [ -n "${CUT:-}" ] && grep -q "playing:" "$box/app.log"; then
-        CUT=; touch "$box/sent.cut"
+    if [ -n "${CUT:-}${AWAY:-}" ] && grep -q "playing:" "$box/app.log"; then
+        [ -n "${CUT:-}" ] && touch "$box/sent.cut"
         [ -n "${AWAY:-}" ] && touch "$box/sent.away" && back=$((SECONDS + AWAY))
+        CUT='' AWAY=''
     fi
     [ -n "${back:-}" ] && [ "$SECONDS" -ge "$back" ] && back= && rm -f "$box/sent.away" && echo "T $(($(date +%s) % 1000))000 back" >>"$box/app.log"
     grep -qE "stream done|stream: never|panicked" "$box/app.log" && break
@@ -84,5 +86,4 @@ done
 echo "$(basename "$video") at $rate bytes a second"
 grep -E "^stream|panicked|linked file" "$box/app.log" || { tail -5 "$box/app.log" "$box/studio.log"; }
 echo "memory: $((${first:-0} / 1024)) MB before, $((most / 1024)) MB at most"
-[ -n "${KEEP_LOG:-}" ] && cp "$box/app.log" "$KEEP_LOG" && cp "$box/studio.log" "$KEEP_LOG.studio" && cp "$box/desk.log" "$KEEP_LOG.desk"
 grep -q "stream done" "$box/app.log"

@@ -81,6 +81,8 @@ pub struct Playing {
     was: Option<Box<dyn Plays>>,
     /// Since when it's been opening, or waiting for what isn't here yet.
     since: Option<Instant>,
+    /// When what plays it was last opened.
+    opened: Instant,
     /// Where along its bar the pointer's dragged it, not let go yet.
     dragged: Option<f32>,
     /// Where its bar was last drawn.
@@ -93,6 +95,8 @@ pub struct Playing {
 const SOON: Duration = Duration::from_millis(300);
 /// Waited for this long, and not coming (Stream::lost), it's given up on.
 const LONG: Duration = Duration::from_secs(5);
+/// Still waiting this long after its host came back, what plays it is opened anew, over what's here.
+const STUCK: Duration = Duration::from_secs(1);
 
 thread_local! {
     /// The one playing: another started stops it.
@@ -131,6 +135,7 @@ impl Playing {
             left: Duration::ZERO,
             was: None,
             since: None,
+            opened: Instant::now(),
             dragged: None,
             track: Bounds::default(),
             turn: 0,
@@ -243,30 +248,10 @@ impl Playing {
             }
             State::Idle => self.open(cx),
             // (one that couldn't be opened: tried again, its file may be whole now)
-            State::Failed(_) => {
-                if !self.go_on(cx) {
-                    self.open(cx);
-                }
-            }
+            State::Failed(_) => self.open(cx),
             State::Opening => {}
         }
         cx.notify();
-    }
-
-    /// One whose host was lost gone on with, what's here of it kept: whether it is (no, if it's to be opened anew).
-    fn go_on(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(stream) = self.stream.as_ref().filter(|s| s.failure().is_none()) else { return false };
-        let Some(mut p) = self.was.take_if(|p| p.failed().is_none()) else { return false };
-        stream.again();
-        let left = std::mem::take(&mut self.left);
-        if left != p.at() {
-            p.seek(left);
-        }
-        p.play();
-        self.state = State::Open(p);
-        self.since = None;
-        self.follow(cx);
-        true
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
@@ -274,12 +259,13 @@ impl Playing {
             Sound(sound::Opened),
             Video(video::Opened),
         }
-        // (one lost before, if it can't be gone on with)
-        if let Some(stream) = self.stream.take() {
-            stream.close();
+        // (one whose host was lost: what's here of it kept, played anew. Its player isn't: macOS's stays stopped)
+        let kept = self.stream.as_ref().filter(|s| s.failure().is_none()).cloned();
+        if let Some(stream) = &kept {
+            stream.again();
         }
         self.state = State::Opening;
-        self.since = Some(Instant::now());
+        (self.since, self.opened) = (Some(Instant::now()), Instant::now());
         self.turn += 1;
         let turn = self.turn;
         // (drawn again as it takes a moment, what's waited for said; given up on if its host's lost)
@@ -301,7 +287,10 @@ impl Playing {
         })
         .detach();
         let kind = self.kind;
-        let brought = (Rc::clone(&self.bring))(cx);
+        let brought = match kept {
+            Some(stream) => Task::ready(Ok(Media::There(stream))),
+            None => (Rc::clone(&self.bring))(cx),
+        };
         cx.spawn(async move |weak, cx| {
             let opened = match brought.await {
                 Ok(media) => {
@@ -382,7 +371,24 @@ impl Playing {
         true
     }
 
-    /// Stopped where it is as its host's lost: what plays it and what's here of it kept, to go on with (go_on).
+    /// Whether what plays it still waits a moment after its host came back: macOS's asks for no more after a stretch
+    /// with nothing.
+    fn is_stuck(&self, waits: bool) -> bool {
+        waits && self.stream.as_ref().and_then(Stream::came_back).is_some_and(|at| at > self.opened && at.elapsed() >= STUCK)
+    }
+
+    /// Opened anew where it is, over what's here of it, its last frame drawn till then.
+    fn reopen(&mut self, cx: &mut Context<Self>) {
+        (self.left, self.told) = (self.at(), self.length());
+        eprintln!("a linked file opened anew: its host is back");
+        if let State::Open(mut p) = std::mem::replace(&mut self.state, State::Idle) {
+            p.pause();
+            self.was = Some(p);
+        }
+        self.open(cx);
+    }
+
+    /// Stopped where it is as its host's lost: its last frame and what's here of it kept, to go on with (open).
     fn lose(&mut self, why: &str) {
         eprintln!("a linked file stopped: {why}");
         (self.left, self.told) = (self.at(), self.length());
@@ -444,6 +450,15 @@ impl Playing {
                     let waits = p.waits() || p.owes();
                     if waits != this.since.is_some() {
                         this.since = waits.then(Instant::now);
+                        // (its host given as long from now, however long it's been away)
+                        if let Some(stream) = this.stream.as_ref().filter(|_| waits) {
+                            stream.again();
+                        }
+                    }
+                    if this.is_stuck(waits) {
+                        this.reopen(cx);
+                        cx.notify();
+                        return false;
                     }
                     // (what stopped it coming known, or its host lost: no more's to come)
                     if this.give_up() {

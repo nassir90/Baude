@@ -28,10 +28,12 @@ const AHEAD: u64 = 32 * 1024 * 1024;
 const MOST: u64 = 64 * 1024 * 1024;
 /// No part of it come for this long, its host's taken for lost.
 const PATIENCE: Duration = Duration::from_secs(30);
+/// None of it come for this long, its host was away.
+const GAP: Duration = Duration::from_secs(5);
 /// A part's asked for again this long after its host couldn't be reached.
 const AGAIN: Duration = Duration::from_millis(500);
-/// And this long after, once it's been taken for lost and nobody's asked for it since (Stream::again).
-const LATER: Duration = Duration::from_secs(5);
+/// And as it stays away, after this share of how long it's been: one that's left stopped doesn't keep trying its host.
+const SHARE: u32 = 8;
 
 /// Part of a file, and how big all of it is.
 pub struct Part {
@@ -103,6 +105,9 @@ struct State {
     closed: bool,
     /// When a part last came, or was asked for with no other on its way.
     last: Instant,
+    /// The same, whether or not it's been wanted once more since (Stream::again); and when it came again after a GAP.
+    quiet: Instant,
+    back: Option<Instant>,
 }
 
 struct Shared {
@@ -172,7 +177,10 @@ impl State {
     }
 
     fn keep(&mut self, n: u64, bytes: Vec<u8>) {
-        self.last = Instant::now();
+        if self.quiet.elapsed() > GAP {
+            self.back = Some(Instant::now());
+        }
+        (self.last, self.quiet) = (Instant::now(), Instant::now());
         self.count += 1;
         self.parts.insert(n, (Arc::from(bytes), self.count));
         while self.parts.len() as u64 * PART > MOST {
@@ -217,7 +225,13 @@ impl Stream {
     }
 
     async fn open_within(patience: Duration, source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
-        let first = tokio::time::timeout(patience, come(&source, 0, || tokio::time::sleep(AGAIN))).await.unwrap_or(Err(Trouble::Away))?;
+        let since = Instant::now();
+        let first = loop {
+            match source.part(0, PART).await {
+                Err(Trouble::Away) if since.elapsed() < patience => tokio::time::sleep(AGAIN).await,
+                got => break got?,
+            }
+        };
         let mut state = State {
             size: first.size,
             parts: BTreeMap::new(),
@@ -228,6 +242,8 @@ impl Stream {
             failed: None,
             closed: false,
             last: Instant::now(),
+            quiet: Instant::now(),
+            back: None,
         };
         if first.bytes.len() as u64 != PART.min(first.size) {
             return Err(Trouble::Whole);
@@ -265,6 +281,11 @@ impl Stream {
     pub fn lost(&self) -> Option<String> {
         let state = self.shared.state();
         (!state.coming.is_empty() && state.last.elapsed() > PATIENCE).then(|| self.shared.lost())
+    }
+
+    /// When it last came again, after a stretch (GAP) of being asked for with none of it coming.
+    pub fn came_back(&self) -> Option<Instant> {
+        self.shared.state().back
     }
 
     /// Wanted once more after it was lost: its host tried now, and given as long as at first.
@@ -324,7 +345,7 @@ async fn bring(shared: Arc<Shared>, source: Arc<dyn Source>) {
                 }
                 let next = if coming.len() < AT_ONCE { state.next() } else { None };
                 if next.is_some() && state.coming.is_empty() {
-                    state.last = Instant::now();
+                    (state.last, state.quiet) = (Instant::now(), Instant::now());
                 }
                 state.coming.extend(next);
                 next
@@ -336,7 +357,7 @@ async fn bring(shared: Arc<Shared>, source: Arc<dyn Source>) {
                 let shared = Arc::clone(&shared);
                 async move {
                     let again = shared.again.notified();
-                    let wait = if shared.state().last.elapsed() > PATIENCE { LATER } else { AGAIN };
+                    let wait = (shared.state().last.elapsed() / SHARE).max(AGAIN);
                     let _ = tokio::time::timeout(wait, again).await;
                 }
             };
@@ -532,23 +553,25 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn one_that_was_lost_is_gone_on_with_as_its_wanted_again() {
         let made = Made::new(200 * PART);
-        let (away, asked) = (Arc::clone(&made.away), Arc::clone(&made.asked));
+        let away = Arc::clone(&made.away);
         let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
         away.store(true, Ordering::Relaxed);
         let mut reader = stream.reader();
         let far = tokio::task::spawn_blocking(move || read(&mut reader, 180 * PART, 5));
-        soon(|| asked.lock().unwrap().contains(&180)).await;
+        soon(|| stream.shared.state().heads.values().any(|h| h.waits)).await;
         let here = stream.here();
-        stream.shared.state().last = Instant::now().checked_sub(2 * PATIENCE).unwrap();
-        assert!(stream.lost().is_some());
-        // (tried seldom now)
+        let ago = Instant::now().checked_sub(2 * PATIENCE).unwrap();
+        (stream.shared.state().last, stream.shared.state().quiet) = (ago, ago);
+        assert!(stream.lost().is_some() && stream.came_back().is_none());
+        // (tried seldom now: as long after as it's been away)
         tokio::time::sleep(2 * AGAIN).await;
         away.store(false, Ordering::Relaxed);
         let since = Instant::now();
         stream.again();
         assert_eq!(stream.lost(), None);
         assert_eq!(far.await.unwrap().unwrap(), told(180 * PART, 5));
-        assert!(since.elapsed() < LATER / 2);
+        assert!(since.elapsed() < 2 * PATIENCE / SHARE / 2);
+        assert!(stream.came_back().is_some_and(|at| at >= since));
         assert!(here[0].end <= stream.here()[0].end, "what was here still is");
     }
 
@@ -579,8 +602,8 @@ mod tests {
         soon(|| stream.shared.state().heads.values().any(|h| h.waits)).await;
         let_go.add_permits(2 * AT_ONCE);
         assert_eq!(moved.await.unwrap().0, told(far, 1000));
-        // (those under way as it moved, then the one it's at)
-        assert_eq!(asked.lock().unwrap()[1 + AT_ONCE], far / PART);
+        // (those under way as it moved, then the one it's at: asked for together with the few after it, in any order)
+        assert!(asked.lock().unwrap()[1 + AT_ONCE..].iter().take(AT_ONCE).any(|n| *n == far / PART));
         assert!(asked.lock().unwrap().iter().all(|n| *n <= AT_ONCE as u64 || *n >= far / PART));
     }
 

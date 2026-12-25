@@ -1824,7 +1824,7 @@ impl Telemetry {
     /// Heads told its state changed (Info's telemetry), from a thread that doesn't hold the server.
     fn changed(&self) {
         if let Some(host) = self.host.lock().unwrap().upgrade() {
-            host.lock().unwrap().info_dirty = true;
+            host.fixed.info_dirty.set();
         }
     }
 

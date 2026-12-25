@@ -2,12 +2,16 @@
 //! its bytes carried to whoever's attached (a connection each), what they type carried back. One is kept running a
 //! while (TERMINAL_KEEP_S) once no one's attached, so a page that's been away attaches to it again (the last
 //! TERMINAL_KEPT_BYTES of what it wrote shown first, its program's questions to the terminal left out).
+//!
+//! Their state is their own, under a lock of its own that's held only for a moment: what a program writes and what's
+//! typed to it never wait for the host's (BaudeInternal#618).
 
 use std::{
     collections::BTreeMap,
     env,
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
 };
 
@@ -18,6 +22,7 @@ use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use tokio::sync::{mpsc, watch};
 
 use crate::{
+    outbox::Answerer,
     server::{Host, Req, Server},
     state::{expand, home},
 };
@@ -25,6 +30,13 @@ use crate::{
 const KEEP: Duration = Duration::from_secs(constants::TERMINAL_KEEP_S as u64);
 const KEPT: usize = constants::TERMINAL_KEPT_BYTES as usize;
 const REAP_EVERY: Duration = Duration::from_secs(60);
+
+/// A connection attached to a terminal: the req of its terminal request, which its answers carry, and where they go.
+#[derive(Clone)]
+struct Viewer {
+    req: Req,
+    to: Answerer,
+}
 
 struct Terminal {
     id: String,
@@ -34,14 +46,14 @@ struct Terminal {
     columns: i64,
     rows: i64,
     kept: Vec<u8>,
-    /// Each connection attached: the req of its terminal request, its answers carry.
-    viewers: BTreeMap<u64, Req>,
+    /// Each connection attached.
+    viewers: BTreeMap<u64, Viewer>,
     status: Option<i32>,
     left: Instant,
     pid: i32,
     /// None once it's closed (Windows: as its program ends, or to end it).
     master: Option<Box<dyn MasterPty + Send>>,
-    /// What's typed, carried to the program asynchronously (never under the host's lock).
+    /// What's typed, carried to the program asynchronously (never under a lock).
     input: Option<mpsc::UnboundedSender<Vec<u8>>>,
     /// Notifies the clear-screen filter when the terminal is resized.
     resized: Option<watch::Sender<(usize, usize)>>,
@@ -102,15 +114,27 @@ fn size(columns: i64, rows: i64) -> PtySize {
     }
 }
 
-/// The terminals here, in the order they were made, and which one each connection has.
+/// The terminals here, with state of their own apart from the host's.
 #[derive(Default)]
-pub(crate) struct Terminals {
+pub(crate) struct Terminals(Mutex<Open>);
+
+impl Terminals {
+    fn open(&self) -> MutexGuard<'_, Open> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// The terminals, in the order they were made, and which one each connection has.
+#[derive(Default)]
+struct Open {
     terms: Vec<Terminal>,
     by_conn: BTreeMap<u64, String>,
     reaped: Option<Instant>,
+    /// Those whose program's being started, by the connection asking: a restart waits for them too.
+    starting: BTreeMap<u64, wire::RestartBlocker>,
 }
 
-impl Terminals {
+impl Open {
     fn get(&mut self, tid: &str) -> Option<&mut Terminal> {
         self.terms.iter_mut().find(|t| t.id == tid)
     }
@@ -223,35 +247,72 @@ fn which(name: &str) -> Option<PathBuf> {
     which::which(name).ok()
 }
 
-/// A terminal request on conn (terminal, terminal_in, terminal_resize, terminal_close, terminals): None, or the
-/// error said.
-pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<String> {
+/// A terminal request of one of this machine's own apps (whom every access rule lets), taken without the host's lock.
+/// Whether it was one.
+pub(crate) fn own(host: &Host, to: &Answerer, conn: u64, msg: &serde_json::Value) -> bool {
+    if !msg["op"].as_str().is_some_and(|op| op.starts_with("terminal")) {
+        return false;
+    }
+    let Ok(request) = baude_wire::Request::decode(msg) else { return false };
+    // (the host going: dispatch takes nothing more)
+    if !takes(&request) || host.fixed.stopped.is_set() {
+        return false;
+    }
+    if let Some(bad) = take(&host.fixed.terminals, &host.fixed.stopped, to, conn, &request) {
+        let _ = to.send(crate::server::failed(Some(request.req().cloned()), bad));
+    }
+    true
+}
+
+/// Is a request one of the terminals'?
+pub(crate) fn takes(request: &baude_wire::Request) -> bool {
+    use baude_wire::Request;
+    matches!(
+        request,
+        Request::Terminal(_)
+            | Request::TerminalIn(_)
+            | Request::TerminalResize(_)
+            | Request::TerminalClose(_)
+            | Request::Terminals(_)
+    )
+}
+
+/// A terminal request on conn (terminal, terminal_in, terminal_resize, terminal_close, terminals), answered to to:
+/// None, or the error said.
+pub(crate) fn take(
+    terminals: &Arc<Terminals>,
+    stopped: &crate::flag::Flag,
+    to: &Answerer,
+    conn: u64,
+    request: &baude_wire::Request,
+) -> Option<String> {
     use baude_wire::Request;
     let nonzero = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(baude_wire::Integer::as_i64).filter(|n| *n != 0);
     let asked = match request {
         Request::Terminals(t) => {
-            let listed = server.terminals.terms.iter().map(Terminal::info).collect();
-            server.send(conn, wire::TerminalsReply { req: t.req.clone(), terminals: Some(listed), ..Default::default() });
+            let listed = terminals.open().terms.iter().map(Terminal::info).collect();
+            let _ = to.send(wire::TerminalsReply { req: t.req.clone(), terminals: Some(listed), ..Default::default() });
             return None;
         }
         Request::Terminal(t) => t,
         Request::TerminalIn(_) | Request::TerminalResize(_) | Request::TerminalClose(_) => {
-            return on_mine(server, conn, request);
+            return on_mine(&mut terminals.open(), conn, request);
         }
         _ => return None,
     };
-    let req = asked.req.clone();
-    if server.terminals.by_conn.contains_key(&conn) {
+    let viewer = Viewer { req: asked.req.clone(), to: to.clone() };
+    let mut open = terminals.open();
+    if open.by_conn.contains_key(&conn) {
         return Some("This connection already has a terminal open: one at a time".to_owned());
     }
     if let Some(tid) = asked.attach.clone().filter(|t| !t.is_empty()) {
-        let Some(term) = server.terminals.get(&tid) else {
+        let Some(term) = open.get(&tid) else {
             return Some(format!("no terminal {tid} here (terminals: the ones there are)"));
         };
         if let (Some(c), Some(r)) = (nonzero(&asked.columns), nonzero(&asked.rows)) {
             term.resize(c, r);
         }
-        attach(server, conn, &tid, req);
+        attach(&mut open, conn, &tid, viewer);
         return None;
     }
     let argv = match &asked.argv {
@@ -259,19 +320,40 @@ pub(crate) fn take(server: &mut Server, conn: u64, request: &baude_wire::Request
         argv => argv.clone(),
     };
     let text = |t: &Option<String>| t.clone().filter(|t| !t.is_empty());
-    match open(server, argv, text(&asked.cwd), text(&asked.title), nonzero(&asked.columns), nonzero(&asked.rows)) {
-        Ok(tid) => attach(server, conn, &tid, req),
+    // (a program's started with no lock held: a restart is told of it first, and one that's begun starts nothing)
+    let what = argv.as_ref().map(|a| a.join(" "));
+    let name = text(&asked.title).or_else(|| what.clone()).unwrap_or_default();
+    let starting = wire::RestartBlocker { kind: wire::RestartBlockerKind::Terminal, name, what, ..Default::default() };
+    open.starting.insert(conn, starting);
+    drop(open);
+    if stopped.is_set() {
+        terminals.open().starting.remove(&conn);
+        return None;
+    }
+    let made = started(argv, text(&asked.cwd), text(&asked.title), nonzero(&asked.columns), nonzero(&asked.rows));
+    let mut open = terminals.open();
+    open.starting.remove(&conn);
+    match made {
+        Ok((term, pump)) => {
+            let tid = term.id.clone();
+            open.terms.push(term);
+            attach(&mut open, conn, &tid, viewer);
+            drop(open);
+            if let Some(pump) = pump {
+                tokio::spawn(pump.run(terminals.clone(), tid));
+            }
+        }
         Err(e) => return Some(e),
     }
     None
 }
 
 /// terminal_in, terminal_resize, terminal_close: to the terminal conn has.
-fn on_mine(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Option<String> {
+fn on_mine(open: &mut Open, conn: u64, request: &baude_wire::Request) -> Option<String> {
     use baude_wire::Request;
     let op = request.op();
-    let mine = server.terminals.by_conn.get(&conn).cloned();
-    let Some(term) = mine.and_then(|tid| server.terminals.get(&tid)) else {
+    let mine = open.by_conn.get(&conn).cloned();
+    let Some(term) = mine.and_then(|tid| open.get(&tid)) else {
         return Some(format!("{op}: this connection has no terminal"));
     };
     match request {
@@ -293,22 +375,21 @@ fn on_mine(server: &mut Server, conn: u64, request: &baude_wire::Request) -> Opt
         }
         Request::TerminalClose(_) => {
             term.hang_up();
-            detach(server, conn);
+            detach(open, conn);
         }
         _ => {}
     }
     None
 }
 
-/// A program started in a pty of its own: its terminal's id.
-fn open(
-    server: &mut Server,
+/// A program started in a pty of its own: its terminal, and what carries what it writes (none if it couldn't start).
+fn started(
     argv: Option<Vec<String>>,
     cwd: Option<String>,
     title: Option<String>,
     columns: Option<i64>,
     rows: Option<i64>,
-) -> Result<String, String> {
+) -> Result<(Terminal, Option<Pump>), String> {
     let mut argv = argv.unwrap_or_else(baude_children::shell::login);
     if matches!(argv[0].as_str(), "kubectl" | "helm") {
         let tool = env::var(format!("BAUDE_{}", argv[0].to_uppercase()))
@@ -363,7 +444,7 @@ fn open(
                 argv[0],
                 e.to_string().rsplit(": ").next().unwrap_or_default()
             );
-            return open_failed(server, argv, cwd, title, columns, rows, said, pair);
+            return Ok((couldnt_start(argv, cwd, title, columns, rows, said, pair), None));
         }
     };
     drop(pair.slave);
@@ -389,8 +470,8 @@ fn open(
     });
     let (resized_tx, resized_rx) = watch::channel((rows.max(1) as usize, columns.max(1) as usize));
     let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
-    server.terminals.terms.push(Terminal {
-        id: tid.clone(),
+    let term = Terminal {
+        id: tid,
         argv,
         cwd,
         title,
@@ -405,27 +486,20 @@ fn open(
         input: Some(input),
         resized: Some(resized_tx),
         _child: kept_child,
-    });
-    if let Some(host) = crate::tasks::host_of(server) {
-        let tid = tid.clone();
-        tokio::spawn(pump(
-            host,
-            tid,
-            reader,
-            resized_rx,
-            rows.max(1) as usize,
-            columns.max(1) as usize,
-            pid,
-            waited,
-        ));
-    }
-    Ok(tid)
+    };
+    let pump = Pump {
+        reader,
+        resized: resized_rx,
+        rows: rows.max(1) as usize,
+        columns: columns.max(1) as usize,
+        pid,
+        waited,
+    };
+    Ok((term, Some(pump)))
 }
 
 /// A program that couldn't start: a terminal that says so and has ended (127).
-#[allow(clippy::too_many_arguments)]
-fn open_failed(
-    server: &mut Server,
+fn couldnt_start(
     argv: Vec<String>,
     cwd: String,
     title: String,
@@ -433,11 +507,11 @@ fn open_failed(
     rows: i64,
     said: String,
     pair: portable_pty::PtyPair,
-) -> Result<String, String> {
+) -> Terminal {
     drop(pair.slave);
     let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
-    server.terminals.terms.push(Terminal {
-        id: tid.clone(),
+    Terminal {
+        id: tid,
         argv,
         cwd,
         title,
@@ -452,163 +526,170 @@ fn open_failed(
         input: None,
         resized: None,
         _child: None,
-    });
-    Ok(tid)
+    }
 }
 
-fn deliver(host: &Host, tid: &str, data: &[u8]) -> bool {
+/// What a terminal's program wrote, kept and sent its viewers. Whether the terminal's there.
+fn deliver(terminals: &Terminals, tid: &str, data: &[u8]) -> bool {
     if data.is_empty() {
         return true;
     }
-    let mut server = host.lock().unwrap();
-    let Some(term) = server.terminals.get(tid) else {
-        return false;
+    let viewers: Vec<Viewer> = {
+        let mut open = terminals.open();
+        let Some(term) = open.get(tid) else {
+            return false;
+        };
+        term.kept.extend_from_slice(data);
+        if term.kept.len() > KEPT {
+            let over = term.kept.len() - KEPT;
+            term.kept.drain(..over);
+        }
+        term.viewers.values().cloned().collect()
     };
-    term.kept.extend_from_slice(data);
-    if term.kept.len() > KEPT {
-        let over = term.kept.len() - KEPT;
-        term.kept.drain(..over);
-    }
-    let viewers: Vec<(u64, Req)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
-    let said = STANDARD.encode(data);
-    for (conn, req) in viewers {
-        server.send(conn, wire::TerminalOut { req, data: Some(said.clone()), ..Default::default() });
+    if !viewers.is_empty() {
+        let said = STANDARD.encode(data);
+        for Viewer { req, to } in viewers {
+            let _ = to.send(wire::TerminalOut { req, data: Some(said.clone()), ..Default::default() });
+        }
     }
     true
 }
 
-/// What a terminal's program writes, its clears rewritten cleanly and carried to its viewers till it ends;
-/// then its status, and its end said.
-async fn pump(
-    host: Host,
-    tid: String,
-    mut reader: Box<dyn Read + Send>,
-    mut resized: watch::Receiver<(usize, usize)>,
+/// What carries a terminal's program's writing to its viewers.
+struct Pump {
+    reader: Box<dyn Read + Send>,
+    resized: watch::Receiver<(usize, usize)>,
     rows: usize,
     columns: usize,
     pid: i32,
-    // (Windows: the child itself, waited on as it ends; Unix waits on pid)
+    /// (Windows: the child itself, waited on as it ends; Unix waits on pid)
     waited: Option<Box<dyn portable_pty::Child + Send + Sync>>,
-) {
-    let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
-    tokio::task::spawn_blocking(move || {
-        let mut buf = vec![0u8; 65536];
-        loop {
-            match reader.read(&mut buf) {
-                Ok(0) | Err(_) => break,
-                Ok(n) => {
-                    if tx.blocking_send(buf[..n].to_vec()).is_err() {
-                        break;
-                    }
-                }
-            }
-        }
-    });
-    // (Windows: what's read ends only once the console's closed, not with the program in it)
-    #[cfg(not(unix))]
-    let waited = waited.map(|mut child| {
-        let (host, tid) = (host.clone(), tid.clone());
+}
+
+impl Pump {
+    /// What a terminal's program writes, its clears rewritten cleanly and carried to its viewers till it ends;
+    /// then its status, and its end said.
+    async fn run(self, terminals: Arc<Terminals>, tid: String) {
+        let Self { mut reader, mut resized, rows, columns, pid, waited } = self;
+        let (tx, mut rx) = mpsc::channel::<Vec<u8>>(32);
         tokio::task::spawn_blocking(move || {
-            let status = child.wait();
-            let console = host.lock().unwrap().terminals.get(&tid).and_then(|term| term.master.take());
-            drop(console);
-            status
-        })
-    });
-    let mut clears = Clears::new(rows, columns);
-    let mut sizing = true;
-    loop {
-        if clears.has_held() {
-            tokio::select! {
-                chunk = rx.recv() => match chunk {
-                    Some(data) => {
-                        let out = clears.take(&data, true);
-                        if !deliver(&host, &tid, &out) {
+            let mut buf = vec![0u8; 65536];
+            loop {
+                match reader.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        if tx.blocking_send(buf[..n].to_vec()).is_err() {
                             break;
                         }
                     }
-                    None => {
+                }
+            }
+        });
+        // (Windows: what's read ends only once the console's closed, not with the program in it)
+        #[cfg(not(unix))]
+        let waited = waited.map(|mut child| {
+            let (terminals, tid) = (terminals.clone(), tid.clone());
+            tokio::task::spawn_blocking(move || {
+                let status = child.wait();
+                let console = terminals.open().get(&tid).and_then(|term| term.master.take());
+                drop(console);
+                status
+            })
+        });
+        let mut clears = Clears::new(rows, columns);
+        let mut sizing = true;
+        loop {
+            if clears.has_held() {
+                tokio::select! {
+                    chunk = rx.recv() => match chunk {
+                        Some(data) => {
+                            let out = clears.take(&data, true);
+                            if !deliver(&terminals, &tid, &out) {
+                                break;
+                            }
+                        }
+                        None => {
+                            let out = clears.flush();
+                            deliver(&terminals, &tid, &out);
+                            break;
+                        }
+                    },
+                    res = resized.changed(), if sizing => {
+                        // (the terminal gone, its sender with it: not waited on again, or this would spin)
+                        if res.is_ok() {
+                            let (r, c) = *resized.borrow();
+                            clears.size(r, c);
+                        } else {
+                            sizing = false;
+                        }
+                    }
+                    () = tokio::time::sleep(HOLD) => {
                         let out = clears.flush();
-                        deliver(&host, &tid, &out);
-                        break;
-                    }
-                },
-                res = resized.changed(), if sizing => {
-                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
-                    if res.is_ok() {
-                        let (r, c) = *resized.borrow();
-                        clears.size(r, c);
-                    } else {
-                        sizing = false;
-                    }
-                }
-                () = tokio::time::sleep(HOLD) => {
-                    let out = clears.flush();
-                    if !deliver(&host, &tid, &out) {
-                        break;
-                    }
-                }
-            }
-        } else {
-            tokio::select! {
-                chunk = rx.recv() => match chunk {
-                    Some(data) => {
-                        let out = clears.take(&data, true);
-                        if !deliver(&host, &tid, &out) {
+                        if !deliver(&terminals, &tid, &out) {
                             break;
                         }
                     }
-                    None => break,
-                },
-                res = resized.changed(), if sizing => {
-                    // (the terminal gone, its sender with it: not waited on again, or this would spin)
-                    if res.is_ok() {
-                        let (r, c) = *resized.borrow();
-                        clears.size(r, c);
-                    } else {
-                        sizing = false;
+                }
+            } else {
+                tokio::select! {
+                    chunk = rx.recv() => match chunk {
+                        Some(data) => {
+                            let out = clears.take(&data, true);
+                            if !deliver(&terminals, &tid, &out) {
+                                break;
+                            }
+                        }
+                        None => break,
+                    },
+                    res = resized.changed(), if sizing => {
+                        // (the terminal gone, its sender with it: not waited on again, or this would spin)
+                        if res.is_ok() {
+                            let (r, c) = *resized.borrow();
+                            clears.size(r, c);
+                        } else {
+                            sizing = false;
+                        }
                     }
                 }
             }
         }
-    }
-    #[cfg(not(unix))]
-    let code = {
-        let _ = pid;
-        match waited {
-            Some(waited) => waited.await.ok().and_then(Result::ok).map_or(-1, |status| status.exit_code() as i32),
-            None => -1,
-        }
-    };
-    #[cfg(unix)]
-    let code = tokio::task::spawn_blocking(move || {
-        let _ = waited;
-        let mut status = 0;
-        if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
-            if libc::WIFEXITED(status) {
-                libc::WEXITSTATUS(status)
-            } else if libc::WIFSIGNALED(status) {
-                -libc::WTERMSIG(status)
+        #[cfg(not(unix))]
+        let code = {
+            let _ = pid;
+            match waited {
+                Some(waited) => waited.await.ok().and_then(Result::ok).map_or(-1, |status| status.exit_code() as i32),
+                None => -1,
+            }
+        };
+        #[cfg(unix)]
+        let code = tokio::task::spawn_blocking(move || {
+            let _ = waited;
+            let mut status = 0;
+            if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
+                if libc::WIFEXITED(status) {
+                    libc::WEXITSTATUS(status)
+                } else if libc::WIFSIGNALED(status) {
+                    -libc::WTERMSIG(status)
+                } else {
+                    -1
+                }
             } else {
                 -1
             }
-        } else {
-            -1
+        })
+        .await
+        .unwrap_or(-1);
+        let mut open = terminals.open();
+        let Some(term) = open.get(&tid) else {
+            return;
+        };
+        term.status = Some(code);
+        for viewer in term.viewers.values() {
+            let _ = viewer.to.send(ended(viewer.req.clone(), code));
         }
-    })
-    .await
-    .unwrap_or(-1);
-    let mut server = host.lock().unwrap();
-    let Some(term) = server.terminals.get(&tid) else {
-        return;
-    };
-    term.status = Some(code);
-    let viewers: Vec<(u64, Req)> = term.viewers.iter().map(|(c, r)| (*c, r.clone())).collect();
-    for (conn, req) in &viewers {
-        server.send(*conn, ended(req.clone(), code));
-    }
-    if viewers.is_empty() {
-        server.terminals.forget(&tid);
+        if term.viewers.is_empty() {
+            open.forget(&tid);
+        }
     }
 }
 
@@ -616,36 +697,35 @@ fn ended(req: Req, status: i32) -> wire::TerminalEnd {
     wire::TerminalEnd { req, status: Some(Some(i64::from(status).into())), ..Default::default() }
 }
 
-fn attach(server: &mut Server, conn: u64, tid: &str, req: Req) {
-    let Some(term) = server.terminals.get(tid) else {
+fn attach(open: &mut Open, conn: u64, tid: &str, viewer: Viewer) {
+    let Some(term) = open.get(tid) else {
         return;
     };
-    term.viewers.insert(conn, req.clone());
-    let opened = wire::TerminalOpened {
+    let Viewer { req, to } = viewer.clone();
+    term.viewers.insert(conn, viewer);
+    let _ = to.send(wire::TerminalOpened {
         req: req.clone(),
         id: Some(term.id.clone()),
         title: Some(term.title.clone()),
         argv: Some(term.argv.clone()),
         cwd: Some(term.cwd.clone()),
         ..Default::default()
-    };
+    });
     let kept = unasked(&term.kept);
-    let status = term.status;
-    server.terminals.by_conn.insert(conn, tid.to_owned());
-    server.send(conn, opened);
     if !kept.is_empty() {
-        server.send(conn, wire::TerminalOut { req: req.clone(), data: Some(STANDARD.encode(&kept)), ..Default::default() });
+        let _ = to.send(wire::TerminalOut { req: req.clone(), data: Some(STANDARD.encode(&kept)), ..Default::default() });
     }
-    if let Some(status) = status {
-        server.send(conn, ended(req, status));
+    if let Some(status) = term.status {
+        let _ = to.send(ended(req, status));
     }
+    open.by_conn.insert(conn, tid.to_owned());
 }
 
-fn detach(server: &mut Server, conn: u64) {
-    let Some(tid) = server.terminals.by_conn.remove(&conn) else {
+fn detach(open: &mut Open, conn: u64) {
+    let Some(tid) = open.by_conn.remove(&conn) else {
         return;
     };
-    let Some(term) = server.terminals.get(&tid) else {
+    let Some(term) = open.get(&tid) else {
         return;
     };
     term.viewers.remove(&conn);
@@ -653,18 +733,18 @@ fn detach(server: &mut Server, conn: u64) {
         term.left = Instant::now();
     }
     if term.status.is_some() && term.viewers.is_empty() {
-        server.terminals.forget(&tid);
+        open.forget(&tid);
     }
 }
 
 /// conn's gone: its terminal left running, for KEEP, to be attached to again.
-pub(crate) fn gone(server: &mut Server, conn: u64) {
-    detach(server, conn);
+pub(crate) fn gone(terminals: &Terminals, conn: u64) {
+    detach(&mut terminals.open(), conn);
 }
 
 /// Each minute: a terminal no one's been attached to for KEEP hung up.
-pub(crate) fn reap(server: &mut Server) {
-    let terms = &mut server.terminals;
+pub(crate) fn reap(terminals: &Terminals) {
+    let terms = &mut *terminals.open();
     if terms.reaped.is_some_and(|r| r.elapsed() < REAP_EVERY) {
         return;
     }
@@ -691,7 +771,9 @@ pub(crate) fn reap(server: &mut Server) {
 
 /// Each terminal running that someone's attached to, as a pending restart lists it (RestartBlocker).
 pub(crate) fn blocking(server: &Server) -> Vec<wire::RestartBlocker> {
-    listed(server, true)
+    let mut out = listed(server, true);
+    out.extend(server.terminals.open().starting.values().cloned());
+    out
 }
 
 /// Each terminal running that no one's attached to: a restart doesn't wait for it, and ends it.
@@ -702,6 +784,7 @@ pub(crate) fn left(server: &Server) -> Vec<wire::RestartBlocker> {
 fn listed(server: &Server, attached: bool) -> Vec<wire::RestartBlocker> {
     server
         .terminals
+        .open()
         .terms
         .iter()
         .filter(|t| t.viewers.is_empty() != attached && t.status.is_none())
@@ -717,7 +800,8 @@ fn listed(server: &Server, attached: bool) -> Vec<wire::RestartBlocker> {
 
 /// Is a terminal still running here?
 pub(crate) fn running(server: &Server) -> bool {
-    server.terminals.terms.iter().any(|t| t.status.is_none())
+    let open = server.terminals.open();
+    !open.starting.is_empty() || open.terms.iter().any(|t| t.status.is_none())
 }
 
 #[cfg(test)]

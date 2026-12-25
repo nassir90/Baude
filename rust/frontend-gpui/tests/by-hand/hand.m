@@ -2,12 +2,12 @@
 // test (DYLD_INSERT_LIBRARIES), it gives the app AppKit's own events the way the window server does (NSApp sendEvent:, so
 // key equivalents, the menu and the first responder all have their say), and pictures of its window with its native views.
 //
-// Nothing of whoever's working at the Mac is touched: the app's windows are far off every screen and it's never brought
-// to the front, though it believes it is there; its clipboard is one of its own; and nothing's opened outside it (links,
+// Nothing of whoever's working at the Mac is touched: the app's windows are under the desktop's picture (off every screen
+// they'd not be drawn) and it's never brought to the front, though it believes it is there; its clipboard is one of its own; and nothing's opened outside it (links,
 // files shown in Finder: said, not done).
 //
 //   HAND=SOCKET: a line in, a line of JSON out: key cmd+c | text WORDS | click X Y | clip | clip WORDS | views | sheet |
-//   press BUTTON | shot PATH | opened | windows. (X, Y from the front window's top left.)
+//   press BUTTON | shot PATH | opened | windows | js CODE. (X, Y from the front window's top left.)
 #import <AppKit/AppKit.h>
 #import <WebKit/WebKit.h>
 #import <dlfcn.h>
@@ -27,18 +27,37 @@ static void put(Class of, SEL name, id block) {
 }
 static void put_class(Class of, SEL name, id block) { put(object_getClass(of), name, block); }
 
+// A view's display link that ticks by a timer: a Mac whose display sleeps has none, and an app would never draw.
+@interface HandTicks : NSObject
+@property(getter=isPaused) BOOL paused;
+@property(weak) id target;
+@property SEL selector;
+@property NSTimer *timer;
+@end
+@implementation HandTicks
+- (void)addToRunLoop:(NSRunLoop *)loop forMode:(NSRunLoopMode)mode {
+    __weak HandTicks *me = self;
+    self.timer = [NSTimer timerWithTimeInterval:1 / 60.0 repeats:YES block:^(NSTimer *t) {
+        HandTicks *it = me;
+        id target = it.target;
+        if (!it) [t invalidate];
+        else if (target && !it.paused) ((void (*)(id, SEL, id))[target methodForSelector:it.selector])(target, it.selector, it);
+    }];
+    [loop addTimer:self.timer forMode:mode];
+}
+- (void)invalidate { [self.timer invalidate]; }
+@end
+
 static BOOL real(NSWindow *w) { return w.canBecomeKeyWindow && !w.sheetParent; }
 
 static void stay_away(void) {
     Class window = NSWindow.class, app = NSApplication.class;
     IMP order = class_getMethodImplementation(window, @selector(orderWindow:relativeTo:));
-    put(window, @selector(constrainFrameRect:toScreen:), ^NSRect(NSWindow *w, NSRect r, NSScreen *s) { return r; });
     void (^in)(NSWindow *) = ^(NSWindow *w) {
         w.ignoresMouseEvents = YES;
-        w.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorIgnoresCycle;
-        [w setFrameOrigin:NSMakePoint(-30000, 200)];
+        w.level = CGWindowLevelForKey(kCGDesktopWindowLevelKey) - 1;
+        w.collectionBehavior = NSWindowCollectionBehaviorTransient | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
         ((void (*)(id, SEL, NSWindowOrderingMode, NSInteger))order)(w, @selector(orderWindow:relativeTo:), NSWindowBelow, 0);
-        [w setFrameOrigin:NSMakePoint(-30000, 200)];
         if (real(w)) front = w;
     };
     put(window, @selector(orderWindow:relativeTo:), ^(NSWindow *w, NSWindowOrderingMode how, NSInteger other) {
@@ -51,6 +70,12 @@ static void stay_away(void) {
     put(window, @selector(isKeyWindow), ^BOOL(NSWindow *w) { return w == front; });
     put(window, @selector(isMainWindow), ^BOOL(NSWindow *w) { return w == front; });
     put(window, @selector(occlusionState), ^NSWindowOcclusionState(NSWindow *w) { return NSWindowOcclusionStateVisible; });
+    put(NSView.class, @selector(displayLinkWithTarget:selector:), ^id(NSView *v, id target, SEL selector) {
+        HandTicks *ticks = [HandTicks new];
+        ticks.target = target;
+        ticks.selector = selector;
+        return ticks;
+    });
     put(app, @selector(keyWindow), ^NSWindow *(id a) { return front; });
     put(app, @selector(mainWindow), ^NSWindow *(id a) { return front; });
     put(app, @selector(isActive), ^BOOL(id a) { return YES; });
@@ -138,6 +163,23 @@ static id shot(NSString *path) {
     return @[@(rep.pixelsWide), @(rep.pixelsHigh)];
 }
 
+// A page's own answer (the front window's first page shown): it comes to the main thread later, so it's waited for here.
+static id asked(NSString *code) {
+    __block id said = @"no page";
+    dispatch_semaphore_t over = dispatch_semaphore_create(0);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        __block WKWebView *page = nil;
+        walk(front.contentView, ^(NSView *v) { if (!page && [v isKindOfClass:WKWebView.class]) page = (WKWebView *)v; });
+        if (!page) return (void)dispatch_semaphore_signal(over);
+        [page evaluateJavaScript:code completionHandler:^(id got, NSError *failed) {
+            said = failed ? failed.localizedDescription : got ?: NSNull.null;
+            dispatch_semaphore_signal(over);
+        }];
+    });
+    dispatch_semaphore_wait(over, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC));
+    return said;
+}
+
 static id done(NSString *line) {
     NSRange gap = [line rangeOfString:@" "];
     NSString *op = gap.length ? [line substringToIndex:gap.location] : line, *rest = gap.length ? [line substringFromIndex:gap.location + 1] : @"";
@@ -192,6 +234,13 @@ static void serve(const char *path) {
             while (fgets(line, sizeof line, io)) {
                 NSString *said = [@(line) stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet];
                 __block NSData *json;
+                if ([said hasPrefix:@"js "]) {
+                    json = [NSJSONSerialization dataWithJSONObject:@[asked([said substringFromIndex:3])] options:0 error:nil];
+                    fwrite(json.bytes, 1, json.length, io);
+                    fputc('\n', io);
+                    fflush(io);
+                    continue;
+                }
                 // (in the run loop, not a block dispatched to the main queue: an event's handling may run its own)
                 dispatch_semaphore_t over = dispatch_semaphore_create(0);
                 CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, ^{

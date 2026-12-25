@@ -87,7 +87,7 @@ class App:
                 return json.loads(s.makefile("rb").readline())
 
     def js(self, expr):
-        return self.ask("javascript", code="return " + expr).get("result")
+        return self.hand("js " + expr)
 
     def click(self, x, y):
         self.hand(f"click {self.page[0] + x} {self.page[1] + y}")

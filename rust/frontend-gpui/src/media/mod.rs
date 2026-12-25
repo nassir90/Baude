@@ -1,6 +1,6 @@
 //! Videos, sounds and PDFs shown and played in the app: what's shown of one before it's opened (preview), it being
 //! played (play), its pages (pdf). Files on this machine; one on another host is brought here first
-//! (client_core::host_files), but for a video played, which comes as it's played (client_core::host_stream).
+//! (client_core::host_files), but for a video, which comes as it's read (client_core::host_stream).
 
 #[cfg(target_os = "macos")]
 #[path = "loader_mac.rs"]
@@ -13,6 +13,8 @@ mod sound;
 #[cfg(target_os = "macos")]
 #[path = "video_mac.rs"]
 mod video;
+#[cfg(target_os = "macos")]
+pub(crate) use video::asset;
 #[cfg(not(target_os = "macos"))]
 mod video;
 // (the player where the system has none, checked on a Mac too)
@@ -50,7 +52,7 @@ pub fn icon(kind: Kind) -> &'static str {
 /// bytes, that picture's size, how long it is, its sound's shape (0 to 1, PEAKS of them), its pages.
 #[derive(Clone, Debug, Default)]
 pub struct Preview {
-    pub picture: Option<Arc<[u8]>>,
+    pub picture: Option<Arc<client_core::encoded::Encoded>>,
     pub size: (u32, u32),
     pub length: Duration,
     pub peaks: Vec<f32>,
@@ -64,10 +66,7 @@ pub const PEAKS: usize = 48;
 pub fn preview(path: &Path, kind: Kind, tall: u32) -> Result<Preview, String> {
     match kind {
         Kind::Image => picture(path, tall),
-        Kind::Video => {
-            let first = crate::looping_video::first(path, tall)?;
-            Ok(Preview { size: first.size, length: first.length, picture: Some(file_of(&first.picture)?), ..Preview::default() })
-        }
+        Kind::Video => film(&Media::Here(path.to_owned()), tall),
         Kind::Audio => {
             let (length, peaks) = sound::shape(path)?;
             Ok(Preview { length, peaks, ..Preview::default() })
@@ -77,6 +76,12 @@ pub fn preview(path: &Path, kind: Kind, tall: u32) -> Result<Preview, String> {
             Ok(Preview { size: page.dimensions(), pages, picture: Some(file_of(&page)?), ..Preview::default() })
         }
     }
+}
+
+/// A video's preview: of one on another host, only its index and its first frame are read. Slow, as preview is.
+pub fn film(video: &Media, tall: u32) -> Result<Preview, String> {
+    let first = crate::looping_video::first(video, tall)?;
+    Ok(Preview { size: first.size, length: first.length, picture: Some(file_of(&first.picture)?), ..Preview::default() })
 }
 
 /// A picture's own bytes if they're small, or it moves; else a smaller one's.
@@ -89,7 +94,7 @@ fn picture(path: &Path, tall: u32) -> Result<Preview, String> {
         None => image::ImageReader::with_format(std::io::Cursor::new(&data), format).into_dimensions().map_err(|e| e.to_string())?,
     };
     if data.len() <= SMALL || format == image::ImageFormat::Gif {
-        return Ok(Preview { picture: Some(Arc::from(data)), size, ..Preview::default() });
+        return Ok(Preview { picture: Some(Arc::new(data.into())), size, ..Preview::default() });
     }
     let mut reader = image::ImageReader::with_format(std::io::Cursor::new(&data), format);
     reader.limits(image::Limits::default());
@@ -100,7 +105,7 @@ fn picture(path: &Path, tall: u32) -> Result<Preview, String> {
 }
 
 /// A picture's pixels as a file's bytes (a JPEG where nothing shows through it, much the smaller).
-fn file_of(image: &image::RgbaImage) -> Result<Arc<[u8]>, String> {
+fn file_of(image: &image::RgbaImage) -> Result<Arc<client_core::encoded::Encoded>, String> {
     let mut out = std::io::Cursor::new(Vec::new());
     let written = if image.pixels().all(|p| p.0[3] == 255) {
         let rgb = image::DynamicImage::ImageRgba8(image.clone()).into_rgb8();
@@ -109,7 +114,7 @@ fn file_of(image: &image::RgbaImage) -> Result<Arc<[u8]>, String> {
         image.write_to(&mut out, image::ImageFormat::Png)
     };
     written.map_err(|e| e.to_string())?;
-    Ok(Arc::from(out.into_inner()))
+    Ok(Arc::new(out.into_inner().into()))
 }
 
 /// Played silently: a page drawn to a picture (BAUDE_SNAPSHOT_RENDER), a test.
@@ -245,6 +250,25 @@ pub(crate) mod tests {
     pub(crate) fn untouched(asked: &[u64], size: u64, to: f64) -> bool {
         const AHEAD: u64 = 46 << 20;
         !asked.iter().any(|at| *at > AHEAD && (*at as f64) < size as f64 * to)
+    }
+
+    /// Its first frame and how long it is come of a few parts of it: its start and its index at its end.
+    #[test]
+    fn a_far_films_preview_takes_little_of_it() {
+        let film = film();
+        let asked = Arc::clone(&film.asked);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let stream = runtime.block_on(Stream::peek(film, Path::new("/there/film.mp4"), "Desk")).unwrap();
+        let size = stream.size();
+        let made = super::film(&Media::There(stream.clone()), 48).unwrap();
+        stream.close();
+        assert_eq!((made.size.0 as f32 / made.size.1 as f32 * 10.).round(), (160f32 / 96. * 10.).round());
+        assert_eq!(made.length.as_secs_f32().round(), 10.);
+        assert_eq!(crate::picture::size(&made.picture.unwrap()), Some((80, 48)));
+        let asked = asked.lock().unwrap();
+        assert!(asked.len() < 40, "{} parts of {}: {asked:?}", asked.len(), size / (256 * 1024));
+        // (one that's let go of while it's read stops what reads it)
+        assert!(super::film(&Media::There(stream), 48).is_err());
     }
 
     /// The system's own player opens a host's film by its start and its index, wherever that is.

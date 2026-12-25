@@ -51,7 +51,7 @@ impl Launch {
                     unsafe { std::env::set_var("BAUDE_NO_THEME", "1") };
                 }
                 "--theme" => launch.theme = Some(value()?.into()),
-                "--snapshot" => launch.snapshot = Some(value()?.into()),
+                "--snapshot" => launch.snapshot = Some(frontend_gpui::snapshot::to(value()?)?),
                 "--scene" => launch.scene.push(value()?),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
@@ -102,6 +102,10 @@ fn main() -> ExitCode {
         (None, Some(notebook)) => client_core::record_launch::Open::Notebook { host: launch.host.as_deref().unwrap_or_default(), notebook },
         (None, None) => client_core::record_launch::Open::Nothing,
     };
+    if launch.snapshot.is_some() && client_core::record_launch::running() {
+        eprintln!("--snapshot: Record is open here: close it first, or give this run a home of its own.");
+        return ExitCode::FAILURE;
+    }
     if client_core::record_launch::hand_over(open).is_some() {
         return ExitCode::SUCCESS;
     }

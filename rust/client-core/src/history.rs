@@ -599,7 +599,7 @@ pub struct Background {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolImage {
     pub media_type: String,
-    pub data: std::sync::Arc<[u8]>,
+    pub data: std::sync::Arc<crate::encoded::Encoded>,
 }
 
 /// An MCP tool an Antigravity chat called as its host kept it before BaudeInternal#699: Bash, with {ServerName,
@@ -1941,7 +1941,7 @@ impl ChatHistory {
                     return;
                 };
                 let Ok(data) = base64::engine::general_purpose::STANDARD.decode(source.data.as_bytes()) else { return };
-                let image = ToolImage { media_type: source.media_type.clone(), data: data.into() };
+                let image = ToolImage { media_type: source.media_type.clone(), data: crate::encoded::Encoded::away(data) };
                 // (a message's pictures one block, however many; another message's its own)
                 match self.blocks.last_mut() {
                     Some(ChatBlock::Pictures(pictures)) if self.pictures_open => pictures.push(image),
@@ -1999,7 +1999,7 @@ fn content_images(content: Option<&ToolResultContent>) -> Vec<ToolImage> {
         .filter(|s| s.kind == "base64" && s.media_type.starts_with("image/"))
         .filter_map(|s| {
             let data = base64::engine::general_purpose::STANDARD.decode(s.data.as_bytes()).ok()?;
-            Some(ToolImage { media_type: s.media_type.clone(), data: data.into() })
+            Some(ToolImage { media_type: s.media_type.clone(), data: crate::encoded::Encoded::away(data) })
         })
         .collect()
 }

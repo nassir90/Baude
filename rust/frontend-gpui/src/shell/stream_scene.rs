@@ -70,6 +70,18 @@ impl Shell {
                 eprintln!("T {now}");
                 eprintln!("stream: {what}: {} ms, {:.1} MB sent", since.elapsed().as_millis(), sent().saturating_sub(had) as f64 / 1e6);
             };
+            // (a chat there whose reply links videos (--session): it as it's opened, its cards in time)
+            let chat = std::env::args().any(|a| a == "--session");
+            if chat {
+                for n in 0..40 {
+                    wait(cx, 500).await;
+                    let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+                    if n == 1 { shoot("0-coming", cx); }
+                }
+                said("its chat shown for 20 s", began, had);
+                shoot("0-cards", cx);
+            }
+            let (began, had) = (Instant::now(), sent());
             let _ = owner.update_in(cx, |s, window, cx| s.open_there(from, PathBuf::from(path), Vec::new(), window.window_handle(), cx));
             let mut shown = false;
             let (mut shot, mut later) = (false, false);
@@ -168,6 +180,11 @@ impl Shell {
                 let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
             }
             shoot("5-after-seek", cx);
+            if chat {
+                let _ = owner.update_in(cx, |s, window, cx| s.lightbox_close(window, cx));
+                wait(cx, 1000).await;
+                shoot("7-closed", cx);
+            }
             eprintln!("stream done");
             let _ = cx.update(|_, cx| cx.quit());
         }).detach();

@@ -29,14 +29,14 @@ pub(super) struct Held {
     pub(super) id: u64,
     name: String,
     media_type: String,
-    data: Arc<[u8]>,
+    data: Arc<client_core::encoded::Encoded>,
 }
 
 impl Held {
     pub(super) fn of(attachment: Attachment) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Held { id, name: attachment.name, media_type: attachment.media_type, data: attachment.data.into() }
+        Held { id, name: attachment.name, media_type: attachment.media_type, data: Arc::new(attachment.data.into()) }
     }
 
     pub(super) fn attachment(&self) -> Attachment {

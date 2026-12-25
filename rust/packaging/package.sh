@@ -47,7 +47,7 @@ case $target in
     cp "target/release/$crate" "$stage/"
     for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/"; done
     [ "$app" = daemon ] && cp target/release/pi-claude "$stage/"
-    # Strip DWARF debug info on Linux so daemon tarballs stay under Cloudflare's 25 MiB asset limit.
+    # (no line tables in a package: the daemon profiles itself by function name, which --strip-debug keeps: ownwatch.rs)
     if [ "$app" = daemon ] && command -v strip >/dev/null 2>&1; then
       strip --strip-debug "$stage/$crate" "$stage/pi-claude"
     fi
@@ -62,6 +62,8 @@ case $target in
   *-windows-*)
     mkdir -p "$stage/bin"
     cp "target/release/$crate.exe" "$stage/bin/"
+    # (the daemon's functions' names, which on macOS and Linux are in the program: by the name it looks for them)
+    [ "$app" = daemon ] && cp target/names.pdb "$stage/bin/${crate//-/_}.pdb"
     # (Record, Emission and Multiplex beside it in bin\, as on macOS and Linux: where Baude and the daemon look)
     for c in ${companions[@]+"${companions[@]}"}; do cp "$c" "$stage/bin/"; done
     (cd "$(dirname "$stage")" && 7z a -tzip -bd "$dist/$stem.zip" "$stem" >/dev/null) ;;

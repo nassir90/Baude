@@ -7,8 +7,8 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import dev.baude.android.screenshots.FixtureConnection
+import dev.baude.android.screenshots.drawn
 import dev.baude.android.screenshots.freshCompose
-import dev.baude.android.screenshots.settle
 import java.time.Duration
 import org.json.JSONArray
 import org.json.JSONObject
@@ -58,12 +58,7 @@ class ConversationSkipsTest {
         drawn()
     }
 
-    /** What's changed composed and laid out: a list composes its items only as it's laid out. */
-    private fun drawn() {
-        settle()
-        roots(activity.window.decorView).forEach { it.measureAndLayoutForTest() }
-        settle()
-    }
+    private fun drawn() = drawn(activity.window.decorView)
 
     /** Every text on the page, and what's in its box. */
     private fun texts(): List<String> = parts(activity.window.decorView)

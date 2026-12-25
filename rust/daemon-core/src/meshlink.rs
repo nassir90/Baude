@@ -70,12 +70,25 @@ pub(crate) async fn write_moving<W: AsyncWrite + Unpin>(output: &mut W, mut byte
     matches!(timeout(SILENT, output.flush()).await, Ok(Ok(())))
 }
 
+/// How a frame goes among those its tunnel has waiting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Goes {
+    /// After those before it, but ahead of what can wait.
+    Next,
+    /// So, in place of a listing of all the chats not begun yet.
+    Listing,
+    /// What can wait: a part of the listing (Sessions' more).
+    Later,
+    /// After everything: the tunnel's close.
+    Last,
+}
+
 /// A frame's line on its way: its bytes, how many have gone, and its number if it's going in parts.
 struct Going {
     line: String,
     sent: usize,
     part: Option<i64>,
-    listing: bool,
+    goes: Goes,
 }
 
 #[derive(Default)]
@@ -120,18 +133,20 @@ impl LinkOut {
         self.ready.notify_one();
     }
 
-    /// A tunnel's next frame, a listing in place of any not begun yet: how much it has waiting now.
-    pub fn push(&self, tunnel: u64, line: String, listing: bool) -> usize {
+    /// A tunnel's frame, put where it goes: how much the tunnel has waiting now.
+    pub fn push(&self, tunnel: u64, line: String, goes: Goes) -> usize {
         let mut q = self.queues.lock().unwrap();
         let queue = q.tunnels.entry(tunnel).or_default();
         let idle = queue.is_empty();
         let more = line.len();
-        let old = listing
-            .then(|| queue.iter().position(|g| g.listing && g.sent == 0))
+        let old = (goes == Goes::Listing)
+            .then(|| queue.iter().position(|g| g.goes == Goes::Listing && g.sent == 0))
             .flatten()
             .and_then(|at| queue.remove(at));
         let less = old.map_or(0, |old| old.line.len());
-        queue.push_back(Going { line, sent: 0, part: None, listing });
+        let ahead = matches!(goes, Goes::Next | Goes::Listing);
+        let at = queue.iter().position(|g| ahead && g.goes == Goes::Later && g.sent == 0).unwrap_or(queue.len());
+        queue.insert(at, Going { line, sent: 0, part: None, goes });
         let size = q.sizes.entry(tunnel).or_default();
         *size = (*size + more).saturating_sub(less);
         let size = *size;
@@ -162,14 +177,20 @@ impl LinkOut {
         self.drained.notify_waiters();
     }
 
-    /// Waits till tunnel has room for more.
+    /// Waits till tunnel has room for more. (The parts of a listing not begun take none: what's behind them where they
+    /// come from is to go ahead of them.)
     pub async fn room(&self, tunnel: u64) {
         loop {
             let drained = self.drained.notified();
             tokio::pin!(drained);
             drained.as_mut().enable();
-            if self.queues.lock().unwrap().sizes.get(&tunnel).is_none_or(|size| *size < FULL) {
-                return;
+            {
+                let q = self.queues.lock().unwrap();
+                let waits = |g: &&Going| g.goes == Goes::Later && g.sent == 0;
+                let later: usize = q.tunnels.get(&tunnel).into_iter().flatten().filter(waits).map(|g| g.line.len()).sum();
+                if q.sizes.get(&tunnel).is_none_or(|size| size.saturating_sub(later) < FULL) {
+                    return;
+                }
             }
             drained.await;
         }
@@ -357,6 +378,24 @@ mod tests {
     use serde_json::json;
     use tokio::io::BufReader;
 
+    #[test]
+    fn whats_asked_for_goes_before_the_parts_of_a_listing_still_waiting() {
+        let out = LinkOut::new(true);
+        let line = |name: &str| format!("{name}{}", "-".repeat(PIECE - 10));
+        for (name, goes) in [("part1", Goes::Later), ("part2", Goes::Later)] {
+            out.push(1, line(name), goes);
+        }
+        let mut went = Vec::new();
+        let mut next = || went.push(String::from_utf8(out.piece().unwrap()).unwrap()[..5].to_owned());
+        next();
+        out.push(1, line("page1"), Goes::Next);
+        out.push(1, line("page2"), Goes::Next);
+        out.push(1, line("part3"), Goes::Later);
+        out.push(1, line("close"), Goes::Last);
+        (0..5).for_each(|_| next());
+        assert_eq!(went, ["part1", "page1", "page2", "part2", "part3", "close"]);
+    }
+
     fn frame(tunnel: u64, size: usize) -> String {
         json!({"op": "data", "t": tunnel, "msg": {"op": "x", "text": "é\"".repeat(size / 3)}}).to_string()
     }
@@ -367,9 +406,9 @@ mod tests {
     async fn a_long_frame_goes_in_parts_and_others_go_between_them() {
         let out = LinkOut::new(true);
         let long = frame(1, 3_000_000);
-        out.push(1, long.clone(), false);
+        out.push(1, long.clone(), Goes::Next);
         assert!(out.piece().is_some());
-        out.push(2, frame(2, 30), false);
+        out.push(2, frame(2, 30), Goes::Next);
         out.first(json!({"op": "mesh"}).to_string());
         let mut parts = Parts::default();
         let mut took = |bytes: Vec<u8>| -> Vec<Value> {
@@ -393,15 +432,15 @@ mod tests {
         for (tunnel, line, listing) in
             [(1, "old", true), (1, "turn_ended", false), (2, "two's", true), (1, "new", true), (1, "answer", false)]
         {
-            out.push(tunnel, line.into(), listing);
+            out.push(tunnel, line.into(), if listing { Goes::Listing } else { Goes::Next });
         }
         let said: String = std::iter::from_fn(|| out.piece()).map(|p| String::from_utf8(p).unwrap()).collect();
         assert_eq!(said, "turn_ended\nnew\nanswer\ntwo's\n");
         let long = "l".repeat(PIECE + 1);
-        assert_eq!(out.push(1, long.clone(), true), long.len());
+        assert_eq!(out.push(1, long.clone(), Goes::Listing), long.len());
         assert!(out.piece().is_some());
         for _ in 0..50 {
-            assert_eq!(out.push(1, long.clone(), true), 1 + long.len(), "what's left of the one begun, and the newest");
+            assert_eq!(out.push(1, long.clone(), Goes::Listing), 1 + long.len(), "what's left of the one begun, and the newest");
         }
     }
 
@@ -409,7 +448,7 @@ mod tests {
     async fn an_end_that_takes_no_parts_gets_whole_lines() {
         let out = LinkOut::new(false);
         let long = frame(1, 200_000);
-        out.push(1, long.clone(), false);
+        out.push(1, long.clone(), Goes::Next);
         assert_eq!(out.piece().unwrap(), ended(long));
         assert!(out.piece().is_none());
     }
@@ -423,7 +462,7 @@ mod tests {
             let (r, w) = tokio::io::split(stream);
             let out = LinkOut::new(true);
             for tunnel in 0..4 {
-                out.push(tunnel, frame(tunnel, 400_000), false);
+                out.push(tunnel, frame(tunnel, 400_000), Goes::Next);
             }
             let mut input = LineReader::new(BufReader::new(r));
             let read = out.read(&mut input, |line| {
@@ -467,9 +506,13 @@ mod tests {
     #[tokio::test]
     async fn a_full_tunnel_waits_and_one_let_go_of_does_not() {
         let out = LinkOut::new(true);
-        out.push(1, "x".repeat(FULL + 1), false);
+        out.push(1, "x".repeat(FULL + 1), Goes::Next);
         assert!(timeout(Duration::from_millis(50), out.room(1)).await.is_err());
         out.room(2).await;
+        // (the parts of a listing can all wait here: what's asked for is to pass them)
+        out.push(3, "x".repeat(FULL + 1), Goes::Later);
+        out.room(3).await;
+        out.forget(3);
         let waiting = out.clone();
         let waiter = tokio::spawn(async move { waiting.room(1).await });
         tokio::task::yield_now().await;

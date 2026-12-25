@@ -113,15 +113,7 @@ pub enum Overlay {
         /// Open starts a new chat there (the left bar's Open folder…), not the open chat moved.
         new_chat: bool,
         entry: Entity<InputState>,
-        home: String,
-        dir: String,
-        /// The part of a name the folders listed begin with (folder_browser::listing_for's).
-        part: String,
-        rows: Vec<String>,
-        /// The row Up and Down picked.
-        picked: Option<usize>,
-        /// Hidden folders shown (Ctrl+H).
-        hidden: bool,
+        folder: client_core::folder_browser::Chooser,
         asked: u64,
     },
     /// Rename Group… (a group right-clicked in the Groups filter): its name, the entry.

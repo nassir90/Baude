@@ -103,6 +103,13 @@ pub enum FormKind {
     SignInAgain,
 }
 
+impl FormKind {
+    /// An account signed in to again: by a new token for one with a token, else by its provider's sign-in.
+    fn again(account: &Account) -> Self {
+        if account.kind == AccountKind::Token { Self::Token } else { Self::SignInAgain }
+    }
+}
+
 /// One host's access rows (Settings → Access).
 pub struct AccessHost {
     pub host: HostChoice,
@@ -157,6 +164,8 @@ pub struct HostPages {
     /// A Telemetry switch's change asked, its answer not in yet: its row greyed meanwhile (GTK's).
     pub telemetry_pending: Option<&'static str>,
     pub telemetry_host: Option<HostChoice>,
+    /// The file of freezes as it was when it was last read; None: not yet.
+    freezes_seen: Option<client_core::freezes::Seen>,
     /// Telemetry's expanders opened or closed from how they start.
     pub expanded: BTreeSet<String>,
     /// Every host whose rules are drawn, on Settings' page or a row Meta showed.
@@ -206,6 +215,8 @@ pub struct AccountForm {
     pub code: Entity<InputState>,
     pub _code_typed: gpui::Subscription,
     pub account: Option<Account>,
+    /// The chat it was opened for, from its sign-in card: told once it's signed in to.
+    pub chat: Option<String>,
 }
 
 impl AccountForm {
@@ -253,6 +264,7 @@ impl Default for HostPages {
             telemetry: Telemetry::new(),
             telemetry_pending: None,
             telemetry_host: None,
+            freezes_seen: None,
             expanded: BTreeSet::new(),
             access: vec![],
             access_listed: vec![],
@@ -940,13 +952,39 @@ pub trait HostPagesOps: HostPagesHost {
         }
     }
 
-    /// An Add account, Rename, Replace Token or Sign In Again form (Sign In Again starts at once).
+    /// A chat's account signed in to again, from the chat (chat, on the host at remote): its Sign In Again or Replace
+    /// Token form, over the chat.
+    fn chat_account_form(&mut self, remote: &str, chat: &str, account: Account, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self.hosts_here().into_iter().find(|h| h.remote == remote) else { return };
+        // (its own opening: nothing a dialog before it asked for is taken as its answer)
+        self.hp_mut().visit = Default::default();
+        // (one left as Settings was closed over it isn't up any more)
+        self.hp_mut().sub_dialog = None;
+        let kind = FormKind::again(&account);
+        self.account_form_for(&host, kind, "claude", Some(account), Some(chat.to_owned()), window, cx);
+    }
+
     fn account_form(
         &mut self,
         host: &HostChoice,
         kind: FormKind,
         provider: &str,
+        account: Option<Account>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.account_form_for(host, kind, provider, account, None, window, cx);
+    }
+
+    /// An Add account, Rename, Replace Token or Sign In Again form (Sign In Again starts at once).
+    #[allow(clippy::too_many_arguments)]
+    fn account_form_for(
+        &mut self,
+        host: &HostChoice,
+        kind: FormKind,
+        provider: &str,
         account: Option<client_core::wire::types::Account>,
+        chat: Option<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -1015,6 +1053,7 @@ pub trait HostPagesOps: HostPagesHost {
             code,
             _code_typed: code_typed,
             account: account.clone(),
+            chat,
         }), cx);
         if kind == FormKind::SignInAgain
             && let Some(account) = account
@@ -1316,6 +1355,7 @@ pub trait HostPagesOps: HostPagesHost {
             form.account.clone(),
             form.host.clone(),
         );
+        let chat = form.chat.clone();
         let id = account
             .as_ref()
             .map(|a| a.id.clone())
@@ -1330,7 +1370,7 @@ pub trait HostPagesOps: HostPagesHost {
             FormKind::Add => subs::add_msg(&provider, source, &name, &text),
             FormKind::Rename if name.is_empty() => return,
             FormKind::Rename => subs::rename_msg(&id, &name),
-            FormKind::Token => subs::token_msg(&id, &text),
+            FormKind::Token => client_core::wire::types::Accounts { session: chat, ..subs::token_msg(&id, &text) },
             FormKind::SignInAgain => {
                 if let Some(a) = account {
                     self.start_sign_in(subs::sign_in_again_msg(&a), window, cx);
@@ -1370,7 +1410,7 @@ pub trait HostPagesOps: HostPagesHost {
     }
 
     /// A sign-in started on its own connection to the form's host; its card drawn as the host says it goes.
-    fn start_sign_in(&mut self, msg: client_core::wire::types::Accounts, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_sign_in(&mut self, mut msg: client_core::wire::types::Accounts, window: &mut Window, cx: &mut Context<Self>) {
         let Some(SubDialog::Account(form)) = self.hp_mut().sub_dialog.as_mut() else {
             return;
         };
@@ -1392,6 +1432,7 @@ pub trait HostPagesOps: HostPagesHost {
         } else {
             SignInCard::code(signing)
         };
+        msg.session = form.chat.clone();
         let attempt = card.attempt();
         form.card = Some(card);
         form.sign_in = None;
@@ -1979,15 +2020,7 @@ pub trait HostPagesOps: HostPagesHost {
                 cx,
             ),
             CardAction::SignInAgain => {
-                let kind = if card
-                    .account
-                    .as_ref()
-                    .is_some_and(|a| a.kind == AccountKind::Token)
-                {
-                    FormKind::Token
-                } else {
-                    FormKind::SignInAgain
-                };
+                let kind = card.account.as_ref().map_or(FormKind::SignInAgain, FormKind::again);
                 self.account_form(
                     &host,
                     kind,
@@ -2273,10 +2306,35 @@ pub trait HostPagesOps: HostPagesHost {
                     .unwrap_or_default()
             });
             self.hp_mut().telemetry_host = Some(host);
+            self.hp_mut().freezes_seen = None;
             for msg in tp::Telemetry::first_reads() {
                 self.telemetry_read(msg, cx);
             }
         }
+        self.freezes_read(cx);
+    }
+
+    /// Baude's freezes on this machine, on its page (no other's are known here), if there's been one since last read.
+    fn freezes_read(&mut self, cx: &mut Context<Self>) {
+        let Some(host) = self.hp().telemetry_host.clone() else { return };
+        let here = self.res_network().read(|app| app.hosts.remotes.get(&host.remote).is_some_and(|r| r.mine()));
+        let Some(path) = client_core::freezes::path("baude").filter(|_| here && cfg!(target_os = "macos")) else { return };
+        let was = self.hp().freezes_seen;
+        let task = self.res_runtime().spawn_blocking(move || {
+            let seen = client_core::freezes::seen(&path);
+            (Some(seen) != was).then(|| (seen, client_core::freezes::read(&path)))
+        });
+        cx.spawn(async move |weak, cx| {
+            let Ok(Some((seen, freezes))) = task.await else { return };
+            let _ = weak.update(cx, |this, cx| {
+                if this.hp().telemetry_host.as_ref() == Some(&host) {
+                    this.hp_mut().freezes_seen = Some(seen);
+                    this.hp_mut().telemetry.took_freezes(&freezes);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn telemetry_tick(&mut self, cx: &mut Context<Self>) {
@@ -2284,6 +2342,7 @@ pub trait HostPagesOps: HostPagesHost {
         for msg in reads {
             self.telemetry_read(msg, cx);
         }
+        self.freezes_read(cx);
     }
 
     /// A Telemetry switch turned: its row greyed till this change (not any other read) is answered, or fails.

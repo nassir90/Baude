@@ -45,7 +45,7 @@ pub const SPARK_H: i32 = 26;
 pub const LOGO_PX: i32 = 16;
 pub const PROFILED: [&str; 3] = ["host", "baude", "record"];
 /// The page's groups, in order.
-pub const GROUPS: [&str; 14] = [
+pub const GROUPS: [&str; 15] = [
     "error",
     "tokens",
     "models",
@@ -57,6 +57,7 @@ pub const GROUPS: [&str; 14] = [
     "used",
     "slowest",
     "errors",
+    "freezes",
     "links",
     "profiling",
     "lines",
@@ -1209,6 +1210,16 @@ impl Telemetry {
         self.group("local", title, rows);
     }
 
+    /// The times Baude's window stood still on this machine (freezes), the newest first: for that machine's page.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn took_freezes(&mut self, freezes: &[crate::freezes::Freeze]) {
+        let mut rows: Vec<Row> = freezes.iter().take(ERRORS_SHOWN).map(freeze_row).collect();
+        if rows.is_empty() {
+            rows.push(dim(say("telemetry.no_freezes", &[])));
+        }
+        self.group("freezes", Some(say("telemetry.freezes", &[])), rows);
+    }
+
     fn took_errors(&mut self, reply: &TelemetryReadReply) {
         let title = Some(say("telemetry.errors", &[]));
         let errors = reply.errors.as_deref().unwrap_or(&[]);
@@ -1481,7 +1492,8 @@ impl Telemetry {
             hits: u64,
             seconds: f64,
         }
-        let mut lines: BTreeMap<(&'static str, String, i64), AggLine> = BTreeMap::new();
+        // (a build that says no lines has whole functions: told apart by name, not by the file and line they lack)
+        let mut lines: BTreeMap<(&'static str, String, i64, String), AggLine> = BTreeMap::new();
         for p in &self.profiles {
             let app = profile_app_str(p.app);
             if !PROFILED.contains(&app) {
@@ -1489,7 +1501,7 @@ impl Telemetry {
             }
             for x in &p.lines {
                 let line = int_i64(&x.line);
-                let k = (app, x.file.clone(), line);
+                let k = (app, x.file.clone(), line, if x.file.is_empty() { x.function.clone() } else { String::new() });
                 let got = lines.entry(k).or_insert_with(|| AggLine {
                     app,
                     file: x.file.clone(),
@@ -1518,9 +1530,14 @@ impl Telemetry {
                     .map(|f| f.to_string_lossy().into_owned())
                     .unwrap_or_default();
                 let code = x.code.as_deref().unwrap_or(&x.function);
+                let (shown, place) = if x.file.is_empty() {
+                    (code.to_owned(), x.function.clone())
+                } else {
+                    (format!("{base}:{}  {code}", x.line), format!("{}:{} ({})", x.file, x.line, x.function))
+                };
                 with(
                     plain(
-                        format!("{base}:{}  {code}", x.line),
+                        shown,
                         vec![say(
                             "telemetry.hits_seconds",
                             &[
@@ -1532,13 +1549,7 @@ impl Telemetry {
                     |mono, logo_, tip, _| {
                         *mono = true;
                         *logo_ = Some(logo(x.app));
-                        *tip = Some(format!(
-                            "{}: {}:{} ({})",
-                            app_name(x.app),
-                            x.file,
-                            x.line,
-                            x.function
-                        ));
+                        *tip = Some(format!("{}: {place}", app_name(x.app)));
                     },
                 )
             })
@@ -1668,6 +1679,49 @@ fn count_row(c: &TelemetryCount, slow: bool) -> Row {
         *t = Some(tip);
         *fit = true;
     })
+}
+
+/// A freeze: how long it was and in what of Baude's, opening to how it spent that and the functions it was in.
+#[cfg(not(target_arch = "wasm32"))]
+fn freeze_row(f: &crate::freezes::Freeze) -> Row {
+    let percent = |share: f64| format!("{:.0}", share * 100.);
+    let mut children = vec![plain(
+        say("telemetry.freeze_time", &[]),
+        vec![say(
+            "telemetry.freeze_shares",
+            &[("worked", percent(f.worked).into()), ("waited", percent(f.waited).into()), ("held", percent((1. - f.worked - f.waited).max(0.)).into())],
+        )],
+    )];
+    if !f.ended {
+        children.push(plain(say("telemetry.freeze_quit", &[]), vec![]));
+    }
+    if let Some(build) = &f.build {
+        children.push(plain(say("telemetry.error_version", &[]), vec![build.clone()]));
+    }
+    // (each place: Baude's own function it was in, and under it all it was in there, the innermost first)
+    for p in &f.places {
+        let mut row = with(
+            plain(p.function().unwrap_or_default(), vec![say("subscriptions.usage_percent", &[("percent", percent(p.share).into())])]),
+            |mono, _, tip, _| {
+                *mono = true;
+                *tip = Some(p.functions.join("\n"));
+            },
+        );
+        if let Row::Plain { subtitle, .. } = &mut row {
+            *subtitle = Some(p.functions.join(" ← "));
+        }
+        children.push(row);
+    }
+    Row::Expander {
+        key: format!("freeze:{}", f.at),
+        title: say("telemetry.frozen_for", &[("seconds", format!("{:.1}", f.seconds).into())]),
+        subtitle: f.places.first().and_then(|p| p.function()).map(str::to_owned),
+        logo: Some(logo("baude")),
+        suffix: vec![when::time_ago(f.at)],
+        tip: None,
+        children,
+        expanded: false,
+    }
 }
 
 fn error_lines(e: &TelemetryError) -> Vec<Row> {
@@ -1893,6 +1947,40 @@ mod tests {
             assert_eq!(icon.as_ref(), Some(&logo(app)));
             assert_eq!(title, "sample.rs:5  render");
         }
+    }
+
+    /// BaudeInternal#821: a released host's profile, by function: its build says no lines.
+    #[test]
+    fn functions_without_a_line_are_told_apart_by_name() {
+        let profile = || -> TelemetryProfile {
+            serde_json::from_value(serde_json::json!({
+                "at": 50, "from": 20, "app": "host",
+                "lines": [
+                    {"file":"","line":0,"function":"daemon_core::git::status","code":null,"hits":6,"seconds":0.6},
+                    {"file":"","line":0,"function":"daemon_core::usage::read","code":null,"hits":2,"seconds":0.2}
+                ]
+            })).unwrap()
+        };
+        let mut t = Telemetry::new();
+        t.profiles = vec![profile(), profile()];
+        t.show_lines();
+        let (_, _, rows) = t.shown().into_iter().find(|(k, ..)| *k == "lines").unwrap();
+        let shown: Vec<_> = rows
+            .iter()
+            .map(|r| {
+                let Row::Plain { title, values, tip, .. } = r else { panic!() };
+                (title.as_str(), values[0].as_str(), tip.clone().unwrap())
+            })
+            .collect();
+        let said = |hits: &str, seconds: &str| say("telemetry.hits_seconds", &[("hits", hits.into()), ("seconds", seconds.into())]);
+        let host = app_name("host");
+        assert_eq!(
+            shown,
+            [
+                ("daemon_core::git::status", said("12", "1.200").as_str(), format!("{host}: daemon_core::git::status")),
+                ("daemon_core::usage::read", said("4", "0.400").as_str(), format!("{host}: daemon_core::usage::read")),
+            ]
+        );
     }
 
     #[test]

@@ -1502,7 +1502,7 @@ impl Shell {
                 }
             });
             gpui::deferred(
-                gpui::anchored().snap_to_window_with_margin(px(8.)).child(
+                gpui_kit::anchored().snap_to_window_with_margin(px(8.)).child(
                     div()
                         // (a press outside it, or Esc, closes it)
                         .on_mouse_down_out(cx.listener(move |this, _, window, cx| {
@@ -2510,7 +2510,7 @@ impl Shell {
                     Some(frontend_gpui::faces::bot_face(name, picture, 18.))
                 }, cx);
                 gpui::deferred(
-                    gpui::anchored()
+                    gpui_kit::anchored()
                         .snap_to_window_with_margin(px(8.))
                         .child(
                             div()

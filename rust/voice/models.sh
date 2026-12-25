@@ -20,12 +20,29 @@ fetch silero_vad.onnx 9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09c
 case "${1:-}" in
   --parakeet-v2|--parakeet-v3)
     model=sherpa-onnx-nemo-parakeet-tdt-0.6b-${1##*-}-int8
-    hash=a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1
+    # (by the commit, which can't change: the same models among sherpa-onnx's release files are put in anew now and then,
+    # and no longer match)
     if [[ $1 == --parakeet-v2 ]]; then
-      hash=6fc4426b54aa549a0019b8a75b8dea59164e71790a37ac56a045ad57f915f714
+      commit=84b478d541cdbf0c296a7ab5f1e20a6f8f998114
+      encoder=92a10bd9c23936ea0566c29f963bc57c2a5df4261b6a8921c39abea66557ca8b
+      decoder=4d097bae3bac5c96018d5293ba39f1b657296102b142affda40378f38b020f41
+      joiner=77a29f3e5ac7d37074e0af465391b80f314015d5b97f0f90c6c7767f1d56f428
+      tokens=ec182b70dd42113aff6c5372c75cac58c952443eb22322f57bbd7f53977d497d
+    else
+      commit=47ae16ffe8296c615b38407145d645adf5f9e8c0
+      encoder=269c3819b33395c9a85b68afa6378d76cb52ccb2f38cb9e657285c23e0a1ebe8
+      decoder=0222a86147299d4dee90edf95b6d13827edb42ad8b7c9cf0b2582f030937c0b5
+      joiner=cbd02f3696e9944970111fb439d9c3fd365a80374565f13f2b9c7007d253fc98
+      tokens=d58544679ea4bc6ac563d1f545eb7d474bd6cfa467f0a6e2c1dc1c7d37e3c35d
     fi
-    fetch "$model.tar.bz2" "$hash" "$release/asr-models/$model.tar.bz2"
-    tar -xjf "$model.tar.bz2"
+    files=https://huggingface.co/csukuangfj/$model/resolve/$commit
+    mkdir -p "$model"
+    fetch "$model/tokens.txt" "$tokens" "$files/tokens.txt"
+    fetch "$model/joiner.int8.onnx" "$joiner" "$files/joiner.int8.onnx"
+    fetch "$model/decoder.int8.onnx" "$decoder" "$files/decoder.int8.onnx"
+    fetch "$model/encoder.int8.onnx" "$encoder" "$files/encoder.int8.onnx"
+    # (half a gigabyte, what it was fetched as before)
+    rm -f "$model.tar.bz2" "$model.tar.bz2.part"
     exit
     ;;
 esac

@@ -9,8 +9,9 @@ use gpui::{
     Action, AnyElement, App, AppContext, Bounds, Context, Anchor, DismissEvent, Edges, Entity,
     EventEmitter, FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding,
     ParentElement, Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    WeakEntity, Window, anchored, canvas, div, prelude::FluentBuilder, px, rems,
+    WeakEntity, Window, canvas, div, prelude::FluentBuilder, px, rems,
 };
+use crate::anchored;
 use gpui::{ClickEvent, Half, KeyDownEvent, MouseDownEvent, OwnedMenuItem, Subscription};
 use std::rc::Rc;
 

@@ -19,9 +19,10 @@ use client_core::{
 use gpui::{
     AnyElement, App, Context, Anchor, Div, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
-    StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
+    StyledImage, Window, deferred, div, img, list, prelude::FluentBuilder, px, relative,
     svg,
 };
+use gpui_kit::{above::above, anchored};
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Selectable, Sizable, TitleBar,
@@ -736,17 +737,18 @@ impl Render for Shell {
                     ),
             )
             .children(dismiss)
-            .children(self.terminal.clone().filter(|t| t.read(cx).over_window()))
-            .children(docker)
-            .children(kube)
-            .children(databases)
-            .children(self.lightbox_view(false, window, cx))
+            // (above: a browser's page, a native view over all of these, gives way to them)
+            .children(self.terminal.clone().filter(|t| t.read(cx).over_window()).map(above))
+            .children(docker.map(above))
+            .children(kube.map(above))
+            .children(databases.map(above))
+            .children(self.lightbox_view(false, window, cx).map(above))
             .children(self.row_menu_view(window))
-            .children(self.scene_voice_widget.as_deref().map(|w| super::voice_widget::scene_card(w, self, cx)))
+            .children(self.scene_voice_widget.as_deref().map(|w| above(super::voice_widget::scene_card(w, self, cx))))
             .children(super::side_panel::signal::overlay(self, window, cx))
             .children(overlays)
-            .when(self.pick_frame,|el|el.child(self.frame_picker(cx)))
-            .children(self.pane_picker.map(|_| self.pane_picker_view(cx)))
+            .when(self.pick_frame,|el|el.child(above(self.frame_picker(cx))))
+            .children(self.pane_picker.map(|_| above(self.pane_picker_view(cx))))
             .on_action(cx.listener(Self::on_open_settings))
             .on_action(cx.listener(Self::on_open_find))
             // (the main area's tabs' keys: not under a dialog or a sheet, and on when there's nothing for them to do)
@@ -870,7 +872,7 @@ impl Render for Shell {
             // (gpui-kit's dialogs over it: a Markdown file shown rendered (markdown_file), drawn with the rest)
             .children(gpui_kit::Root::render_dialog_layer(window, cx))
             // (a picture opened from one of them: over it)
-            .children(self.lightbox_view(true, window, cx))
+            .children(self.lightbox_view(true, window, cx).map(above))
     }
 }
 

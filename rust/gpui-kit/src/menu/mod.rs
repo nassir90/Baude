@@ -1,7 +1,8 @@
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, Context, DismissEvent, Entity, Focusable as _, InteractiveElement as _, IntoElement as _,
-    ParentElement as _, Pixels, Point, Styled as _, Subscription, Window, WindowId, anchored, deferred, div, px,
+    ParentElement as _, Pixels, Point, Styled as _, Subscription, Window, WindowId, deferred, div, px,
 };
+use crate::anchored;
 
 mod app_menu_bar;
 mod context_menu;
@@ -70,7 +71,8 @@ impl MenuAt {
 
     pub fn view(&self) -> AnyElement {
         deferred(
-            anchored().position(gpui::point(px(0.), px(0.))).child(
+            // (gpui's own: only what takes the clicks beside the menu, not over a page)
+            gpui::anchored().position(gpui::point(px(0.), px(0.))).child(
                 div()
                     .w(px(100_000.))
                     .h(px(100_000.))

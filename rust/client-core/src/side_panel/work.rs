@@ -1402,6 +1402,7 @@ pub async fn stop_task(client: &Client, session: &str, task_id: &str) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reader::Earlier;
 
     fn raw(s: &str) -> Value {
         serde_json::from_str(s).unwrap()

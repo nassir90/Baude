@@ -16,6 +16,11 @@ use std::{
 };
 
 use gpui::{App, EntityId, RenderImage, Window};
+#[cfg(any(test, not(target_os = "macos")))]
+use {
+    openh264::decoder::{Decoder, DecoderConfig, Flush},
+    std::{cmp::Reverse, collections::BinaryHeap},
+};
 
 #[cfg(any(test, not(target_os = "macos")))]
 use crate::media::Media;
@@ -259,7 +264,7 @@ fn generator(video: &Path, most: (f64, f64)) -> (objc2::rc::Retained<objc2_av_fo
 }
 
 /// The video's first SECONDS, FPS frames a second, each at most WIDE wide: on macOS by the system's own decoder
-/// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (baseline H.264).
+/// (AVFoundation reads whatever QuickTime plays: B-frames, HEVC); elsewhere by OpenH264 (H.264 alone).
 #[cfg(target_os = "macos")]
 fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     use objc2_core_media::{CMTime, kCMTimeZero};
@@ -299,7 +304,7 @@ fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), S
     }
 }
 
-/// The video's first SECONDS, FPS frames a second, each at most WIDE wide (OpenH264: baseline H.264).
+/// The video's first SECONDS, FPS frames a second, each at most WIDE wide (OpenH264: H.264 alone).
 #[cfg(not(target_os = "macos"))]
 fn decode(video: &Path, frame: &mut dyn FnMut(image::RgbaImage)) -> Result<(), String> {
     let mut next = 0.0;
@@ -333,8 +338,9 @@ pub(crate) fn picture(yuv: &openh264::decoder::DecodedYUV<'_>) -> Option<image::
 }
 
 /// The H.264 video in the MP4 at path decoded from the last whole frame at or before from, each frame given with its
-/// time till frame says to stop; the video's length. (A frame it can't read is skipped, as a player does; said only if
-/// none could be.)
+/// time till frame says to stop, in the order they're shown (which isn't the file's with B-frames: those are kept after
+/// the later frames they're made from); the video's length. (A frame it can't read is skipped, as a player does; said
+/// only if none could be.)
 #[cfg(any(test, not(target_os = "macos")))]
 pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration, &openh264::decoder::DecodedYUV<'_>) -> bool) -> Result<Duration, String> {
     let video = media.path();
@@ -344,7 +350,12 @@ pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration
     let track = h264_track(&mp4).ok_or_else(|| format!("{}: no H.264 video in it", video.display()))?;
     let (id, samples, timescale) = (track.track_id(), track.sample_count(), f64::from(track.timescale().max(1)));
     let start = annex_b(&[track.sequence_parameter_set().map_err(|e| e.to_string())?, track.picture_parameter_set().map_err(|e| e.to_string())?]);
-    let mut decoder = openh264::decoder::Decoder::new().map_err(|e| e.to_string())?;
+    // (not emptied after each frame, as it is unless told: what's in it is what the next are made from)
+    let config = DecoderConfig::new().flush_after_decode(Flush::NoFlush);
+    let mut decoder = Decoder::with_api_config(openh264::OpenH264API::from_source(), config).map_err(|e| e.to_string())?;
+    // (what the file says is time 0: with B-frames, a frame or two after its first is read)
+    let edits = track.trak.edts.as_ref().and_then(|e| e.elst.as_ref());
+    let zero = edits.and_then(|e| e.entries.iter().find_map(|e| i32::try_from(e.media_time).ok())).map_or(0, i64::from);
     // (where to start: the last whole frame that isn't past from. By its tables, nothing of the video read for it; one
     // written in fragments has none: looked through)
     let mut begin = 1;
@@ -368,21 +379,34 @@ pub(crate) fn h264(media: &Media, from: Duration, frame: &mut dyn FnMut(Duration
     let mut first = Some(start);
     let mut refused = None;
     let mut any = false;
+    // (when those in the decoder are shown: the next it gives is the soonest)
+    let mut times = BinaryHeap::new();
+    let next = |times: &mut BinaryHeap<Reverse<i64>>| Duration::from_secs_f64(times.pop().map_or(0, |Reverse(at)| at.max(0)) as f64 / timescale);
     for i in begin..=samples {
         let Some(sample) = mp4.read_sample(id, i).map_err(|e| e.to_string())? else { continue };
+        let shown = sample.start_time as i64 + i64::from(sample.rendering_offset) - zero;
+        times.push(Reverse(shown));
         let mut nals = first.take().unwrap_or_default();
         nals.extend(length_to_annex_b(&sample.bytes));
         match decoder.decode(&nals) {
             Ok(Some(yuv)) => {
                 any = true;
-                if !frame(Duration::from_secs_f64(sample.start_time as f64 / timescale), &yuv) {
-                    break;
+                if !frame(next(&mut times), &yuv) {
+                    return Ok(length);
                 }
             }
             Ok(None) => {}
             Err(e) => {
+                times.retain(|Reverse(at)| *at != shown);
                 refused.get_or_insert_with(|| e.to_string());
             }
+        }
+    }
+    // (the last few, still in it)
+    for yuv in decoder.flush_remaining().map_err(|e| e.to_string())? {
+        any = true;
+        if !frame(next(&mut times), &yuv) {
+            break;
         }
     }
     match refused {
@@ -527,6 +551,38 @@ pub(crate) mod tests {
         assert_eq!(frames.iter().map(|f| grey(&f)).collect::<Vec<_>>(), [50]);
         let _ = std::fs::remove_file(&path);
         assert!(play(&path).recv().is_err());
+    }
+
+    /// Three seconds of film, ten frames each, a whole one every second and two in three B-frames; each frame's a grey
+    /// lighter than the one before it.
+    fn b_frames() -> Media {
+        Media::Here(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/b-frames.mp4"))
+    }
+
+    #[test]
+    fn a_film_with_b_frames_gives_every_one_in_the_order_theyre_shown() {
+        // (which of its frames each is, by its time, and its grey)
+        let from = |at| {
+            let mut got = Vec::new();
+            let length = h264(&b_frames(), Duration::from_millis(at), &mut |at, yuv| {
+                got.push(((at.as_secs_f64() * 10.).round() as usize, picture(yuv).unwrap()[(80, 48)][0]));
+                true
+            });
+            assert_eq!(length.unwrap().as_millis(), 3000);
+            got
+        };
+        let all = from(0);
+        assert_eq!(all.iter().map(|(n, _)| *n).collect::<Vec<_>>(), (0..30).collect::<Vec<_>>());
+        assert!(all.windows(2).all(|w| w[0].1 < w[1].1), "{all:?}");
+        // (from the whole frame before where it's moved to)
+        assert_eq!(from(1550), all[10..]);
+    }
+
+    #[test]
+    fn a_looping_gif_of_a_film_with_b_frames_has_them_all() {
+        let mut greys = Vec::new();
+        decode(b_frames().path(), &mut |frame| greys.push(frame[(80, 48)][0])).unwrap();
+        assert!(greys.len() >= 30 && greys.windows(2).all(|w| w[0] <= w[1]) && greys[29] > greys[0] + 150, "{greys:?}");
     }
 
     #[test]

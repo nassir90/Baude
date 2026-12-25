@@ -1544,7 +1544,7 @@ impl Shell {
             shell.scene_send_timing(chat, window, cx);
         }
         #[cfg(feature = "snapshot")]
-        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("attach:")) {
+        if let Some(spec) = launch.scene.iter().find_map(|s| s.strip_prefix("send-file:")) {
             shell.scene_attach_file(spec.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]

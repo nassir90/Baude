@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A file attached to a chat and sent (BaudeInternal#771): two throwaway daemons linked as a mesh by a stand-in for ssh,
 # "Studio" (the app's own) and "Desk", the link between them held to RATE bytes a second each way (throttle.py); the real
-# app driven by --scene attach:HOST:FILE (frontend-gpui/src/shell/attach_scene.rs). Says how long attaching and sending
+# app driven by --scene send-file:HOST:FILE (frontend-gpui/src/shell/attach_scene.rs). Says how long attaching and sending
 # took, what the link carried, the most memory the app and each daemon had, and what the chat's agent (a fake claude) was
 # given: whether the file its message names is there, of the same size and sha256. No ssh, no agent, nothing of yours read
 # or written; only the processes it starts are stopped.
@@ -61,7 +61,7 @@ for h in desk studio; do
     echo '{"folders": {"f": ""}, "chats": [{"key": "tea", "folder": "f", "title": "Room plan", '"${BOT:+\"bot\": \"Juniper\", }"'"prompts": ["Search the web for the history of tea"]}], "answers": {}}' >"$box/$h.json"
     (as "$h" "$target/seed-scenes" "$box/$h/run/host.sock" "$box/$h.json") >/dev/null 2>"$box/seed.log" || cat "$box/seed.log"
 done
-args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home" --scene "attach:$to:$file")
+args=(--size "${SIZE:-1100x700}" --cwd "$box/studio/home" --scene "send-file:$to:$file")
 [ -n "${DARK:-}" ] && args+=(--dark) || args+=(--light)
 [ -n "${SHOTS:-}" ] && mkdir -p "$SHOTS" && SHOTS=$(cd "$SHOTS" && pwd)
 (cd "$box" && as studio BAUDE_SSH=false BAUDE_SCENE_SENT="$box/sent" ${CANCEL:+BAUDE_SCENE_CANCEL=1} ${SHOTS:+BAUDE_SCENE_SHOTS="$SHOTS"} \

@@ -1,4 +1,4 @@
-//! `attach:HOST:PATH` (BaudeInternal#771): a file attached to a chat on one of a throwaway mesh's hosts as one dropped on
+//! `send-file:HOST:PATH` (BaudeInternal#771): a file attached to a chat on one of a throwaway mesh's hosts as one dropped on
 //! the box is, and sent with a line written: how long each took, what the link had carried by then (BAUDE_SCENE_SENT: a
 //! file the throttled link keeps its count in), and what the box and the chat said. BAUDE_SCENE_SHOTS=DIR: the window
 //! drawn there at each step. BAUDE_SCENE_CANCEL=1: Cancel pressed under it on its way, and it sent again. Run by
@@ -22,7 +22,7 @@ fn sent() -> u64 {
 impl Shell {
     pub(super) fn scene_attach_file(&mut self, spec: String, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |owner, cx| {
-            let (name, path) = spec.split_once(':').expect("attach:HOST:PATH");
+            let (name, path) = spec.split_once(':').expect("send-file:HOST:PATH");
             let shoot = |label: &str, cx: &mut gpui::AsyncWindowContext| {
                 let Some(dir) = std::env::var_os("BAUDE_SCENE_SHOTS").map(PathBuf::from) else { return };
                 let _ = cx.update(|window, cx| {
@@ -38,7 +38,7 @@ impl Shell {
                 wait(cx, 100).await;
                 chat = owner.update(cx, |s, _| {
                     s.network.read(|app| app.hosts.remotes.iter().find_map(|(key, r)| {
-                        let chat = (r.label() == Some(name) && r.client.is_some()).then(|| r.chats.first()).flatten()?;
+                        let chat = (r.label() == Some(name) && r.client.is_some()).then(|| r.chats.iter().find(|c| c.draft != Some(true))).flatten()?;
                         Some(HostItem { host: key.clone(), id: chat.id.clone() })
                     }))
                 }).ok().flatten();

@@ -205,6 +205,8 @@ pub struct Dictation {
     errors: Option<UnboundedReceiver<Event>>,
     muted: Arc<std::sync::atomic::AtomicBool>,
     caption: Option<(Instant, String)>,
+    /// When speech was last heard, or words of it came.
+    heard: Option<Instant>,
     released: Option<Tier>,
     events: Option<UnboundedReceiver<Event>>,
     started: Instant,
@@ -238,6 +240,7 @@ impl Dictation {
             errors: None,
             muted: Default::default(),
             caption: None,
+            heard: None,
             released: None,
             events: None,
             started: Instant::now(),
@@ -299,6 +302,17 @@ impl Dictation {
     /// held hostage till the recognizer's done.
     pub fn listening(&self) -> bool {
         self.events.is_some() && self.release.is_some()
+    }
+
+    /// Listening with nobody speaking for `pause`: every word heard is in the box, and no send's asked for or due.
+    pub fn idle(&self, pause: Duration) -> bool {
+        self.listening()
+            && self.pending_phrases == 0
+            && self.preview.unsent().is_none()
+            && !self.asked
+            && self.pressed.0.is_none()
+            && self.due.is_none()
+            && self.heard.unwrap_or(self.started).elapsed() >= pause
     }
 
     /// Stopped, its last words still coming: the box's own keys work meanwhile.
@@ -752,7 +766,11 @@ impl Dictation {
         // Read queued phrases before reporting a failure from the separate capture
         // channel. Otherwise an error can hide a final queued on the same tick.
         loop {
-            match self.events.as_mut().unwrap().try_recv() {
+            let event = self.events.as_mut().unwrap().try_recv();
+            if matches!(event, Ok(Event::SpeechStarted | Event::Partial(_) | Event::Said(_))) {
+                self.heard = Some(Instant::now());
+            }
+            match event {
                 Ok(Event::SpeechStarted) => {
                     self.pending_phrases += 1;
                     self.due = None;
@@ -2472,6 +2490,48 @@ fn a_restart_keeps_the_last_words_and_waits_no_longer_than_it_must() {
     let (mut d, _speaker) = Dictation::scripted("Milk.", Duration::ZERO);
     d.send();
     assert_eq!(d.finish("Milk. Bread."), "Milk. Bread.");
+}
+
+/// What an automatic restart of the app goes by, the microphone left on.
+#[test]
+fn a_dictation_is_idle_once_nobody_speaks_and_its_words_are_in() {
+    const PAUSE: Duration = Duration::from_secs(60);
+    // (as if that long ago: no clock waited on)
+    let pause = |d: &mut Dictation| {
+        d.started -= PAUSE;
+        d.heard = d.heard.map(|at| at - PAUSE);
+    };
+    assert!(!Dictation::gesture("Milk.").idle(Duration::ZERO), "not listening yet");
+    let (mut d, words) = recording(Dictation::gesture("Milk."));
+    assert!(!d.idle(PAUSE), "only just on");
+    pause(&mut d);
+    assert!(d.idle(PAUSE), "nothing said");
+    // (speaking, then its words still to come, however long that takes)
+    for event in [Event::SpeechStarted, Event::Partial("eggs".into())] {
+        words.send(event).unwrap();
+        d.poll();
+        pause(&mut d);
+        assert!(!d.idle(PAUSE));
+    }
+    words.send(Event::Said("Eggs.".into())).unwrap();
+    d.poll();
+    assert!(!d.idle(PAUSE), "it may go on");
+    pause(&mut d);
+    assert!(d.idle(PAUSE));
+    d.send();
+    assert!(!d.idle(PAUSE), "a send asked for");
+    // (hands-free: what was said goes first)
+    let (mut d, words) = recording(Dictation::hands_free(""));
+    words.send(Event::SpeechStarted).unwrap();
+    words.send(Event::Said("Buy eggs.".into())).unwrap();
+    d.poll();
+    pause(&mut d);
+    assert!(!d.idle(PAUSE));
+    // (stopped: over once its last words are in)
+    let (mut d, _words) = recording(Dictation::gesture("Milk."));
+    d.release();
+    pause(&mut d);
+    assert!(!d.idle(PAUSE));
 }
 
 #[test]

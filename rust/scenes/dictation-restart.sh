@@ -22,12 +22,14 @@ speech() {  # name words
 }
 speech say "Please move the tomatoes to the south bed before the end of April and water them every morning until the roots have settled and then add some straw around the stems to keep the soil from drying out in the summer and check the leaves for spots every week."
 speech after "The carrots can stay where they are."
+# (over a minute of it, a breath between)
+for _ in 1 2 3 4 5 6; do cat "$sandbox/say.pcm"; done >"$sandbox/long.pcm"
 mkdir -p "$XDG_CONFIG_HOME/baude"
 bins=$sandbox/bins
 mkdir -p "$bins"
 export BAUDE_SCENE_BIN=$bins
 status=0
-for case in ${CASES:-menu-on menu-off program-on rebuilt-on menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on late-on missing-on failed-on failed-frame}; do
+for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking rebuilt-meta menu-stopped menu-hands-free menu-muted menu-pane menu-window menu-frame menu-meta quit-on late-on missing-on failed-on failed-frame}; do
     how=${case%%-*} state=${case#*-}
     for n in $(seq "${RUNS:-1}"); do
         name=$case-$n
@@ -45,14 +47,15 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on menu-stopped menu-ha
             failed) go="{\"program\":\"$bins/none\"}" ;;
             *) go="\"$how\"" ;;
         esac
+        say=say; [ "$state" = speaking ] && say=long
         export BAUDE_SCENE_AFTER_S=$seconds
-        export BAUDE_SCENE_RESTART="{\"how\":$go,\"state\":\"$state\",\"say\":\"$sandbox/say.pcm\",\"after\":\"$sandbox/after.pcm\",\"shot\":\"$out/$name.png\",\"other\":\"$(id refactor)\"${models:+,\"models\":\"$models\"}}"
+        export BAUDE_SCENE_RESTART="{\"how\":$go,\"state\":\"$state\",\"say\":\"$sandbox/$say.pcm\",\"after\":\"$sandbox/after.pcm\",\"shot\":\"$out/$name.png\",\"other\":\"$(id refactor)\"${models:+,\"models\":\"$models\"}}"
         printf '{"restart_on_rebuild": %s}' "$([ "$how" = rebuilt ] && echo true || echo false)" >"$XDG_CONFIG_HOME/baude/settings.json"
         run_app() {
             "$bins/baude" --cwd "$HOME/projects/sessions-proj" --session "$(id login)" --size "${SIZE:-1250x760}" "$@" >>"$out/$name.log" 2>&1 </dev/null &
             local app=$!
-            for _ in $(seq 400); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
-            kill -KILL "$app" 2>/dev/null && echo "$name: took longer than 200 s"
+            for _ in $(seq 500); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
+            kill -KILL "$app" 2>/dev/null && echo "$name: took longer than 250 s"
             wait "$app" 2>/dev/null || { echo "$name failed"; status=1; }
         }
         : >"$out/$name.log"

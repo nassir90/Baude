@@ -1,8 +1,8 @@
 //! A dictation kept over the app's own restart (BaudeInternal#773), with the draft it's written in: the microphone comes
 //! back on by itself in the same chat, only where its person left it on and only as they'd see it. That is: after a
-//! restart its person asked for (Update, ☰ → Restart Baude: what restart_onto keeps; an app quit and opened again keeps
-//! nothing, and an automatic one waits for a dictation to end: app_update.rs, holds_restart), within
-//! DictationState::SOON of going down, and in that chat's box, in sight.
+//! restart the app did itself (☰ → Restart Baude, Update, or an automatic one, which waits for a pause: dictation_holds;
+//! an app quit and opened again keeps nothing), within DictationState::SOON of going down, and in that chat's box, in
+//! sight.
 use super::*;
 use client_core::restart::DictationState;
 
@@ -82,6 +82,25 @@ impl Shell {
         .detach();
     }
 
+    /// The open chat's box in this window, with nothing over it: a microphone that comes on by itself is seen there.
+    fn box_in_sight(&self) -> bool {
+        self.active_frame.is_none() && self.aside.is_none() && !self.view.inbox_open && self.chat_tab_shown()
+            && self.area.overlays.is_empty() && self.lightbox.is_none()
+    }
+
+    /// Whether a dictation here keeps an automatic restart waiting. One in a chat's box in sight does only while its
+    /// person speaks or words are still to come, as it goes on by itself after (a microphone can be left on all day).
+    /// One a restart would end does till it's stopped.
+    pub(in crate::shell) fn dictation_holds(&self) -> bool {
+        /// Nobody speaking for this long: a pause, not a breath, as what's said while the app's down isn't heard.
+        const PAUSE: Duration = Duration::from_secs(5);
+        let Some(dictation) = &self.voice.dictation else { return false };
+        let comes_back = !self.voice.dictating_meta && self.voice.draft_target.is_none()
+            && self.voice.dictation_owner.is_some() && self.voice.dictation_owner == self.box_key()
+            && !self.pending && self.box_in_sight();
+        !(comes_back && dictation.idle(PAUSE))
+    }
+
     /// Looked at till it's begun, or isn't to be: whether to look again.
     fn resume_waits(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(kept) = &self.voice.resuming else { return false };
@@ -93,11 +112,10 @@ impl Shell {
             self.voice.resuming = None;
             return false;
         }
-        // (its panes laid out and its draft in the box first, and the box in sight: its microphone's the sign it's on)
+        // (its panes laid out and its draft in the box first)
         let ready = here && self.restoring.as_ref().is_none_or(|r| r.begun())
             && self.current().is_some() && !self.pending && self.host_draft_open() && self.draft_put.is_none()
-            && self.active_frame.is_none() && self.aside.is_none() && !self.view.inbox_open && self.chat_tab_shown()
-            && self.area.overlays.is_empty() && self.lightbox.is_none();
+            && self.box_in_sight();
         if !ready {
             return true;
         }

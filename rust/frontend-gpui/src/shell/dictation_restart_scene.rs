@@ -37,7 +37,7 @@ enum How {
     Menu,
     /// Onto another program, as an update is.
     Program(std::path::PathBuf),
-    /// Settings → Restart on binary change: the program's own file replaced. It waits till the dictation's stopped.
+    /// Settings → Restart on binary change: the program's own file replaced. It goes by itself, a minute after the last key, at a pause in what's said.
     Rebuilt,
     /// Quit; the script opens it again.
     Quit,
@@ -48,6 +48,8 @@ enum How {
 enum State {
     On,
     Off,
+    /// On, and still speaking when a restart that waited only a minute would go.
+    Speaking,
     /// Stopped just before, its last words still coming.
     Stopped,
     HandsFree,
@@ -215,14 +217,17 @@ impl Shell {
                 std::fs::copy(&exe, &new).expect("a copy");
                 std::fs::File::options().write(true).open(&new).and_then(|f| f.set_modified(std::time::SystemTime::now())).expect("its time");
                 std::fs::rename(&new, &exe).expect("replaced");
-                // (looked at every few seconds: it waits for the dictation, and a minute from the last key, then goes)
-                wait(cx, 15_000).await;
-                let _ = owner.update(cx, |s, cx| {
-                    let d = s.voice.dictation.as_mut();
-                    eprintln!("restart-scene waited: microphone {}, box {:?}", d.as_ref().is_some_and(|d| d.listening()), s.composer.read(cx).value());
-                    d.into_iter().for_each(|d| d.release());
-                });
-                wait(cx, 90_000).await;
+                // (followed till it goes: how long since the file was replaced, whether someone's speaking)
+                let replaced = Instant::now();
+                while replaced.elapsed() < Duration::from_secs(150) {
+                    let _ = owner.update(cx, |s, cx| {
+                        let d = s.voice.dictation.as_ref();
+                        let input = if meta { &s.meta.input } else { &s.composer };
+                        eprintln!("restart-scene waits: {} s, microphone {}, held {}, {} words", replaced.elapsed().as_secs(),
+                            d.is_some_and(|d| d.listening()), s.dictation_holds(), input.read(cx).value().split_whitespace().count());
+                    });
+                    wait(cx, 5000).await;
+                }
                 eprintln!("restart-scene: the app never restarted onto the new file");
                 return cx.update(|_, cx| cx.quit()).unwrap_or(());
             }

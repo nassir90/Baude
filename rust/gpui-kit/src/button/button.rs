@@ -581,6 +581,8 @@ impl RenderOnce for Button {
             .child({
                 h_flex()
                     .id("label")
+                    // (one asked to give way: its words cut short, not over its edge)
+                    .when(self.style.flex_shrink.is_some_and(|by| by > 0.), |this| this.min_w_0())
                     .items_center()
                     .justify_center()
                     .button_text_size(self.size)

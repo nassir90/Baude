@@ -3203,7 +3203,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 .on_mouse_up_out(gpui::MouseButton::Left,cx.listener(|this,_,_,_|this.voice_release()))
                 .on_click(cx.listener(|this,_,_,cx|this.voice_click(cx)))
         });
-        let corner = Corner::default().button(Some(attach)).chip(hold).button(work_mic)
+        let corner = Corner::default().line(window.rem_size() * 1.25).button(Some(attach)).chip(hold).button(work_mic)
             .button((!holding || working || voice).then_some(send));
         // (over the buttons, on no one of them: whichever is there while it's open)
         let picker = (self.voice.menu && !self.voice.pick_meta && !self.drawing_inactive).then(|| {

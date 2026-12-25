@@ -67,6 +67,8 @@ pub(super) struct MetaPanel {
     blocks: Vec<ChatBlock>,
     /// The transcript's length when it was last read (read again only once it's grown).
     drawn: u64,
+    /// Whether it was answering when last looked: its stop button's drawn, and gone, as that changes.
+    answering: bool,
     /// What was said first, shown till the transcript has it.
     pub(super) first_said: Option<String>,
     /// Its transcript's been asked for since: read once its first turn's over, for that first message's own record (the
@@ -139,6 +141,7 @@ impl MetaPanel {
             failed: Vec::new(),
             blocks: Vec::new(),
             drawn: u64::MAX,
+            answering: false,
             first_said: None,
             read_back: false,
             note: None,

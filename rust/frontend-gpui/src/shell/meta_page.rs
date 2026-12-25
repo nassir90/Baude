@@ -1447,7 +1447,7 @@ impl Shell{
                 }))
         });
         let fill = frontend_gpui::theme::token_or("baude.meta-composer", theme.muted, cx);
-        let corner = Corner::default().button(Some(plus)).chip(hold).button(submit).button(talk).button(cancel);
+        let corner = Corner::default().line(window.rem_size() * 1.25).button(Some(plus)).chip(hold).button(submit).button(talk).button(cancel);
         row().relative().w_full().gap(px(6.)).pl(px(10.)).pr(px(4.)).py(px(4.))
             .rounded(px(Metrics::of(&self.package).composer))
             .border_1().border_color(frontend_gpui::theme::token_or("baude.rule", theme.input, cx)).bg(fill)

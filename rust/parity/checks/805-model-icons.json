@@ -1,0 +1,7 @@
+{
+ "id": "805-model-icons",
+ "rows": [],
+ "feature": "A model's name has its icon beside it",
+ "check": "In the Inbox, have a model answer an ask: while it's answering, once it says what it would press, and when it couldn't answer, its icon is before its name. A chat in Running has its model's icon before the model's name. The same on Meta's page, in the line under its conversation; in the form Meta opens to start a chat, on Model's button and in its list; and in the list a task's model variable is chosen from. A model of no family known has no icon and no gap where one would be. The icons take the text's colour, light and dark.",
+ "gpui": "--scene inbox (the ask a model answers), --scene meta:…; frontend_gpui::prefs_kit::model_mark"
+}

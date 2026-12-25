@@ -323,11 +323,8 @@ impl Connection {
             sequence: Arc::new(AtomicI64::new(1)),
             trace_from: trace_from(&server, identity),
             lists_changes: server.lists_changes == Some(true),
-<<<<<<< HEAD
             far: !local,
-=======
             agent_pages: server.agent_pages == Some(true),
->>>>>>> origin/main
             wait: REQUEST_TIMEOUT,
         };
         Ok(Self {
@@ -802,13 +799,10 @@ pub struct Client {
     trace_from: Option<serde_json::Value>,
     /// Its host can say only what's changed in its list of chats (Info's lists_changes).
     lists_changes: bool,
-<<<<<<< HEAD
     /// Its host's on another machine: its list of chats comes in parts.
     far: bool,
-=======
     /// Its host reads a page of a subagent's transcript, from its end too (Info's agent_pages).
     pub(crate) agent_pages: bool,
->>>>>>> origin/main
     /// How long a call's answer is waited for.
     wait: Duration,
 }
@@ -850,11 +844,7 @@ impl Client {
     /// One to a host that never answers.
     #[cfg(test)]
     pub(crate) fn to_nobody() -> Self {
-<<<<<<< HEAD
-        Self { outgoing: mpsc::channel(1).0, pending: Pending::default(), sequence: Arc::default(), trace_from: None, lists_changes: false, far: false, wait: Duration::ZERO }
-=======
-        Self { outgoing: mpsc::channel(1).0, pending: Pending::default(), sequence: Arc::default(), trace_from: None, lists_changes: false, agent_pages: false, wait: Duration::ZERO }
->>>>>>> origin/main
+        Self { outgoing: mpsc::channel(1).0, pending: Pending::default(), sequence: Arc::default(), trace_from: None, lists_changes: false, far: false, agent_pages: false, wait: Duration::ZERO }
     }
 
     pub(crate) fn waits(&self) -> Duration {

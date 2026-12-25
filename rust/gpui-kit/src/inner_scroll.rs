@@ -94,3 +94,77 @@ pub fn inner_scroll(id: ElementId, most: Pixels, child: AnyElement, window: &mut
             ),
         )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, IntoElement as _, Modifiers, Render, ScrollDelta, TestAppContext, TouchPhase, point};
+
+    /// A page that scrolls, with a box of code at its top: 300 px wide, at most 100 tall.
+    struct Page { page: ScrollHandle, code: ScrollHandle, text: &'static str }
+
+    impl Render for Page {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let code = div().id("code").max_h(px(100.)).overflow_y_scroll().text_size(px(12.)).line_height(px(20.));
+            div().id("page").w(px(300.)).h(px(400.)).overflow_y_scroll().track_scroll(&self.page)
+                .child(code_scroll(code, &self.code, gpui::StyledText::new(self.text)))
+                .child(div().h(px(2000.)))
+        }
+    }
+
+    const LONG: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen\nshort";
+
+    fn page<'a>(text: &'static str, wraps: bool, cx: &'a mut TestAppContext) -> (ScrollHandle, ScrollHandle, &'a mut gpui::VisualTestContext) {
+        cx.update(crate::init);
+        set_code_wraps(wraps);
+        let (page, code) = (ScrollHandle::new(), ScrollHandle::new());
+        let (_, cx) = cx.add_window_view(|_, _| Page { page: page.clone(), code: code.clone(), text });
+        cx.run_until_parked();
+        (page, code, cx)
+    }
+
+    fn turn(x: f32, y: f32, cx: &mut gpui::VisualTestContext) {
+        cx.simulate_event(ScrollEvent {
+            position: point(px(20.), px(10.)), delta: ScrollDelta::Pixels(point(px(x), px(y))),
+            modifiers: Modifiers::default(), touch_phase: TouchPhase::Moved,
+        });
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn a_long_line_wraps_at_the_box_or_scrolls_sideways_in_it(cx: &mut TestAppContext) {
+        let (_, code, _) = page(LONG, true, cx);
+        assert_eq!(code.max_offset().x, px(0.));
+        let wrapped = code.bounds().size;
+        let (_, code, cx) = page(LONG, false, cx);
+        let kept = code.bounds().size;
+        // (no wider for its line, and shorter: a line each)
+        assert_eq!((kept.width, kept.height), (px(300.), px(40.)));
+        assert_eq!(wrapped.width, px(300.));
+        assert!(wrapped.height > kept.height);
+        let most = code.max_offset().x;
+        assert!(most > px(100.), "{most}");
+        turn(-60., 0., cx);
+        assert_eq!(code.offset().x, px(-60.));
+    }
+
+    #[gpui::test]
+    fn a_wheel_over_lines_not_wrapped_scrolls_the_page_when_turned_down(cx: &mut TestAppContext) {
+        let (page, code, cx) = page(LONG, false, cx);
+        turn(0., -50., cx);
+        assert_eq!((code.offset(), page.offset().y), (point(px(0.), px(0.)), px(-50.)));
+        // (sideways with a little down in it: the box's alone)
+        turn(-40., -5., cx);
+        assert_eq!((code.offset().x, page.offset().y), (px(-40.), px(-50.)));
+    }
+
+    #[gpui::test]
+    fn code_taller_than_its_box_scrolls_both_ways(cx: &mut TestAppContext) {
+        const TALL: &str = "one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen\n2\n3\n4\n5\n6\n7\n8\n9";
+        let (page, code, cx) = page(TALL, false, cx);
+        assert_eq!((code.bounds().size.height, code.max_offset().y), (px(100.), px(80.)));
+        turn(0., -30., cx);
+        turn(-30., 0., cx);
+        assert_eq!((code.offset(), page.offset().y), (point(px(-30.), px(-30.)), px(0.)));
+    }
+}

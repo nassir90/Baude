@@ -1466,6 +1466,8 @@ struct Made {
 }
 
 struct Folder {
+    /// (apart from names, which are held while they're looked up)
+    root: String,
     names: Mutex<Names>,
     made: Mutex<Made>,
 }

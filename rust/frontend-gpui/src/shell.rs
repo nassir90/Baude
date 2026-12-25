@@ -3008,7 +3008,7 @@ impl Shell {
         self.history.blocks.iter().take(before).filter_map(|block| {
             let ChatBlock::Tool(tool) = block else { return None };
             let task = tool.background.as_ref().filter(|b| !b.over)?;
-            (!client_core::side_panel::work::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
+            (!client_core::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
         }).collect()
     }
 

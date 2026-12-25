@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::{
     copy::say,
-    side_panel::work::{TaskNotification, started, task_notification},
+    side_panel::told::{TaskNotification, started, task_notification},
     state::Transcript,
 };
 

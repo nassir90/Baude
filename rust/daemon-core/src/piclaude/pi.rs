@@ -213,14 +213,8 @@ pub(crate) enum Notice {
         #[serde(default)]
         why: Option<String>,
     },
-    PiSession {
-        #[serde(default)]
-        header: Value,
-        #[serde(default)]
-        from: Value,
-        #[serde(default)]
-        entries: Value,
-    },
+    /// (its fields are read by themselves, as PiNotice: a tagged enum would write pi's numbers another way)
+    PiSession,
 }
 
 /// A message of pi's session, as far as pi-claude reads it (counting, and an assistant's reply).
@@ -415,6 +409,7 @@ pub(crate) struct PiMcpServer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agentmsg::out::{Out, System};
     use serde_json::json;
 
     #[test]
@@ -491,5 +486,18 @@ mod tests {
         let n: Notice =
             serde_json::from_str(r#"{"baude": "rewound", "uuid": "u", "ok": true}"#).unwrap();
         assert!(matches!(n, Notice::Rewound { ok: true, .. }));
+    }
+
+    /// What pi's added to its session goes on as pi wrote it, its numbers too.
+    #[test]
+    fn a_session_notice_goes_on_as_pi_wrote_it() {
+        let grown = r#""header":{"type":"session","id":"s1","timestamp":"t","version":3},"from":2,"entries":[{"type":"message","n":1.50}]"#;
+        let notice = format!(r#"{{"baude":"pi_session",{grown}}}"#);
+        assert!(matches!(serde_json::from_str(&notice), Ok(Notice::PiSession)));
+        let said = Out::System(System::BaudePiSession(crate::given::parse(notice.as_bytes()).unwrap()));
+        assert_eq!(
+            serde_json::to_string(&said).unwrap(),
+            format!(r#"{{"type":"system","subtype":"baude_pi_session",{grown}}}"#)
+        );
     }
 }

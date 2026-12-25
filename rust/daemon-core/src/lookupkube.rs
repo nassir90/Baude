@@ -15,7 +15,7 @@ use std::{
 
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     hostkube::kubeconfig::{KubeContext, kube_contexts},
@@ -919,7 +919,7 @@ fn run_state(o: &Workload, now: f64) -> (String, bool, Option<f64>) {
             return (say("lookup.kube_suspended", &[]), false, None);
         }
         return match seconds_since(o.status.last_schedule_time.as_deref(), now) {
-            Some(last) => (say("lookup.kube_last_ran", &[("ago", json!(fmt_age(Some(last))))]), true, Some(now - last)),
+            Some(last) => (say("lookup.kube_last_ran", &[("ago", fmt_age(Some(last)).into())]), true, Some(now - last)),
             None => (say("lookup.kube_not_run_yet", &[]), true, None),
         };
     }
@@ -931,7 +931,7 @@ fn run_state(o: &Workload, now: f64) -> (String, bool, Option<f64>) {
     if want == 0 {
         return (say("lookup.kube_scaled_to_0", &[]), false, None);
     }
-    (say("lookup.kube_ready", &[("ready", json!(ready)), ("want", json!(want))]), ready >= want, None)
+    (say("lookup.kube_ready", &[("ready", ready.into()), ("want", want.into())]), ready >= want, None)
 }
 
 #[cfg(test)]

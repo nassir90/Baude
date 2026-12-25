@@ -1309,24 +1309,15 @@ impl Chat {
 
     fn on_dialog(&mut self, d: pi::Dialog) {
         if d.method == "notify" {
-            match d
-                .message
-                .as_deref()
-                .and_then(|m| serde_json::from_str::<Notice>(m).ok())
-            {
+            let message = d.message.as_deref().unwrap_or_default();
+            match serde_json::from_str::<Notice>(message).ok() {
                 // (revert.ts's answer)
                 Some(Notice::Rewound { uuid, ok, why }) => self.rewound(uuid, ok, why),
                 // (session.ts's: what pi's added to its session, for the chat's host)
-                Some(Notice::PiSession {
-                    header,
-                    from,
-                    entries,
-                }) if self.relay => {
-                    self.system(System::BaudePiSession {
-                        header,
-                        from,
-                        entries,
-                    });
+                Some(Notice::PiSession) if self.relay => {
+                    if let Some(grown) = crate::given::parse(message.as_bytes()) {
+                        self.system(System::BaudePiSession(grown));
+                    }
                 }
                 _ => {}
             }

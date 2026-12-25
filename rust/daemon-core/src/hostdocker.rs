@@ -131,7 +131,7 @@ fn run(args: &[String], timeout: u64) -> Result<String, Fault> {
         let stderr = crate::text::decode_text(&out.stderr).map_err(Fault::plain)?;
         let said = str::trim(if !stderr.is_empty() { &stderr } else { &stdout }).to_owned();
         let said = if said.is_empty() {
-            wording::say("docker.exited", &[("code", json!(out.returncode()))])
+            wording::say("docker.exited", &[("code", out.returncode().into())])
         } else {
             said
         };
@@ -453,7 +453,7 @@ fn args_of(name: &str) -> Result<Vec<String>, String> {
         .into_iter()
         .find(|c| c.name == name)
         .map(|c| c.args)
-        .ok_or_else(|| wording::say("docker.no_such_context", &[("context", json!(name))]))
+        .ok_or_else(|| wording::say("docker.no_such_context", &[("context", name.into())]))
 }
 
 /// Why Docker can't be reached, from what docker said.
@@ -1185,7 +1185,7 @@ fn log(args: &[String], page: &str, oid: &str, tail: Option<i64>) -> Result<Stri
     if out.returncode() != 0 {
         let said = str::trim(&text);
         return Err(if said.is_empty() {
-            wording::say("docker.exited", &[("code", json!(out.returncode()))])
+            wording::say("docker.exited", &[("code", out.returncode().into())])
         } else {
             said.to_owned()
         });
@@ -1216,7 +1216,7 @@ pub(crate) fn run_command(argv: &[String], timeout: Option<f64>) -> Ran {
         Ok(out) if out.status.is_none() => {
             let seconds = timeout.round_ties_even() as i64;
             let text = tail(&out.output)
-                + &wording::say("docker.exec_timed_out", &[("seconds", json!(seconds))]);
+                + &wording::say("docker.exec_timed_out", &[("seconds", seconds.into())]);
             Ran { text, status: -9 }
         }
         Ok(out) => Ran {
@@ -1245,7 +1245,7 @@ fn act(args: &[String], page: &str, what: &str, oid: &str) -> Result<String, Str
         };
         run(&with(args, &[kind, "rm", oid]), 120).map_err(|f| f.text)?
     } else {
-        return Err(wording::say("docker.cant_do", &[("what", json!(what))]));
+        return Err(wording::say("docker.cant_do", &[("what", what.into())]));
     };
     let said = str::trim(&out);
     if !said.is_empty() {
@@ -1258,7 +1258,7 @@ fn act(args: &[String], page: &str, what: &str, oid: &str) -> Result<String, Str
     };
     Ok(wording::say(
         "docker.done",
-        &[("what", json!(what)), ("name", json!(name))],
+        &[("what", what.into()), ("name", name.into())],
     ))
 }
 

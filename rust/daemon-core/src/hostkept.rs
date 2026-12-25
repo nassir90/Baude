@@ -5,9 +5,10 @@
 //! over, to be kept where it was taken in (BaudeInternal#694: told only then, it went from every other window till
 //! then).
 
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
-use crate::{server::Server, state::Session};
+use crate::{agentmsg::Said, given, server::Server, state::Session};
 
 /// What's held for a chat: messages sent at its turn (message, uuid), to be kept where its agent takes them in, and
 /// the message its agent's writing (its id).
@@ -18,6 +19,40 @@ pub(crate) struct Kept {
     writing: Option<String>,
     /// Messages were still held at its turn's end (sent at it, never taken in): they follow it (bot::child_finished).
     pub(crate) followed: bool,
+}
+
+/// A line of a transcript, as Claude Code's own has one.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Record<'a> {
+    /// (null: none is said)
+    parent_uuid: (),
+    is_sidechain: bool,
+    #[serde(rename = "type")]
+    kind: &'a str,
+    uuid: String,
+    timestamp: String,
+    session_id: &'a str,
+    cwd: &'a str,
+    entrypoint: &'static str,
+    // (a message in Claude Code's own stream-json, any JSON, kept as it was said)
+    message: &'a Value,
+}
+
+/// A user message as a head sent it: what's kept of it.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Sent {
+    // (Claude Code's own stream-json, any JSON, kept as it was sent)
+    message: Value,
+    #[serde(deserialize_with = "given::string")]
+    uuid: Option<String>,
+}
+
+/// A message to keep: {} for none.
+// (any JSON: Claude Code's own stream-json, kept as it was said)
+fn or_empty(message: Value) -> Value {
+    if crate::state::truthy(&message) { message } else { Value::Object(Default::default()) }
 }
 
 /// A record kept in a chat's host-kept transcript (kind: user or assistant; said: a message of its user's, its uuid
@@ -37,11 +72,17 @@ pub(crate) fn keep(
         .dir
         .join("transcripts")
         .join(format!("{}.jsonl", session.session_id()));
-    let rec = json!({"parentUuid": null, "isSidechain": false, "type": kind,
-        "uuid": said.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
-        "timestamp": jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
-        "sessionId": session.session_id(), "cwd": session.meta.cwd,
-        "entrypoint": "baude-server", "message": message});
+    let rec = Record {
+        parent_uuid: (),
+        is_sidechain: false,
+        kind,
+        uuid: said.map_or_else(|| uuid::Uuid::new_v4().to_string(), str::to_owned),
+        timestamp: jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%S.000Z").to_string(),
+        session_id: session.session_id(),
+        cwd: &session.meta.cwd,
+        entrypoint: "baude-server",
+        message,
+    };
     let line = serde_json::to_string(&rec).unwrap_or_default();
     let _ = std::fs::create_dir_all(path.parent().unwrap());
     if let Ok(mut f) = std::fs::OpenOptions::new()
@@ -60,12 +101,8 @@ pub(crate) fn sent(server: &mut Server, session: &Session, value: &Value, start:
     if !session.keeps_transcript() {
         return;
     }
-    let message = value
-        .get("message")
-        .filter(|m| crate::state::truthy(m))
-        .cloned()
-        .unwrap_or(json!({}));
-    let uuid = value["uuid"].as_str().unwrap_or_default().to_owned();
+    let Sent { message, uuid } = given::read_as(value).unwrap_or_default();
+    let (message, uuid) = (or_empty(message), uuid.unwrap_or_default());
     if at_turn && !start {
         server
             .setup
@@ -82,23 +119,28 @@ pub(crate) fn sent(server: &mut Server, session: &Session, value: &Value, start:
 /// What a chat's agent said, as it's heard (before it's sent on): what was sent at its turn kept where the agent
 /// takes it in (its next message: a stream's start, or a message other than the one it's writing), its own messages
 /// kept, and at its turn's end what's still held kept, to be told once the end's sent on (after).
-// (msg: a line of the agent's own stream-json, any JSON it says)
-pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
+// (line: said as it came, any JSON: its message is kept as the agent said it)
+pub(crate) fn heard(server: &mut Server, session: &Session, said: &Said, line: &Value) {
     if !session.keeps_transcript() {
         return;
     }
     let sid = session.session_id().to_owned();
-    let kind = msg["type"].as_str().unwrap_or_default();
-    let top = msg["parent_tool_use_id"].is_null();
-    let started = (kind == "stream_event" && msg["event"]["type"] == "message_start")
-        .then(|| msg["event"]["message"].clone());
+    let kind = said.kind.as_deref().unwrap_or_default();
+    let top = said.top();
+    let id = |message: &Option<crate::agentmsg::Message>| message.as_ref().and_then(|m| m.id.clone());
+    // (a stream's start: Some(the id of the message it starts))
+    let started = said
+        .event
+        .as_ref()
+        .filter(|e| kind == "stream_event" && e.kind.as_deref() == Some("message_start"))
+        .map(|e| id(&e.message));
     let entry = server.setup.kept.entry(sid.clone()).or_default();
     let steers = crate::sessions::steers(session.meta.model.as_deref());
     if !entry.queued.is_empty()
         && top
         && steers
         && (started.is_some()
-            || kind == "assistant" && msg["message"]["id"].as_str() != entry.writing.as_deref())
+            || kind == "assistant" && id(&said.message) != entry.writing)
     {
         let taken = std::mem::take(&mut entry.queued);
         for (message, said) in taken {
@@ -107,14 +149,10 @@ pub(crate) fn heard(server: &mut Server, session: &Session, msg: &Value) {
     }
     let entry = server.setup.kept.entry(sid.clone()).or_default();
     if let Some(started) = started.filter(|_| top) {
-        entry.writing = started["id"].as_str().map(str::to_owned);
+        entry.writing = started;
     }
     if matches!(kind, "assistant" | "user") && top {
-        let message = msg
-            .get("message")
-            .filter(|m| crate::state::truthy(m))
-            .cloned()
-            .unwrap_or(json!({}));
+        let message = or_empty(line.get("message").cloned().unwrap_or_default());
         keep(server, session, kind, &message, None);
     }
     if kind == "result" {
@@ -136,5 +174,31 @@ pub(crate) fn after(server: &mut Server, session: &Session) {
     };
     for (message, said) in std::mem::take(&mut entry.queued) {
         keep(server, session, "user", &message, Some(&said));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kept_line_is_as_claude_codes() {
+        let message = serde_json::json!({"role": "user", "content": "hi", "n": 1.5});
+        let record = Record {
+            parent_uuid: (),
+            is_sidechain: false,
+            kind: "user",
+            uuid: "u1".into(),
+            timestamp: "2026-12-25T10:00:00.000Z".into(),
+            session_id: "s1",
+            cwd: "/w",
+            entrypoint: "baude-server",
+            message: &message,
+        };
+        assert_eq!(
+            serde_json::to_string(&record).unwrap(),
+            r#"{"parentUuid":null,"isSidechain":false,"type":"user","uuid":"u1","timestamp":"2026-12-25T10:00:00.000Z","sessionId":"s1","cwd":"/w","entrypoint":"baude-server","message":{"role":"user","content":"hi","n":1.5}}"#
+        );
+        assert_eq!(or_empty(Value::Null), serde_json::json!({}));
     }
 }

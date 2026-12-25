@@ -13,7 +13,7 @@ use std::{
 
 use baude_wire::types as wire;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
     server::{Host, Server},
@@ -666,7 +666,7 @@ async fn decide_run(host: &Host, asked: &wire::Decide) -> Result<wire::Decided, 
             };
             return Ok(unavailable(&which, &here, why));
         };
-        let at = |e: &str| [("name", json!(entry.name)), ("host", json!(here)), ("why", json!(e))];
+        let at = |e: &str| [("name", (&entry.name).into()), ("host", (&here).into()), ("why", e.into())];
         match deciders.decide(&entry, &asked) {
             Ok(got) => Ok(wire::Decided { decider: Some(entry.name.clone()), host: Some(here.clone()), ..got }),
             Err(Failed::Unavailable(e)) => {

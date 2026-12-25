@@ -780,3 +780,41 @@ fn what_holds_a_restart_is_named_only_to_who_may_see_it() {
     restart(&mut member, &named);
     restart(&mut changes, &named);
 }
+
+/// An ask revised through the mesh, its picture a file of the host's (BaudeInternal#771): it isn't read. (Raising one
+/// for another host's chat is refused whatever's in it.)
+#[test]
+fn a_members_ask_shows_no_file_of_the_host() {
+    let lab = Lab::new();
+    lab.host("a", false);
+    let (chat, state) = ("11111111-1111-4111-8111-111111111111", lab.home("b").join("state"));
+    fs::create_dir_all(state.join("sessions")).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::write(state.join(format!("sessions/{chat}.json")), json!({"id": chat}).to_string()).unwrap();
+    lab.host("b", false);
+    lab.link("a", "b");
+    let file = lab.home("b").join("dot.png");
+    fs::write(&file, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0").unwrap();
+    let b = lab.id("b");
+    let rule = json!({"op": "access_set", "capability": "manage_write", "rule": {"who": "chosen", "members": [lab.id("a")]}, "req": 5});
+    assert_ne!(lab.ask("b", None, &rule).unwrap()["op"], "error");
+    let raise = json!({"op": "inbox_raise", "req": 1, "session": chat, "body": "Which?", "buttons": [{"label": "OK"}]});
+    // (by the chat's own tools, on b)
+    let mut own = UnixStream::connect(lab.socket("b")).unwrap();
+    own.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+    writeln!(own, "{}\n{raise}", json!({"op": "hello", "client": "tool", "version": 57, "as": chat, "req": 0})).unwrap();
+    let raised = BufReader::new(own).lines().map(|l| serde_json::from_str::<Value>(&l.unwrap()).unwrap()).find(|got| got["req"] == 1).unwrap();
+    assert_eq!(raised["op"], "inbox_raised", "{raised}");
+    let refused = lab.ask("a", Some(&b), &raise).unwrap();
+    assert_eq!(refused["code"], "access_denied", "{refused}");
+    let revise = |picture: Value| {
+        lab.ask("a", Some(&b), &json!({"op": "inbox_revise", "req": 1, "ask": raised["ask"], "pictures": [picture]})).unwrap()
+    };
+    let refused = revise(json!({"name": "dot.png", "path": file}));
+    println!("{refused}");
+    assert!(refused["op"] == "error" && refused["error"].as_str().unwrap().contains("dot.png"), "{refused}");
+    assert!(!state.join("incoming").exists() && !state.join("inbox/pictures").exists());
+    // (its bytes, which it has itself, it may give)
+    let given = revise(json!({"name": "dot.png", "data": "iVBORw0KGgoAAAANSUhEUgAAAAIAAAADCAYAAAA="}));
+    assert_eq!(given["op"], "inbox_raised", "{given}");
+}

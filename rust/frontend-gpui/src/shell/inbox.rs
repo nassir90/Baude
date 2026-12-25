@@ -1961,7 +1961,10 @@ impl Shell {
                     Err(_) => return None,
                 }
             };
-            tokio::task::spawn_blocking(move || make_looping(&video, drawn).ok().map(drop)).await.ok().flatten()
+            // (a thread of its own, not one the runtime waits for as the app quits: it may be waiting for a host that's away)
+            let (say, made) = tokio::sync::oneshot::channel();
+            std::thread::spawn(move || say.send(make_looping(&video, drawn).ok().map(drop)));
+            made.await.ok().flatten()
         });
         cx.spawn(async move |weak, cx| {
             let done = matches!(task.await, Ok(Some(_)));

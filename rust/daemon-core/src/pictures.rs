@@ -80,9 +80,9 @@ impl<'a> Given<'a> {
         match self {
             Self::Bytes(data, _) => crate::state::write_strict(path, data, None),
             Self::Copied(copy) => fs::hard_link(&copy.at, path).or_else(|e| {
-                // (a disk with no hard links; not one there already)
+                // (a disk with no hard links: the copy itself, in the same folder of the host's; not over one there already)
                 if path.exists() { return Err(e); }
-                fs::copy(&copy.at, path).map(drop).inspect_err(|_| drop(fs::remove_file(path)))
+                fs::rename(&copy.at, path)
             }),
         }
     }
@@ -91,19 +91,21 @@ impl<'a> Given<'a> {
 /// The files a request's pictures are given as, copied off the lock before it's taken (Server.copied): none of another
 /// host's request.
 pub(crate) async fn copied(host: &Host, conn: u64, request: &Request) {
-    let pictures = match request {
-        Request::InboxRaise(r) => r.pictures.as_ref().and_then(Option::as_ref),
-        Request::InboxRevise(r) => r.pictures.as_ref().and_then(Option::as_ref),
-        Request::TaskReport(r) => r.pictures.as_ref(),
-        _ => None,
+    let (pictures, most) = match request {
+        Request::InboxRaise(r) => (r.pictures.as_ref().and_then(Option::as_ref), crate::inbox::PICTURES_MAX),
+        Request::InboxRevise(r) => (r.pictures.as_ref().and_then(Option::as_ref), crate::inbox::PICTURES_MAX),
+        Request::TaskReport(r) => (r.pictures.as_ref(), crate::tasks::PICTURES_KEPT),
+        _ => return,
     };
     let given: Vec<(String, String)> = pictures.into_iter().flatten().filter_map(|p| Some((p.path.clone()?, p.name.clone()))).collect();
-    if given.is_empty() {
+    // (more than are taken: refused as it's looked at, none copied for that)
+    if given.is_empty() || pictures.is_some_and(|p| p.len() > most) {
         return;
     }
     let (into, name) = {
         let server = host.lock().unwrap();
-        if server.connections.get(&conn).is_none_or(|c| c.origin.is_some()) {
+        // (a chat's own tools are on this host, whoever started the chat)
+        if !server.connections.contains_key(&conn) || crate::inbox::tunneled(&server, conn) {
             return;
         }
         (folder(&server.dir), server.name().to_owned())

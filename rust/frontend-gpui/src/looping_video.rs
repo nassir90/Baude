@@ -169,7 +169,10 @@ pub fn make_looping(video: &Media, out: PathBuf) -> Result<PathBuf, String> {
     if out.is_file() {
         return Ok(out);
     }
-    let part = out.with_extension("gif.part");
+    // (a name of its own: another window may be making it too)
+    static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let made = MADE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let part = out.with_extension(format!("gif.{}-{made}.part", std::process::id()));
     // (each frame written as it's decoded, never all of them held at once; a half-written one taken away)
     let written = (|| -> Result<usize, String> {
         let file = File::create(&part).map_err(|e| e.to_string())?;

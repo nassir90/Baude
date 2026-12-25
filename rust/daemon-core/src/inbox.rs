@@ -36,7 +36,7 @@ const BODY_MAX: usize = 200_000;
 const TITLE_MAX: usize = 200;
 const BUTTONS_MAX: usize = 30;
 const LABEL_MAX: usize = 200;
-const PICTURES_MAX: usize = 24;
+pub(crate) const PICTURES_MAX: usize = 24;
 const ATTACHMENTS_MOST: usize = 10;
 const ATTACHMENT_MAX: usize = 10_000_000;
 const FRESH: Duration = Duration::from_secs(120);
@@ -943,7 +943,7 @@ fn has_task(server: &Server, conn: u64) -> bool {
 }
 
 /// A connection come through the mesh, not a chat's own tools judged as its starter.
-fn tunneled(server: &Server, conn: u64) -> bool {
+pub(crate) fn tunneled(server: &Server, conn: u64) -> bool {
     server
         .connections
         .get(&conn)

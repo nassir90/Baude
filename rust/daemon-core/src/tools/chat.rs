@@ -121,6 +121,11 @@ fn pictures<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Vec<Picture
     }
 }
 
+/// How long an ask's raising is waited for, in seconds: a file its host copies takes as long as it takes.
+fn patience(pictures: Option<&[wire::InboxPictureData]>) -> f64 {
+    if pictures.into_iter().flatten().any(|p| p.path.is_some()) { 3600.0 } else { 60.0 }
+}
+
 /// An ask's fields as raise and revise send them.
 #[derive(Default)]
 struct AskFields {
@@ -358,6 +363,7 @@ impl Chat {
         let me = self.mine()?.to_owned();
         let wait_s = a.wait_s;
         let f = self.ask_fields(a)?;
+        let patience = patience(f.pictures.as_deref());
         let got: wire::InboxRaised = self.mesh.request_as(
             &self.mesh.local,
             wire::InboxRaise {
@@ -369,7 +375,7 @@ impl Chat {
                 pictures: f.pictures.map(Some),
                 ..Default::default()
             },
-            60.0,
+            patience,
         )?;
         let raised = AskSaid {
             version: Some(Some(got.version)),
@@ -386,6 +392,7 @@ impl Chat {
         self.mine()?;
         let ask = a.ask.clone().ok_or_else(|| Error::key("ask"))?;
         let f = self.ask_fields(a)?;
+        let patience = patience(f.pictures.as_deref());
         let got: wire::InboxRaised = self.mesh.request_as(
             &self.mesh.local,
             wire::InboxRevise {
@@ -397,7 +404,7 @@ impl Chat {
                 pictures: f.pictures.map(Some),
                 ..Default::default()
             },
-            60.0,
+            patience,
         )?;
         Ok(AskSaid {
             version: Some(Some(got.version)),

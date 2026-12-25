@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A picture or video given with an ask (inbox_raise, inbox_revise) or a task's report: its bytes, or a file on the host itself to copy it from.",
+  "description": "A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes, or a file on the host itself to copy it from.",
   "properties": {
     "name": {
       "type": "string",

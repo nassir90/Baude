@@ -415,11 +415,13 @@ object Inbox {
 
     fun fetch(host: String, id: String, version: Int, name: String) {
         val k = "${key(host, id)}/$version/$name"
-        if (k in pictures || k in fetching || failed[k] == true) return
+        // (a video whose file the phone has cleared away since is fetched again)
+        if (pictures[k]?.let { it.file?.isFile != false } == true || k in fetching || failed[k] == true) return
         fetching.add(k)
         fetches.launch {
             val got = try { fetched(host, id, version, name, k) } catch (_: java.io.IOException) { null } // (no room for it here)
             fetching.remove(k)
+            if (got != null) tries.remove(k)
             when {
                 got == null -> fetchFailed(k) { fetch(host, id, version, name) }
                 got.isVideo -> keep(k, got)
@@ -453,6 +455,8 @@ object Inbox {
             val done = size == null || at + data.size >= size
             if (mime == "video/mp4") {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    // (cleared away amid it, by a phone short of room: begun again)
+                    if (part.length() != at) { part.delete(); throw java.io.IOException("not all kept") }
                     java.io.FileOutputStream(part, true).use { it.write(data) }
                     if (done && !part.renameTo(file)) throw java.io.IOException("not kept")
                 }
@@ -462,6 +466,7 @@ object Inbox {
                 if (done) return AskPicture(null, bytes.toByteArray(), mime)
             }
             at += data.size
+            tries.remove(k) // (it's coming: only a stretch with none of it is given up on)
         }
     }
 

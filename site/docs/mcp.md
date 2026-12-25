@@ -3808,7 +3808,7 @@ One of an ask's version's pictures, as it's listed: its bytes are fetched by its
 
 #### InboxPictureData
 
-A picture or video given with an ask (inbox_raise, inbox_revise) or a task's report: its bytes, or a file on the host itself to copy it from.
+A picture or video given with an ask (inbox_raise, inbox_revise), or a picture with a task's report: its bytes, or a file on the host itself to copy it from.
 
 | Field | Type | Required | What it is |
 |---|---|---|---|

@@ -26,6 +26,10 @@ use crate::{
 };
 
 /// A Markdown picture, ![alt](name), as a task's ask names one of its pictures.
+/// The pictures being fetched to be kept, by where they're kept (Client::keep_inbox_picture): one at a time each.
+#[cfg(not(target_arch = "wasm32"))]
+static FETCHING: std::sync::Mutex<BTreeMap<std::path::PathBuf, std::sync::Arc<tokio::sync::Mutex<()>>>> = std::sync::Mutex::new(BTreeMap::new());
+
 static IMAGE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"!\[([^\]]*)\]\(([^)\s]+)\)").expect("a regex"));
 
@@ -420,7 +424,7 @@ impl Client {
     }
 
     /// One of an ask's pictures (its version n, 1 the first), from `at` on, a part at a time, each given to `keep` as it
-    /// comes: a video's never held whole.
+    /// comes: a video's never held whole. How big all of it is.
     async fn inbox_picture_parts(
         &self,
         ask: &str,
@@ -428,7 +432,7 @@ impl Client {
         name: &str,
         mut at: u64,
         mut keep: impl FnMut(Vec<u8>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+    ) -> Result<u64, Error> {
         loop {
             let (data, size) = self.inbox_picture_part(ask, version, name, at, PICTURE_PART).await?;
             let come = data.len() as u64;
@@ -436,8 +440,10 @@ impl Client {
             let data = if size.is_none() { data.get(at as usize..).unwrap_or_default().to_vec() } else { data };
             at += come;
             keep(data)?;
-            if come == 0 || size.is_none_or(|size| at >= size) {
-                return Ok(());
+            match size {
+                None => return Ok(come),
+                Some(size) if come == 0 || at >= size => return Ok(size),
+                Some(_) => {}
             }
         }
     }
@@ -458,11 +464,25 @@ impl Client {
     /// for again, from what came of it.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn keep_inbox_picture(&self, host: &str, ask: &str, version: usize, name: &str) -> Result<(), Error> {
+        self.keep_picture_at(kept_picture(host, ask, version, name), ask, version, name).await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    async fn keep_picture_at(&self, path: std::path::PathBuf, ask: &str, version: usize, name: &str) -> Result<(), Error> {
         use std::io::Write as _;
-        let path = kept_picture(host, ask, version, name);
         let io = |why: std::io::Error| Error::Frame(why.to_string());
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
+        }
+        // (another window of this app may be fetching it: waited for, then it's here)
+        let fetching = {
+            let mut all = FETCHING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            all.retain(|_, one| std::sync::Arc::strong_count(one) > 1);
+            std::sync::Arc::clone(all.entry(path.clone()).or_default())
+        };
+        let _fetching = fetching.lock().await;
+        if path.is_file() {
+            return Ok(());
         }
         let mut part = path.clone().into_os_string();
         // (this program's own: another may be fetching the same one)
@@ -470,8 +490,13 @@ impl Client {
         let part = std::path::PathBuf::from(part);
         let mut file = std::fs::OpenOptions::new().append(true).create(true).open(&part).map_err(io)?;
         let had = file.metadata().map_err(io)?.len();
-        self.inbox_picture_parts(ask, version, name, had, |data| file.write_all(&data).map_err(io)).await?;
+        let size = self.inbox_picture_parts(ask, version, name, had, |data| file.write_all(&data).map_err(io)).await?;
         drop(file);
+        if std::fs::metadata(&part).map_err(io)?.len() != size {
+            // (what was here wasn't the start of it: begun again when next asked for)
+            std::fs::remove_file(&part).map_err(io)?;
+            return Err(Error::Frame(format!("{name}: not all of it came")));
+        }
         std::fs::rename(&part, &path).map_err(io)
     }
 
@@ -730,5 +755,84 @@ mod picture_tests {
                 None,
             ]
         );
+    }
+
+    /// A host with one picture: in parts as asked for, its connection gone after `cut` answers.
+    #[cfg(unix)]
+    async fn picture_host(dir: &std::path::Path, picture: Vec<u8>, mut cut: usize) -> std::sync::Arc<std::sync::Mutex<Vec<i64>>> {
+        use futures_util::{SinkExt as _, StreamExt as _};
+        use tokio_util::codec::{Framed, LinesCodec};
+        let listener = tokio::net::UnixListener::bind(dir.join("host.sock")).unwrap();
+        let asked = std::sync::Arc::<std::sync::Mutex<Vec<i64>>>::default();
+        let offsets = asked.clone();
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = listener.accept().await {
+                let mut lines = Framed::new(socket, LinesCodec::new());
+                while let Some(Ok(line)) = lines.next().await {
+                    let asked: serde_json::Value = serde_json::from_str(&line).unwrap();
+                    let mut answer = match asked["op"].as_str() {
+                        Some("hello") => serde_json::json!({"op": "hello", "server": {"id": "studio"}}),
+                        Some("inbox_picture") => {
+                            let (at, most) = (asked["offset"].as_i64().unwrap(), asked["limit"].as_i64().unwrap() as usize);
+                            offsets.lock().unwrap().push(at);
+                            let part = &picture[(at as usize).min(picture.len())..(at as usize + most).min(picture.len())];
+                            serde_json::json!({"op": "inbox_picture_data", "mime": "image/png", "size": picture.len(),
+                                "data": base64::engine::general_purpose::STANDARD.encode(part)})
+                        }
+                        _ => continue,
+                    };
+                    answer["req"] = asked["req"].clone();
+                    if answer["op"] == "inbox_picture_data" {
+                        cut = cut.wrapping_sub(1);
+                        if cut == 0 { break; }
+                        // (long enough for two askers' parts to come in turn)
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    lines.send(answer.to_string()).await.unwrap();
+                }
+            }
+        });
+        asked
+    }
+
+    #[cfg(unix)]
+    async fn picture_client(dir: &std::path::Path) -> crate::connection::Connection {
+        crate::connection::Connection::connect(&crate::connection::Endpoint::Unix(dir.join("host.sock")), &crate::connection::Identity::default()).await.unwrap()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_windows_after_one_picture_keep_it_whole() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let picture: Vec<u8> = (0..3_500_000).map(|n| (n * 31 % 251) as u8).collect();
+        let asked = picture_host(dir.path(), picture.clone(), 0).await;
+        let link = picture_client(dir.path()).await;
+        let kept = dir.path().join("room.png");
+        let keep = || link.client.keep_picture_at(kept.clone(), "a", 1, "room.png");
+        let (one, other) = tokio::join!(keep(), keep());
+        assert!(one.is_ok() && other.is_ok());
+        assert!(std::fs::read(&kept).unwrap() == picture);
+        assert_eq!(asked.lock().unwrap().len(), 4, "fetched once");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_picture_cut_short_goes_on_and_one_that_doesnt_fit_begins_again() {
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let picture: Vec<u8> = (0..3_500_000).map(|n| (n * 31 % 251) as u8).collect();
+        let asked = picture_host(dir.path(), picture.clone(), 3).await;
+        let kept = dir.path().join("room.png");
+        assert!(picture_client(dir.path()).await.client.keep_picture_at(kept.clone(), "a", 1, "room.png").await.is_err());
+        let link = picture_client(dir.path()).await;
+        let keep = || link.client.keep_picture_at(kept.clone(), "a", 1, "room.png");
+        keep().await.unwrap();
+        assert!(std::fs::read(&kept).unwrap() == picture);
+        assert_eq!(*asked.lock().unwrap(), [0, PICTURE_PART as i64, 2 * PICTURE_PART as i64, 2 * PICTURE_PART as i64, 3 * PICTURE_PART as i64]);
+        // (more here than there is of it: something else's)
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::write(dir.path().join(format!("room.png.{}.part", std::process::id())), vec![1; 4_000_000]).unwrap();
+        assert!(keep().await.is_err() && !kept.exists());
+        keep().await.unwrap();
+        assert!(std::fs::read(&kept).unwrap() == picture);
     }
 }

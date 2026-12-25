@@ -787,7 +787,7 @@ mod tests {
     #[tokio::test]
     async fn a_host_that_stays_gone_is_nothing_to_open() {
         let source = OnHost { client: || None, session: String::new(), path: "/a/film.mp4".into() };
-        let opened = Stream::open_within(AGAIN * 2, AHEAD, source, Path::new("/a/film.mp4"), "Desk").await;
+        let opened = Stream::open_within(AGAIN * 2, AHEAD, u64::MAX, source, Path::new("/a/film.mp4"), "Desk").await;
         assert_eq!(opened.err(), Some(Trouble::Away));
     }
 }

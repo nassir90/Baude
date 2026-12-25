@@ -1261,9 +1261,9 @@ pub trait HostPagesOps: HostPagesHost {
         if let Some(note) = &card.note {
             col = col.child(div().opacity(0.6).child(note.clone()));
         }
-        let mut buttons = kit::row().gap(px(6.));
+        let mut buttons = vec![];
         if card.again {
-            buttons = buttons.child(
+            buttons.push(
                 kit::dialog_suggested("signin-again", say("common.try_again", &[])).on_click(
                     cx.listener(|this, _, _, cx| {
                         this.form_submit(cx)
@@ -1272,7 +1272,7 @@ pub trait HostPagesOps: HostPagesHost {
             );
         }
         if card.codex && card.device {
-            buttons = buttons.child(
+            buttons.push(
                 kit::dialog_button("signin-device", say("subscriptions.device_instead", &[]))
                     .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(SubDialog::Account(f)) = this.hp().sub_dialog.as_ref() {
@@ -1286,8 +1286,9 @@ pub trait HostPagesOps: HostPagesHost {
                     })),
             );
         }
-        buttons = buttons.children(cancel);
-        col.child(buttons).into_any_element()
+        buttons.extend(cancel);
+        // (no empty row under the box's, where it has every button)
+        col.when(!buttons.is_empty(), |c| c.child(kit::row().gap(px(6.)).children(buttons))).into_any_element()
     }
 
     fn form_submit(&mut self, cx: &mut Context<Self>) {

@@ -689,6 +689,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     }
     let sid = new_id();
     let prompt = s.prompt.clone().unwrap_or_default();
+    let forked = origin.is_some();
     let parent = origin.or_else(|| spawned_by.as_deref().and_then(|p| server.sessions.get(p)));
     // (a chat another started works as that one would, as anything it does its parent could have done: its mode
     // unless it asks for another, no stronger than its parent's; its parent's always-allowed tools; its folder
@@ -715,9 +716,13 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     } else {
         requested
     };
-    let profiles = parent.map(|p| p.meta.profiles.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| {
+    let mut profiles = parent.map(|p| p.meta.profiles.clone()).filter(|p| !p.is_empty()).unwrap_or_else(|| {
         ["claude", "codex", "antigravity"].into_iter().map(|p| (p.to_owned(), String::new())).collect()
     });
+    if !forked && let Some(p) = parent {
+        // (picked for the chat that starts it, in the turn that does; a fork's conversation is still with the ones before)
+        profiles.extend(p.meta.profiles_next.clone());
+    }
     let number = |n: &Option<serde_json::Number>| n.as_ref().and_then(serde_json::Number::as_f64);
     let mut meta = SessionMeta {
         id: sid.clone(),
@@ -1911,8 +1916,21 @@ fn trash_in(path: &Path, base: &Path, mac: PathBuf) -> io::Result<PathBuf> {
 }
 
 fn needs_launch(server: &Server, session: &Session) -> bool {
-    session.process.as_ref().is_none_or(|proc| proc.stopping)
-        || (session.tools_changed && !bot::at_work(server, session, 0))
+    if session.process.as_ref().is_none_or(|proc| proc.stopping) {
+        return true;
+    }
+    !owes_turn(session)
+        && (session.tools_changed && !bot::at_work(server, session, 0)
+            || !session.busy && (session.login_changed || crate::accounts::unsettled(&session.meta)))
+}
+
+/// How long an agent has, once its turn's over, to begin one on a message sent at that turn: none begun, it took the
+/// message into the turn.
+const FOLLOWS_S: f64 = 10.0;
+
+/// Whether an agent between turns may still have a message of the chat's to answer: another started now would lose it.
+pub(crate) fn owes_turn(session: &Session) -> bool {
+    !session.busy && session.followed_at.is_some_and(|at| now() - at < FOLLOWS_S)
 }
 
 fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
@@ -1926,7 +1944,10 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         if let Some(proc) = &mut session.process {
             proc.stop(true, true);
         }
+        // (what its background work asks goes with it)
+        asks_gone(server, session);
     }
+    crate::accounts::settle(server, session).map_err(invalid)?;
     apply_safer_mode(session);
     if cancel_incompatible_mode(server, session) {
         session.save(&server.dir)?;
@@ -2003,6 +2024,9 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
         agent
     });
     session.tools_changed = false;
+    session.login_changed = false;
+    session.followed_at = None;
+    session.queue_due = false;
     crate::accounts::agent_started(server, session);
     server
         .updated
@@ -2148,6 +2172,8 @@ fn input(
             let at_turn = session.busy;
             desktop_ready(server, session)?;
             ensure(server, session)?;
+            // (behind one its agent's still to answer: owes_turn)
+            let owed = owes_turn(session);
             if let Some(given) = &given {
                 took(&mut session.meta, given);
             }
@@ -2188,7 +2214,7 @@ fn input(
             session.process.as_ref().unwrap().send(value.clone());
             // (a chat whose transcript the host keeps: kept in it, or held till it's taken in: hostkept.rs)
             crate::hostkept::sent(server, session, &value, start, at_turn);
-            if at_turn && !session.keeps_transcript() {
+            if (at_turn || owed) && !session.keeps_transcript() {
                 session.sent_at_turn = true; // (claude's own to take into the turn, or after it)
             }
             // (told those attached at once, held or not: BaudeInternal#694)
@@ -2691,17 +2717,33 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                             .kept
                             .get_mut(&sid)
                             .is_some_and(|k| std::mem::take(&mut k.followed));
+                    session.followed_at = followed.then(now);
                     crate::bot::child_finished(server, &mut session, followed);
                     let held = std::mem::take(&mut session.queue_held);
                     session.queue_left = held && queued(&session);
+                    // (an account picked meanwhile: this agent's done, and gone before the chat's carried there, so all
+                    // it wrote is. One with work of its own going on is left to that till the chat's next message.)
+                    if crate::accounts::unsettled(&session.meta)
+                        && !owes_turn(&session)
+                        && !crate::bot::at_work(server, &session, 0)
+                        && let Some(proc) = session.process.as_mut().filter(|p| !p.stopping)
+                    {
+                        proc.stop(true, true);
+                    }
                     if !held
                         && !session.busy
                         && !server.stopped
                         && session.deleting.is_none()
-                        && session.process.as_ref().is_some_and(|p| !p.stopping)
+                        && !session.meta.archived
                         && queued(&session)
                     {
-                        wait_or_send(server, &mut session);
+                        let going = session.process.as_ref().is_some_and(|p| !p.stopping);
+                        if going && !(owes_turn(&session) && crate::accounts::unsettled(&session.meta)) {
+                            wait_or_send(server, &mut session);
+                        } else {
+                            // (as its agent's gone, or has answered what it was sent at the turn: waits_paused)
+                            session.queue_due = true;
+                        }
                     }
                 }
             }
@@ -2783,7 +2825,8 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 };
                 server.session_event(&session, exited, true, None);
             }
-            if at_turn && !server.stopped && session.deleting.is_none() {
+            let due = std::mem::take(&mut session.queue_due);
+            if (at_turn || due) && !server.stopped && session.deleting.is_none() {
                 // (its turn over, stopped outright: what was queued at it sent now)
                 let held = std::mem::take(&mut session.queue_held);
                 session.queue_left = held && queued(&session);
@@ -3656,7 +3699,8 @@ fn wait_or_send(server: &mut Server, session: &mut Session) {
 /// The idle watch also notices mode and access changes. Recheck only
 /// queues previously held for access, leaving deliberately stopped turns alone.
 fn waits_paused(server: &Server, s: &Session) -> bool {
-    if (!s.meta.queue_paused && s.queue_access_held.is_empty()) || s.busy || s.deleting.is_some()
+    let due = s.queue_due && !owes_turn(s) && s.process.as_ref().is_some_and(|p| !p.stopping);
+    if (!s.meta.queue_paused && s.queue_access_held.is_empty() && !due) || s.busy || s.deleting.is_some()
         || s.queue_left || s.queue_held || s.meta.archived
     {
         return false;
@@ -3664,7 +3708,7 @@ fn waits_paused(server: &Server, s: &Session) -> bool {
     // A permitted message restored after a failed launch is not a reason
     // to retry. Wait for a previously held writer to regain access.
     s.meta.queue.as_ref().is_some_and(|q| q.turns.iter().any(|t| {
-        (s.meta.queue_paused || s.queue_access_held.contains(&t.id))
+        (due || s.meta.queue_paused || s.queue_access_held.contains(&t.id))
             && agent_access::queue_access(server, s, &t.id).is_ok()
     }))
 }

@@ -176,10 +176,11 @@ object Meta {
         val o = try {
             JSONObject(file().readText())
         } catch (_: Exception) {
-            return
+            null
         }
-        load(o)
-        host.value?.let { h ->
+        if (o != null) load(o)
+        chat.draft.value = Queue.takeMeta() // (what's written in its box)
+        if (o != null) host.value?.let { h ->
             listen(h)
             if (started && Mesh.conn(h)?.state == "up") reattach(h)
         }

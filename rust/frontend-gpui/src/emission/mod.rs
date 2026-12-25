@@ -291,7 +291,7 @@ pub fn run(launch: Launch) -> ExitCode {
         use gtk3::prelude::GtkSettingsExt;
         settings.set_gtk_font_name(Some(&format!("{family} {}", px * 72. / 96.)));
     }
-    gpui_platform::application()
+    crate::app_window::application()
         .with_assets(Assets)
         .run(move |cx: &mut App| {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)

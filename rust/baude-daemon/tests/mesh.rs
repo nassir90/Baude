@@ -511,7 +511,7 @@ fn a_members_ask_shows_no_file_of_the_host() {
     lab.host("a", false);
     let (chat, state) = ("11111111-1111-4111-8111-111111111111", lab.home("b").join("state"));
     fs::create_dir_all(state.join("sessions")).unwrap();
-    fs::set_permissions(&state, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&state, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     fs::write(state.join(format!("sessions/{chat}.json")), json!({"id": chat}).to_string()).unwrap();
     lab.host("b", false);
     lab.link("a", "b");

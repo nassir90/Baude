@@ -126,8 +126,10 @@ fun CodeBlock(code: String, lang: String = "", syntax: String? = lang.ifBlank { 
                                 else -> Color.Transparent
                             }
                             val lineSpans = spans.getOrElse(i) { emptyList() }
-                            Text(styled(line, lineSpans, c, dark), style = Type.mono, color = c.fg,
-                                softWrap = wrap, modifier = Modifier.fillMaxWidth().background(back).padding(horizontal = 8.dp))
+                            Found(styled(line, lineSpans, c, dark)) { shown, spot, laid ->
+                                Text(shown, style = Type.mono, color = c.fg, softWrap = wrap, onTextLayout = laid,
+                                    modifier = Modifier.fillMaxWidth().background(back).padding(horizontal = 8.dp).then(spot))
+                            }
                         }
                     }
                 }
@@ -140,9 +142,11 @@ fun CodeBlock(code: String, lang: String = "", syntax: String? = lang.ifBlank { 
                 val end = if (wrap) cornerDp else 8.dp
                 // (one line scrolling sideways: its scroller stops short of the corner, so the line never runs under it)
                 val clear = if (single && !wrap) Modifier.padding(end = cornerDp) else Modifier
-                Text(text, style = Type.mono, color = c.fg, softWrap = wrap,
-                    modifier = Modifier.then(if (wrap) Modifier.fillMaxWidth() else clear.horizontalScroll(rememberScrollState()))
-                        .padding(start = 8.dp, end = maxOf(end, 8.dp), top = 6.dp, bottom = 6.dp))
+                Found(text) { shown, spot, laid ->
+                    Text(shown, style = Type.mono, color = c.fg, softWrap = wrap, onTextLayout = laid,
+                        modifier = Modifier.then(if (wrap) Modifier.fillMaxWidth() else clear.horizontalScroll(rememberScrollState()))
+                            .padding(start = 8.dp, end = maxOf(end, 8.dp), top = 6.dp, bottom = 6.dp).then(spot))
+                }
             }
         }
         val tag = syntax.orEmpty().ifBlank { lang }

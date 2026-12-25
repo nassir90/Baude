@@ -106,9 +106,19 @@ pub(crate) struct Head {
     pub session: Option<String>,
 }
 
+/// An error reply's words, of one with a field this version doesn't know the value of (a newer host's code).
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Refusal {
+    #[serde(deserialize_with = "args::text")]
+    error: Option<String>,
+    #[serde(deserialize_with = "args::text")]
+    detail: Option<String>,
+}
+
 impl Line {
     /// (a line of the host's, any op: any JSON, read by its op)
-    fn of(raw: Value) -> Option<Line> {
+    pub fn of(raw: Value) -> Option<Line> {
         let head = Head::deserialize(&raw).ok()?;
         Some(Line { head, raw })
     }
@@ -123,10 +133,19 @@ impl Line {
             .map_err(|e| Error::value(format!("the host's answer wasn't as expected: {e}")))
     }
 
+    /// The message as M, if that's what its op says it is (and its fields are M's).
+    pub fn msg<M: baude_wire::Message>(&self) -> Option<M> {
+        if self.is(M::OP) { M::deserialize(&self.raw).ok() } else { None }
+    }
+
     /// The error it says, if it's an error reply.
     pub fn error(&self) -> Option<wire::Error> {
-        self.is("error")
-            .then(|| self.as_::<wire::Error>().unwrap_or_default())
+        self.is("error").then(|| {
+            self.as_::<wire::Error>().unwrap_or_else(|_| {
+                let said = Refusal::deserialize(&self.raw).unwrap_or_default();
+                wire::Error { error: said.error.unwrap_or_default(), detail: said.detail, ..Default::default() }
+            })
+        })
     }
 
     /// What an error reply says, as a person reads it (nothing for any other message).
@@ -146,18 +165,6 @@ pub(crate) fn said_of(e: &wire::Error) -> String {
         .into_iter()
         .flatten()
         .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(": ")
-}
-
-/// said_of for a reply held as JSON, by the host's own relays outside these tools (any reply: its error and detail
-/// read as they are, a non-string said as JSON).
-/// (a line of the host's, any op: any JSON, read by its op)
-pub(crate) fn said(reply: &Value) -> String {
-    ["error", "detail"]
-        .iter()
-        .filter(|k| crate::state::truthy(&reply[**k]))
-        .map(|k| crate::text::str_of(&reply[*k]))
         .collect::<Vec<_>>()
         .join(": ")
 }

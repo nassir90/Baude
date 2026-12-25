@@ -1,17 +1,24 @@
-//! A command drawn in the code's colours: a process's title, its
-//! command on its page. Light or dark as the theme is.
+//! Code in its language's colours: what each piece of it is (a syntax.* token), and that token's colour in light or
+//! dark. A head that styles by token (the web) takes the first, one that draws colours the second.
 
 use std::sync::OnceLock;
 
-use syntect::{easy::HighlightLines, highlighting::Theme, parsing::SyntaxSet};
+use syntect::{easy::HighlightLines, highlighting::{Color, Theme}, parsing::SyntaxSet};
 
-fn sets() -> &'static (SyntaxSet, [Theme; 2]) {
-    static SETS: OnceLock<(SyntaxSet, [Theme; 2])> = OnceLock::new();
-    SETS.get_or_init(|| (SyntaxSet::load_defaults_newlines(), [from_tokens("light"), from_tokens("dark")]))
+/// Plain text's colour in `by_token`'s theme, where every other's red is its token's place in SCOPES.
+const PLAIN: Color = Color { r: 0xff, g: 0, b: 0, a: 0xff };
+
+fn sets() -> &'static (SyntaxSet, Theme) {
+    static SETS: OnceLock<(SyntaxSet, Theme)> = OnceLock::new();
+    SETS.get_or_init(|| (SyntaxSet::load_defaults_newlines(), by_token()))
 }
 
-fn theme(dark: bool) -> &'static Theme {
-    &sets().1[usize::from(dark)]
+/// Each token's colour, light then dark.
+fn colours(dark: bool) -> &'static [Option<[u8; 3]>] {
+    static COLOURS: OnceLock<[Vec<Option<[u8; 3]>>; 2]> = OnceLock::new();
+    // (plain text's after them all)
+    let read = |mode| SCOPES.iter().map(|(name, _)| *name).chain(["name"]).map(|name| token_rgb(mode, name)).collect();
+    &COLOURS.get_or_init(|| [read("light"), read("dark")])[usize::from(dark)]
 }
 
 /// Which TextMate scopes each syntax.* token colours (Pygments' token kinds, as the scopes
@@ -56,25 +63,24 @@ fn token_rgb(mode: &str, name: &str) -> Option<[u8; 3]> {
     Some([byte(0)?, byte(2)?, byte(4)?])
 }
 
-/// The code's colours for light or dark: the syntax.* tokens (Pygments' default and github-dark), plain text
-/// syntax.name's.
-fn from_tokens(mode: &str) -> Theme {
+/// A theme whose colours say which token a piece of code is.
+fn by_token() -> Theme {
     use std::str::FromStr;
-    use syntect::highlighting::{Color, ScopeSelectors, StyleModifier, ThemeItem, ThemeSettings};
-    let color = |name: &str| token_rgb(mode, name).map(|[r, g, b]| Color { r, g, b, a: 0xff });
+    use syntect::highlighting::{ScopeSelectors, StyleModifier, ThemeItem, ThemeSettings};
     let scopes = SCOPES
         .iter()
-        .filter_map(|(name, scope)| {
+        .enumerate()
+        .filter_map(|(place, (_, scope))| {
             Some(ThemeItem {
                 scope: ScopeSelectors::from_str(scope).ok()?,
-                style: StyleModifier { foreground: color(name), background: None, font_style: None },
+                style: StyleModifier { foreground: Some(Color { r: place as u8, ..PLAIN }), background: None, font_style: None },
             })
         })
         .collect();
     Theme {
-        name: Some(format!("baude-{mode}")),
+        name: Some("baude".into()),
         author: None,
-        settings: ThemeSettings { foreground: color("name"), ..ThemeSettings::default() },
+        settings: ThemeSettings { foreground: Some(PLAIN), ..ThemeSettings::default() },
         scopes,
     }
 }
@@ -84,23 +90,20 @@ pub fn knows(lang: &str) -> bool {
     sets().0.find_syntax_by_token(lang).is_some()
 }
 
-/// text's spans in lang's colours (bash by default): (byte start, byte end, rgb), the plain text's left out.
-pub fn spans(text: &str, lang: &str, dark: bool) -> Vec<(usize, usize, [u8; 3])> {
-    let (syntaxes, _) = sets();
+/// text's pieces in lang (bash by default), each its token's place in SCOPES, the plain text's left out.
+fn pieces(text: &str, lang: &str) -> Vec<(usize, usize, usize)> {
+    let (syntaxes, theme) = sets();
     let syntax = syntaxes
         .find_syntax_by_token(lang)
         .unwrap_or_else(|| syntaxes.find_syntax_plain_text());
-    let theme = theme(dark);
-    let plain = theme.settings.foreground;
     let mut lines = HighlightLines::new(syntax, theme);
     let mut out = Vec::new();
     let mut at = 0;
     for line in syntect::util::LinesWithEndings::from(text) {
-        if let Ok(pieces) = lines.highlight_line(line, syntaxes) {
-            for (style, piece) in pieces {
-                let c = style.foreground;
-                if Some(c) != plain {
-                    out.push((at, at + piece.len(), [c.r, c.g, c.b]));
+        if let Ok(found) = lines.highlight_line(line, syntaxes) {
+            for (style, piece) in found {
+                if style.foreground != PLAIN {
+                    out.push((at, at + piece.len(), usize::from(style.foreground.r)));
                 }
                 at += piece.len();
             }
@@ -109,6 +112,20 @@ pub fn spans(text: &str, lang: &str, dark: bool) -> Vec<(usize, usize, [u8; 3])>
         }
     }
     out
+}
+
+/// text's pieces in lang by what each is: (byte start, byte end, its syntax.* token), the plain text's left out.
+pub fn tokens(text: &str, lang: &str) -> Vec<(usize, usize, &'static str)> {
+    pieces(text, lang).into_iter().map(|(a, b, place)| (a, b, SCOPES[place].0)).collect()
+}
+
+/// text's spans in lang's colours: (byte start, byte end, rgb), the plain text's left out.
+pub fn spans(text: &str, lang: &str, dark: bool) -> Vec<(usize, usize, [u8; 3])> {
+    let colours = colours(dark);
+    let plain = colours[SCOPES.len()];
+    pieces(text, lang).into_iter().filter_map(|(a, b, place)| {
+        colours[place].filter(|c| Some(*c) != plain).map(|c| (a, b, c))
+    }).collect()
 }
 
 #[cfg(test)]
@@ -122,10 +139,24 @@ mod tests {
 
     #[test]
     fn every_scope_and_colour_is_read() {
-        // (a selector that doesn't parse, or a token not found, would be dropped from the theme silently)
-        for mode in ["light", "dark"] {
-            assert_eq!(super::from_tokens(mode).scopes.len(), super::SCOPES.len(), "{mode}");
+        // (a selector that doesn't parse, or a token not found, would be left plain silently)
+        assert_eq!(super::by_token().scopes.len(), super::SCOPES.len());
+        for dark in [false, true] {
+            assert!(super::colours(dark).iter().all(Option::is_some), "dark: {dark}");
         }
+    }
+
+    #[test]
+    fn a_piece_is_named_by_its_token_where_it_is_coloured() {
+        let code = "def f(x):\n    return \"hi\"  # note\n";
+        let tokens = super::tokens(code, "py");
+        let named = |word: &str| {
+            let at = code.find(word).unwrap();
+            tokens.iter().find(|(a, b, _)| *a <= at && at < *b).map(|(.., name)| *name)
+        };
+        assert_eq!((named("def"), named("hi"), named("note"), named("x)")), (Some("keyword"), Some("string"), Some("comment"), None));
+        let at = |spans: Vec<(usize, usize, [u8; 3])>| spans.into_iter().map(|(a, b, _)| (a, b)).collect::<Vec<_>>();
+        assert_eq!(at(super::spans(code, "py", true)), tokens.iter().map(|(a, b, _)| (*a, *b)).collect::<Vec<_>>());
     }
 
     #[test]

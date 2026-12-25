@@ -2,6 +2,8 @@
 //! toggle opens, as its kind reads best; whether it has one at all; how its output is drawn; a run's open key. The
 //! heads draw these; the choices are made once, here.
 
+use std::{borrow::Cow, collections::BTreeSet, ops::Range};
+
 use serde_json::Value;
 
 use crate::{
@@ -86,25 +88,32 @@ impl Hunk {
         Self { old: take(old), new: take(new), more, whole: new.to_owned() }
     }
 
-    /// Syntax colours in each displayed line's byte coordinates. Parse each
+    /// What each piece of each displayed line is (code::tokens), in the line's byte coordinates. Parse each
     /// side separately so a removed multiline comment cannot colour the additions.
-    #[cfg(not(target_arch = "wasm32"))]
+    pub fn line_tokens(&self, lang: &str) -> Vec<Vec<(usize, usize, &'static str)>> {
+        self.by_line(lang, crate::side_panel::code::tokens)
+    }
+
+    /// line_tokens in light's or dark's colours.
     pub fn line_colours(&self, lang: &str, dark: bool) -> Vec<Vec<(usize, usize, [u8; 3])>> {
+        self.by_line(lang, |code, lang| crate::side_panel::code::spans(code, lang, dark))
+    }
+
+    fn by_line<T: Copy>(&self, lang: &str, pieces: impl Fn(&str, &str) -> Vec<(usize, usize, T)>) -> Vec<Vec<(usize, usize, T)>> {
         if lang.is_empty() {
             return Vec::new();
         }
         let mut rows = vec![Vec::new(); self.old.len() + self.new.len()];
         for (start, lines) in [(0, &self.old), (self.old.len(), &self.new)] {
             let code = lines.join("\n");
-            let colours = crate::side_panel::code::spans(&code, lang, dark);
-            let mut spans = colours.into_iter().peekable();
+            let mut spans = pieces(&code, lang).into_iter().peekable();
             let mut offset = 0;
             for (row, line) in rows[start..].iter_mut().zip(lines) {
                 let end = offset + line.len();
-                while let Some(&(a, b, rgb)) = spans.peek() {
+                while let Some(&(a, b, piece)) = spans.peek() {
                     if a >= end { break; }
                     if b > a && b > offset {
-                        row.push((a.saturating_sub(offset), b.min(end) - offset, rgb));
+                        row.push((a.saturating_sub(offset), b.min(end) - offset, piece));
                     }
                     if b > end { break; }
                     spans.next();
@@ -113,6 +122,14 @@ impl Hunk {
             }
         }
         rows
+    }
+
+    /// Its rows as drawn: each one's mark, its line, and whether it's one put in (None: how many more there are).
+    pub fn rows(&self) -> impl Iterator<Item = (&'static str, Cow<'_, str>, Option<bool>)> {
+        let removed = self.old.iter().map(|line| ("− ", line.as_str().into(), Some(false)));
+        let added = self.new.iter().map(|line| ("+ ", line.as_str().into(), Some(true)));
+        let more = (self.more > 0).then(|| ("", say("tool_calls.more_lines", &[("n", (self.more as i64).into())]).into(), None));
+        removed.chain(added).chain(more)
     }
 
     /// What its Copy copies: what it put in, whole.
@@ -407,6 +424,119 @@ pub fn read_lines(text: &str) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// Bytes of code coloured at most: longer is left plain.
+pub const MOST_COLOURED: usize = 100_000;
+
+/// A Read's output as drawn, and its pieces (byte ranges, sorted, apart): a gutter's (None: dim) and the code's, by
+/// what each is (`pieces`: code::tokens or code::spans). Coloured without the numbers, so a heading, a #! or an indent
+/// still starts its line.
+pub fn read_pieces<T: Copy>(
+    text: &str,
+    lang: &str,
+    pieces: impl Fn(&str, &str) -> Vec<(usize, usize, T)>,
+) -> (String, Vec<(Range<usize>, Option<T>)>) {
+    let (mut shown, mut code, mut runs, mut starts) = (String::new(), String::new(), Vec::new(), Vec::new());
+    for (n, (gutter, line)) in read_lines(text.trim_end()).into_iter().enumerate() {
+        if n > 0 {
+            shown.push('\n');
+            code.push('\n');
+        }
+        if !gutter.is_empty() {
+            runs.push((shown.len()..shown.len() + gutter.len(), None));
+        }
+        shown.push_str(gutter);
+        starts.push((code.len(), shown.len()));
+        code.push_str(line);
+        shown.push_str(line);
+    }
+    if !lang.is_empty() && code.len() <= MOST_COLOURED {
+        // (a piece of the joined code back to the shown text: by the line it's in)
+        let to_shown = |i: usize| {
+            let k = starts.partition_point(|(c, _)| *c <= i).saturating_sub(1);
+            starts[k].1 + (i - starts[k].0)
+        };
+        for (a, b, piece) in pieces(&code, lang) {
+            if b > a {
+                runs.push((to_shown(a)..to_shown(b - 1) + 1, Some(piece)));
+            }
+        }
+        runs.sort_by_key(|(r, _)| r.start);
+    }
+    (shown, runs)
+}
+
+/// One of the questions an AskUserQuestion asks while it waits: its options (label, description), and whether several
+/// may be picked.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Asked {
+    pub question: String,
+    pub header: String,
+    pub options: Vec<(String, String)>,
+    pub several: bool,
+}
+
+/// An AskUserQuestion's questions, from the call's own input (whole: the ask's on the wire is cut short).
+// (input: the tool's own, free form)
+pub fn asked(input: &Value) -> Vec<Asked> {
+    let of = |q: &Value| {
+        Some(Asked {
+            question: str_of(q, "question").filter(|s| !s.is_empty())?.to_owned(),
+            header: str_of(q, "header").unwrap_or_default().to_owned(),
+            options: q.get("options").and_then(Value::as_array).into_iter().flatten().map(|o| {
+                let label = str_of(o, "label").or(o.as_str()).unwrap_or_default();
+                (label.to_owned(), str_of(o, "description").unwrap_or_default().to_owned())
+            }).collect(),
+            several: q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false),
+        })
+    };
+    input.get("questions").and_then(Value::as_array).into_iter().flatten().filter_map(of).collect()
+}
+
+/// What's picked under one question: its options by their places, and Other, for words of one's own.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Picked {
+    pub chosen: BTreeSet<usize>,
+    pub other: bool,
+}
+
+impl Picked {
+    /// One picked (None: Other): put in or taken out where several may be, else in place of what was.
+    pub fn pick(&mut self, at: Option<usize>, several: bool) {
+        match at {
+            Some(i) if several => {
+                if !self.chosen.remove(&i) {
+                    self.chosen.insert(i);
+                }
+            }
+            None if several => self.other = !self.other,
+            _ => *self = Self { chosen: at.into_iter().collect(), other: at.is_none() },
+        }
+    }
+}
+
+/// The call's input with its questions' answers added, as it's sent: each the labels picked and Other's words,
+/// comma-joined. None while a question has none.
+// (input: the tool's own, free form, given back with its answers)
+pub fn answered_input(input: &Value, picked: &[Picked], own: &[String]) -> Option<Value> {
+    let asked = asked(input);
+    let mut answers = serde_json::Map::new();
+    for (n, q) in asked.iter().enumerate() {
+        let picked = picked.get(n)?;
+        let mut said: Vec<&str> = picked.chosen.iter().filter_map(|i| q.options.get(*i)).map(|(label, _)| label.as_str()).collect();
+        if picked.other {
+            said.extend(own.get(n).map(|o| o.trim()).filter(|o| !o.is_empty()));
+        }
+        let said = said.join(", ");
+        if said.is_empty() {
+            return None;
+        }
+        answers.insert(q.question.clone(), said.into());
+    }
+    let mut input = input.clone();
+    input.as_object_mut().filter(|_| !answers.is_empty())?.insert("answers".into(), answers.into());
+    Some(input)
+}
+
 /// A linked subagent opens its transcript even after a failure. Keep the
 /// error inline too. Until a transcript is listed, preserve the tool result.
 pub fn card_actions(tool: &ToolCall, listed: bool) -> (bool, Option<&str>) {
@@ -416,9 +546,13 @@ pub fn card_actions(tool: &ToolCall, listed: bool) -> (bool, Option<&str>) {
     (view, output)
 }
 
-/// The output a card offers to open: none where it only says the edit or write went through (said_nothing).
+/// The output a card offers to open: none where it only says the edit or write went through (said_nothing), or it's
+/// only pictures, which the card shows.
 pub fn shown_output(tool: &ToolCall) -> Option<&str> {
-    tool.output.as_deref().filter(|text| !crate::history::said_nothing(&tool.name, text, tool.failed))
+    let nothing = |text: &str| {
+        crate::history::said_nothing(&tool.name, text, tool.failed) || !tool.images.is_empty() && text.trim().is_empty()
+    };
+    tool.output.as_deref().filter(|text| !nothing(text))
 }
 
 /// Stopped before it gave anything back: marked, "· interrupted" after its line, not left spinning or looking done.
@@ -508,6 +642,70 @@ pub fn unplaced_asks<'a>(
     asks.iter().filter(|a| !placed.contains(&a.request_id.as_str())).collect()
 }
 
+/// What an ask shown on its own is for: its description or title, else its input as JSON ("" for none).
+pub fn ask_line(ask: &crate::wire::types::Ask) -> String {
+    let Some(input) = ask.input.as_ref().and_then(Option::as_ref).filter(|i| !i.is_empty()) else { return String::new() };
+    let said = input.get("description").or_else(|| input.get("title")).and_then(Value::as_str);
+    said.map_or_else(|| serde_json::to_string(input).unwrap_or_default(), str::to_owned)
+}
+
+/// What's open in the chat's cards: (a call's id or a run's key, its output rather than its input).
+pub type Disclosed = BTreeSet<(String, bool)>;
+
+/// Opens what a call asking the person waits on, as its ask comes: the run it's in, left open once it's answered; and
+/// what it would run, to judge it, once (closed again by you, it stays closed), folded again when it's answered unless
+/// you'd opened it. `opened`: the calls opened so, each by this (true) or by you before. Gives the blocks that changed.
+pub fn open_asked(
+    blocks: &[std::sync::Arc<crate::history::ChatBlock>],
+    asks: &[crate::wire::types::Ask],
+    disclosed: &mut Disclosed,
+    opened: &mut std::collections::HashMap<String, bool>,
+) -> BTreeSet<usize> {
+    use crate::history::ChatBlock;
+    let mut changed = BTreeSet::new();
+    if asks.is_empty() && opened.is_empty() {
+        return changed;
+    }
+    // (the calls shown, by id, and their blocks: only theirs are folded again, another chat's left as they are)
+    let mut rows = std::collections::HashMap::new();
+    let mut asking = BTreeSet::new();
+    for (ix, block) in blocks.iter().enumerate() {
+        let (run, calls): (Option<String>, Vec<&ToolCall>) = match block.as_ref() {
+            ChatBlock::Tools(run) => (Some(run_key(run)), run.calls().collect()),
+            ChatBlock::Tool(t) => (None, vec![t]),
+            _ => continue,
+        };
+        for t in calls {
+            rows.insert(t.id.as_str(), ix);
+            let permission = ask_for(t, asks).is_some();
+            if (permission || question_ask_for(t, asks).is_some())
+                && let Some(key) = &run
+                && disclosed.insert((key.clone(), false))
+            {
+                changed.insert(ix);
+            }
+            if permission && !input_redundant(t) {
+                asking.insert(t.id.as_str());
+                if !opened.contains_key(&t.id) {
+                    let ours = disclosed.insert((t.id.clone(), false));
+                    opened.insert(t.id.clone(), ours);
+                    if ours {
+                        changed.insert(ix);
+                    }
+                }
+            }
+        }
+    }
+    opened.retain(|id, ours| {
+        let Some(ix) = rows.get(id.as_str()).filter(|_| !asking.contains(id.as_str())) else { return true };
+        if *ours && disclosed.remove(&(id.clone(), false)) {
+            changed.insert(*ix);
+        }
+        false
+    });
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,6 +745,17 @@ mod tests {
             tool.output = Some(format!("{message}\nWarning: follow up"));
             assert_eq!(shown_output(&tool), tool.output.as_deref());
         }
+    }
+
+    #[test]
+    fn a_picture_read_has_no_empty_output_to_open() {
+        let mut tool = call("Read", serde_json::json!({"file_path": "/x.png"}));
+        tool.output = Some(String::new());
+        assert_eq!(shown_output(&tool), Some(""));
+        tool.images = vec![crate::history::ToolImage { media_type: "image/png".into(), data: std::sync::Arc::new(vec![1].into()) }];
+        assert_eq!(shown_output(&tool), None);
+        tool.output = Some("cropped".into());
+        assert_eq!(shown_output(&tool), Some("cropped"));
     }
 
     #[test]
@@ -646,6 +855,39 @@ mod tests {
     }
 
     #[test]
+    fn a_call_that_asks_is_opened_once_and_folded_when_answered() {
+        use crate::history::{ChatBlock, grouped};
+        use std::sync::Arc;
+        let running = |id: &str| {
+            let input = serde_json::json!({"command": format!("run {id}")});
+            Arc::new(ChatBlock::Tool(ToolCall { id: id.into(), ended: false, ..call("Bash", input) }))
+        };
+        let shown = grouped(&[running("a"), running("b")], &[]);
+        let asks: Vec<crate::wire::types::Ask> =
+            serde_json::from_value(serde_json::json!([{"request_id": "r", "tool": "Bash", "input": {"command": "run b"}}])).unwrap();
+        let (mut disclosed, mut opened) = (Disclosed::new(), std::collections::HashMap::new());
+        let run = ("run:a".to_owned(), false);
+        let b = ("b".to_owned(), false);
+        assert_eq!(open_asked(&shown, &asks, &mut disclosed, &mut opened).len(), 1);
+        assert_eq!(disclosed, Disclosed::from([run.clone(), b.clone()]));
+        // (closed by you, it stays closed)
+        disclosed.remove(&b);
+        assert!(open_asked(&shown, &asks, &mut disclosed, &mut opened).is_empty());
+        assert!(!disclosed.contains(&b));
+        disclosed.insert(b.clone());
+        // (another chat's blocks shown meanwhile: this one's left as it is)
+        open_asked(&[], &[], &mut disclosed, &mut opened);
+        assert!(disclosed.contains(&b));
+        open_asked(&shown, &[], &mut disclosed, &mut opened);
+        assert_eq!(disclosed, Disclosed::from([run.clone()]));
+        // (opened by you before it asked: left open after)
+        disclosed.insert(b.clone());
+        open_asked(&shown, &asks, &mut disclosed, &mut opened);
+        open_asked(&shown, &[], &mut disclosed, &mut opened);
+        assert_eq!(disclosed, Disclosed::from([run, b]));
+    }
+
+    #[test]
     fn edit_colours_keep_sides_separate_and_copy_the_full_replacement() {
         let added = "fn main() {\n    println!(\"café\");\n}\n";
         let hunk = super::Hunk::of("/* old\ncomment", added);
@@ -663,6 +905,41 @@ mod tests {
         }
         assert_eq!(hunk.put_in(), added);
         assert!(hunk.line_colours("", true).iter().all(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_reads_numbers_are_a_dim_gutter_apart_from_its_code() {
+        let (shown, runs) = read_pieces("     1→#!/usr/bin/env python3\n     2→def f(x):\n", "py", crate::side_panel::code::tokens);
+        assert!(runs.iter().any(|(r, c)| c.is_none() && &shown[r.clone()] == "     1→"));
+        assert!(runs.iter().any(|(r, c)| *c == Some("keyword") && &shown[r.clone()] == "def"), "{runs:?}");
+        for pair in runs.windows(2) {
+            assert!(pair[0].0.end <= pair[1].0.start, "{runs:?}");
+        }
+    }
+
+    #[test]
+    fn questions_are_answered_once_each_has_one() {
+        let input = serde_json::json!({"questions": [
+            {"question": "Where?", "header": "Storage", "options": [{"label": "Here", "description": "d"}, "There"]},
+            {"question": "Which?", "multiSelect": true, "options": [{"label": "A"}, {"label": "B"}]}]});
+        let asked = asked(&input);
+        assert_eq!((asked.len(), asked[0].options[1].0.as_str(), asked[1].several), (2, "There", true));
+        let mut picked = vec![Picked::default(); 2];
+        let own = ["".to_owned(), " more ".to_owned()];
+        picked[0].pick(Some(0), false);
+        picked[0].pick(Some(1), false);
+        assert_eq!(answered_input(&input, &picked, &own), None);
+        picked[1].pick(Some(1), true);
+        picked[1].pick(Some(0), true);
+        picked[1].pick(None, true);
+        let sent = answered_input(&input, &picked, &own).unwrap();
+        assert_eq!(sent["answers"], serde_json::json!({"Where?": "There", "Which?": "A, B, more"}));
+        assert_eq!(sent["questions"], input["questions"]);
+        // (Other picked with nothing written isn't an answer, and takes the place of one picked)
+        picked[0].pick(None, false);
+        assert!(picked[0].chosen.is_empty());
+        assert_eq!(answered_input(&input, &picked, &own), None);
+        assert_eq!(answered_input(&serde_json::json!({}), &[], &[]), None);
     }
 
     #[test]

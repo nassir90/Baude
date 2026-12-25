@@ -315,7 +315,10 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
             }
         }
         Box(Modifier.layoutId("cost")) {
-            Text(if (cost == 0.0 && runsFree(model)) Wording.StatusBar.costLocal
+            // (a call that can't hear you, connecting or speaking, says so here, a line that's always there: nothing's moved to say it)
+            val call = Voice.call?.takeIf { it.chat === chat && !it.receiving }
+            if (call != null) Text(call.state, style = Type.caption, color = text, maxLines = 1)
+            else Text(if (cost == 0.0 && runsFree(model)) Wording.StatusBar.costLocal
                 else Wording.StatusBar.cost(cost = String.format(Locale.ROOT, "%.4f", cost)),
                 style = Type.caption, color = text, maxLines = 1, modifier = Modifier.tip(Wording.StatusBar.costTip))
         }

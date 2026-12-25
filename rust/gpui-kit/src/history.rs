@@ -131,6 +131,11 @@ where
         &self.redos
     }
 
+    /// The undo and redo stacks, each its next last.
+    pub(crate) fn stacks(&mut self) -> (&mut Vec<I>, &mut Vec<I>) {
+        (&mut self.undos, &mut self.redos)
+    }
+
     /// Clear the undo and redo stacks.
     pub fn clear(&mut self) {
         self.undos.clear();

@@ -476,7 +476,7 @@ impl Record {
         self.tabs.retain(|t| !matches!(t, super::Tab::Note(n) if gone.contains(&n.page) && !open_pages.contains(&n.page)));
         self.selected = self.selected.min(self.tabs.len().saturating_sub(1));
         self.remember_reading(cx);
-        self.reread_all = true;
+        self.reread = true;
         self.keep_open(cx);
     }
 
@@ -1289,8 +1289,8 @@ impl MetaFormsHost for Record {
                 let book = if self.hosted.has(&notebook) { self.hosted.find_mut(&notebook) } else if here { self.store.find_mut(&notebook) } else { None };
                 record_meta::add_page(book.ok_or_else(|| say("record_meta.book_gone", &[]))?, &page, &text)?;
                 if self.current.as_deref() == Some(notebook.as_str()) {
-                    // (the page there but empty, open and being typed in: its box takes the text too)
-                    self.reread_all = true;
+                    // (the page there but empty, and open: its box takes the text)
+                    self.reread = true;
                     self.open_note(&page, true, window, cx);
                 }
                 page
@@ -1384,13 +1384,12 @@ The ferry leaves at eight.".into());
             self.notebook_mut().unwrap().pages.insert("Route".into(),value.clone());
             let Some(super::Tab::Note(n))=self.tabs.get(self.selected) else { panic!() };
             if mode=="list" { n.text.update(cx,|i,c|i.set_value(value,window,c)); }
-            else { super::page_editor::set_text(&n.text,&value,window,cx); }
+            else { self.reread_notes(window,cx); }
         }
         if mode == "table" {
             let value = "Readings\n\n| Site | Count |\n| --- | --- |\n| **Tuesday** | 4 |\n\nBring a map.";
             self.notebook_mut().unwrap().pages.insert("Route".into(),value.into());
-            let Some(super::Tab::Note(n))=self.tabs.get(self.selected) else { panic!() };
-            super::page_editor::set_text(&n.text,value,window,cx);
+            self.reread_notes(window,cx);
         }
         if matches!(mode.as_str(), "meta" | "card") {
             self.sample_edits();

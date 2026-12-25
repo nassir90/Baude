@@ -639,6 +639,14 @@ impl Store {
         .map_err(std::io::Error::other)
     }
 
+    /// A page typed in: text now, made from given. If it's been changed meanwhile and its box hadn't got that yet, both
+    /// are kept.
+    pub fn typed(&mut self, id: &str, page: &str, given: &str, text: String) {
+        let Some(n) = self.find_mut(id) else { return };
+        let here = n.pages.entry(page.to_owned()).or_default();
+        *here = if here == given { text } else { baude_notesync::merge3(given, here, &text) };
+    }
+
     /// Another host's changes to these notebooks taken in (baude_notesync's apply_changes: a page changed both here and
     /// there keeps both) and saved: whether they were.
     pub fn take_changes(&mut self, changes: &[Change]) -> bool {

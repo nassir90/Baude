@@ -1,6 +1,6 @@
 # What a chat's marked by, in Baude's chats and Record's: the prompt it was started with from outside, in its box, and a
 # compaction's summary, its heading pinned at the top while it's read; and its code's long lines, wrapped or scrolled
-# sideways (code*, cards*: a wrapped one's Wrap long lines was never switched, the others' is off). Run from rust/ on macOS with the
+# sideways (code*, cards*: a wrapped one's Wrap long lines was never switched, the others' is off). Run from rust/ with the
 # snapshot-enabled apps and the daemon built: bash frontend-gpui/tests/chat-marks.sh TARGET/debug PICTURES [case…]
 # Everything runs in a sandbox of its own, on chats written here.
 set -eu
@@ -13,7 +13,7 @@ if test -z "${CHAT_MARKS_CASE:-}"; then
     exit
 fi
 case=$CHAT_MARKS_CASE
-sandbox=$(mktemp -d /private/tmp/chat-marks.XXXXXX)
+sandbox=$(cd /tmp && mktemp -d "$(pwd -P)/chat-marks.XXXXXX")
 host=
 trap 'test -z "$host" || kill "$host" 2>/dev/null; wait 2>/dev/null; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$sandbox"' EXIT
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data

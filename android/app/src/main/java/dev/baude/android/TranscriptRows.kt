@@ -19,8 +19,8 @@ object TranscriptRows {
     private val UUID = "uuid".toByteArray()
 
     /** Each row of bytes from [from] that has something in it: read whole, or (one that shows nothing) only its head.
-     * Rows that aren't JSON are left out. */
-    inline fun each(bytes: ByteArray, from: Int, whole: (JSONObject) -> Unit, headOnly: (Head) -> Unit) {
+     * Rows that aren't JSON are left out. whole: a row, and where in bytes it starts. */
+    inline fun each(bytes: ByteArray, from: Int, whole: (JSONObject, Int) -> Unit, headOnly: (Head) -> Unit) {
         var at = from
         while (at < bytes.size) {
             var end = at
@@ -29,7 +29,7 @@ object TranscriptRows {
             if (head != null && !shows(head, bytes, at, end)) headOnly(head)
             else if (!blank(bytes, at, end)) {
                 val o = try { JSONObject(String(bytes, at, end - at, Charsets.UTF_8)) } catch (_: Exception) { null }
-                if (o != null) whole(o)
+                if (o != null) whole(o, at)
             }
             at = end + 1
         }

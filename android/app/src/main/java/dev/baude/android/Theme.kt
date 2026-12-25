@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -157,6 +158,23 @@ object Type {
         letterSpacing = 0.08.em)  // (.device-code: a device-code sign-in's one-time code)
 }
 
+/** The clock and the icons in Android's bars, light over a dark page (ground) and dark over a light one: the app's look may
+ * not be the system's (Appearance, a theme's colours), which is what Android goes by unless it's told. */
+@Composable
+private fun BarIcons(ground: Color) {
+    val ctx = androidx.compose.ui.platform.LocalContext.current
+    val view = androidx.compose.ui.platform.LocalView.current
+    androidx.compose.runtime.SideEffect {
+        val window = generateSequence(ctx) { (it as? android.content.ContextWrapper)?.baseContext }
+            .filterIsInstance<android.app.Activity>().firstOrNull()?.window ?: return@SideEffect
+        val light = ground.luminance() > 0.5f
+        androidx.core.view.WindowCompat.getInsetsController(window, view).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+}
+
 /** The app's look as Settings has it: light or dark (Appearance: the system's, or one of them), the accent (Accent
  * Colour: accent_bg_color, and accent_color made of it), the theme's colours over them (Theme), and the sizes (Text Scale: the text's, Global Scale:
  * everything's, as the density's). */
@@ -173,6 +191,7 @@ fun BaudeTheme(content: @Composable () -> Unit) {
     val accent = Settings.accentBg(ctx)
     val c = (if (dark) DarkBaude else LightBaude).copy(accentBg = accent, accent = Settings.standalone(accent, dark))
         .themed(Settings.themeColours.value)
+    BarIcons(c.frame)
     val skin = ThemeScene.skin.value
     val scheme = (if (dark) darkColorScheme() else lightColorScheme()).copy(
         primary = c.accentBg, onPrimary = c.accentFg, background = c.inside, onBackground = c.fg,

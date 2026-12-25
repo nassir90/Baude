@@ -52,6 +52,8 @@ data class Line(val kind: String, val text: String, val uuid: String? = null, va
                 val model: String? = null, val said: JSONObject? = null, val pictures: List<HeldPicture> = emptyList()) {
     /** Its row's in a list (drawn): no other line's. */
     val key: Long = made.incrementAndGet()
+    /** Where its record starts in the bytes it was read from. */
+    var from = 0
 
     private companion object { val made = java.util.concurrent.atomic.AtomicLong() }
 }
@@ -100,7 +102,11 @@ class Chat(hostId: String, sid: String, val agent: Subagent? = null) {
     val busy = mutableStateOf(false)
     val thinking = mutableStateOf(false)     // (at a turn, where its host doesn't list it: Meta's)
     var activityAt by mutableStateOf(0L)     // (elapsed time of the agent's last word, call, or task update)
-    val unacked = mutableStateMapOf<String, Boolean>() // (sent here, till its model first speaks or calls)
+    val unacked = mutableStateMapOf<String, Boolean>() // (sent here, till its model first speaks or calls, or
+    // its turn's over: one that failed before it said anything too)
+    internal val turnEnds = ArrayList<FailedTurn>() // (turns that failed, till sayTurnsFailed says why)
+    internal var endedAt: Msg.TurnEnd? = null // (where its last turn ended, told before its result is)
+    internal var stopped = false             // (what's read of it since you last wrote says the turn was stopped)
     val said = mutableStateOf<String?>(null)
     val jump = mutableStateOf<String?>(null) // (a call to scroll to: Made by this chat, on the Git page)
     var reverting by mutableStateOf<Reverting?>(null) // (a revert asked, not made: the page for it may be left and come back to)
@@ -187,6 +193,8 @@ class Chat(hostId: String, sid: String, val agent: Subagent? = null) {
         orphans.clear()
         rewound.clear()
         stream.clear()
+        turnEnds.clear()
+        stopped = false
         agents.clear()
         agentMetas = AgentMetas()
         artifacts.clear()
@@ -202,7 +210,7 @@ class Chat(hostId: String, sid: String, val agent: Subagent? = null) {
         if (type in setOf("stream_event", "assistant", "user") ||
             type == "system" && m.optString("subtype").startsWith("task_"))
             activityAt = android.os.SystemClock.elapsedRealtime()
-        if (type in setOf("stream_event", "assistant") && m.isNull("parent_tool_use_id")) unacked.clear()
+        if (type in setOf("stream_event", "assistant", "result") && m.isNull("parent_tool_use_id")) unacked.clear()
     }
 
     fun send(text: String, files: List<Picked>, uuid: String? = null, taken: (() -> Unit)? = null) =
@@ -555,7 +563,7 @@ object Mesh {
         Shares.look()
     }
 
-    /** Hosts whose key you've said not to trust ("host id fingerprint"), this run: not asked again till you tap one. */
+    /** Hosts whose key you've said not to trust ("host id fingerprint"), this run: not asked again till the app starts again. */
     val declined = mutableStateListOf<String>()
 
     /** The key a host showed trusted (you've compared its fingerprint), and the host tried again. */
@@ -1398,7 +1406,11 @@ object Mesh {
                     read(chat)
                     return@post
                 }
-                if (ok && behind) restart(chat) // (its last part in place of what's here, in one go)
+                if (ok && behind) { // (its last part in place of what's here, in one go)
+                    val failed = chat.turnEnds.filter { it.size == null || it.size > at } // (those in it still to say)
+                    restart(chat)
+                    chat.turnEnds.addAll(failed)
+                }
                 if (ok && chat.offset > 0 && chat.offset == from && at != from) {
                     restart(chat) // (its transcript's shorter than what's read: made anew on its host, read anew)
                     chat.reading = false
@@ -1416,7 +1428,7 @@ object Mesh {
                     if (agent == null)
                         LinkCache.keep(chat.hostId, chat.sid, if (fresh) first else at, bytes, if (fresh) (first - at).toInt() else 0, fresh)
                     chat.offset = next
-                    take(chat, lines)
+                    take(chat, lines, at)
                 }
                 chat.reading = false
                 chat.came = ok
@@ -1428,6 +1440,7 @@ object Mesh {
                     if (chat.agent == null) runningListed(chat, session(chat.hostId, chat.sid))
                     chat.loaded.value = true
                     if (chat.agent != null) return@post
+                    if (ok) sayTurnsFailed(chat, chat.offset, last = true) // (not read: said once it is)
                     if (isOpen(chat) && conns[chat.hostId]?.state == "up" && chat.hostId in live && !isWorking(chat))
                         Queue.resend(chat) // (back, and caught up: what waited for it)
                     tellSeen(chat)
@@ -1439,6 +1452,8 @@ object Mesh {
     /** A chat read again from nothing: what was read of it let go of. */
     private fun restart(chat: Chat) {
         chat.stream.clear()
+        chat.turnEnds.clear()
+        chat.stopped = false
         chat.era++ // (what's before it, being read: let go of, as it's of the transcript as it was)
         chat.readingEarlier = false
         chat.lines.clear()
@@ -1452,12 +1467,15 @@ object Mesh {
         chat.earlier.value = false
     }
 
-    /** Lines of the chat's transcript, in order, taken into what it shows and keeps. */
-    internal fun take(chat: Chat, lines: List<Line>) {
+    /** Lines of the chat's transcript, in order, taken into what it shows and keeps. at: where in it they were read from. */
+    internal fun take(chat: Chat, lines: List<Line>, at: Long = 0) {
         for (line in lines) {
             when (line.kind) {
                 "cost" -> line.text.toDoubleOrNull()?.let { chat.chrome.cost.value = it; chat.chrome.costSeen = it }
-                "call", "stopped" -> took(chat.calls, chat.lines, line)
+                "call", "stopped" -> {
+                    if (line.kind == "stopped") chat.stopped = true
+                    took(chat.calls, chat.lines, line)
+                }
                 "result", "task" -> {
                     if (chat.start > 0) { // (its call before what's read: kept for it)
                         val id = line.said?.optString(if (line.kind == "result") "id" else "tool_use_id").orEmpty()
@@ -1482,6 +1500,8 @@ object Mesh {
                 }
                 else -> {
                     if (line.kind == "you") {
+                        sayTurnsFailed(chat, at + line.from) // (a turn that failed before it: said before it)
+                        chat.stopped = false
                         overtaken(chat.calls, chat.lines)
                         for (f in line.files) f.picture?.away()
                         chat.sent.removeAll { it.id == line.uuid }
@@ -1949,17 +1969,20 @@ object Mesh {
         val turn = Msg.TurnEnded.from(msg)
         val sid = turn.session.orEmpty()
         val here = opened.filter { it.hostId == c.id && it.sid == sid }
-        here.forEach { read(it) }
+        val at = turn.size?.let { Msg.TurnEnd(uuid = turn.uuid, size = it) }
+        here.forEach {
+            it.endedAt = at
+            read(it)
+        }
         if (here.isNotEmpty() && shown) return // (on screen in a pane: no notification)
         val contact = contact(c.id, sid) ?: return
         val result = turn.result.orEmpty().trim()
-        val end = turn.size?.let { Msg.TurnEnd(uuid = turn.uuid, size = it) }
         when {
-            turn.isError == true -> notify(contact, Wording.Meta.endedError(error = result.ifEmpty { Wording.Meta.errorUnknown }), end)
-            result.isNotEmpty() -> notify(contact, result, end)
+            turn.isError == true -> notify(contact, Wording.Meta.endedError(error = result.ifEmpty { Wording.Meta.errorUnknown }), at)
+            result.isNotEmpty() -> notify(contact, result, at)
             else -> main.postDelayed({ // (no result said: its transcript's end, once its new size is listed)
                 val size = session(c.id, sid)?.size?.toLong() ?: 0
-                last(c, sid, size, end)
+                last(c, sid, size, at)
             }, 1_200)
         }
     }
@@ -2193,7 +2216,7 @@ fun parse(bytes: ByteArray, cutFirst: Boolean = false, sidechain: Boolean = fals
     val out = ArrayList<Line>()
     val from = if (cutFirst) bytes.indexOf(JsonBytes.NL).let { if (it < 0) bytes.size else it + 1 } else 0
     fun ends(uuid: String) = out.add(Line("record", "", uuid)) // (where it ends: a revert to it cuts there)
-    TranscriptRows.each(bytes, from, whole = whole@{ o ->
+    TranscriptRows.each(bytes, from, whole = whole@{ o, at ->
         val type = o.optString("type")
         if (type == "last-prompt" && o.optBoolean("rewound")) {
             out.add(Line("rewind", "", if (o.isNull("leafUuid")) null else o.optString("leafUuid")))
@@ -2204,8 +2227,10 @@ fun parse(bytes: ByteArray, cutFirst: Boolean = false, sidechain: Boolean = fals
             return@whole
         }
         val uuid = if (o.isNull("uuid")) null else o.optString("uuid").ifBlank { null }
+        val had = out.size
         if (!sidechain) queued(o, type)?.let { out.add(it) } // (a message sent while a turn ran)
         record(o, type, uuid, out, sidechain)
+        for (i in had until out.size) out[i].from = at
         if (uuid != null) ends(uuid)
     }, headOnly = { if (it.uuid.isNotBlank()) ends(it.uuid) })
     return out

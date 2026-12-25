@@ -277,7 +277,9 @@ open class Connection(
     @Volatile private var seen = LinkReasons.Seen()
     private val logged get() = subscribes && place !is Place.Phone // (a watch's link is its connection's, told by it)
 
-    private fun named(): String? = try { host?.label ?: Mesh.label(id) } catch (_: Throwable) { null }
+    /** Its host as Telemetry's Connections names it: your name for it, else its own, else where it is. */
+    internal fun named(): String? = try { Mesh.label(id) } catch (_: Throwable) {
+        host?.name?.ifBlank { null } ?: info?.name?.ifBlank { null } ?: host?.address }
 
     private fun cameUp() {
         val now = SystemClock.elapsedRealtime()

@@ -304,6 +304,10 @@ mod start_waits;
 mod lost_answer;
 
 #[cfg(unix)]
+#[path = "serve/sign_in_card.rs"]
+mod sign_in_card;
+
+#[cfg(unix)]
 #[path = "serve/permission_mode.rs"]
 mod permission_mode;
 

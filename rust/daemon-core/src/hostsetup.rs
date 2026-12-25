@@ -222,8 +222,8 @@ pub(crate) struct Setup {
     pub limit_resets: std::collections::BTreeMap<String, f64>,
     /// What's held for chats whose transcript the host keeps (hostkept.rs).
     pub kept: std::collections::BTreeMap<String, crate::hostkept::Kept>,
-    /// Each chat's sign-in (ChatLogin), by session.
-    pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogin>,
+    /// Each chat's sign-ins, by session.
+    pub chat_logins: std::collections::BTreeMap<String, crate::accounts::ChatLogins>,
     /// Agents run here for chats on other hosts (agentproxy.rs).
     pub agents: crate::agentproxy::Runs,
     /// Chats' tools that are a head's own (apptools.rs: start's app_tools, Meta's).

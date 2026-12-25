@@ -1,0 +1,7 @@
+{
+ "id": "606-web-cards",
+ "rows": ["B-5", "P134-1", "P287-1"],
+ "feature": "A chat's tool calls are drawn by what each is, and what the agent asks is answered in the call's own card",
+ "check": "Given a chat with an edit, a checklist, a file written, a file read, a page fetched, a command that runs MCP tools, a failed command, a picture read, an MCP call and three calls in a row. When it's opened, then the three are one line saying how many there are and how many failed, and each other call is a card with its name, its toggles and what it's for. When each toggle is opened, then the edit shows its lines on red and green, the checklist its marks, the file read its line numbers dim, the MCP call its arguments by name, the command the tools it runs; code is coloured in light and dark, and a line longer than the card wraps in it, at phone width too. When the agent asks to run a command, then that call's card (and the run it's in) opens by itself with Allow, Always allow and Deny in it; answered, the buttons go and the card folds again unless you'd opened it. When the agent asks questions, then Answer can't be pressed till each has one, several can be picked only where the question says so, and what was picked is what the agent gets.",
+ "gpui": "scene tools, SHOT=chat and chat-dark"
+}

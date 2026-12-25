@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What a stretch of a subagent's transcript says it's done.",
+  "properties": {
+    "tool_uses": {
+      "type": "integer",
+      "description": "Its tool calls."
+    },
+    "total_tokens": {
+      "type": "integer",
+      "description": "The tokens its last reply there had in play: input, cache and output."
+    },
+    "first": {
+      "type": "integer",
+      "description": "When its first message there was (ms since 1970)."
+    },
+    "last": {
+      "type": "integer",
+      "description": "When its last message there was (ms since 1970)."
+    }
+  },
+  "additionalProperties": false
+}

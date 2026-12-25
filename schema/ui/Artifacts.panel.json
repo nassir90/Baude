@@ -1,17 +1,17 @@
 {
-  "description": "The side panel's Artifacts page: every Claude artifact published or linked in this session, as rows of the same size as Subagents rows, newest first.",
+  "description": "The side panel's Artifacts page: every Claude artifact and ChatGPT Site published or linked in this session, as rows of the same size as Subagents rows, newest first.",
   "apps": ["baude"],
   "opens": ["Side panel page button \"Artifacts\""],
-  "copy": ["artifacts", "side_panel"],
+  "copy": ["artifacts", "references", "side_panel"],
   "parts": [
     {
       "name": "list",
-      "shows": "A boxed list, newest at the top; an artifact seen again (a new version) replaces its row in the same place with the newer info. Rows are removed when the session is cleared.",
+      "shows": "A boxed list, newest at the top; an artifact seen again (a new version) replaces its row in the same place with the newer info. A ChatGPT Site is one row, whichever of its pages is linked: its address is its front page. Rows are removed when the session is cleared.",
       "parts": [
         {
           "name": "row",
-          "shows": "Left to right: the artifact's icon (the icon its publisher named, e.g. chart, calendar; a globe if none or unknown); title (one line; \"Artifact\" if it has none) over, only once it has more than one version, a one-line subtitle \"v{version}\" (the link is what Open and Copy act on, and the Open button's tooltip); then an Open button and a flat Copy-link icon button.",
-          "copy": ["artifacts.untitled", "artifacts.link_version", "artifacts.copy_link", "common.open", "tabs.link_copied"],
+          "shows": "Left to right: the artifact's icon (the icon its publisher named, e.g. chart, calendar; a globe if none or unknown); title (one line; \"Artifact\", or \"ChatGPT Site\" for one, if it has none) over, only once it has more than one version, a one-line subtitle \"v{version}\" (the link is what Open and Copy act on, and the Open button's tooltip); then an Open button and a flat Copy-link icon button.",
+          "copy": ["artifacts.untitled", "references.chatgpt_site", "artifacts.link_version", "artifacts.copy_link", "common.open", "tabs.link_copied"],
           "actions": [
             {"by": "click anywhere on the row, or the Open button (tooltip: the full URL)", "does": "opens the artifact's URL in the browser"},
             {"by": "click the copy icon (tooltip \"Copy link\")", "does": "copies the URL and toasts \"Link copied\""},

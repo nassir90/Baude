@@ -54,6 +54,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -505,7 +506,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     }
                 }
             }
-            val dictation = voice.active
+            val dictation = voice.active?.takeIf { it.listening }
             fun key(e: androidx.compose.ui.input.key.KeyEvent): Boolean { // (the lists' keys, the box's, then Ctrl+Enter sends)
                 if (voice.sendShortcut(e.nativeKeyEvent)) return true
                 if (e.type != KeyEventType.KeyDown) return false
@@ -555,38 +556,49 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     scroll.scrollTo(0)
                 } else if (text.isEmpty()) followTail = false
             }
+            val call = Voice.call?.takeIf { it.chat === chat }
+            var spill by remember { mutableIntStateOf(0) }
+            // (two places, whatever voice is doing: the microphone is on the right while it's on, as the desktop's, and
+            // what there is to send or stop takes the ＋'s place, there being no Enter to send with; a box with no ＋ has the
+            // one, its microphone stopped before it's sent)
             @Composable fun actions() {
-                Row(Modifier.padding(bottom = lift), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
+                val empty = text.isBlank() && files.isEmpty()
+                val stopping = busy && stop != null && empty
+                val own = LocalSkin.current?.send
+                val sendInk = if (stopping) c.destructive else own?.ink ?: c.fg
+                val sendFill = if (stopping) c.destructive.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f)
+                BoxButtons(if (attach) 2 else 1, { spill = it }) {
+                    if (attach && (dictation != null || (call != null && (stopping || !empty))))
+                        BoxButton(if (stopping) Adwaita.MediaPlaybackStop else Adwaita.Return,
+                            if (stopping) Wording.Composer.stop else Wording.Common.send, sendInk, sendFill,
+                            enabled = stopping || (sendable && !empty),
+                            hold = if (stopping) null else "Send now" to { voice.submit(true) }) {
+                            if (stopping) stop() else voice.submit()
+                        }
+                    else if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
                         pick.launch(arrayOf("*/*"))
                     }
-                    val empty = text.isBlank() && files.isEmpty()
-                    val stopping = busy && stop != null && empty
-                    val mic = ordinary && empty && !stopping
-                    val calling = Voice.call?.chat === chat
-                    val own = LocalSkin.current?.send
-                    val ink = when {
-                        stopping -> c.destructive
-                        mic -> if (calling) c.accent else c.dim
-                        else -> own?.ink ?: c.fg
-                    }
-                    HoldSend(voice, enabled = stopping || mic || (sendable && !empty),
+                    if (dictation != null) return@BoxButtons DictatingMic(dictation)
+                    val mic = call != null || (ordinary && empty && !stopping)
+                    val ink = if (!mic) sendInk else if (call?.receiving == true) c.accent else c.dim
+                    // (sent, its last words still to come: not again)
+                    HoldSend(voice, enabled = voice.active?.sending != true && (stopping || mic || (sendable && !empty)),
                         pressed = { typing = boxFocused }, tint = ink, canCall = ordinary,
-                        fill = if (stopping || mic) ink.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f),
+                        fill = if (mic) ink.copy(alpha = 0.14f) else sendFill,
                         label = when {
+                            mic -> if (call != null) Wording.Voice.stopTip else Wording.Voice.startTip
                             stopping -> Wording.Composer.stop
-                            mic -> if (calling) Wording.Voice.stopTip else Wording.Voice.startTip
                             else -> Wording.Common.send
                         },
                         icon = when {
-                            stopping -> Adwaita.MediaPlaybackStop
                             mic -> Adwaita.AudioInputMicrophone
+                            stopping -> Adwaita.MediaPlaybackStop
                             else -> Adwaita.Return
                         }) {
                         when {
+                            mic && call != null -> Voice.stop()
+                            mic -> if (voice.active == null && !Dictating.justOver()) voice.request(Hold.Call)
                             stopping -> stop()
-                            mic && calling -> Voice.stop()
-                            mic -> voice.request(Hold.Call)
                             else -> voice.submit()
                         }
                     }
@@ -595,7 +607,8 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             ReplyBar(chat) // (replying to one of its asks: what's sent goes to it, #499)
             Row(verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 Box(Modifier.weight(1f).heightIn(min = Gap.composerButton, max = line * 9 + pad * 2)
-                    .padding(vertical = pad)) {
+                    .under({ spill }, line).padding(vertical = pad)) {
+                    if (call != null && text.isEmpty()) CallCaption(call)
                     Column(Modifier.verticalScroll(scroll, reverseScrolling = followTail)) {
                         BasicTextField(field, { v -> // (made over as the desktop's box is: bullets, lists, wraps; a soft keyboard's Enter taken by a list)
                             val names = slash?.matches?.map { it.optString("name") }.orEmpty()
@@ -632,11 +645,10 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                                 })
                     }
                 }
-                if (dictation == null) actions()
+                Box(Modifier.padding(bottom = lift)) { actions() }
             }
-            if (dictation != null) Box(Modifier.align(Alignment.End)) { actions() }
         }
-        VoiceStatus(chat)
+        if (readOnly) Voice.call?.takeIf { it.chat === chat }?.let { CallRow(it) } // (no box to be in)
         foot?.invoke()
     }
     }

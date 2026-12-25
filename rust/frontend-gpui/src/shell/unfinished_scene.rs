@@ -11,6 +11,7 @@ use client_core::{
         tasks::{Field, FormValue},
     },
     state::HostItem,
+    tool_view::Picked,
 };
 use frontend_gpui::meta_forms::MetaFormsOps as _;
 use gpui::{AsyncWindowContext, Context, WeakEntity, Window};
@@ -146,7 +147,7 @@ async fn fill_and_restart(asked: Asked, ask: HostItem, fields: Vec<Field>, owner
             s.scene_fill(&ask, field, value, window, cx);
         }
         let form = s.questions.values().next().cloned().expect("the questions");
-        *form.picks.borrow_mut() = vec![([1].into(), false), ([0].into(), true)];
+        *form.picks.borrow_mut() = vec![Picked { chosen: [1].into(), other: false }, Picked { chosen: [0].into(), other: true }];
         form.own[1].update(cx, |input, cx| input.set_value("The ones nobody opens", window, cx));
         s.meta.input.update(cx, |input, cx| input.set_value("Which chats are waiting on me?", window, cx));
         let values = [("folder".to_owned(), "~/projects/garden".to_owned()), ("prompt".to_owned(), "Plan the south bed".to_owned())].into();

@@ -129,9 +129,6 @@ private fun gaussTail(x: Float): Float {
     return if (x >= 0) (1f - erf) / 2 else (1f + erf) / 2
 }
 
-private val DONE = androidx.compose.ui.graphics.Color(0xFF3584E4) // (Baude's .status-dot.done)
-private val WAITING = androidx.compose.ui.graphics.Color(0xFFE5A50A) // (.status-dot.waiting: GPUI's, light and dark)
-
 /** How far in from the cut a line's fade begins (the desktop's CUT_FADE). */
 private val CUT_FADE = 28.dp
 
@@ -165,9 +162,9 @@ internal fun FadedLine(text: AnnotatedString, style: TextStyle, color: Color, mo
 fun StatusDot(state: String, asking: Boolean, muted: Boolean = false) {
     val c = LocalBaude.current
     val colour = when {
-        asking || state == "waiting" -> WAITING
+        asking || state == "waiting" -> Tokens.Status.waiting
         state == "working" -> c.fg.copy(alpha = 0.55f)
-        state == "done" -> DONE
+        state == "done" -> Tokens.Status.done
         else -> return
     }.let { if (muted) c.dim else it }
     val pulse by rememberInfiniteTransition(label = "dot").animateFloat(

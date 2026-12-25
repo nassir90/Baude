@@ -15,6 +15,7 @@ use gpui::{
     AnyElement, App, ElementId, FontWeight, HighlightStyle, InteractiveElement, IntoElement, ParentElement,
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px, rgb,
 };
+use frontend_gpui::link_menu::LinkMenu as _;
 use gpui_kit::{ActiveTheme, Sizable};
 
 use super::{
@@ -91,13 +92,12 @@ pub(super) enum AskHow {
     Circumvent,
 }
 
-/// An AskUserQuestion's form as it's being filled: each question's picks (its options' places)
-/// and whether Other's picked, and Other's box for one's own answer.
+/// An AskUserQuestion's form as it's being filled: each question's picks, and Other's box for one's own answer.
 pub(super) struct QuestionForm {
     /// The questions, and the chat that asks them (None: a scene's).
     pub asked: Vec<String>,
     pub chat: Option<HostItem>,
-    pub picks: RefCell<Vec<(BTreeSet<usize>, bool)>>,
+    pub picks: RefCell<Vec<tool_view::Picked>>,
     pub own: Vec<gpui::Entity<gpui_kit::input::InputState>>,
 }
 
@@ -106,7 +106,7 @@ impl QuestionForm {
     pub fn kept(&self, request: &str, cx: &App) -> Option<QuestionsKept> {
         let picks = self.picks.borrow();
         let answers: Vec<_> = self.asked.iter().enumerate().map(|(i, question)| {
-            let (picked, other) = picks.get(i).cloned().unwrap_or_default();
+            let tool_view::Picked { chosen: picked, other } = picks.get(i).cloned().unwrap_or_default();
             let own = self.own.get(i).map(|o| o.read(cx).value().to_string()).unwrap_or_default();
             QuestionKept { question: question.clone(), picked, other, own }
         }).collect();
@@ -114,41 +114,11 @@ impl QuestionForm {
         Some(QuestionsKept { chat: self.chat.clone().filter(|_| begun)?, request: request.to_owned(), answers })
     }
 
-    /// Each question's answer as it's sent: the labels picked and Other's words, comma-joined.
-    pub fn answers(&self, input: &serde_json::Value, cx: &App) -> serde_json::Map<String, serde_json::Value> {
-        let picks = self.picks.borrow();
-        questions(input)
-            .enumerate()
-            .map(|(qi, (question, _, options, _))| {
-                let (chosen, other) = picks.get(qi).cloned().unwrap_or_default();
-                let mut said: Vec<String> = options.iter().enumerate().filter(|(i, _)| chosen.contains(i)).map(|(_, (l, _))| l.clone()).collect();
-                let own = self.own.get(qi).map(|o| o.read(cx).value().trim().to_owned()).unwrap_or_default();
-                if other && !own.is_empty() {
-                    said.push(own);
-                }
-                (question, serde_json::Value::String(said.join(", ")))
-            })
-            .collect()
+    /// The call's input with its answers, once every question has one.
+    fn answered(&self, input: &serde_json::Value, cx: &App) -> Option<serde_json::Value> {
+        let own: Vec<String> = self.own.iter().map(|o| o.read(cx).value().to_string()).collect();
+        tool_view::answered_input(input, &self.picks.borrow(), &own)
     }
-}
-
-/// An AskUserQuestion's questions from the call's own input (whole: the ask's on the wire is cut short): each one's
-/// question, header, options (label, description) and whether several may be picked.
-pub(super) fn questions(input: &serde_json::Value) -> impl Iterator<Item = (String, String, Vec<(String, String)>, bool)> + '_ {
-    input["questions"].as_array().into_iter().flatten().filter_map(|q| {
-        let question = q["question"].as_str().filter(|s| !s.is_empty())?.to_owned();
-        let header = q["header"].as_str().unwrap_or_default().to_owned();
-        let options = q["options"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|o| {
-                let label = o["label"].as_str().map(str::to_owned).unwrap_or_else(|| o.as_str().unwrap_or_default().to_owned());
-                (label, o["description"].as_str().unwrap_or_default().to_owned())
-            })
-            .collect();
-        Some((question, header, options, q["multiSelect"].as_bool().unwrap_or(false)))
-    })
 }
 
 pub(super) struct Ctx<'a> {
@@ -338,6 +308,7 @@ pub(super) fn published(text: String, url: String, c: &Ctx) -> gpui::Div {
     div().text_size(px(c.metrics.body * 0.85)).child(
         div().id(("publication", c.key)).opacity(0.6).cursor_pointer()
             .hover(|s| s.opacity(1.)).child(text)
+            .link_menu(url.as_str())
             .on_click(move |_, _, cx| cx.open_url(&url)),
     )
 }
@@ -575,12 +546,11 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
     let theme = cx.theme().clone();
     let Some(form) = c.asks.questions.get(&ask.request_id).cloned() else { return div().into_any_element() };
     let answered = c.asks.answered.contains(&ask.request_id);
-    let answers = form.answers(&tool.input, cx);
-    let complete = !answers.is_empty() && answers.values().all(|v| v.as_str().is_some_and(|s| !s.is_empty()));
+    let complete = form.answered(&tool.input, cx).is_some();
     let picks = form.picks.borrow().clone();
     let mut col = column().gap(px(10.)).pt(px(8.)).w_full();
-    for (qi, (question, header, options, multi)) in questions(&tool.input).enumerate() {
-        let (chosen, other) = picks.get(qi).cloned().unwrap_or_default();
+    for (qi, tool_view::Asked { question, header, options, several: multi }) in tool_view::asked(&tool.input).into_iter().enumerate() {
+        let tool_view::Picked { chosen, other } = picks.get(qi).cloned().unwrap_or_default();
         let mut q = column().gap(px(4.)).child(
             // (a long question wraps in the card, never past it: its text takes the row's room and no more)
             row()
@@ -599,24 +569,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                     if picks.len() <= qi {
                         picks.resize(qi + 1, Default::default());
                     }
-                    let (chosen, other) = &mut picks[qi];
-                    match at {
-                        Some(i) if multi => {
-                            if !chosen.remove(&i) {
-                                chosen.insert(i);
-                            }
-                        }
-                        Some(i) => {
-                            chosen.clear();
-                            chosen.insert(i);
-                            *other = false;
-                        }
-                        None if multi => *other = !*other,
-                        None => {
-                            chosen.clear();
-                            *other = true;
-                        }
-                    }
+                    picks[qi].pick(at, multi);
                 }
                 let _ = shell.update(cx, |_, cx| cx.notify());
             }
@@ -701,11 +654,7 @@ fn question_form(tool: &ToolCall, ask: &client_core::wire::types::Ask, c: &Ctx, 
                         let form = std::rc::Rc::clone(&form);
                         el.cursor_pointer().on_click(move |_, _, cx| {
                             let Some(chat) = chat.clone() else { return };
-                            let mut updated = input.clone();
-                            let answers = form.answers(&input, cx);
-                            if let Some(map) = updated.as_object_mut() {
-                                map.insert("answers".into(), serde_json::Value::Object(answers));
-                            }
+                            let Some(updated) = form.answered(&input, cx) else { return };
                             let _ = shell.update(cx, |this, cx| this.answer_ask(chat, request.clone(), AskHow::Answered(updated), cx));
                         })
                     })
@@ -777,6 +726,7 @@ fn input_view(tool: &ToolCall, c: &Ctx, window: &mut Window, cx: &mut App) -> An
                     .text_color(theme.link)
                     .cursor_pointer()
                     .child(url)
+                    .link_menu(to.as_str())
                     .on_click(move |_, _, cx| cx.open_url(&to))
                     .into_any_element()
             } else {
@@ -887,7 +837,7 @@ fn colour([r, g, b]: [u8; 3]) -> gpui::Hsla {
 pub(super) fn code_box(key: &str, text: &str, lang: &str, m: Metrics, on: gpui::Hsla, window: &mut Window, cx: &mut App) -> AnyElement {
     let dark = cx.theme().mode.is_dark();
     let text = text.trim_end();
-    let highlights = if lang.is_empty() || text.len() > 100_000 {
+    let highlights = if lang.is_empty() || text.len() > tool_view::MOST_COLOURED {
         Vec::new()
     } else {
         code::spans(text, lang, dark)
@@ -909,53 +859,12 @@ fn read_box(key: &str, text: &str, lang: &str, m: Metrics, on: gpui::Hsla, windo
         let mix = |f: f32, b: f32| b + (f - b) * 0.45;
         gpui::Hsla::from(gpui::Rgba { r: mix(f.r, b.r), g: mix(f.g, b.g), b: mix(f.b, b.b), a: 1. })
     };
-    let (shown, runs) = read_runs(text, lang, dark);
+    let (shown, runs) = tool_view::read_pieces(text, lang, |code, lang| code::spans(code, lang, dark));
     let highlights = runs
         .into_iter()
         .map(|(range, rgb)| (range, HighlightStyle { color: Some(rgb.map_or(dim, colour)), ..Default::default() }))
         .collect();
     styled_box(key, shown, highlights, text.to_owned(), m, on, window, cx)
-}
-
-/// A Read's output as drawn, and its coloured runs (byte ranges, sorted, apart): a gutter's (None: dim) and the code's.
-fn read_runs(text: &str, lang: &str, dark: bool) -> (String, Vec<(std::ops::Range<usize>, Option<[u8; 3]>)>) {
-    let lines = tool_view::read_lines(text.trim_end());
-    let (mut shown, mut code, mut runs, mut starts) = (String::new(), String::new(), Vec::new(), Vec::new());
-    for (n, (gutter, line)) in lines.iter().enumerate() {
-        if n > 0 {
-            shown.push('\n');
-            code.push('\n');
-        }
-        if !gutter.is_empty() {
-            runs.push((shown.len()..shown.len() + gutter.len(), None));
-        }
-        shown.push_str(gutter);
-        starts.push((code.len(), shown.len()));
-        code.push_str(line);
-        shown.push_str(line);
-    }
-    if !lang.is_empty() && code.len() <= 100_000 {
-        // (a span of the joined code back to the shown text: by the line it's in)
-        let to_shown = |i: usize| {
-            let k = starts.partition_point(|(c, _)| *c <= i).saturating_sub(1);
-            starts[k].1 + (i - starts[k].0)
-        };
-        for (a, b, rgb) in code::spans(&code, lang, dark) {
-            if b > a {
-                runs.push((to_shown(a)..to_shown(b - 1) + 1, Some(rgb)));
-            }
-        }
-        runs.sort_by_key(|(r, _)| r.start);
-    }
-    (shown, runs)
-}
-
-/// An edit's hunk as its rows: each one's mark, its line, and whether it's one put in (None: how many more there are).
-pub(super) fn diff_rows(hunk: &tool_view::Hunk) -> impl Iterator<Item = (&'static str, std::borrow::Cow<'_, str>, Option<bool>)> {
-    let removed = hunk.old.iter().map(|line| ("− ", line.as_str().into(), Some(false)));
-    let added = hunk.new.iter().map(|line| ("+ ", line.as_str().into(), Some(true)));
-    let more = (hunk.more > 0).then(|| ("", say("tool_calls.more_lines", &[("n", (hunk.more as i64).into())]).into(), None));
-    removed.chain(added).chain(more)
 }
 
 /// An edit's hunk: the lines it replaced on red, then those it put in on green; Copy copies
@@ -968,7 +877,7 @@ fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, on: gpui:
     let theme = cx.theme().clone();
     let mut lines = column();
     let colours = hunk.line_colours(lang, theme.mode.is_dark());
-    for (n, (prefix, line, put_in)) in diff_rows(hunk).enumerate() {
+    for (n, (prefix, line, put_in)) in hunk.rows().enumerate() {
         let bg = put_in.map(|put_in| if put_in { green } else { red });
         let highlights = colours.get(n).into_iter().flatten().map(|&(a, b, rgb)| {
             (a + prefix.len()..b + prefix.len(), HighlightStyle { color: Some(colour(rgb)), ..Default::default() })
@@ -1336,15 +1245,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_reads_numbers_are_a_dim_gutter_apart_from_its_code() {
-        let (shown, runs) = super::read_runs("     1→#!/usr/bin/env python3\n     2→def f(x):\n", "py", true);
-        eprintln!("{shown:?}\n{runs:?}");
-        assert!(runs.iter().any(|(r, c)| c.is_none() && &shown[r.clone()] == "     1→"));
-        for pair in runs.windows(2) {
-            assert!(pair[0].0.end <= pair[1].0.start, "{runs:?}");
-        }
-    }
 }
 
 /// The `quiet` scene: one of each of the chat's quiet blocks (a compaction, its summary opened; task notes, one failed;
@@ -1775,13 +1675,7 @@ impl Shell {
             .map(|ask| {
                 let tool = ask.tool.clone().flatten().unwrap_or_default();
                 let label = if tool.is_empty() { say("asks.a_tool", &[]) } else { history::tool_label(&tool) };
-                let input = ask.input.clone().flatten().unwrap_or_default();
-                let what = input
-                    .get("description")
-                    .or_else(|| input.get("title"))
-                    .and_then(serde_json::Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| serde_json::to_string(&input).unwrap_or_default());
+                let what = tool_view::ask_line(ask);
                 let answered = asks.answered.contains(&ask.request_id);
                 let button = |id: &str, word: String, how: AskHow, look: Option<bool>| {
                     let (shell, chat, request) = (cx.entity().downgrade(), chat.clone(), ask.request_id.clone());
@@ -1807,7 +1701,7 @@ impl Shell {
                             .border_color(theme.warning)
                             .bg(theme.list)
                             .child(div().font_weight(FontWeight::BOLD).child(label))
-                            .when(!what.is_empty() && what != "{}", |el| {
+                            .when(!what.is_empty(), |el| {
                                 el.child(div().text_color(theme.muted_foreground).line_clamp(6).child(what))
                             })
                             .child(

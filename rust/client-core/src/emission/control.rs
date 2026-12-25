@@ -1728,7 +1728,9 @@ pub fn sites_of(cookies: &[Cookie]) -> Vec<String> {
             continue;
         }
         let parts: Vec<&str> = d.split('.').collect();
-        let site = if parts.len() > 2 && parts[parts.len() - 2].len() <= 3 {
+        let site = if d.parse::<std::net::IpAddr>().is_ok() {
+            d.clone() // (a host by its number: all of it)
+        } else if parts.len() > 2 && parts[parts.len() - 2].len() <= 3 {
             parts[parts.len() - 3..].join(".")
         } else {
             parts[parts.len().saturating_sub(2)..].join(".")
@@ -1907,7 +1909,8 @@ mod tests {
             cookie(".accounts.google.com"),
             cookie("www.bbc.co.uk"),
             cookie("github.com"),
+            cookie("192.168.0.12"),
         ]);
-        assert_eq!(got, vec!["bbc.co.uk", "github.com", "google.com"]);
+        assert_eq!(got, vec!["192.168.0.12", "bbc.co.uk", "github.com", "google.com"]);
     }
 }

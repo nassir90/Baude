@@ -667,13 +667,14 @@ pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -
         return None;
     }
     let theme = cx.theme();
+    let token = |path| crate::theme::token_or(path, theme.muted_foreground, cx);
     let all = found.iter().map(|link| {
         let said = said(text, link);
         let (colour, line, wavy) = match link.look {
             Look::Found | Look::Several(_) => (theme.link, Some(theme.link), false),
             Look::Pending => (theme.link.opacity(0.55), None, false),
-            Look::NotFound => (gpui::rgb(0x8a8a8a).into(), Some(gpui::rgb(0xc0c0c0).into()), false),
-            Look::Stale => (gpui::rgb(0xc27b00).into(), Some(gpui::rgb(0xc27b00).into()), true),
+            Look::NotFound => (token("signal.not-found"), Some(token("signal.not-found-underline")), false),
+            Look::Stale => (token("signal.stale"), Some(token("signal.stale")), true),
         };
         let look = gpui::HighlightStyle {
             color: Some(colour),
@@ -1237,7 +1238,7 @@ fn names_popover_of<H: SignalHost>(
         body = body.child(
             div()
                 .text_color(if card.stale {
-                    gpui::rgb(0xc27b00).into()
+                    crate::theme::token_or("signal.stale", theme.muted_foreground, cx)
                 } else {
                     theme.muted_foreground
                 })
@@ -1450,12 +1451,16 @@ fn lookup_popover<H: SignalHost>(
                 ),
         );
     if let Some((label, opens)) = state.action {
+        // (a pull request's or an issue's page: opened in either browser)
+        let page = current().filter(|_| opens).map(|sig| page::copied(&sig, &s, None));
+        let page = page.as_ref().and_then(|p| p.web()).map(str::to_owned);
         body = body.child(
             row().justify_end().child(
                 Button::new("lookup-action")
                     .primary()
                     .small()
                     .label(label)
+                    .when_some(page, crate::link_menu::LinkMenu::link_menu)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if opens {
                             let at = with(|w| {

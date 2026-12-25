@@ -20,6 +20,8 @@ mod unseen;
 pub use unseen::Awake;
 #[cfg(target_os = "linux")]
 mod x11;
+#[cfg(target_os = "linux")]
+pub mod typing;
 
 use std::{
     cell::{Cell, RefCell},
@@ -128,6 +130,21 @@ impl Model {
         true
     }
 
+    /// Whether each page has the keys told to it as it's drawn: the one in front, while the window's focus is on it.
+    #[cfg(target_os = "linux")]
+    fn give_keys(&self, bounds: gpui::Bounds<gpui::Pixels>, window: &mut Window, cx: &mut App) {
+        let has = self.focus.is_focused(window) && window.is_window_active() && self.shows();
+        let front = self.selected.borrow().clone();
+        for tab in self.tabs.borrow().iter() {
+            let Some(view) = tab.web.view() else { continue };
+            let mine = has && front.as_ref() == Some(&tab.id);
+            typing::focus(&view, mine);
+            if mine {
+                window.handle_input(&self.focus, typing::Written { view, bounds }, cx);
+            }
+        }
+    }
+
     /// Covered: the tab in front's picture taken, then the page put out of sight as the picture's shown in its place.
     /// Not in within FREEZE_MS (what's over the page mustn't wait for it): the page goes without it, and it's shown once
     /// it is. A picture come back for a tab no longer in front, or once uncovered, let go of.
@@ -208,8 +225,11 @@ pub struct Model {
     /// a native page is above everything the window draws, so it's put out of sight and a picture of it shown in its
     /// place till nothing's over it.
     covered: Cell<bool>,
-    /// Its window's focus while the page has the keys (edit.rs).
+    /// Its window's focus while the page has the keys (edit.rs, typing.rs).
     focus: gpui::FocusHandle,
+    /// What was held (Shift, Ctrl, …) when the page was last told.
+    #[cfg(target_os = "linux")]
+    held: Cell<gpui::Modifiers>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     controller: RefCell<std::rc::Weak<Control<Model>>>,
@@ -297,6 +317,8 @@ pub fn run(launch: Launch) -> ExitCode {
             // (its own logo on the Dock: only once GPUI's made its application, whose class it needs to be)
             client_core::app_list::show_logo(ICON);
             gpui_kit::init(cx);
+            #[cfg(target_os = "linux")]
+            typing::init(cx);
             gpui_kit::motion::follow(cx);
             crate::picture::init(cx);
             #[cfg(target_os = "linux")]
@@ -684,6 +706,8 @@ impl Model {
             hidden: Cell::new(false),
             covered: Cell::new(false),
             focus: cx.focus_handle(),
+            #[cfg(target_os = "linux")]
+            held: Cell::default(),
             unseen: Cell::new(false),
             freezes: Cell::new(0),
             owed: Cell::new(false),
@@ -1022,6 +1046,16 @@ impl Model {
                 use webkit2gtk::{UserContentManagerExt, WebViewExt};
                 use wry::WebViewExtUnix;
                 pdf::install(&v.webview(), completed);
+                let owner = me.clone();
+                typing::install(v, move || {
+                    if let Some(m) = owner.upgrade() {
+                        m.later(|m, window, cx| window.focus(&m.focus, cx));
+                    }
+                });
+                // (a page just opened has the keys, as on a Mac; not a Bot's, nor one in another window's pane)
+                if let Some(m) = me.upgrade().filter(|m| !m.hosted && !m.agent) {
+                    window.focus(&m.focus, _cx);
+                }
                 if let Some(manager) = v.webview().user_content_manager() {
                     manager.connect_script_message_received(Some("ipc"), move |_, message| {
                         if let Some(value) = message.js_value() {
@@ -1414,7 +1448,7 @@ impl EmissionView {
         cx.subscribe_in(
             &address,
             window,
-            |this, input, ev: &InputEvent, _window, cx| match ev {
+            |this, input, ev: &InputEvent, window, cx| match ev {
                 InputEvent::PressEnter { .. } => {
                     // (the suggestion picked with ↑ ↓, else what's typed, as the gtk-rs address's popover)
                     let text = input.read(cx).value().to_string();
@@ -1424,7 +1458,12 @@ impl EmissionView {
                     };
                     if let Some(t) = this.model.current() {
                         t.web.load(&to);
+                        // (what's typed next is for the page asked for)
+                        #[cfg(target_os = "linux")]
+                        window.focus(&this.model.focus, cx);
                     }
+                    #[cfg(not(target_os = "linux"))]
+                    let _ = window;
                     this.offers.clear();
                     this.offer_pick = None;
                     this.typing = false;
@@ -1987,7 +2026,7 @@ impl Render for EmissionView {
             };
             return div().child(bar).children(Root::render_dialog_layer(window, cx)).into_any_element();
         }
-        let page = self.page(cfg!(target_os = "macos") && window_overlay(window, cx));
+        let page = self.page(window_overlay(window, cx));
         let offers = (!self.offers.is_empty()).then(|| {
             let mut list = div()
                 .absolute()
@@ -2186,10 +2225,24 @@ impl Render for EmissionView {
 }
 
 
+/// place, where the page v is drawn, giving it the window's keys while it has the focus.
+#[cfg(target_os = "linux")]
+fn typed(place: gpui::Div, model: &Rc<Model>, v: &Rc<wry::WebView>) -> gpui::Div {
+    let (down, up, held, model) = (Rc::clone(v), Rc::clone(v), Rc::clone(v), Rc::clone(model));
+    place
+        .key_context(typing::CONTEXT)
+        .on_key_down(move |ev, _, cx| {
+            typing::key(&down, &ev.keystroke, true);
+            cx.stop_propagation();
+        })
+        .on_key_up(move |ev, _, _| typing::key(&up, &ev.keystroke, false))
+        .on_modifiers_changed(move |ev, _, _| typing::modifiers(&held, model.held.replace(ev.modifiers), ev.modifiers))
+}
+
 pub(crate) fn window_overlay(window: &mut Window, cx: &mut App) -> bool {
     use gpui_kit::WindowExt;
     window.has_active_dialog(cx) || window.has_active_sheet(cx)
-        || (cfg!(target_os = "macos") && !window.notifications(cx).is_empty())
+        || !window.notifications(cx).is_empty()
 }
 
 pub struct Selected;
@@ -2225,14 +2278,17 @@ impl EmissionView {
         view.read(cx).page(over)
     }
 
-    /// The page, laid over its place in the window. A native view: on a Mac it's drawn over all the window draws, so
+    /// The page, laid over its place in the window. A native view: it's drawn over all the window draws, so
     /// a picture of it is there instead while over (a dialog, a sheet), or while anything that floats (a menu, a list,
     /// a tooltip, a view over the window: gpui_kit::above) reaches over its place. The one place it's decided.
     fn page(&self, over: bool) -> Option<impl IntoElement + use<>> {
         let (drawn, painted) = (Rc::clone(&self.model), Rc::clone(&self.model));
         let frozen = asks::frozen(&self.model);
         self.model.current().and_then(|t| t.web.view()).map(|v| {
-            div().track_focus(&self.model.focus).flex_1().min_h_0().relative().children(frozen).child(
+            let place = div().track_focus(&self.model.focus);
+            #[cfg(target_os = "linux")]
+            let place = typed(place, &self.model, &v);
+            place.flex_1().min_h_0().relative().children(frozen).child(
                 gpui::canvas(
                     move |bounds, _, _| {
                         // (drawn: shown, if it was out of sight only for not being drawn (host.rs puts a Bot's
@@ -2253,10 +2309,12 @@ impl EmissionView {
                     },
                     // (as it's painted: what floats is laid out after it)
                     move |bounds, _, window, cx| {
-                        if painted.set_covered(over || cfg!(target_os = "macos") && gpui_kit::above::covers(window, bounds)) {
+                        if painted.set_covered(over || gpui_kit::above::covers(window, bounds)) {
                             // (drawn before it was known: its picture there or gone in the next)
                             window.defer(cx, |window, _| window.refresh());
                         }
+                        #[cfg(target_os = "linux")]
+                        painted.give_keys(bounds, window, cx);
                     },
                 )
                 .size_full(),

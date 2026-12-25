@@ -184,6 +184,9 @@ mod parity_checks {
         for file in std::fs::read_dir(parity.join("checks")).unwrap() {
             let path = file.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                continue; // (Finder's .DS_Store)
+            }
             let stem = name.strip_suffix(".json").unwrap_or_else(|| panic!("checks/{name}: not a .json file"));
             let text = std::fs::read_to_string(&path).unwrap();
             checks.push((format!("checks/{name}"), text, Some(stem.to_owned())));

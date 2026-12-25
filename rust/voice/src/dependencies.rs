@@ -164,7 +164,8 @@ fn mlx_pocket(hub: &Path) -> Option<PathBuf> {
     })
 }
 
-/// The first thing hearing with `input` needs that isn't installed. Every input has its own arm: one with no look here
+/// The first thing hearing with `input` needs that isn't installed, the model itself (what the settings name) before
+/// what runs it. Every input has its own arm: one with no look here
 /// is recorded with a model that isn't there, and fails as its first phrase ends (BaudeInternal#764).
 pub(super) fn hearing(dir: &Path, hub: &Path, input: picker::Input) -> Option<Missing> {
     use picker::Input;
@@ -173,8 +174,8 @@ pub(super) fn hearing(dir: &Path, hub: &Path, input: picker::Input) -> Option<Mi
         Input::Whisper => offline(dir, local::ASR),
         Input::ParakeetV2 => offline(dir, local::V2),
         Input::ParakeetV3 => offline(dir, local::V3),
-        Input::ParakeetMlx => mlx(dir).or_else(|| mlx_parakeet(hub).is_none().then_some(MLX_PARAKEET)),
-        Input::WhisperMlx => mlx(dir).or_else(|| mlx_whisper(hub).is_none().then_some(MLX_WHISPER)),
+        Input::ParakeetMlx => mlx_parakeet(hub).is_none().then_some(MLX_PARAKEET).or_else(|| mlx(dir)),
+        Input::WhisperMlx => mlx_whisper(hub).is_none().then_some(MLX_WHISPER).or_else(|| mlx(dir)),
     })
 }
 
@@ -183,7 +184,7 @@ pub(super) fn speaking(dir: &Path, hub: &Path, output: Engine, voice: &str) -> O
     match output {
         Engine::Codex => None,
         Engine::Pocket => (!pocket(dir) || !files(dir, &[&format!("{voice}.wav")])).then_some(POCKET),
-        Engine::Mlx => mlx(dir).or_else(|| mlx_pocket(hub).is_none().then_some(MLX_POCKET)),
+        Engine::Mlx => mlx_pocket(hub).is_none().then_some(MLX_POCKET).or_else(|| mlx(dir)),
     }
 }
 
@@ -301,7 +302,8 @@ fn what_is_missing_is_named_for_every_model() {
     }
     assert_eq!(speaking(&dir, &hub, Engine::Codex, "alba"), None);
     assert_eq!(speaking(&dir, &hub, Engine::Pocket, "alba"), Some(POCKET));
-    assert_eq!(speaking(&dir, &hub, Engine::Mlx, "alba"), Some(MLX));
-    runtime.into_iter().for_each(put);
     assert_eq!(speaking(&dir, &hub, Engine::Mlx, "alba"), Some(MLX_POCKET));
+    // (neither there: the model picked is what's named)
+    detector.into_iter().for_each(put);
+    assert_eq!(hearing(&dir, &hub, WhisperMlx), Some(MLX_WHISPER));
 }

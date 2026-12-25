@@ -920,7 +920,15 @@ fn decode(
             }
             // (it said why as it failed)
             let Some(mlx) = &mut mlx else { return Ok(()) };
-            mlx.transcribe(input, &audio)?
+            match mlx.transcribe(input, &audio) {
+                Ok(text) => text,
+                // (stopped, or its files put in anew under it: started once more for the same phrase)
+                Err(first) => {
+                    eprintln!("dictation: {first:#}; starting MLX Audio again");
+                    *mlx = mlx::Service::start(errors)?;
+                    mlx.transcribe(input, &audio)?
+                }
+            }
         } else {
             if model.is_none() {
                 model = Some(local::asr(input)?);

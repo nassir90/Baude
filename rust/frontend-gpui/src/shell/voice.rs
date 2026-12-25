@@ -838,6 +838,7 @@ impl Shell {
     /// microphone, FILE's sound heard in its place (Dictation::hear). Says what's in the box and what's said of it.
     #[cfg(feature = "snapshot")]
     pub(super) fn scene_recording(&mut self, file: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui::PlatformInput;
         baude_voice::Dictation::hear(file.as_ref()).expect("a recording to hear");
         let key = |down: bool| {
             let keystroke = gpui::Keystroke::parse("space").unwrap();

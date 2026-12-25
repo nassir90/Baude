@@ -282,7 +282,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             }
             gpui_kit::init(cx);
             #[cfg(target_os = "linux")]
-            crate::emission::typing::init(cx);
+            frontend_gpui::emission::typing::init(cx);
             gpui_kit::motion::follow(cx);
             frontend_gpui::picture::init(cx);
             leaving::without_teardown(cx);

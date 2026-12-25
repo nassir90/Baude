@@ -27,8 +27,8 @@ use crate::server::{Sender, send_on};
 #[derive(Debug, Default, serde::Deserialize)]
 #[serde(default)]
 struct Rpc {
-    /// Its number (Some(None): given as null), said back as it came when it's a request of Codex's.
-    #[serde(deserialize_with = "given::present")]
+    /// Its number (Some(None): given as null, or as neither a whole number nor text), said back as it came when it's a request of Codex's.
+    #[serde(deserialize_with = "id_given")]
     id: Option<Option<RpcId>>,
     #[serde(deserialize_with = "given::string")]
     method: Option<String>,
@@ -41,6 +41,10 @@ struct Rpc {
     result: RpcResult,
     #[serde(deserialize_with = "given::object")]
     error: RpcError,
+}
+
+fn id_given<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<RpcId>>, D::Error> {
+    given::lenient(d).map(Some)
 }
 
 impl Rpc {
@@ -94,7 +98,7 @@ struct RpcResult {
     selected: Option<String>,
     /// (None: not a list)
     #[serde(deserialize_with = "given::lenient")]
-    voices: Option<Vec<given::Lenient<Voice>>>,
+    voices: Option<Vec<given::Lenient<given::Object<Voice>>>>,
 }
 
 #[derive(Debug, Default, serde::Deserialize)]
@@ -579,7 +583,7 @@ pub(crate) async fn settings(
                     let result = msg.result;
                     let selected = result.selected.ok_or("No selected Codex voice")?;
                     let (voices, names): (Vec<_>, Vec<_>) = result.voices.ok_or("No Codex voices")?.into_iter()
-                        .filter_map(|given::Lenient(v)| Some((v.voice?, v.name?))).unzip();
+                        .filter_map(|given::Lenient(given::Object(v))| Some((v.voice?, v.name?))).unzip();
                     if expected == 2 && let Some(pick) = &voice && pick != &selected {
                         if !voices.contains(pick) { return Err("Unknown Codex voice".into()); }
                         expected = 3;
@@ -704,6 +708,8 @@ mod rpc_tests {
         let asked = Rpc::of(r#"{"id":"x7","method":"tool/call","params":{}}"#).unwrap();
         assert_eq!(asked.id, Some(Some(RpcId::Text("x7".into()))));
         assert_eq!(Rpc::of(r#"{"id":null,"method":"m"}"#).unwrap().id, Some(None));
+        let odd = Rpc::of(r#"{"id":1.5,"method":"m"}"#).unwrap();
+        assert_eq!((odd.id, odd.method.as_deref()), (Some(None), Some("m")));
         let account = Rpc::of(r#"{"id":2,"result":{"account":{"type":"chatgpt"}}}"#).unwrap();
         assert_eq!((account.number(), account.result.account.kind.as_deref()), (Some(2), Some("chatgpt")));
         let thread = Rpc::of(r#"{"id":3,"result":{"thread":{"id":"t1"}}}"#).unwrap();

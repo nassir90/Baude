@@ -254,6 +254,9 @@ pub(crate) enum System {
     },
     /// What pi added to its session, for the host to keep.
     BaudePiSession(crate::proxied::PiNotice),
+    /// The same, not as it's known: the host says it couldn't be kept.
+    #[serde(rename = "baude_pi_session")]
+    UnreadPiSession {},
     CodexTurnStarted {
         session_id: Option<String>,
     },

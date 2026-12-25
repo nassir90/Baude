@@ -26,7 +26,7 @@ use serde_json::json;
 
 use crate::{
     atomic::dumps,
-    given::{self, Lenient},
+    given::{self, Lenient, Object},
     models::{hf_hub, hub_snapshot},
     server::Sender,
     state::{expand, os_text, read_json, xdg},
@@ -191,7 +191,7 @@ struct Manifest {
     #[serde(deserialize_with = "given::object")]
     config: Layer,
     #[serde(deserialize_with = "given::each")]
-    layers: Vec<Layer>,
+    layers: Vec<Object<Layer>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -212,11 +212,11 @@ fn ollama_where(name: &str) -> Result<OllamaWhere, Fault> {
         )));
     };
     let text = fs::read_to_string(&path).map_err(|e| os_fault(e, &path))?;
-    let Lenient(manifest) =
-        serde_json::from_str::<Lenient<Manifest>>(&text).map_err(|e| Fault::Value(format!("{e}")))?;
+    let Lenient(Object(manifest)) =
+        serde_json::from_str::<Lenient<Object<Manifest>>>(&text).map_err(|e| Fault::Value(format!("{e}")))?;
     let mut blobs = Vec::new();
     let mut total = 0;
-    for layer in std::iter::once(manifest.config).chain(manifest.layers) {
+    for layer in std::iter::once(manifest.config).chain(manifest.layers.into_iter().map(|l| l.0)) {
         let digest = layer.digest.unwrap_or_default();
         if let Some(m) = digest_re().captures(&digest) {
             let p = d.join("blobs").join(format!("sha256-{}", &m[1]));
@@ -852,15 +852,15 @@ mod copy_tests {
     #[test]
     fn a_manifests_files_are_read_whatever_else_it_holds() {
         let digests = |text: &str| -> Vec<Option<String>> {
-            let Lenient(m) = serde_json::from_str::<Lenient<Manifest>>(text).unwrap();
-            std::iter::once(m.config).chain(m.layers).map(|l| l.digest).collect()
+            let Lenient(Object(m)) = serde_json::from_str::<Lenient<Object<Manifest>>>(text).unwrap();
+            std::iter::once(m.config).chain(m.layers.into_iter().map(|l| l.0)).map(|l| l.digest).collect()
         };
         assert_eq!(
-            digests(r#"{"schemaVersion":2,"config":{"digest":"a"},"layers":[{"digest":"b","size":1},7,{"digest":3}]}"#),
+            digests(r#"{"schemaVersion":2,"config":{"digest":"a"},"layers":[{"digest":"b","size":1},7,["c"],{"digest":3}]}"#),
             [Some("a".into()), Some("b".into()), None]
         );
         assert_eq!(digests(r#"{"config":[],"layers":"x"}"#), [None]);
-        assert_eq!(digests("[]"), [None]);
+        assert_eq!(digests(r#"[{"digest":"a"}]"#), [None]);
     }
     use std::cell::{Cell, RefCell};
 

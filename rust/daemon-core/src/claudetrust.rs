@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::{
     atomic,
-    given::{self, Lenient},
+    given::{self, Lenient, Object},
     server::Server,
     state::{os_text, real},
 };
@@ -108,7 +108,7 @@ fn write_trust(path: &Path, folder: &str, config: &str) -> Result<(), String> {
 #[serde(default)]
 struct Config {
     #[serde(deserialize_with = "given::lenient")]
-    projects: BTreeMap<String, Lenient<Project>>,
+    projects: BTreeMap<String, Lenient<Object<Project>>>,
 }
 
 #[derive(Default, Deserialize)]
@@ -122,8 +122,8 @@ struct Project {
 fn trusts(path: &Path, folder: &str) -> bool {
     fs::read(path)
         .ok()
-        .and_then(|bytes| given::parse::<Config>(&bytes))
-        .is_some_and(|config| config.projects.get(folder).is_some_and(|project| project.0.trusted))
+        .and_then(|bytes| given::parse::<Object<Config>>(&bytes))
+        .is_some_and(|Object(config)| config.projects.get(folder).is_some_and(|project| project.0.0.trusted))
 }
 
 /// A chat another started trusted where that one is (BaudeInternal#636): its folder trusted in each of this host's
@@ -154,5 +154,31 @@ pub(crate) fn handle(server: &mut Server, asked: &wire::TrustFolder) -> baude_wi
     match trust(&asked.folder, &asked.config, Some(s.meta.cwd.as_str())) {
         Ok(()) => wire::Trusted { req: asked.req.clone(), session: sid.to_owned(), ..Default::default() }.into(),
         Err(e) => error(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_is_trusted_only_where_its_config_says_true() {
+        let path = std::env::temp_dir().join(format!("baude-trusts-{}.json", uuid::Uuid::new_v4()));
+        let trusted = |config: &str| {
+            fs::write(&path, config).unwrap();
+            trusts(&path, "/p")
+        };
+        assert!(trusted(r#"{"n": 1.5, "projects": {"/other": 3, "/p": {"x": [], "hasTrustDialogAccepted": true}}}"#));
+        for not in [
+            r#"{"projects": {"/p": {"hasTrustDialogAccepted": 1}}}"#,
+            r#"{"projects": {"/p": {}}}"#,
+            r#"{"projects": {"/p": [true]}}"#,
+            r#"{"projects": [{"/p": {"hasTrustDialogAccepted": true}}]}"#,
+            r#"[{"/p": {"hasTrustDialogAccepted": true}}]"#,
+            "",
+        ] {
+            assert!(!trusted(not), "{not}");
+        }
+        let _ = fs::remove_file(&path);
     }
 }

@@ -1315,9 +1315,8 @@ impl Chat {
                 Some(Notice::Rewound { uuid, ok, why }) => self.rewound(uuid, ok, why),
                 // (session.ts's: what pi's added to its session, for the chat's host)
                 Some(Notice::PiSession) if self.relay => {
-                    if let Some(grown) = crate::given::parse(message.as_bytes()) {
-                        self.system(System::BaudePiSession(grown));
-                    }
+                    let grown = crate::given::parse(message.as_bytes());
+                    self.system(grown.map_or(System::UnreadPiSession {}, System::BaudePiSession));
                 }
                 _ => {}
             }

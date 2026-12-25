@@ -499,5 +499,9 @@ mod tests {
             serde_json::to_string(&said).unwrap(),
             format!(r#"{{"type":"system","subtype":"baude_pi_session",{grown}}}"#)
         );
+        assert_eq!(
+            serde_json::to_string(&Out::System(System::UnreadPiSession {})).unwrap(),
+            r#"{"type":"system","subtype":"baude_pi_session"}"#
+        );
     }
 }

@@ -9,9 +9,10 @@ use std::{
 };
 
 use fancy_regex::{Regex, RegexBuilder};
-use serde::{Deserialize, de::IgnoredAny};
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
 
-use crate::given::{self, Each};
+use crate::given::{self, Object};
 
 static SCHEME: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:"));
 static NAME_LINE: LazyLock<Regex> = LazyLock::new(|| re(r"(?i)^[a-z][a-z0-9+.-]*:\d+(?::\d+)?$"));
@@ -159,17 +160,24 @@ struct Message {
 }
 
 /// What a message, or a tool's result in it, says: a text, or blocks.
-#[derive(Deserialize)]
-#[serde(untagged)]
+#[derive(Default)]
 enum Content {
     Text(String),
-    Blocks(Each<Block>),
-    Other(IgnoredAny),
+    Blocks(Vec<Block>),
+    #[default]
+    Nothing,
 }
 
-impl Default for Content {
-    fn default() -> Self {
-        Self::Other(IgnoredAny)
+impl<'de> Deserialize<'de> for Content {
+    /// (by its kind, not as an untagged enum: one of those fails whole on a number past 64 bits anywhere in it)
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        Ok(match Value::deserialize(d)? {
+            Value::String(text) => Self::Text(text),
+            Value::Array(blocks) => {
+                Self::Blocks(blocks.into_iter().filter_map(|b| Object::deserialize(b).ok()).map(|Object(b)| b).collect())
+            }
+            _ => Self::Nothing,
+        })
     }
 }
 
@@ -184,7 +192,7 @@ struct Block {
 /// Normalized absolute file paths linked or named in one JSONL transcript line (its user's and assistant's texts,
 /// and its tool results').
 pub(crate) fn transcript_paths(line: &[u8], cwd: Option<&str>) -> BTreeSet<PathBuf> {
-    let Some(line) = given::parse::<Line>(line) else {
+    let Some(Object(line)) = given::parse::<Object<Line>>(line) else {
         return BTreeSet::new();
     };
     if !matches!(line.kind.as_deref(), Some("assistant" | "user")) {
@@ -194,15 +202,15 @@ pub(crate) fn transcript_paths(line: &[u8], cwd: Option<&str>) -> BTreeSet<PathB
     match &line.message.content {
         Content::Text(t) => texts.push(t),
         Content::Blocks(blocks) => {
-            for block in &blocks.0 {
+            for block in blocks {
                 match (&block.text, &block.content) {
                     (Some(t), _) | (None, Content::Text(t)) => texts.push(t),
-                    (None, Content::Blocks(parts)) => texts.extend(parts.0.iter().filter_map(|p| p.text.as_deref())),
-                    (None, Content::Other(_)) => {}
+                    (None, Content::Blocks(parts)) => texts.extend(parts.iter().filter_map(|p| p.text.as_deref())),
+                    (None, Content::Nothing) => {}
                 }
             }
         }
-        Content::Other(_) => {}
+        Content::Nothing => {}
     }
     let mut out = BTreeSet::new();
     for t in texts {
@@ -230,11 +238,22 @@ mod tests {
             ),
             ["/w/a.txt", "/w/b.txt", "/w/c.txt"]
         );
+        // (a number past 64 bits beside them)
+        assert_eq!(
+            named(
+                r#"{"type":"assistant","message":{"content":[{"type":"text","text":"/w/a.txt"},
+                {"type":"tool_use","input":{"n":100000000000000000000}}]}}"#
+            ),
+            ["/w/a.txt"]
+        );
         for nothing in [
             r#"{"type":"system","message":{"content":"/w/a.txt"}}"#,
             r#"{"type":"user","message":"/w/a.txt"}"#,
             r#"{"type":"user","message":{"content":{"text":"/w/a.txt"}}}"#,
-            r#"["user"]"#,
+            r#"["user",{"content":"/w/a.txt"}]"#,
+            r#"{"type":"user","message":["/w/a.txt"]}"#,
+            r#"{"type":"user","message":{"content":[["/w/a.txt"],[7,"/w/a.txt"]]}}"#,
+            r#"{"type":"user","message":{"content":[{"content":[["/w/a.txt"]]}]}}"#,
             "/w/a.txt",
         ] {
             assert!(named(nothing).is_empty(), "{nothing}");

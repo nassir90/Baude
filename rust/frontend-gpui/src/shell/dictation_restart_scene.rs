@@ -80,6 +80,9 @@ impl Shell {
             }
             return self.scene_came_back(asked, first, window, cx);
         }
+        // (none of its windows is seen: napped by macOS once the dictation's over, it'd look for its new file a minute late)
+        #[cfg(target_os = "macos")]
+        std::mem::forget(frontend_gpui::emission::Awake::new("its scene is going"));
         if first {
             baude_voice::Dictation::hear(&asked.say).expect("a recording to hear");
         }

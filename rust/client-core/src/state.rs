@@ -1055,7 +1055,7 @@ pub struct HiddenChat {
 settings! {
     /// Full-width text: the chat's column as wide as the window.
     full_width: bool,
-    /// Code blocks wrap rather than scroll.
+    /// Code blocks wrap rather than scroll (on unless false).
     code_wrap: bool,
     /// The code views' own text size (a file's code, Ctrl/⌘ + − 0 or Ctrl+scroll in it), kept across restarts; unset: 1.
     code_zoom: f64,

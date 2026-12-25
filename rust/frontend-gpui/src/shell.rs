@@ -817,7 +817,7 @@ struct Shell {
     /// Text, icon and chat scales used for the last list measurements.
     #[cfg(target_os = "linux")]
     window_logo: frontend_gpui::accent::WindowLogo,
-    applied_scales: Option<(f64, f64, f64)>,
+    applied_sizes: Option<((f64, f64, f64), bool)>,
     /// The open chat's box kept by its host (host_draft.rs), text it's to put in the box, the text last put (its
     /// change isn't typing), and what a send just took out of the box.
     host_draft: Option<host_draft::HostDraft>,
@@ -1371,7 +1371,7 @@ impl Shell {
             scene_attach: launch.scene.iter().filter_map(|s| s.strip_prefix("attach:")).map(std::path::PathBuf::from).collect(),
             #[cfg(target_os = "linux")]
             window_logo: Default::default(),
-            applied_scales: None,
+            applied_sizes: None,
             applied_code_max: std::cell::Cell::new(None),
             scene_zoom: launch.scene.iter().find_map(|s| s.strip_prefix("zoom:")?.parse().ok()),
             host_draft: None,
@@ -1666,10 +1666,7 @@ impl Shell {
         }
         // (the Memory and Shared pages' writing saved as the app quits, not left to their debounce)
         cx.on_app_quit(|this, cx| {
-            if let Some(pane) = this.shared.clone() {
-                pane.update(cx, |p, cx| p.stop(cx));
-            }
-            side_panel::memory::stop(&this.side.memory, cx);
+            this.stop_pages(cx);
             async {}
         })
         .detach();

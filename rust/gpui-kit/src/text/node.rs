@@ -33,6 +33,8 @@ pub struct LinkMark {
     /// Optional identifier for footnotes.
     pub identifier: Option<SharedString>,
     pub title: Option<SharedString>,
+    /// (Baude) One of the view's names (TextView::names), not an address.
+    pub named: bool,
 }
 
 impl LinkMark {
@@ -128,6 +130,8 @@ pub(crate) struct InlineNode {
     pub(crate) image: Option<ImageNode>,
     /// The text styles, each tuple contains the range of the text and the style.
     pub(crate) marks: Vec<(Range<usize>, TextMark)>,
+    /// (Baude) Where in the source it's written, if it's words or a span of code (its backticks too): where names are.
+    pub(crate) source: Option<Range<usize>>,
 
     state: Arc<Mutex<InlineState>>,
 }
@@ -144,6 +148,7 @@ impl InlineNode {
             text: text.into(),
             image: None,
             marks: vec![],
+            source: None,
             state: Arc::new(Mutex::new(InlineState::default())),
         }
     }
@@ -157,6 +162,18 @@ impl InlineNode {
     pub(crate) fn marks(mut self, marks: Vec<(Range<usize>, TextMark)>) -> Self {
         self.marks = marks;
         self
+    }
+
+    pub(crate) fn source(mut self, at: Option<Span>) -> Self {
+        self.source = at.map(|at| at.start..at.end);
+        self
+    }
+
+    /// The view's names in it, where each is in its text: not in a link.
+    fn names<'a>(&'a self, node_cx: &'a NodeContext) -> impl Iterator<Item = (Range<usize>, &'a super::Name)> {
+        let found = node_cx.names.as_ref().zip(self.source.as_ref());
+        let linked = |at: &Range<usize>| self.marks.iter().any(|(r, mark)| mark.link.is_some() && r.start < at.end && at.start < r.end);
+        found.into_iter().flat_map(|(names, from)| names.within(from, &self.text)).filter(move |(at, _)| !linked(at))
     }
 }
 
@@ -332,7 +349,12 @@ impl Paragraph {
     fn drawn_len(&self, node_cx: &NodeContext, cx: &App) -> usize {
         // (a logo and the room round it, in letters)
         const LOGO: usize = 4;
+        let drawn = |len: usize, pill: &super::Pill| {
+            let cut: usize = pill.edits.iter().map(|(cut, to)| cut.len().saturating_sub(to.len())).sum();
+            len.saturating_sub(cut) + pill.after.len() + if pill.logo.is_some() { LOGO } else { 0 }
+        };
         let shorter = |node: &InlineNode| {
+            let (taken, named): (Vec<_>, Vec<_>) = node.names(node_cx).map(|(at, name)| (at, &name.pill)).unzip();
             let written = node.marks.iter().filter_map(|(range, style)| {
                 let link = style.link.as_ref()?;
                 let link = link.found(node_cx);
@@ -341,16 +363,14 @@ impl Paragraph {
             let mut links: Vec<_> = written.collect();
             for (range, url) in node_cx.find_links(&node.text) {
                 let over = |taken: &Range<usize>| taken.start < range.end && range.start < taken.end;
-                if !node.marks.iter().any(|(r, style)| (style.code || style.link.is_some()) && over(r)) {
+                if !taken.iter().any(over) && !node.marks.iter().any(|(r, style)| (style.code || style.link.is_some()) && over(r)) {
                     links.push((range, url, true));
                 }
             }
-            links.into_iter().fold(node.text.len(), |len, (range, url, found)| {
+            let len = named.into_iter().fold(node.text.len(), drawn);
+            links.into_iter().fold(len, |len, (range, url, found)| {
                 let pill = node.text.get(range).and_then(|said| super::hooks::link_pill(&url, said, found, cx));
-                pill.map_or(len, |pill| {
-                    let cut: usize = pill.edits.iter().map(|(cut, to)| cut.len().saturating_sub(to.len())).sum();
-                    len.saturating_sub(cut) + LOGO
-                })
+                pill.map_or(len, |pill| drawn(len, &pill))
             })
         };
         self.children.iter().map(shorter).sum()
@@ -362,7 +382,7 @@ impl Paragraph {
 }
 
 thread_local! {
-    /// Each code block's scroll, by the block, so a capped block keeps where it's scrolled to as the page redraws.
+    /// Each code block's scroll, by its number, so a block keeps where it's scrolled to as the page redraws.
     static CODE_SCROLLS: std::cell::RefCell<HashMap<usize, gpui::ScrollHandle>> = std::cell::RefCell::default();
 }
 
@@ -371,6 +391,8 @@ pub struct CodeBlock {
     lang: Option<SharedString>,
     styles: Vec<(Range<usize>, HighlightStyle)>,
     state: Arc<Mutex<InlineState>>,
+    /// Its scroll's number (CODE_SCROLLS).
+    scroll: usize,
 }
 
 impl PartialEq for CodeBlock {
@@ -421,7 +443,13 @@ impl CodeBlock {
             lang,
             styles,
             state,
+            scroll: Self::next_scroll(),
         }
+    }
+
+    fn next_scroll() -> usize {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     }
 
     pub(super) fn selected_text(&self) -> String {
@@ -444,47 +472,30 @@ impl CodeBlock {
         let style = &node_cx.style;
 
         // (its own scroll state, by the block: one id for every block shared one; the handle kept across frames)
-        let key = Arc::as_ptr(&self.state) as usize;
+        let key = self.scroll;
         let handle = CODE_SCROLLS.with_borrow_mut(|all| {
             if all.len() > 512 {
                 all.clear();
             }
             all.entry(key).or_insert_with(gpui::ScrollHandle::new).clone()
         });
-        // (a wheel over a block that can scroll that way scrolls the block alone, not the page under it too: the
-        // content decides before the block scrolls, the wrapper stops the event after)
-        let (inside, round) = crate::inner_scroll::wheel(&handle);
+        let block = div()
+            .id(("codeblock", key))
+            .p_3()
+            .rounded(cx.theme().radius)
+            .bg(super::style::code_shade(cx))
+            .font_family(cx.theme().mono_font_family.clone())
+            // (against the text around it, so it follows the text's zoom)
+            .text_size(
+                window.text_style().font_size.to_pixels(window.rem_size())
+                    * (cx.theme().mono_font_size / cx.theme().font_size),
+            )
+            .refine_style(&style.code_block);
+        let lines = Inline::new("code", self.state.clone(), vec![], self.styles.clone()).measure_first_line();
         div()
             .when(!options.is_last, |this| this.pb(style.paragraph_gap))
             .child(
-                div()
-                    .relative()
-                    .on_scroll(round)
-                    .child(
-                        div()
-                            .id(("codeblock", key))
-                            .p_3()
-                            .rounded(cx.theme().radius)
-                            .bg(super::style::code_shade(cx))
-                            .font_family(cx.theme().mono_font_family.clone())
-                            // (against the text around it, so it follows the text's zoom)
-                            .text_size(
-                                window.text_style().font_size.to_pixels(window.rem_size())
-                                    * (cx.theme().mono_font_size / cx.theme().font_size),
-                            )
-                            .refine_style(&style.code_block)
-                            .track_scroll(&handle)
-                            .child(
-                                div()
-                                    .on_scroll(inside)
-                                    .child(super::found::scrolling_box(handle.clone(), Inline::new(
-                                        "code",
-                                        self.state.clone(),
-                                        vec![],
-                                        self.styles.clone(),
-                                    ).measure_first_line())),
-                            ),
-                    )
+                crate::inner_scroll::code_scroll(block, &handle, lines, window, cx)
                     // (Copy over the block's corner, not scrolled away with its lines)
                     .when_some(node_cx.code_block_actions.clone(), |this, actions| {
                         this.child(
@@ -511,6 +522,8 @@ pub(crate) struct NodeContext {
     pub(crate) red_words: Option<super::hooks::WordFinder>,
     /// (Baude) TextView::links_from of the view drawing it now.
     pub(crate) links_from: Option<LinksFrom>,
+    /// (Baude) TextView::names of the view drawing it now.
+    pub(crate) names: Option<super::Names>,
     /// (Baude) TextView::picture_lines of the view drawing it now.
     pub(crate) picture_lines: bool,
 }
@@ -593,10 +606,32 @@ impl Node {
                 children.iter_mut().for_each(Node::fresh_states)
             }
             Node::Paragraph(p) | Node::Heading { children: p, .. } => p.fresh_states(),
-            Node::CodeBlock(c) => c.state = super::inline::InlineState::fresh(&c.state),
+            Node::CodeBlock(c) => {
+                c.state = super::inline::InlineState::fresh(&c.state);
+                c.scroll = CodeBlock::next_scroll();
+            }
             Node::Table(t) => t.children.iter_mut().flat_map(|r| r.children.iter_mut()).for_each(|c| c.children.fresh_states()),
             _ => {}
         }
+    }
+
+    /// Every code block in it, in the order written.
+    fn each_code(&mut self, f: &mut impl FnMut(&mut CodeBlock)) {
+        match self {
+            Node::Root { children } | Node::Blockquote { children } | Node::List { children, .. } | Node::ListItem { children, .. } => {
+                children.iter_mut().for_each(|c| c.each_code(f))
+            }
+            Node::CodeBlock(c) => f(c),
+            _ => {}
+        }
+    }
+
+    /// Parsed again from text that's grown (a reply still coming): each code block scrolled where was's was.
+    pub(crate) fn keep_scrolls(&mut self, was: &mut Node) {
+        let mut scrolls = Vec::new();
+        was.each_code(&mut |c| scrolls.push(c.scroll));
+        let mut scrolls = scrolls.into_iter();
+        self.each_code(&mut |c| if let Some(scroll) = scrolls.next() { c.scroll = scroll });
     }
 
     pub(super) fn is_list_item(&self) -> bool {
@@ -721,6 +756,8 @@ impl Paragraph {
         let mut monos: Vec<Range<usize>> = vec![];
         // (and the links the app found in plain text)
         let mut found: Vec<Range<usize>> = vec![];
+        // (and the app's names, each with what's drawn round it)
+        let mut named: Vec<(Range<usize>, super::Pill)> = vec![];
         let mut offset = 0;
 
         let mut ix = 0;
@@ -805,7 +842,7 @@ impl Paragraph {
                             highlights.clone(),
                         )
                         .probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos.clone())
-                        .pills(pills_in(&text, &links, &found, cx))
+                        .pills(pills_in(&text, &links, &found, std::mem::take(&mut named), cx)).names(node_cx.names.clone())
                         .into_any_element(),
                     );
                 }
@@ -927,12 +964,19 @@ impl Paragraph {
                 }
 
                 // (Baude) paths and addresses in plain text linked, as the app finds them: not in code, not in a link
-                let taken: Vec<Range<usize>> = inline_node
+                let mut taken: Vec<Range<usize>> = inline_node
                     .marks
                     .iter()
                     .filter(|(_, style)| style.code || style.link.is_some())
                     .map(|(range, _)| range.clone())
                     .collect();
+                for (range, name) in inline_node.names(node_cx) {
+                    let inner = (offset + range.start)..(offset + range.end);
+                    node_highlights.push((inner.clone(), name.look));
+                    named.push((inner.clone(), name.pill.clone()));
+                    links.push((inner, LinkMark { url: name.url.clone(), named: true, ..Default::default() }));
+                    taken.push(range);
+                }
                 for (range, url) in node_cx.find_links(&inline_node.text) {
                     if taken.iter().any(|t| t.start < range.end && range.start < t.end) {
                         continue;
@@ -947,7 +991,7 @@ impl Paragraph {
                         },
                     ));
                     found.push(inner.clone());
-                    links.push((inner, LinkMark { url: url.into(), identifier: None, title: None }));
+                    links.push((inner, LinkMark { url: url.into(), ..Default::default() }));
                 }
                 node_highlights.sort_by_key(|(r, _)| r.start);
                 highlights = gpui::combine_highlights(highlights, node_highlights).collect();
@@ -960,10 +1004,10 @@ impl Paragraph {
         if text.len() > 0 {
             highlights = red_words(&text, highlights, &monos, &links, node_cx, cx);
             // (not in a table edited in place: a click there is found in its source by what's shown)
-            let pills = if cell.is_none() { pills_in(&text, &links, &found, cx) } else { Vec::new() };
+            let pills = if cell.is_none() { pills_in(&text, &links, &found, named, cx) } else { Vec::new() };
             self.state.lock().unwrap().set_text(text.into());
             child_nodes
-                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).into_any_element());
+                .push(Inline::new(ix, self.state.clone(), links, highlights).cell_layout(cell).probes(std::mem::take(&mut probes)).table_cell(in_table).mono(monos).pills(pills).names(node_cx.names.clone()).into_any_element());
         }
 
         let empty = child_nodes.is_empty() && !probes.is_empty();
@@ -973,23 +1017,25 @@ impl Paragraph {
 }
 
 /// (Baude) Which of a paragraph's links are drawn as pills (hooks::set_link_pills), in order: one written in several
-/// styles (its words part bold) is one link.
-fn pills_in(text: &str, links: &[(Range<usize>, LinkMark)], found: &[Range<usize>], cx: &App) -> Vec<(Range<usize>, super::Pill)> {
+/// styles (its words part bold) is one link. named: the app's names', as it draws them.
+fn pills_in(text: &str, links: &[(Range<usize>, LinkMark)], found: &[Range<usize>], named: Vec<(Range<usize>, super::Pill)>, cx: &App) -> Vec<(Range<usize>, super::Pill)> {
     let mut whole: Vec<(Range<usize>, &LinkMark)> = Vec::new();
-    for (range, link) in links {
+    for (range, link) in links.iter().filter(|(_, link)| !link.named) {
         match whole.last_mut() {
             Some((last, was)) if last.end == range.start && was.url == link.url => last.end = range.end,
             _ => whole.push((range.clone(), link)),
         }
     }
-    whole.sort_by_key(|(r, _)| r.start);
-    whole
+    let mut pills: Vec<_> = whole
         .into_iter()
         .filter_map(|(range, link)| {
             let pill = super::hooks::link_pill(&link.url, text.get(range.clone())?, found.contains(&range), cx)?;
             Some((range, pill))
         })
-        .collect()
+        .chain(named)
+        .collect();
+    pills.sort_by_key(|(r, _)| r.start);
+    pills
 }
 
 /// (Baude) A paragraph's highlights with the view's red words in them (TextView::red_words): not over code or a link.
@@ -1025,7 +1071,7 @@ mod red_word_tests {
             let find: super::super::hooks::WordFinder = Arc::new(|text| text.match_indices("the job").map(|(at, s)| at..at + s.len()).collect());
             let node_cx = NodeContext { red_words: Some(find), ..Default::default() };
             let bold = HighlightStyle { font_weight: Some(FontWeight::BOLD), ..Default::default() };
-            let link = (16..23, LinkMark { url: "https://example.org".into(), identifier: None, title: None });
+            let link = (16..23, LinkMark { url: "https://example.org".into(), ..Default::default() });
             let got = red_words(text, vec![(4..7, bold)], &[8..15], &[link], &node_cx, cx);
             let red = Some(cx.theme().danger);
             assert_eq!(got.iter().map(|(r, h)| (r.clone(), h.color, h.font_weight)).collect::<Vec<_>>(), [(0..4, red, None), (4..7, red, Some(FontWeight::BOLD))]);

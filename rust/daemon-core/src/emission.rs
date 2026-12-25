@@ -498,6 +498,7 @@ fn open_window(launch: &Launch, show: bool) -> Result<bool, String> {
         *started = Some(Instant::now());
         launch
             .start(&[], &data_home().join("window.log"))
+            .map(baude_children::leave)
             .map_err(|e| os_said(&e))?;
         Ok(true)
     }
@@ -583,8 +584,9 @@ fn call_bot<A: DeserializeOwned>(
     let end = Instant::now() + START;
     let mut retry = false;
     loop {
-        if let Some(answer) = startup_reply(call(&pid, msg, timeout), end, &log)? {
-            return Ok(answer);
+        if let Some(answer) = startup_reply(call(&pid, msg, timeout), end, &log).transpose() {
+            baude_children::leave(proc);
+            return answer;
         }
         // A winning launcher may have opened the socket during the wait.
         // Only retry after checking that socket and the original deadline.

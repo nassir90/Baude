@@ -428,8 +428,7 @@ fn open_chat(host: &crate::server::Host, session: String) {
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     crate::platform::detach_std(&mut command);
     match command.spawn() {
-        // (waited for: a child never waited for stays a zombie till the host's gone)
-        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Ok(child) => baude_children::leave(child),
         Err(e) => eprintln!("baude-server: couldn't start Baude: {e}"),
     }
 }

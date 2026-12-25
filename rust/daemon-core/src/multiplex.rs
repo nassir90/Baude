@@ -289,6 +289,7 @@ fn opened(msg: &Free, checkout: &Path) -> Result<Free, Failed> {
     let end = Instant::now() + START;
     while Instant::now() < end {
         if let Some((path, _)) = found(processes()) {
+            baude_children::leave(proc);
             return ask(&path, msg, Duration::from_secs(30));
         }
         if let Ok(Some(_)) = proc.try_wait() {
@@ -306,6 +307,7 @@ fn opened(msg: &Free, checkout: &Path) -> Result<Free, Failed> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+    baude_children::leave(proc);
     Err(Failed::Os(format!(
         "Multiplex didn't start (its log: {})",
         log_path.display()

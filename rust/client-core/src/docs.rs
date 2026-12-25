@@ -1392,6 +1392,8 @@ impl DocsView {
         let mut asks = self.flush();
         asks.extend(self.left.iter_mut().flat_map(DocsView::flush));
         self.done_with();
+        // (its host not there, and this one runs on: a restart that didn't go)
+        self.wait(Instant::now());
         asks
     }
 
@@ -1763,6 +1765,18 @@ mod tests {
                 assert_eq!(sent(&next).0, "theirs\na first second\n");
             }
         }
+    }
+
+    /// Stopped with its host out of reach, and the app still there (a restart that didn't go): saved once it's back.
+    #[test]
+    fn a_page_stopped_with_its_host_gone_is_tried_again() {
+        let (mut view, save) = written_while_saved(HOME, Instant::now());
+        view.took(save.token, Err("gone".into()), Instant::now());
+        view.set_alive(false);
+        assert!(view.stop().is_empty());
+        let due = view.due().expect("tried again");
+        view.set_alive(true);
+        assert_eq!(sent(&a_save(view.tick(due))).0, "a first second\n");
     }
 
     fn whole(text: &str, seen: &str, change: BotDocsReplyChange) -> Result<DocsReply, String> {

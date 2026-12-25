@@ -63,8 +63,9 @@ abstract class RestartMockups(private val theme: String) {
 
     private fun host(paused: Boolean, other: Boolean = false) {
         val c = FixtureConnection.up(activity, Host(id = "h1", name = "lab-mac", user = "dev", address = "lab-mac")) {
-            sent.add(it.toString()); null }
-        c.info = Msg.Info(id = "h1", name = "lab-mac", home = "/home/dev", restart = Msg.RestartState(by = "head",
+            sent.add(it.toString())
+            if (it.optString("op") == "restart_status") status(paused) else null }
+        c.info = Msg.Info(id = "h1", name = "lab-mac", commit = "0a1b2c3d4", home = "/home/dev", restart = Msg.RestartState(by = "head",
             paused = paused, blockers = listOf(
                 Msg.RestartBlocker(kind = "chat", session = "s1", name = "Refactor settings", what = "npm test -- --watch=false"),
                 Msg.RestartBlocker(kind = "task", session = "s2", task = "t1", run = "r1", name = "Nightly deploy", what = "a task's run"),
@@ -85,6 +86,15 @@ abstract class RestartMockups(private val theme: String) {
             BaudeTheme { Box(Modifier.fillMaxSize().background(LocalBaude.current.inside)) { Home(open = { _, _ -> }, feedback = {}) } }
         }
         settle()
+    }
+
+    /** h1's restart_status: what its info says, with the version waiting, a terminal nobody has open, and two chats
+     * at work. */
+    private fun status(paused: Boolean): org.json.JSONObject? {
+        val r = Mesh.conn("h1")?.info?.restart ?: return null
+        return Msg.RestartStatusReply(commit = "0a1b2c3d4", to = "7d71fac59", pending = true, paused = paused, blockers = r.blockers,
+            left = listOf(Msg.RestartBlocker(kind = "terminal", terminal = "def456", name = "Index rebuild", what = "make index")),
+            cuts = 2, mayRestart = true).json().put("op", "restart_status")
     }
 
     private fun shoot(name: String) {
@@ -166,6 +176,19 @@ abstract class RestartMockups(private val theme: String) {
         host(true)
         tap(Wording.Hosts.restartDetails)
         shoot("blockers")
+    }
+
+    /** ⋮ → Mesh: the lines under a host, and its ⋮'s Restart…. */
+    @Test fun mesh() {
+        host(false)
+        Mesh.infos["h1"] = Msg.Info(id = "h1", name = "lab-mac", commit = "0a1b2c3d4", mesh = Msg.MeshView(newest = "7d71fac59", members = emptyList()))
+        activity.setContent { BaudeTheme { dev.baude.android.MeshScreen(back = {}) } }
+        settle()
+        shoot("mesh")
+        tap("Menu")
+        shoot("mesh-menu")
+        tap("Restart…")
+        shoot("mesh-restart")
     }
 
     @Test fun seeThread() {

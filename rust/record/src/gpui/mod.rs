@@ -2101,16 +2101,18 @@ impl Record {
         let page = note.page.clone();
         let Some(book) = self.notebook_mut() else { return };
         book.fresh = book.fresh && text.trim().is_empty();
+        let before = book.pages.get(&page).cloned().unwrap_or_default();
         let id = book.id.clone();
         if self.hosted.has(&id) {
             self.hosted.typed(&id, &page, &given, text.clone());
         } else {
             self.store.typed(&id, &page, &given, text.clone());
         }
-        self.reread |= self.notebook().and_then(|n| n.pages.get(&page)) != Some(&text);
-        let delta = input.read(cx).page_delta(&given);
+        let now = self.notebook().and_then(|n| n.pages.get(&page)).cloned().unwrap_or_default();
+        self.reread |= now != text;
+        let delta = input.read(cx).page_delta(&given).filter(|_| before == given);
         for e in self.edits.iter_mut().filter(|e| e.page == page) {
-            client_core::record::meta::track_edit(e, &given, &text, delta.clone());
+            client_core::record::meta::track_edit(e, &before, &now, delta.clone());
         }
         self.show_conflicts();
         self.save_soon(cx);

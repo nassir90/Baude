@@ -201,6 +201,15 @@ pub fn merge_over(base: &str, first: &str, second: &str) -> String {
 }
 
 fn both(base: &str, first: &str, second: &str, over: bool) -> Option<String> {
+    // (a last line with no break is the same line with one, once there are others after it)
+    if !base.is_empty() && !base.ends_with('\n') {
+        let whole = |t: &str| if t.is_empty() || t.ends_with('\n') { t.to_owned() } else { format!("{t}\n") };
+        let mut out = both(&whole(base), &whole(first), &whole(second), over)?;
+        if !first.ends_with('\n') && !second.ends_with('\n') && out.ends_with('\n') {
+            out.pop();
+        }
+        return Some(out);
+    }
     type Hunk = (usize, usize, Vec<String>);
     let a = lines(base);
     let of = |other: &str| -> Vec<Hunk> {
@@ -1271,6 +1280,11 @@ mod tests {
         // (its last line left with no break, and one put after it by the other)
         assert_eq!(merge(base, "a\nb\nc more", "a\nb\nc\nd\n").as_deref(), Some("a\nb\nc more\nd\n"));
         assert_eq!(merge_over(base, "A\nb\nc\n", "X\nb\nC\n"), "A\nb\nC\n");
+        // (its last line has no break: still the same line under others)
+        assert_eq!(merge_over("a\n\nb\n\nc", "A\n\nB\n\nc", "a\n\nX\n\nc\n\nd"), "A\n\nB\n\nc\n\nd");
+        assert_eq!(merge("a\nb", "a\nb\n", "a\nb").as_deref(), Some("a\nb\n"));
+        assert_eq!(merge("a\nb", "a\nB", "a\nb").as_deref(), Some("a\nB"));
+        assert_eq!(merge("a\nb", "a\nb", "").as_deref(), Some(""));
         assert_eq!(
             merge(base, "A\nb\nc\n", "A\nb\nc\n").as_deref(),
             Some("A\nb\nc\n")

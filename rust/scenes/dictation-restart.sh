@@ -4,8 +4,9 @@
 #   BAUDE_VOICE_DIR=COPY SHOT=chat SCENE_SETUP=rust/scenes/dictation-restart.sh rust/scenes/scenes.sh OUT
 #
 # COPY: a folder with the speech detector, the caption model and Whisper Base (a copy: never the ones you use).
-# CASES="menu-on rebuilt-on…": HOW-STATE, all of them if not given; RUNS=N, each N times. AFTER_S=S: watched for S seconds after (16; more on a busy computer). DARK=1: drawn dark. Each run
-# of this has a home and a host of its own, so several can go at once with different CASES.
+# CASES="menu-on rebuilt-on…": HOW-STATE, all of them if not given; RUNS=N, each N times. DARK=1: drawn dark.
+# AFTER_S=S: watched for S seconds after it's back (16; more on a busy computer). Each run of this has a home and a host
+# of its own, so several can go at once with different CASES.
 # OUT/CASE-N.log has what was in the box and whether it was listening, before and after; OUT/CASE-N.png the window after.
 if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then
     echo "dictation-restart.sh is scenes.sh's SCENE_SETUP, not run by itself" >&2

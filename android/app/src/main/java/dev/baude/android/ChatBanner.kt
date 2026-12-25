@@ -60,7 +60,7 @@ fun ChatBanner(chat: Chat, open: (String, String) -> Unit, subscriptions: () -> 
         conn == null || conn.state != "up" -> AnnotatedString(if (conn?.state == "connecting") Wording.Hosts.looking(host = name)
             else conn?.why?.let { Wording.Hosts.downBecause(host = name, why = it) } ?: Wording.Hosts.down(host = name))
         chat.chrome.missing.value -> {
-            button = Wording.ChatBanner.newChat to { newChatOn(chat, open) }
+            button = Wording.ChatBanner.newChat to { newChatOn(chat, open, carry = true) }
             AnnotatedString(Wording.ChatBanner.missing(name = name))
         }
         Mesh.session(at, chat.sid)?.elsewhere == true -> AnnotatedString(Wording.ChatBanner.activeElsewhere)

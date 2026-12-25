@@ -64,7 +64,7 @@ pub struct Installed {
     pub version_name: Option<String>,
     #[serde(default)]
     pub target: Option<String>,
-    /// An update put in place, not yet kept (confirm): its version, whether it's been started.
+    /// An update put in place, not yet kept (confirm): its version, whether it's been started (and not asked to stop since).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending: Option<Pending>,
     /// The version an update replaced, to roll back to.
@@ -84,6 +84,9 @@ pub struct Pending {
     pub version_code: Option<u64>,
     #[serde(default)]
     pub started: bool,
+    /// The state folder of the host that last started it: only that one's next start judges it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

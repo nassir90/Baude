@@ -341,7 +341,7 @@ object PhoneLink {
         val seen = LinkReasons.Seen(silent = w?.silent == true, eof = w?.eof == true, helloRefused = ours && w != null,
             noRoute = ours && w == null, error = if (ours || w?.silent == true) null else failure ?: w?.error)
         val since = downAt.getOrPut(conn.id) { now }
-        LinkLog.ended(joined != null, conn.id, Mesh.label(conn.id), "mesh", seen, said, joined?.let { now - it } ?: 0L,
+        LinkLog.ended(joined != null, conn.id, conn.named(), "mesh", seen, said, joined?.let { now - it } ?: 0L,
             now - since, (fails[conn.id] ?: 0) + 1)
         if (joined != null) downAt[conn.id] = now
     }
@@ -533,7 +533,7 @@ object PhoneLink {
                     if (!pin(peer, host.key)) throw Exception(Wording.HostStatus.anotherKey(host = host.name ?: peer.take(8)))
                     link.peer = peer
                     link.joinedAt = SystemClock.elapsedRealtime()
-                    LinkLog.up(link.conn.id, Mesh.label(link.conn.id), "mesh", link.joinedAt - (downAt[link.conn.id] ?: link.joinedAt),
+                    LinkLog.up(link.conn.id, link.conn.named(), "mesh", link.joinedAt - (downAt[link.conn.id] ?: link.joinedAt),
                         (fails[link.conn.id] ?: 0) + 1)
                     publish()
                     val known = records.values.map { it.first } // (what the other links reach: this one told)

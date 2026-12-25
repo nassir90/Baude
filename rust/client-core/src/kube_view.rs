@@ -157,7 +157,7 @@ pub fn row_id(namespace: &str, name: &str) -> String {
 fn sort_key(key: Option<&KubeRowKeysItem>) -> SortKey {
     match key {
         Some(KubeRowKeysItem::Number(n)) => n.as_f64().map_or(SortKey::Nothing, SortKey::Number),
-        Some(KubeRowKeysItem::Array(ns)) => SortKey::Numbers(ns.iter().filter_map(|n| n.as_f64()).collect()),
+        Some(KubeRowKeysItem::Array(ns)) => SortKey::Numbers(ns.iter().filter_map(|n| n.as_i64()).map(|n| n as f64).collect()),
         Some(KubeRowKeysItem::String(s)) => SortKey::text(s),
         None => SortKey::Nothing,
     }
@@ -538,6 +538,15 @@ mod tests {
         let plain = unavailable_context(&[], None, "", &mut rows).unwrap();
         assert_eq!(context_heading(true, false, &plain), None);
         assert_eq!(context_heading(false, true, &gone), Some(say("kube.removed", &[])));
+    }
+
+    #[test]
+    fn a_rows_keys_sort_as_the_host_means_them() {
+        let row: KubeRow = serde_json::from_str(r#"{"name":"web","keys":["web",[1,2],0.25,-1,"",null]}"#).unwrap();
+        let keys = Row::kube(&row, 0.).keys;
+        let text = SortKey::Text("web".into());
+        let numbers = SortKey::Numbers(vec![1., 2.]);
+        assert_eq!(keys, [text, numbers, SortKey::Number(0.25), SortKey::Number(-1.), SortKey::Nothing, SortKey::Nothing]);
     }
 
     #[test]

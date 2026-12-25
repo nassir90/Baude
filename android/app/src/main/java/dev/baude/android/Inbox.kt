@@ -84,6 +84,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.nio.ByteBuffer
@@ -447,8 +448,8 @@ object Inbox {
             val size = reply.size?.toLong()
             // (an older host sends all of it, whatever's asked for)
             if (size == null) { part.delete(); at = 0 }
-            if (data.isEmpty()) return null
-            val mime = if (at == 0L) askMediaMime(reply.mime, data) else reply.mime
+            if (data.isEmpty()) { part.delete(); return null } // (nothing past what's kept: begun again when next asked for)
+            val mime = if (at == 0L) askMediaMime(reply.mime, data) else reply.mime.orEmpty()
             val done = size == null || at + data.size >= size
             if (mime == "video/mp4") {
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {

@@ -24,6 +24,8 @@ const PART: u64 = 256 * 1024;
 const AT_ONCE: usize = 4;
 /// Fetched ahead of where it's read.
 const AHEAD: u64 = 32 * 1024 * 1024;
+/// And of one that's read only up to a point (open_start): enough to keep a far host's link full.
+const LITTLE: u64 = 2 * 1024 * 1024;
 /// Held at a time.
 const MOST: u64 = 64 * 1024 * 1024;
 /// A look at it (peek) takes this much at most: past that, what's looked for isn't to be had for little.
@@ -229,17 +231,22 @@ impl Stream {
     /// source's file (path) opened: its first part fetched, a host that's away waited for (PATIENCE). host: its host's
     /// name, as it's said. On a tokio runtime.
     pub async fn open(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
-        Self::open_within(PATIENCE, AHEAD, source, path, host).await
+        Self::open_within(PATIENCE, AHEAD, u64::MAX, source, path, host).await
+    }
+
+    /// open, for one read only up to a point (the start of a video, made into a looping picture): little's fetched past it.
+    pub async fn open_start(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
+        Self::open_within(PATIENCE, LITTLE, u64::MAX, source, path, host).await
     }
 
     /// open, for a look at a little of it (a video's first frame): only the parts read are fetched, and the one after;
     /// a host that's away isn't waited for,
     /// and past LOOK of it no more comes.
     pub async fn peek(source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
-        Self::open_within(Duration::ZERO, PART, source, path, host).await
+        Self::open_within(Duration::ZERO, PART, LOOK, source, path, host).await
     }
 
-    async fn open_within(patience: Duration, ahead: u64, source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
+    async fn open_within(patience: Duration, ahead: u64, budget: u64, source: impl Source, path: &Path, host: &str) -> Result<Self, Trouble> {
         let since = Instant::now();
         let first = loop {
             match source.part(0, PART).await {
@@ -251,7 +258,7 @@ impl Stream {
             size: first.size,
             ahead,
             fetched: 0,
-            budget: if ahead < AHEAD { LOOK } else { u64::MAX },
+            budget,
             parts: BTreeMap::new(),
             coming: HashSet::new(),
             heads: BTreeMap::new(),

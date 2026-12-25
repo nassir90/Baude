@@ -143,7 +143,11 @@ impl Shell {
                     break;
                 }
             }
-            wait(cx, 2000).await;
+            // (drawn again and again: its first frame's decoded once it's drawn, and a window that's behind doesn't draw itself)
+            for _ in 0..40 {
+                wait(cx, 100).await;
+                let _ = cx.update(|window, cx| window.draw(cx).clear(cx));
+            }
             if let Some(dir) = std::env::var_os("BAUDE_SCENE_SHOTS").map(PathBuf::from) {
                 let _ = cx.update(|window, cx| {
                     window.draw(cx).clear(cx);

@@ -1952,7 +1952,7 @@ impl Shell {
             let there = inboxask::PictureThere { client: move || network.client(&at), ask: ask.clone(), version: number, name: name.clone() };
             let video = if path.is_file() { Media::Here(path) } else {
                 std::fs::create_dir_all(path.parent()?).ok()?;
-                match Stream::open(there, &path, &called).await {
+                match Stream::open_start(there, &path, &called).await {
                     Ok(stream) => Media::There(stream),
                     Err(Trouble::Whole) => {
                         client?.keep_inbox_picture(&host, &ask, number, &name).await.ok()?;

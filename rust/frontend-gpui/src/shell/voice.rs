@@ -712,6 +712,7 @@ impl Shell {
                 assert!(shell.voice.dictation.as_ref().is_some_and(|d| d.listening()));
                 assert_eq!(composer.read(cx).value().as_ref(), "Still recording");
                 eprintln!("voice:escape-media passed for {}", media.name);
+                cx.quit();
             });
         }).detach();
     }

@@ -11,7 +11,8 @@ if test -z "${PULLS_CASE:-}"; then
     exit
 fi
 case=$PULLS_CASE
-sandbox=$(cd "$(mktemp -d /tmp/pulls.XXXXXX)" && pwd -P)
+sandbox=$(mktemp -d /tmp/pulls.XXXXXX)
+sandbox=$(cd "$sandbox" && pwd -P)
 host=
 trap 'test -z "$host" || kill "$host" 2>/dev/null; wait 2>/dev/null; python3 -c "import shutil,sys; shutil.rmtree(sys.argv[1], ignore_errors=True)" "$sandbox"' EXIT
 export HOME=$sandbox/home XDG_CONFIG_HOME=$sandbox/config XDG_DATA_HOME=$sandbox/data

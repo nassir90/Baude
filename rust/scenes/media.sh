@@ -7,7 +7,8 @@
 # and again with linked-run or sent:PATH in linked's place; each log ends "voice:click-media passed".
 # With voice:click-media:frame, the same in a window of its own. voice:attached, by itself (#737):
 # dictation with a file attached, sent to the scene's own made-up agent.
-# Needs ffmpeg; on Linux pipewire and wireplumber too, for a sound output of the scene's own, heard by no one.
+# Needs ffmpeg; on Linux also pipewire with its ALSA plugin and wireplumber 0.5 or later, for a sound output of the
+# scene's own, heard by no one.
 # (scenes.sh's own home, never yours: it writes over what's there)
 if [ -z "${sandbox:-}" ] || [ "$HOME" != "$sandbox/home" ]; then
     echo "media.sh is scenes.sh's SCENE_SETUP, not run by itself" >&2
@@ -43,19 +44,30 @@ xref=$(($(wc -c <"$pdf")))
 # (a document with a picture from the web, served from here: voice:web-picture)
 export BAUDE_SCENE_WEB=$garden/plans
 printf '# Planting notes\n\nSix beds, with the marigolds at the end nearest the path.\n\n![The beds](https://garden.invalid/bed-plan.png)\n\nCarrots get the deeper soil.\n' >"$garden/plans/notes.md"
-# (Linux: no sound output in the sandbox, so nothing would play: one there that plays in real time to nowhere, this
-# machine's own devices left alone)
+# (Linux: no sound output in the sandbox, so nothing would play: one there that plays in real time to nowhere. The app's
+# sound goes to it or fails, never to this machine's own devices: ALSA's default is it, and wireplumber (0.5 on: an older
+# one doesn't read this) leaves the devices alone)
 if [ "$(uname)" = Linux ]; then
+    wireplumber=$(wireplumber --version 2>/dev/null | sed -n 's/.*libwireplumber \([0-9.]*\).*/\1/p' | head -1)
+    if ! command -v pipewire >/dev/null || [ "$(printf '0.5\n%s\n' "$wireplumber" | sort -V | head -1)" != 0.5 ]; then
+        echo "media.sh needs pipewire and wireplumber 0.5 or later (here: ${wireplumber:-none})" >&2
+        exit 1
+    fi
     mkdir -p "$XDG_CONFIG_HOME/pipewire/pipewire.conf.d" "$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d"
+    printf '%s\n' 'pcm.!default { type pipewire }' 'ctl.!default { type pipewire }' >"$HOME/.asoundrc"
     printf '%s\n' 'context.objects = [ { factory = adapter args = { factory.name = support.null-audio-sink' \
         'node.name = silent media.class = Audio/Sink audio.position = "FL,FR" object.linger = true } } ]' \
         >"$XDG_CONFIG_HOME/pipewire/pipewire.conf.d/silent.conf"
     printf '%s\n' 'wireplumber.profiles = { main = { hardware.audio = disabled, hardware.bluetooth = disabled,' \
         'hardware.video-capture = disabled } }' >"$XDG_CONFIG_HOME/wireplumber/wireplumber.conf.d/silent.conf"
     for server in pipewire wireplumber; do
-        DBUS_SESSION_BUS_ADDRESS=unix:path=$sandbox/no-bus "$server" >"$sandbox/$server.log" 2>&1 </dev/null &
+        DBUS_SESSION_BUS_ADDRESS=unix:path=$sandbox/no-bus "$server" >"$out/$server.log" 2>&1 </dev/null &
         pids+=($!)
         for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] && break; sleep 0.1; done
+        if ! [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] || ! kill -0 "$!" 2>/dev/null; then
+            echo "$server didn't start: $out/$server.log" >&2
+            exit 1
+        fi
     done
 fi
 # (the linked-run scene reads its pictures by where the app's started)

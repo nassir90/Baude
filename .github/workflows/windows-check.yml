@@ -27,34 +27,40 @@ concurrency:
   group: windows-check-${{ github.event_name == 'pull_request' && github.head_ref || github.sha }}
   cancel-in-progress: true
 
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+
+defaults:
+  run:
+    shell: bash
+    working-directory: rust
+
+# (no build cache in either: the release builds' fill most of what GitHub keeps)
 jobs:
   link:
-    name: A page watched on Windows
+    name: The link's own tests
     runs-on: windows-2025
-    timeout-minutes: 75
-    defaults:
-      run:
-        shell: bash
-        working-directory: rust
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_PROFILE_TEST_DEBUG: "0"
-      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # (no build cache: the release builds' fill most of what GitHub keeps)
-      - name: The link's own tests
-        run: |
-          cargo test --locked -p baude-pipe
-          cargo test --locked -p client-core --lib -- lines:: emission::
+      - run: cargo test --locked -p baude-pipe
+      - run: cargo test --locked -p client-core --lib -- lines:: emission::
+
+  watched:
+    name: A page watched on Windows
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
       - name: Emission
-        if: ${{ !cancelled() }}
         run: cargo build --locked -p emission --features gpui
       - name: A Bot's page watched through its host, and driven
-        if: ${{ !cancelled() }}
         env:
           RUST_BACKTRACE: "1"
         run: |

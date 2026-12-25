@@ -128,7 +128,7 @@ async fn frame(watch: &Watch, said: &mut UnboundedReceiver<((), Said)>, what: &s
             Err(_) => panic!("{what}: not in a minute; last, {last}"),
             Ok(None) => panic!("{what}: the watch went"),
             Ok(Some((_, Said::Ended(why)))) => panic!("{what}: ended: {why:?}"),
-            Ok(Some((_, Said::State(state)))) => println!("state: {:?} {:?}", state.view, state.now.map(|n| (n.title, n.url))),
+            Ok(Some((_, Said::State(state)))) => println!("state: {:?} {:?}", state.view, state.now.flatten().map(|n| (n.title, n.url))),
             Ok(Some((_, Said::Frame(f)))) => {
                 watch.ack(f.seq);
                 last = format!("{}x{} of {:?}, {:?}", f.w, f.h, f.view, middle(&f.jpeg).0);

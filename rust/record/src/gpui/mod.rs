@@ -4821,7 +4821,7 @@ impl Record {
         Some(find)
     }
 
-    /// Esc in a conversation: Meta's find or its revert, else the chat read's find.
+    /// Esc in a conversation: Meta's find, its revert or its answer, else the chat read's find.
     fn escape_conversation(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let in_meta = self.meta.focus.contains_focused(window, cx);
         let find = if in_meta { self.meta.find.clone() } else {
@@ -4833,7 +4833,7 @@ impl Record {
             find.update(cx, |find, cx| find.close(window, cx));
             return true;
         }
-        in_meta && self.meta_cancel_revert(window, cx)
+        in_meta && (self.meta_cancel_revert(window, cx) || self.meta_escape())
     }
 
     /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.

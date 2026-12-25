@@ -4002,40 +4002,26 @@ pub(super) fn transcript_item_beside(
         // (where Claude Code compacted the conversation: a quiet line between two rules saying
         // what it did (red if it failed), a spinner while it runs; its summary folded under it, made as it's opened)
         ChatBlock::Compaction(compaction) => {
-            use client_core::history::CompactState;
-            let failed = matches!(compaction.state, CompactState::Failed(_) | CompactState::Unfinished);
-            let line = frontend_gpui::chat_marks::compact_line(
-                compaction.line(), failed, matches!(compaction.state, CompactState::Running(_)), metrics.body, cx,
-            );
-            let summary = compaction.summary.clone().filter(|s| !s.is_empty());
             let key = super::copied_text::compaction_key(compaction);
-            column().child(column()
-                .id(("compact", index))
-                .w_full()
-                .gap(px(2.))
-                .py(px(6.))
-                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx))
-                // (one whose place isn't read: its summary alone)
-                .when(compaction.state != CompactState::Unmarked, |el| el.child(line))
-                .when_some(summary, |el, summary| {
-                    let tools = client_core::history::tools_said(&compaction.tools);
-                    let open = disclosed.contains(&(key.clone(), false));
-                    let noted = open.then(|| frontend_gpui::chat_marks::note_open(key.clone(), index, tools.clone()));
-                    el.child(div().relative().w_full().child(fold(
-                        say("compaction.summary", &[]),
-                        (!tools.is_empty()).then_some(tools),
-                        false,
-                        key,
-                        &summary,
-                        disclosed,
-                        shell,
-                        index,
-                        metrics,
-                        &markdown_any,
-                        window,
-                        cx,
-                    )).children(noted))
-                }))
+            let summary = compaction.summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
+                let tools = client_core::history::tools_said(&compaction.tools);
+                fold(
+                    say("compaction.summary", &[]),
+                    (!tools.is_empty()).then_some(tools),
+                    false,
+                    key.clone(),
+                    summary,
+                    disclosed,
+                    shell,
+                    index,
+                    metrics,
+                    &markdown_any,
+                    window,
+                    cx,
+                )
+            });
+            let open = (summary.is_some() && disclosed.contains(&(key.clone(), false))).then_some(key);
+            column().child(frontend_gpui::chat_marks::compact_mark(index, compaction, summary, open, metrics.body, cx))
         }
         // (a background task's ending: one quiet line; red if it failed)
         ChatBlock::TaskNote(note) => div()
@@ -4222,7 +4208,6 @@ pub(super) fn transcript_item_beside(
         .into_any_element()
 }
 
-/// What a compaction's summary's open state is kept by, and a folded note's.
 /// Something folded under its heading (Gtk.Expander's): a quiet line, its arrow › closed and ⌄ open; opened, its text
 /// as Markdown under it, indented (compact.indent), made only while it's open. key: its open state's in disclosed.
 #[allow(clippy::too_many_arguments)]

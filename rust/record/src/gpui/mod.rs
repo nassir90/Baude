@@ -69,6 +69,8 @@ mod passage_scene;
 mod reading_scene;
 #[cfg(feature = "snapshot")]
 mod typed_over_scene;
+#[cfg(feature = "snapshot")]
+mod unsent_scene;
 
 pub fn run(launch: Launch) -> ExitCode {
     frontend_gpui::log_to_stderr();
@@ -631,22 +633,10 @@ impl Record {
         }
         if recovering {
             for b in std::iter::once(&me.hosted).chain(&me.parked).filter(|b| b.unsent()) {
-                let name = me.host_name(&b.key);
-                let mut marked = false;
                 let bots = me.store.showing_bots(!hosted::drawer_bots(&b.books, &me.drawer.rows).is_empty());
-                let hidden = b.pending_ids().find_map(|id| {
-                    let why = b.book_refusal(id, &[])?;
-                    let row = if bots { me.drawer.rows.iter().any(|r| r.book == *id) }
-                        else { id == hosted::SHARED_BOOK || (!me.here() && !hosted::is_bot_book(id)) };
-                    if me.side && me.store.drawer_mark_visible(me.read_once, bots) && me.hosted.key == b.key && row {
-                        marked = true;
-                        None
-                    } else { Some(why) }
-                });
-                let text = if let Some(why) = hidden {
-                    say("hosts.pending_refused", &[("host", name.into()), ("why", why.into())])
-                } else if marked { continue }
-                else { say("hosts.pending_notes", &[("host", name.into())]) };
+                let drawn = me.side && me.hosted.key == b.key && me.store.drawer_mark_visible(me.read_once, bots);
+                let marked = |id: &str| drawn && me.drawer.lists(id, bots, me.here());
+                let Some(text) = b.launch_notice(&me.host_name(&b.key), marked) else { continue };
                 window.defer(cx, move |w, cx| w.push_notification(toast_of(text), cx));
             }
         }
@@ -795,7 +785,7 @@ impl Record {
         if launch.scene.iter().any(|s| s == "meta-changes") {
             me.sample_changes();
         }
-        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:"].iter().any(|p| s.starts_with(p))).cloned().collect();
+        let steps: Vec<String> = launch.scene.iter().filter(|s| ["meta:", "meta-revert:", "meta-find:", "meta-summary:"].iter().any(|p| s.starts_with(p))).cloned().collect();
         if !steps.is_empty() {
             me.meta_scene(steps, window, cx);
         }
@@ -924,6 +914,8 @@ impl Record {
                     "late-host" => this.late_host_scene(window,cx),
                     #[cfg(feature = "snapshot")]
                     act if act.starts_with("typed-over:") => this.typed_over_scene(act["typed-over:".len()..].to_owned(), window, cx),
+                    #[cfg(feature = "snapshot")]
+                    act if act.starts_with("unsent:") => this.unsent_scene(act["unsent:".len()..].to_owned(), window, cx),
                     #[cfg(feature = "snapshot")]
                     "page-decisions" => this.decision_scene(window, cx),
                     #[cfg(feature = "snapshot")]
@@ -1360,11 +1352,14 @@ impl Record {
         while let Ok(event) = self.wrote_rx.try_recv() {
             changed = true;
             let Some((key, id, now, wrote, accepted)) = self.receipt(event) else { continue };
+            let host = self.host_name(&key);
+            let mut undeleted = None;
             if let Some(b) = self.books_of(&key) {
                 if let Err(failure) = &wrote {
                     b.failure(&id, now.as_ref().map(|(_, p)| p), failure);
                 }
                 b.received(&id, now, wrote.is_ok(), &accepted);
+                undeleted = b.undeleted(&id, &host);
             }
             // (a failed write said once, its host by name, sent again with the next save)
             match wrote {
@@ -1379,7 +1374,10 @@ impl Record {
                     if key == self.hosted.key && matches!(failure, hosted::Failure::Refused(..)) {
                         self.read_once = false;
                     }
-                    let host = self.host_name(&key);
+                    if let Some(kept) = undeleted {
+                        said.push(kept);
+                        continue;
+                    }
                     let (message, why) = match failure {
                         hosted::Failure::Refused(why, _) => ("hosts.pending_refused", why),
                         hosted::Failure::Connection(why) => ("hosts.pending_connection", why),
@@ -3366,16 +3364,11 @@ impl Record {
         );
         let depths: Vec<usize> = order.iter().map(|n| n.matches(':').count()).collect();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
-        let marker = |kind: &'static str, i: usize, label: &str, reason: &str| {
-            let description = say("hosts.unsent_mark", &[("name",label.into()), ("why",reason.into())]);
-            div().id((kind, i)).role(gpui::Role::Image).aria_label(description.clone())
-                .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(description.clone()).build(window, cx))
-                .child(gpui_kit::Icon::empty().path("adwaita/dialog-warning-symbolic.svg")
-                    .size(gpui_kit::icon_pixels(14.)).text_color(theme.muted_foreground))
-        };
+        let marker = |kind: &'static str, i: usize, said: String| tree::warning_mark((kind, i), said, theme.muted_foreground);
+        let host = self.host_name(&self.hosted.key);
         let book_mark = |id: &str, i: usize, label: &str| {
             let visible: &[String] = if self.current.as_deref() == Some(id) { &order } else { &[] };
-            self.hosted.book_refusal(id, visible).map(|why| marker("unsent-book",i,label,why))
+            self.hosted.mark(id, label, &host, visible).map(|said| marker("unsent-book", i, said))
         };
         for (i, name) in order.iter().enumerate() {
             let picked = shown.as_deref() == Some(name.as_str());
@@ -3383,7 +3376,7 @@ impl Record {
             let (inner, segments) =
                 row(("page", i).into(), self.page_label(name), depths[i], picked, grey.contains(name), matches!(marks.get(name), Some(PageMark::Removed(_))), geometry);
             let refusal = self.current.as_ref().and_then(|id| self.hosted.refusal(id, name));
-            let inner = inner.children(refusal.map(|why| marker("unsent-page", i, name, why)));
+            let inner = inner.children(refusal.map(|why| marker("unsent-page", i, hosted::unsent_mark(name, why))));
             // (a page Meta pointed at (highlight_pages): marked till the next message)
             let inner = inner.when_some(tints.get(name), |el, tint| el.bg(*tint));
             if let Some(PageMark::Removed(_)) = marks.get(name) {
@@ -3553,7 +3546,10 @@ impl Record {
                 let inner = inner.children(mark);
                 let (m, me2, menu_id) = (me.clone(), me.clone(), id.clone());
                 let mine = !hosted::is_bot_book(&id);
-                let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| this.show(Some(&id), window, cx)));
+                let inner = inner.on_click(move |_, window, cx| m.update(cx, |this, cx| {
+                    this.hosted.looked_at(&id);
+                    this.show(Some(&id), window, cx);
+                }));
                 let inner: gpui::AnyElement = if !mine {
                     inner.into_any_element()
                 } else {
@@ -4030,7 +4026,7 @@ impl Record {
                         Said::User { text, .. } | Said::Assistant { text, .. } | Said::Start { text, .. }
                         | Said::Note { text, .. } => text.as_str().into(),
                         // (its summary's, while it's open)
-                        Said::Compact { summary: Some(summary), .. } if c.summaries.contains(&summary_key(it, i)) => summary.as_str().into(),
+                        Said::Compact { .. } if c.summaries.contains(&summary_key(it, i)) => it.passages().into(),
                         Said::Compact { .. } => "".into(),
                     });
                     let scroller = frontend_gpui::chat_find::Scroller::Page(self.chat_scroll.clone());
@@ -4085,39 +4081,27 @@ impl Record {
                             })
                             .child(gpui_kit::text::findable(said_id(c, i), text.clone()))
                             .into_any_element(),
-                        Said::Compact { text, summary, tools, .. } => {
+                        Said::Compact { compaction, .. } => {
                             let key = summary_key(it, i);
                             let open = c.summaries.contains(&key);
-                            let tools = client_core::history::tools_said(tools);
-                            let summary = summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
-                                let toggled = key.clone();
-                                let head = chat_marks::summary_heading(SharedString::from(format!("summary:{key}")), open, tools.clone(), metrics.body, cx)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                            let summary = compaction.summary.as_ref().filter(|s| !s.is_empty()).map(|summary| {
+                                let said = open.then(|| {
+                                    TextView::markdown(said_id(c, i), summary.clone(), window, cx)
+                                        .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone()).into_any_element()
+                                });
+                                let (me, toggled) = (weak.clone(), key.clone());
+                                let toggle = move |_: &mut Window, cx: &mut gpui::App| {
+                                    let _ = me.update(cx, |this, cx| {
                                         if let Some(Tab::Chat(c)) = this.tabs.get_mut(this.selected) && !c.summaries.remove(&toggled) {
                                             c.summaries.insert(toggled.clone());
                                         }
                                         cx.notify();
-                                    }));
-                                div().relative().w_full().flex().flex_col().child(head).when(open, |el| {
-                                    let said = TextView::markdown(said_id(c, i), summary.clone(), window, cx)
-                                        .links_from(found_links).picture_lines(true).selectable(true).passage_marks(marks.clone());
-                                    el.child(div().pl(px(18.)).pb(px(6.)).child(said)).child(chat_marks::note_open(key.clone(), i, tools.clone()))
-                                })
+                                    });
+                                };
+                                chat_marks::folded_summary(format!("summary:{key}"), compaction, said, metrics.body, toggle, cx)
                             });
-                            div()
-                                .id(("compact", i))
-                                .w_full()
-                                .px(px(2.))
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .py(px(6.))
-                                .when(!text.is_empty(), |el| {
-                                    el.child(chat_marks::compact_line(text.clone(), false, false, metrics.body, cx).id(("compact-line", i))
-                                        .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("compaction.tooltip", &[])).build(window, cx)))
-                                })
-                                .children(summary)
-                                .into_any_element()
+                            let open = (open && summary.is_some()).then_some(key);
+                            chat_marks::compact_mark(i, compaction, summary, open, metrics.body, cx).px(px(2.)).into_any_element()
                         }
                     })
                     .collect();
@@ -4148,7 +4132,7 @@ impl Record {
                     c.records.items.iter().position(|it| it.id() == Some(message.as_str()))
                 });
                 let folded = cited.flatten().map(|ix| (&c.records.items[ix], ix))
-                    .filter(|(it, _)| matches!(it, Said::Compact { summary: Some(_), .. }))
+                    .filter(|(it, _)| matches!(it, Said::Compact { compaction, .. } if compaction.summary.is_some()))
                     .map(|(it, ix)| summary_key(it, ix))
                     .filter(|key| !c.summaries.contains(key));
                 if let Some(key) = folded {

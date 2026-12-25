@@ -1913,6 +1913,8 @@ pub async fn serve(options: Options) -> io::Result<bool> {
             }
         }
     }
+    // (asked to stop, so not an update failing: noted before the agents are waited for, in case it's killed meanwhile)
+    crate::release::stopping();
     let count = || {
         local
             .lock()

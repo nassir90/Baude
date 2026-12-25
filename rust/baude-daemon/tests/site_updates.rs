@@ -7,7 +7,7 @@ use std::{
     collections::HashMap,
     io::{BufRead, BufReader, Write},
     net::TcpListener,
-    os::unix::{fs::PermissionsExt, net::UnixStream},
+    os::unix::{fs::{MetadataExt, PermissionsExt}, net::UnixStream},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
@@ -21,6 +21,7 @@ type Files = Arc<Mutex<HashMap<String, Vec<u8>>>>;
 /// An isolated host on version code 10, looking at its feed every second.
 struct Host {
     child: Child,
+    cmd: Command,
     home: tempfile::TempDir,
     files: Files,
     target: String,
@@ -80,6 +81,14 @@ fn serve_files(files: Files) -> String {
 
 impl Host {
     fn start(envs: &[(&str, &str)]) -> Host {
+        Host::start_as(envs, |folder| {
+            executable(&folder.join("baude-daemon"), &script(10));
+            json!({"follows": "site", "version_code": 10, "version_name": "c10"})
+        })
+    }
+
+    /// A host with what `install` puts in its daemon folder, and the install.json it gives.
+    fn start_as(envs: &[(&str, &str)], install: impl FnOnce(&Path) -> Value) -> Host {
         let home = tempfile::Builder::new().prefix("bd752").tempdir_in("/tmp").unwrap();
         let said = Command::new(env!("CARGO_BIN_EXE_baude-daemon")).arg("--version").output().unwrap();
         let said = String::from_utf8(said.stdout).unwrap();
@@ -87,12 +96,9 @@ impl Host {
         let files = Files::default();
         let feed = serve_files(files.clone());
         let folder = home.path().join("data/baude/daemon");
-        executable(&folder.join("baude-daemon"), &script(10));
-        std::fs::write(
-            folder.join("install.json"),
-            json!({"follows": "site", "version_code": 10, "version_name": "c10"}).to_string(),
-        )
-        .unwrap();
+        std::fs::create_dir_all(&folder).unwrap();
+        let installed = install(&folder);
+        std::fs::write(folder.join("install.json"), installed.to_string()).unwrap();
         let mut cmd = Command::new(folder.join("baude-daemon"));
         cmd.args(["serve", "--name", "test", "--group", "test", "--auto-update", "--state"])
             .arg(home.path().join("state"))
@@ -117,9 +123,30 @@ impl Host {
             cmd.env(k, v);
         }
         let child = cmd.spawn().unwrap();
-        let host = Host { child, home, files, target };
-        assert!(until(20, || UnixStream::connect(host.home.path().join("s")).is_ok()), "it never listened");
+        let host = Host { child, cmd, home, files, target };
+        host.listening();
         host
+    }
+
+    fn listening(&self) {
+        assert!(until(20, || UnixStream::connect(self.home.path().join("s")).is_ok()), "it never listened");
+    }
+
+    /// Force Restart, and the host up again: on a socket of its own, the one before still there a moment as it stops.
+    fn force_restart(&self) {
+        let socket = || std::fs::metadata(self.home.path().join("s")).and_then(|m| Ok((m.ino(), m.created()?))).ok();
+        let before = socket();
+        self.ask(&json!({"op": "restart", "do": "now", "req": 1}));
+        assert!(until(20, || socket().is_some_and(|now| Some(now) != before)), "it never came back");
+        self.listening();
+    }
+
+    /// It dies where it stands, and is started again (a service manager's part).
+    fn crash(&mut self) {
+        self.child.kill().unwrap();
+        self.child.wait().unwrap();
+        self.child = self.cmd.spawn().unwrap();
+        self.listening();
     }
 
     /// The feed offers this version from now on.
@@ -257,4 +284,34 @@ fn an_update_past_the_wait_limit_restarts_a_busy_host() {
     let put = Instant::now();
     assert!(until(60, || host.landed() == [10, 11]), "never restarted: {:?}", host.landed());
     assert!(put.elapsed() >= Duration::from_secs(3), "restarted after {:?}", put.elapsed());
+}
+
+/// An update just started, Force Restart pressed twice at once: still on it, and it's kept to be judged (one that dies
+/// within its first minute is put back, and barred).
+#[test]
+fn an_update_restarted_by_hand_at_once_is_kept_and_one_that_dies_is_put_back() {
+    let mut host = Host::start_as(&[], |folder| {
+        let to = folder.join("baude-daemon");
+        std::fs::copy(env!("CARGO_BIN_EXE_baude-daemon"), to).unwrap();
+        executable(&folder.join("baude-daemon.previous"), &script(10));
+        json!({"follows": "site", "version_code": 11, "version_name": "c11",
+            "previous": {"version_code": 10, "version_name": "c10"},
+            "pending": {"version_code": 11, "started": false}})
+    });
+    let said = |host: &Host| {
+        let i = host.installed();
+        json!([i["version_code"], i["pending"]["started"], i["rolled_back"]])
+    };
+    assert_eq!(said(&host), json!([11, true, null]));
+    let mut after = vec![];
+    for _ in 0..2 {
+        host.force_restart();
+        after.push(said(&host));
+    }
+    host.crash();
+    let crashed = said(&host);
+    println!("[version, started, barred] after each Force Restart: {after:?}; after a crash: {crashed}");
+    assert_eq!(after, [json!([11, true, null]), json!([11, true, null])]);
+    assert_eq!(crashed, json!([10, null, 11]));
+    assert_eq!(host.landed(), [10]);
 }

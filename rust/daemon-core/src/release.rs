@@ -12,9 +12,11 @@
 //! restart lands on the newest (BaudeInternal#752).
 //!
 //! An update stays pending in install.json ({"version_code", "started"}) till the new binary has served for
-//! CONFIRM_S. If the host's started again while still pending (it crashed, or quit, before that), the binary it
-//! replaced is put back and started instead, and that version is never installed again (install.json's
-//! "rolled_back"). A head's `connect` started meanwhile doesn't count.
+//! CONFIRM_S. If the host's started again while still pending because it crashed or was killed before that, the binary
+//! it replaced is put back and started instead, and that version is never installed again (install.json's
+//! "rolled_back"). One that stopped because it was asked to (Force Restart, Quit, a newer update's restart, a signal)
+//! has done as it's told, so it's only started again, its CONFIRM_S from the beginning (BaudeInternal#769). A head's
+//! `connect` started meanwhile doesn't count.
 
 use std::{
     collections::BTreeSet,
@@ -314,6 +316,21 @@ fn started_as(exe: &Path, serving: bool) -> Option<PathBuf> {
         let _ = install::write_info(&info);
     }
     None
+}
+
+/// The host's stopping because it was asked to: its next start isn't this update failing, but its first start again.
+pub fn stopping() {
+    stopping_as(&this_exe());
+}
+
+fn stopping_as(exe: &Path) {
+    let _info = INFO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(mut info) = pending_here(exe)
+        && let Some(pending) = info.pending.as_mut().filter(|p| p.started)
+    {
+        pending.started = false;
+        let _ = install::write_info(&info);
+    }
 }
 
 /// The update this binary is kept: it's served CONFIRM_S (install.json's pending cleared).
@@ -632,8 +649,12 @@ mod tests {
         info.pending = Some(install::Pending { version_code: Some(17), started: false });
         install::write_info(&info).unwrap();
         assert_eq!(started_as(&to, true), None);
-        // (a head's connect meanwhile isn't the update failing)
+        // (a head's connect meanwhile isn't the update failing, nor is the host asked to restart, however often)
         assert_eq!(started_as(&to, false), None);
+        for _ in 0..2 {
+            stopping_as(&to);
+            assert_eq!(started_as(&to, true), None);
+        }
         assert_eq!(started_as(&to, true), Some(to.clone()));
         assert_eq!(std::fs::read(&to).unwrap(), b"old");
         let info = install::installed().unwrap();

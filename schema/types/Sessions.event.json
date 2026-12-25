@@ -25,6 +25,10 @@
       },
       "description": "Those of its sessions that are new or not as it said them last, each whole (to one that subscribed with changes): the rest are as they were, all still newest first by when something was last said."
     },
+    "more": {
+      "type": "boolean",
+      "description": "To one that subscribed with parts: changed is the next part of all its sessions, and true if there are more to come. After the last, one that was in no part isn't its any more. A change said meanwhile can come before a part that's older: it's the change that holds."
+    },
     "gone": {
       "type": "array",
       "items": {

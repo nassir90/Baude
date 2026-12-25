@@ -166,19 +166,43 @@ pub fn revert_targets<'a>(uuids: &[Option<String>], shown: impl IntoIterator<Ite
     }).collect()
 }
 
-/// blocks each shared, those that are as they were in before being the same ones: matched from the start, or, read again
-/// from the start (rebuilt: an earlier page come in front), from the end.
-pub fn kept_blocks(blocks: &[ChatBlock], before: &[std::sync::Arc<ChatBlock>], rebuilt: bool) -> Vec<std::sync::Arc<ChatBlock>> {
-    let (n, was) = (blocks.len(), before.len());
-    let kept = |i: usize| if rebuilt { (i + was).checked_sub(n) } else { Some(i) };
-    blocks
-        .iter()
-        .enumerate()
-        .map(|(i, block)| match kept(i).and_then(|j| before.get(j)).filter(|old| old.as_ref() == block) {
-            Some(old) => std::sync::Arc::clone(old),
-            None => std::sync::Arc::new(block.clone()),
+/// held, what a view keeps of the history's blocks, brought up to them after an update: a block that's as it was stays
+/// the very same one, so what's drawn of it is kept. keep: those before it are as they were but for those the update
+/// touched; None, it was read again from its start, and they're matched by what they say, from both ends (what's new may
+/// have come in front, or its end been cut off). shown: a block as this view has it, where that isn't as it is.
+pub fn share(
+    held: &mut Vec<std::sync::Arc<ChatBlock>>,
+    history: &ChatHistory,
+    keep: Option<usize>,
+    shown: impl Fn(&ChatBlock) -> Option<ChatBlock>,
+) {
+    use std::sync::Arc;
+    let blocks = &history.blocks;
+    let made = |block: &ChatBlock| Arc::new(shown(block).unwrap_or_else(|| block.clone()));
+    if let Some(keep) = keep {
+        let keep = keep.min(blocks.len()).min(held.len());
+        held.truncate(keep);
+        for &i in history.touched.range(..keep) {
+            held[i] = made(&blocks[i]);
+        }
+        held.extend(blocks[keep..].iter().map(made));
+        return;
+    }
+    let same = |old: &Arc<ChatBlock>, new: &ChatBlock| match shown(new) {
+        Some(new) => **old == new,
+        None => **old == *new,
+    };
+    let head = held.iter().zip(blocks).take_while(|(old, new)| same(old, new)).count();
+    let (n_new, n_old) = (blocks.len(), held.len());
+    let rest: Vec<Arc<ChatBlock>> = (head..n_new)
+        .map(|i| {
+            // (its place counted from the end, in those held before)
+            let from_end = n_old.checked_sub(n_new - i).filter(|at| *at >= head).map(|at| &held[at]);
+            from_end.filter(|old| same(old, &blocks[i])).cloned().unwrap_or_else(|| made(&blocks[i]))
         })
-        .collect()
+        .collect();
+    held.truncate(head);
+    held.extend(rest);
 }
 
 /// blocks as they're drawn: two or more tool calls in a row, with nothing said between
@@ -1147,6 +1171,12 @@ impl ChatHistory {
         let before = self.early && new.peek().is_some()
             && !new.any(|page| String::from_utf8_lossy(&page.bytes).contains("\"rewound\":true"));
         replaced || earlier || before
+    }
+
+    /// Whether the transcript has a page not read yet, though what was said live has been: read now, the page's would go
+    /// after what came later (a new conversation's first message, which its host says only there, under its answer).
+    pub fn page_after_live(&self, transcript: &Transcript) -> bool {
+        self.live > 0 && transcript.chunks.keys().any(|offset| !self.pages.contains_key(offset))
     }
 
     /// Take under the network lock, then apply to this same history after releasing it.

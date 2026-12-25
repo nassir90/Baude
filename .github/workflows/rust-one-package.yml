@@ -8,6 +8,7 @@ on:
       app: { type: string, required: true, description: daemon or gpui }
       target: { type: string, required: true, description: The target triple }
       os: { type: string, required: true, description: The runner it's built on }
+      container: { type: string, default: "", description: "The image it's built in on that runner; none: the runner itself" }
       commit: { type: string, required: true, description: What's built }
       version: { type: string, required: true, description: "0.1.N" }
       publish: { type: boolean, required: true, description: Add it to the release rust-v<version> (made if there's none) }
@@ -26,6 +27,7 @@ env:
 jobs:
   build:
     runs-on: ${{ inputs.os }}
+    container: ${{ inputs.container }}
     permissions:
       contents: read
     concurrency:
@@ -50,6 +52,11 @@ jobs:
         run: |
           has=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/rust-v$VERSION" --jq '[.assets[].name | select(startswith("baude-${{ inputs.app }}-") and endswith(".sha256") and contains("${{ inputs.target }}"))] | length')
           [ "$has" = 0 ] || { echo "It has"; echo "had=true" >> "$GITHUB_OUTPUT"; }
+
+      # (an image comes without git, which the checkouts need)
+      - if: inputs.container != ''
+        name: Git
+        run: apt-get update -q && DEBIAN_FRONTEND=noninteractive apt-get install -yq --no-install-recommends git ca-certificates
 
       - uses: actions/checkout@v7
         if: steps.had.outputs.had != 'true'

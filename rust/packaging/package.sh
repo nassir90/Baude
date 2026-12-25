@@ -51,6 +51,13 @@ case $target in
     if [ "$app" = daemon ] && command -v strip >/dev/null 2>&1; then
       strip --strip-debug "$stage/$crate" "$stage/pi-claude"
     fi
+    # (starts on Ubuntu 22.04 and Debian 12, as README.md says: nothing in it needs a newer glibc than 22.04's)
+    needs=$(for f in "$stage"/*; do objdump -T "$f"; done | grep -oE 'GLIBC_[0-9.]+' | sort -Vu | tail -1)
+    echo "Needs ${needs:-no glibc}"
+    if [ "$(printf '%s\n' "$needs" GLIBC_2.35 | sort -V | tail -1)" != GLIBC_2.35 ]; then
+      echo "$stem needs $needs: Linux packages are built in Ubuntu 22.04 (rust-release.yml)" >&2
+      exit 1
+    fi
     tar -C "$(dirname "$stage")" -czf "$dist/$stem.tar.gz" "$stem" ;;
   *-windows-*)
     mkdir -p "$stage/bin"

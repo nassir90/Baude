@@ -106,10 +106,7 @@ impl Asset for Decode {
             };
             let image = gpui::Image::from_bytes(format_of(&bytes), bytes);
             let decoded = image.to_image_data(svg)?;
-            Ok(match file.tall {
-                Some(tall) => made(decoded, tall),
-                None => decoded,
-            })
+            Ok(file.tall.and_then(|tall| shrunk(&decoded, tall)).unwrap_or(decoded))
         }
     }
 }
@@ -133,17 +130,9 @@ impl Asset for Cover {
             let decoded = gpui::Image::from_bytes(format_of(&bytes), bytes).to_image_data(svg)?;
             let own = decoded.size(0);
             let tall = covering((own.width.0 as f64, own.height.0 as f64), (from.wide.into(), from.tall.into()));
-            Ok(made(decoded, tall))
+            Ok(shrunk(&decoded, tall).unwrap_or(decoded))
         }
     }
-}
-
-/// decoded, at most tall: its own pixels let go of if it's taller.
-fn made(decoded: Arc<RenderImage>, tall: u32) -> Arc<RenderImage> {
-    let Some(small) = shrunk(&decoded, tall) else { return decoded };
-    drop(decoded);
-    client_core::freed::give_back();
-    small
 }
 
 /// How tall a picture of own size is made to cover a tile, its shape kept (what's over is cropped off).
@@ -458,9 +447,6 @@ impl ImageCacheProvider for EachFrame {
             }
         }
         let gone = PICTURES.with_borrow_mut(|p| p.over(HELD));
-        if !gone.is_empty() {
-            client_core::freed::give_back();
-        }
         for of in gone {
             of.let_go(cx);
         }
@@ -468,10 +454,8 @@ impl ImageCacheProvider for EachFrame {
     }
 }
 
-/// Every window's pictures held as source's are, and what a closed window let go of given back: called once, as an app
-/// starts.
+/// Every window's pictures held as source's are: called once, as an app starts.
 pub fn init(cx: &mut App) {
-    cx.on_window_closed(|_, _| client_core::freed::give_back()).detach();
     gpui_kit::thumbnail::set_loader(|r, window, cx| Pictures.load(r, window, cx));
     let pictures = cx.new(|_| Pictures);
     gpui_kit::set_root_images(cx, move || Box::new(EachFrame { pictures: pictures.clone(), begun: false }));

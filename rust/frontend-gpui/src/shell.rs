@@ -2317,8 +2317,6 @@ impl Shell {
                             }
                             true
                         });
-                        // (its pages' JSON, and the blocks read before it)
-                        client_core::freed::give_back();
                         // Pick up frames received while the worker was decoding.
                         if completed == Some(true) {
                             this.refresh(cx);

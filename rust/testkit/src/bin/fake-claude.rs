@@ -728,10 +728,9 @@ fn main() {
                 (true, Some(r)) => format!("forked from {r}"),
                 _ => "no context".to_owned(),
             };
-            fake.say(
-                &format!("Side answer ({from}) to: {question}"),
-                &format!("btw{turns}"),
-            );
+            let known = answers.iter().find(|(k, _)| question.contains(k.as_str())).map(|(_, a)| a.clone());
+            let answer = known.unwrap_or_else(|| format!("Side answer ({from}) to: {question}"));
+            fake.say(&answer, &format!("btw{turns}"));
             fake.result("side answer");
         } else if let Some((_, a)) = answers.iter().find(|(k, _)| text.contains(k.as_str())) {
             let a = a.clone();

@@ -8,7 +8,7 @@ bin=$1 out=$2
 shift 2
 mkdir -p "$out"
 if test -z "${CHAT_MARKS_CASE:-}"; then
-    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark code code-wrapped cards cards-wrapped record-code record-code-wrapped code-dark code-dark-wrapped cards-dark cards-dark-wrapped items items-dark record-meta record-meta-dark record-meta-running record-meta-summary record-meta-summary-dark
+    test $# -gt 0 || set -- start start-dark summary summary-dark lone list record-start record-start-dark record-summary record-summary-dark code code-wrapped cards cards-wrapped record-code record-code-wrapped code-dark code-dark-wrapped cards-dark cards-dark-wrapped items items-dark record-meta record-meta-dark record-meta-running record-meta-summary record-meta-summary-dark record-meta-find record-meta-find-folded
     printf '%s\n' "$@" | xargs -P3 -I{} env CHAT_MARKS_CASE={} bash "$0" "$bin" "$out"
     exit
 fi
@@ -103,7 +103,7 @@ case $case in
         case $case in *running*) export FAKE_COMPACT_S=60 ;; esac
         serve
         set -- --scene "meta:COMPACT these notes" --scene wait:9000
-        case $case in *summary*) set -- "$@" --scene "meta-summary:${PAST:-150}" ;; esac
+        case $case in *summary*) set -- "$@" --scene "meta-summary:${PAST:-150}" ;; *find-folded) set -- "$@" --scene "meta-find:settled" ;; *find) set -- "$@" --scene meta-summary:0 --scene "meta-find:settled" ;; esac
         draw "$bin/record-gpui" --snapshot "$sandbox/check.png" --size 1000x700 --scene "$theme" "$@"
         exit
         ;;

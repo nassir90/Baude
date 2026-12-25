@@ -1262,7 +1262,7 @@ impl Mesh {
                         }
                     };
                     let s = got.session.clone().unwrap_or_default();
-                    let stopped = s.cut.flatten().is_some_and(|n| n.as_f64() != Some(0.0));
+                    let stopped = s.cut.as_ref().and_then(Option::as_ref).is_some_and(|n| n.as_f64() != Some(0.0));
                     let working = matches!(
                         s.state,
                         Some(wire::SessionState::Working | wire::SessionState::Waiting)

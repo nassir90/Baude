@@ -1105,12 +1105,12 @@ impl Shell {
 
     /// ⌘↩ (Ctrl+↩ elsewhere): the dialog on top's main button pressed, as GTK's (#1064): an account form's
     /// submit, Send Feedback's Save, an alert's suggested answer.
-    pub(super) fn press_main(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn press_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.area.overlays.len().checked_sub(1) else {
             return;
         };
         match &self.area.overlays[i] {
-            Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_press_main(self, cx),
+            Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_press_main(self, window, cx),
             Overlay::Feedback => self.save_feedback(cx),
             Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } | Overlay::RenameGroup { name, .. } | Overlay::AddHost { name } => {
                 let typed = name.read(cx).value().to_string();

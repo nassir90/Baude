@@ -119,6 +119,7 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
         window.draw(cx).clear(cx);
     };
     for step in steps.split_whitespace() {
+        eprintln!("TRACE {step}");
         let events = if let Some((button, to)) = step.split_once('@') {
             let button = if button == "right" { MouseButton::Right } else { MouseButton::Left };
             (at, held) = (place(to).unwrap_or(at), Some(button));

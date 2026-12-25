@@ -573,9 +573,14 @@ pub trait HostPagesOps: HostPagesHost {
     }
 
     /// ⌘↩ on a Subscriptions dialog: its main button (an account form's submit, OpenRouter's Add).
-    fn sub_press_main(&mut self, cx: &mut Context<Self>) {
-        match self.hp().sub_dialog {
-            Some(SubDialog::Account(_)) => self.form_submit(cx),
+    /// While a sign-in goes on, that's its box's Continue where it has one, never another sign-in in its place.
+    fn sub_press_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.hp().sub_dialog {
+            Some(SubDialog::Account(f)) => match &f.card {
+                Some(card) if card.code_box || card.address_box => self.sign_in_paste(window, cx),
+                Some(card) if card.cancel => {}
+                _ => self.form_submit(window, cx),
+            },
             Some(SubDialog::OpenRouter(_)) => self.openrouter_submit(cx),
             _ => {}
         }
@@ -1012,7 +1017,7 @@ pub trait HostPagesOps: HostPagesHost {
         if kind == FormKind::SignInAgain
             && let Some(account) = account
         {
-            self.start_sign_in(subs::sign_in_again_msg(&account), cx);
+            self.start_sign_in(subs::sign_in_again_msg(&account), window, cx);
         }
         cx.notify();
     }
@@ -1062,8 +1067,8 @@ pub trait HostPagesOps: HostPagesHost {
             // (Enter renames, as a GTK entry activating its dialog's default: BaudeInternal#692)
             extra = extra.child(
                 div()
-                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, _, cx| {
-                        this.form_submit(cx);
+                    .capture_action(cx.listener(move |this, _: &gpui_kit::input::Enter, window, cx| {
+                        this.form_submit(window, cx);
                         cx.stop_propagation();
                     }))
                     .child(Input::new(&form.name).tab_index(1)),
@@ -1138,7 +1143,7 @@ pub trait HostPagesOps: HostPagesHost {
                 kit::dialog_suggested("form-submit", button)
                     .tab_index(3)
                     .disabled(busy)
-                    .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.form_submit(cx))),
+                    .cursor_pointer().on_click(cx.listener(move |this, _, window, cx| this.form_submit(window, cx))),
             );
         }
         let responses = vec![
@@ -1265,8 +1270,8 @@ pub trait HostPagesOps: HostPagesHost {
         if card.again {
             buttons.push(
                 kit::dialog_suggested("signin-again", say("common.try_again", &[])).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.form_submit(cx)
+                    cx.listener(|this, _, window, cx| {
+                        this.form_submit(window, cx)
                     }),
                 ),
             );
@@ -1274,14 +1279,14 @@ pub trait HostPagesOps: HostPagesHost {
         if card.codex && card.device {
             buttons.push(
                 kit::dialog_button("signin-device", say("subscriptions.device_instead", &[]))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                    .on_click(cx.listener(|this, _, window, cx| {
                         if let Some(SubDialog::Account(f)) = this.hp().sub_dialog.as_ref() {
                             let name = f.name.read(cx).value().to_string();
                             let mut msg = subs::add_msg(&f.provider, Source::Login, &name, "");
                             if let Some(a) = &f.account {
                                 msg = subs::sign_in_again_msg(a);
                             }
-                            this.start_sign_in(subs::as_device(msg), cx);
+                            this.start_sign_in(subs::as_device(msg), window, cx);
                         }
                     })),
             );
@@ -1291,7 +1296,7 @@ pub trait HostPagesOps: HostPagesHost {
         col.when(!buttons.is_empty(), |c| c.child(kit::row().gap(px(6.)).children(buttons))).into_any_element()
     }
 
-    fn form_submit(&mut self, cx: &mut Context<Self>) {
+    fn form_submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(SubDialog::Account(form)) = &self.hp().sub_dialog else {
             return;
         };
@@ -1315,7 +1320,7 @@ pub trait HostPagesOps: HostPagesHost {
         let msg = match kind {
             FormKind::Add if name.is_empty() => return,
             FormKind::Add if source == Source::Login => {
-                self.start_sign_in(subs::add_msg(&provider, source, &name, ""), cx);
+                self.start_sign_in(subs::add_msg(&provider, source, &name, ""), window, cx);
                 return;
             }
             FormKind::Add if text.is_empty() => return,
@@ -1325,7 +1330,7 @@ pub trait HostPagesOps: HostPagesHost {
             FormKind::Token => subs::token_msg(&id, &text),
             FormKind::SignInAgain => {
                 if let Some(a) = account {
-                    self.start_sign_in(subs::sign_in_again_msg(&a), cx);
+                    self.start_sign_in(subs::sign_in_again_msg(&a), window, cx);
                 }
                 return;
             }
@@ -1362,7 +1367,7 @@ pub trait HostPagesOps: HostPagesHost {
     }
 
     /// A sign-in started on its own connection to the form's host; its card drawn as the host says it goes.
-    fn start_sign_in(&mut self, msg: client_core::wire::types::Accounts, cx: &mut Context<Self>) {
+    fn start_sign_in(&mut self, msg: client_core::wire::types::Accounts, window: &mut Window, cx: &mut Context<Self>) {
         let Some(SubDialog::Account(form)) = self.hp_mut().sub_dialog.as_mut() else {
             return;
         };
@@ -1387,7 +1392,9 @@ pub trait HostPagesOps: HostPagesHost {
         let attempt = card.attempt();
         form.card = Some(card);
         form.sign_in = None;
-        let host = form.host.clone();
+        let (host, code) = (form.host.clone(), form.code.clone());
+        // (nothing of an earlier sign-in's left in this one's box)
+        code.update(cx, |s, cx| s.set_value("", window, cx));
         let Some(address) = self.res_network().read(|app| {
             app.hosts
                 .remotes
@@ -1399,7 +1406,7 @@ pub trait HostPagesOps: HostPagesHost {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let task = self.res_runtime().spawn(SignIn::start(address, msg, tx));
         let visit = self.hp().visit.clone();
-        cx.spawn(async move |weak, cx| {
+        cx.spawn_in(window, async move |weak, cx| {
             let started = task.await;
             let ok = weak
                 .update(cx, |this, cx| {
@@ -1437,7 +1444,7 @@ pub trait HostPagesOps: HostPagesHost {
             }
             while let Some(event) = rx.recv().await {
                 let done = weak
-                    .update(cx, |this, cx| {
+                    .update_in(cx, |this, window, cx| {
                         if !this.accepts_settings(&visit) { return true; }
                         let hk = host.key.clone();
                         let Some(SubDialog::Account(f)) = this.hp_mut().sub_dialog.as_mut() else {
@@ -1450,10 +1457,20 @@ pub trait HostPagesOps: HostPagesHost {
                         let mut close = false;
                         let mut reply_taken = None;
                         match event {
-                            SignInEvent::Line(line) => card.heard(&line),
+                            SignInEvent::Line(line) => {
+                                let asked = card.code_box;
+                                card.heard(&line);
+                                // (its box there now: typed into at once)
+                                if card.code_box && !asked {
+                                    code.update(cx, |s, cx| s.focus(window, cx));
+                                }
+                            }
                             SignInEvent::Login(login) => card.login(&login),
                             SignInEvent::Page(m) => {
-                                card.pasted(&m);
+                                // (Codex took it: not to be sent again)
+                                if card.pasted(&m) {
+                                    code.update(cx, |s, cx| s.set_value("", window, cx));
+                                }
                             }
                             SignInEvent::End(reply) => {
                                 close = card.ended(reply.as_ref().map_err(String::as_str));

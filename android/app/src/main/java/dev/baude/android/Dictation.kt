@@ -3,6 +3,9 @@ package dev.baude.android
 import android.os.Bundle
 import android.speech.RecognitionListener
 import android.speech.SpeechRecognizer
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 
 /** A listener belongs to one editor and one stretch of recording. Late callbacks
  * cannot amend the next draft, even after a pause or a change of pane. */
@@ -15,7 +18,15 @@ internal class Dictation(
     private var closed = false
     private var base = ""
     private var partial: String? = null
-    private var after: (() -> Unit)? = null
+    private var kept: String? = null // (the box as a stop left it)
+    private var after by mutableStateOf<(() -> Unit)?>(null)
+    /** The microphone is open: once the recogniser first says so, and from one phrase to the next. */
+    var receiving by mutableStateOf(false)
+        private set
+    /** Its box is the user's again as soon as it's stopped or sent, while its last words come (the desktop's Dictation::listening). */
+    val listening get() = after == null
+    /** Sent, its last words still to come. */
+    val sending get() = after != null && after !== stopped
 
     fun start() {
         if (Voice.call != null) return toast("End the call before starting dictation.")
@@ -48,16 +59,29 @@ internal class Dictation(
         recognizer = null
         if (Dictating.now === this) {
             Dictating.now = null
+            Dictating.over()
             VoiceService.drop(target.context)
         }
     }
 
     fun submit(now: Boolean = false) = finish { target.send(now) }
 
-    /** Flush the last phrase once, including on recognizers that never reply. */
+    /** The microphone off, the draft and its last words kept. */
+    fun stop() {
+        kept = target.text()
+        finish(stopped)
+    }
+
+    /** What a stop or a Send waits for, done now with the words there are. */
+    fun flush() = done()
+
+    /** Flush the last phrase once, including on recognizers that never reply. A stop still waiting can be sent. */
     fun finish(then: () -> Unit) {
-        if (closed || after != null) return
+        if (closed || sending) return
+        val waiting = after != null
         after = then
+        if (waiting) return
+        receiving = false
         val input = recognizer ?: return done()
         try { input.stopListening() } catch (_: Exception) { return done() }
         Mesh.later(1000) { done() }
@@ -72,12 +96,15 @@ internal class Dictation(
     private fun put(words: String) {
         if (closed || words.isBlank()) return
         val now = target.text()
+        // (stopped, and the box changed since: it's the user's, its last words let go)
+        if (after === stopped && now != kept) return
         val previous = partial
         val suffix = if (previous != null && now.startsWith(previous)) now.removePrefix(previous)
             else { base = now; "" }
         val updated = if (base.isBlank()) words else base.trimEnd() + " " + words
         partial = updated
         target.write(updated + suffix)
+        if (after === stopped) kept = target.text()
     }
 
     private fun listen() {
@@ -110,10 +137,14 @@ internal class Dictation(
             }
         }
     }
-    override fun onReadyForSpeech(params: Bundle?) {}
+    override fun onReadyForSpeech(params: Bundle?) { if (!closed && after == null) receiving = true }
     override fun onBeginningOfSpeech() {}
     override fun onRmsChanged(rmsdB: Float) {}
     override fun onBufferReceived(buffer: ByteArray?) {}
     override fun onEndOfSpeech() {}
     override fun onEvent(eventType: Int, params: Bundle?) {}
+
+    private companion object {
+        val stopped: () -> Unit = {}
+    }
 }

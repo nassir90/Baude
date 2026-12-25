@@ -618,20 +618,25 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn one_that_was_lost_is_gone_on_with_as_its_wanted_again() {
         let made = Made::new(200 * PART);
-        let away = Arc::clone(&made.away);
+        let (away, asked) = (Arc::clone(&made.away), Arc::clone(&made.asked));
         let stream = Stream::open(made, Path::new("/a/film.mp4"), "Desk").await.unwrap();
         away.store(true, Ordering::Relaxed);
+        asked.lock().unwrap().clear();
         let mut reader = stream.reader();
         let far = tokio::task::spawn_blocking(move || read(&mut reader, 180 * PART, 5));
-        soon(|| stream.shared.state().heads.values().any(|h| h.waits)).await;
+        // (none still on its way from before it went, to come once it's been quiet: each one's asked for again)
+        soon(|| {
+            let (state, asked) = (stream.shared.state(), asked.lock().unwrap());
+            state.heads.values().any(|h| h.waits) && !state.coming.is_empty() && state.coming.iter().all(|n| asked.contains(n))
+        }).await;
         let here = stream.here();
         let ago = Instant::now().checked_sub(2 * PATIENCE).unwrap();
         (stream.shared.state().last, stream.shared.state().quiet) = (ago, ago);
         assert!(stream.lost().is_some() && stream.came_back().is_none() && stream.was_away());
         // (tried seldom now: as long after as it's been away)
         tokio::time::sleep(2 * AGAIN).await;
-        away.store(false, Ordering::Relaxed);
         let since = Instant::now();
+        away.store(false, Ordering::Relaxed);
         stream.again();
         assert_eq!(stream.lost(), None);
         assert_eq!(far.await.unwrap().unwrap(), told(180 * PART, 5));

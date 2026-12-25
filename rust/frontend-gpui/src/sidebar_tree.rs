@@ -48,43 +48,35 @@ pub fn line(depth: usize) -> Div {
     div().flex().items_center().min_w_0().h(px(ROW)).pl(px(PAD_H + start(depth))).pr(px(PAD_H + END)).gap(px(GAP))
 }
 
-/// A tree's lines (client_core::tree_lines) as this head draws them.
-pub trait Drawn {
-    /// The pieces of line crossing a row of no set height, its own middle (its first line's) `middle` down: the
-    /// lines through it to its foot whatever its height.
-    fn drawn_filling(&self, middle: f32, colour: Hsla) -> Vec<Div>;
-    /// The pieces of line crossing a row this tall (its space above it included), in colour.
-    fn drawn(&self, height: f32, colour: Hsla) -> Vec<Div>;
-}
-
-impl Drawn for Geometry {
-    fn drawn_filling(&self, middle: f32, colour: Hsla) -> Vec<Div> {
-        let bar = |x: f32| div().absolute().left(px(x)).w(px(1.)).bg(colour);
-        let mut out = Vec::new();
-        for (x, down) in &self.downs {
-            match down {
-                Down::Through => out.push(bar(*x).top_0().bottom_0()),
-                Down::ToMiddle => {
-                    out.push(bar(*x).top_0().h(px(middle + 1.)));
-                    out.push(
-                        div().absolute().left(px(x + 1.)).top(px(middle)).h(px(1.))
-                            .w(px((self.corner_end - x - 1.).max(2.))).bg(colour),
-                    );
-                }
+/// The pieces of a tree's line crossing a row of no set height, its own middle (its first line's) `middle` down: the
+/// lines through it to its foot whatever its height.
+pub fn drawn_filling(tree: &Geometry, middle: f32, colour: Hsla) -> Vec<Div> {
+    let bar = |x: f32| div().absolute().left(px(x)).w(px(1.)).bg(colour);
+    let mut out = Vec::new();
+    for (x, down) in &tree.downs {
+        match down {
+            Down::Through => out.push(bar(*x).top_0().bottom_0()),
+            Down::ToMiddle => {
+                out.push(bar(*x).top_0().h(px(middle + 1.)));
+                out.push(
+                    div().absolute().left(px(x + 1.)).top(px(middle)).h(px(1.))
+                        .w(px((tree.corner_end - x - 1.).max(2.))).bg(colour),
+                );
             }
         }
-        if let Some((x, below)) = self.stem {
-            out.push(bar(x).top(px(middle + below)).bottom_0());
-        }
-        out
     }
+    if let Some((x, below)) = tree.stem {
+        out.push(bar(x).top(px(middle + below)).bottom_0());
+    }
+    out
+}
 
-    fn drawn(&self, height: f32, colour: Hsla) -> Vec<Div> {
-        self.segments(height)
-            .into_iter()
-            .map(|p| div().absolute().left(px(p.x)).top(px(p.y)).w(px(p.w)).h(px(p.h)).bg(colour))
-            .collect()
-    }
+/// The pieces of a tree's line crossing a row this tall (its space above it included), in colour.
+pub fn drawn(tree: &Geometry, height: f32, colour: Hsla) -> Vec<Div> {
+    tree.segments(height)
+        .into_iter()
+        .map(|p| div().absolute().left(px(p.x)).top(px(p.y)).w(px(p.w)).h(px(p.h)).bg(colour))
+        .collect()
 }
 
 #[cfg(test)]

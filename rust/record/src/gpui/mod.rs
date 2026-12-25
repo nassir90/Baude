@@ -4399,8 +4399,10 @@ impl Render for Record {
                 self.menu_drop = Some(format!("family-{view}"));
             }
         }
+        // (the wheel and the pointer over a dialog are its own, never the window's under it)
+        let over = |dialog: gpui::AnyElement| div().absolute().inset_0().occlude().child(dialog);
         let app_dialog = self.app_dialog_view(window, cx).map(|dialog| {
-            // (the wheel and the pointer over it are its own, and Tab's stops)
+            // (and Tab's stops)
             div().absolute().inset_0().occlude().track_focus(&self.dialog_focus).tab_group().child(dialog).into_any_element()
         });
         let main_menu = self.menu_open.then(|| {
@@ -4410,6 +4412,9 @@ impl Render for Record {
                     .children(rows)
                     .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                         use frontend_gpui::resources::ResourcesHost;
+                        if frontend_gpui::menu_ui::over_list(this, window) {
+                            return;
+                        }
                         this.menu_open = false;
                         this.menu_shut = Some(std::time::Instant::now());
                         if this.menu_drop.take().is_some() {
@@ -4856,11 +4861,11 @@ impl Render for Record {
             .children(large)
             .children(link_menu)
             // (Settings over the window, drawn as Baude's)
-            .children(settings)
-            .children(group_editor)
-            .children(palette)
+            .children(settings.map(|el| over(el.into_any_element())))
+            .children(group_editor.map(|el| over(el.into_any_element())))
+            .children(palette.map(|el| over(el.into_any_element())))
             .children(capture_bar)
-            .children(feedback)
+            .children(feedback.map(|el| over(el.into_any_element())))
             .children(app_dialog)
             .children(scene_menu)
             .children(main_menu)
@@ -4909,10 +4914,10 @@ impl Record {
         in_meta && (self.meta_cancel_revert(window, cx) || self.meta_escape())
     }
 
-    /// A link in a chat right-clicked: what it copies, and Copy where a passage is selected.
+    /// A link in a chat right-clicked: its items, and Copy where a passage is selected.
     fn show_link_menu(&mut self, copied: client_core::links::Copied, at: gpui::Point<gpui::Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::menu::PopupMenuItem;
-        let mut items = vec![frontend_gpui::link_pills::copy_item(copied)];
+        let mut items = frontend_gpui::link_menu::items(copied);
         if let Some((_, picked)) = gpui_kit::text::selected_text_view(window.window_handle().window_id(), cx) {
             items.push(PopupMenuItem::new(say("common.copy", &[])).on_click(move |_, _, cx| {
                 cx.write_to_clipboard(gpui::ClipboardItem::new_string(picked.clone()));
@@ -6007,6 +6012,11 @@ fn link_hooks(window: gpui::WindowId, me: gpui::WeakEntity<Record>, cx: &mut App
     );
     let opened = me.clone();
     gpui_kit::text::set_link_opener(move |url, _, cx| open_feedback_issue(&opened, url, cx));
+    let (shown, told) = (me.clone(), me.clone());
+    frontend_gpui::link_menu::install(
+        move |items, at, window, cx| drop(shown.update(cx, |this, cx| this.show_chat_menu(items, at, window, cx))),
+        move |why, window, cx| drop(told.update(cx, |this, cx| this.toast(why, window, cx))),
+    );
     gpui_kit::text::set_link_menu(move |url, at, in_window: &mut Window, cx: &mut App| {
         in_window.window_handle().window_id() == window
             && me

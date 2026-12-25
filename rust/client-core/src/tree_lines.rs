@@ -83,6 +83,11 @@ fn half_anchor(rows: &[SidebarRow], at: usize, bots: bool) -> f32 {
 
 impl Geometry {
     pub fn of(rows: &[SidebarRow], at: usize, bots: bool) -> Self {
+        // (only its own tree's rows, from its top-level chat to the next, say anything about its lines)
+        let first = rows[..at].iter().rposition(|r| r.depth == 0).filter(|_| rows[at].depth > 0);
+        let first = first.unwrap_or(if rows[at].depth > 0 { 0 } else { at });
+        let last = rows[at + 1..].iter().position(|r| r.depth == 0).map_or(rows.len(), |n| at + 1 + n);
+        let (rows, at) = (&rows[first..last], at - first);
         let depths: Vec<usize> = rows.iter().map(|r| r.depth).collect();
         Self::of_depths(&depths, at, |i| anchor(rows, i, bots).0, |i| half_anchor(rows, i, bots))
     }

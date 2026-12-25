@@ -74,7 +74,8 @@ class BrowserActivity : ComponentActivity() {
     private var routeId by mutableStateOf("")
     private var choosingRoute by mutableStateOf(false)
 
-    private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+    // (the app's one toast; not kept for the Health Light's Recent, which is another process's)
+    private fun toast(msg: String) = toast(msg, long = true, log = false, ctx = this)
 
     private val pickPasswords = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) thread(name = "emission-import") {

@@ -1,0 +1,7 @@
+{
+ "id": "818-clicks-through-lists",
+ "rows": [],
+ "feature": "A click on an open list is the list's alone",
+ "check": "Given ☰ open and the host list opened from the caret beside Terminal, Browser or another of its views, the list lying over other entries of ☰: when a host in it is clicked, then the view opens on that host and nothing else does: no entry under the list is chosen (Settings → Subscriptions doesn't open), and none lights up as the pointer moves over the list. The same with the caret held down, the pointer moved to a host and let go. Clicking the list's search or the space between its hosts chooses nothing and leaves it open. In a tall window, with more hosts than reach ☰'s end, the hosts past that end are picked by a click as any other. The same is so of every list that opens over other things to click: a setting's choices (a long one still scrolls with the wheel), the hosts of a settings page, the Inbox's filters and Forward…, a task's choices, a docs page's folder, the names offered at @ and / in a box, the addresses offered in the browser's window, ⌘P's kinds of pane and New Frame. Record's dialogs, and Signal's note with a Show button, take their clicks alone too.",
+ "gpui": "gpui-kit press_tests a_click_on_a_list_isnt_whats_under_its; the running app with BAUDE_POINTER on ☰, a view's caret, then a host over the usage row"
+}

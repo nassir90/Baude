@@ -115,6 +115,10 @@ pub fn new_input_changed<T>(
             // (a table with a change in it is shown as it's written)
             .page_changes(move |input| ranges(&input.value()))
             .styled(styler)
+            .link_items(|at, text, _| match link_at(text, at) {
+                Some(LinkTo::Uri(url)) => web_items(url),
+                _ => Vec::new(),
+            })
             .default_value(shown)
     })
 }
@@ -336,6 +340,12 @@ pub fn link_at(text: &str, at: usize) -> Option<LinkTo> {
     page::links(line).into_iter().find(|(r, _)| r.contains(&(at - start))).map(|(_, to)| to)
 }
 
+/// A web address's or a mail address's menu items; none for a link to a page or a chat.
+fn web_items(url: String) -> Vec<gpui_kit::menu::PopupMenuItem> {
+    let copied = client_core::links::Copied::Link(url);
+    if copied.web().is_some() || copied.text().starts_with("mailto:") { crate::link_menu::items(copied) } else { Vec::new() }
+}
+
 /// A page's box drawn: its text at `size` in the window's font, no frame or padding of its own (the page is its
 /// frame), Enter continuing lists, ⌘-click following a link (to `follow`). Not writing: only read.
 pub fn view(
@@ -435,5 +445,14 @@ mod tests {
         let at = text.find("Checkout").unwrap();
         assert!(matches!(link_at(text, at), Some(LinkTo::Page(p)) if p == "Checkout"));
         assert!(link_at(text, 1).is_none());
+    }
+
+    #[test]
+    fn a_page_offers_a_browser_only_for_a_web_address() {
+        assert_eq!(web_items("https://example.com".into()).len(), 3);
+        assert_eq!(web_items("mailto:ann@example.com".into()).len(), 1);
+        for other in ["Maps.md", "cite:1/2", "tel:+15550100"] {
+            assert!(web_items(other.into()).is_empty(), "{other}");
+        }
     }
 }

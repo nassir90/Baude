@@ -9,6 +9,7 @@ use client_core::{
 use gpui::{AnyElement, App, ClickEvent, ClipboardItem, Div, FontWeight, InteractiveElement as _, IntoElement as _, ParentElement as _, SharedString, Styled as _, Window, div, px, svg};
 use gpui_kit::ActiveTheme as _;
 
+use crate::link_menu::LinkMenu as _;
 use crate::{prefs_kit as kit, words::words};
 
 /// dep missing for feature (its name's copy key: window.docker): "Kubernetes needs kubectl", the command that installs
@@ -25,7 +26,7 @@ pub fn missing(
     let how = match deps_page::dep_end(dep) {
         DepEnd::Fix(fix) => Some(command("missing-fix", fix, copied, cx)),
         DepEnd::Link(url) => {
-            let page = kit::text_button("missing-page", say("deps.install_page", &[])).on_click(move |_, _, cx| cx.open_url(&url));
+            let page = kit::text_button("missing-page", say("deps.install_page", &[])).link_menu(url.as_str()).on_click(move |_, _, cx| cx.open_url(&url));
             Some(div().debug_selector(|| "page".into()).child(page).into_any_element())
         }
         DepEnd::Said(_) | DepEnd::Nothing => None,

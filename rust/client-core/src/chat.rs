@@ -721,13 +721,29 @@ impl Client {
         Ok(unsigned(&got.next).is_some_and(|next| next <= before))
     }
 
+    /// The last limit bytes of a transcript, however long it is, on to its end. (Only of a host with Info's agent_pages.)
+    pub(crate) async fn read_end(&self, session: &str, limit: u64) -> Result<TranscriptReply, Error> {
+        self.read_at(session, -(limit as i64), limit, false).await
+    }
+
     async fn read_part(&self, session: &str, offset: u64, limit: u64, exact: bool) -> Result<TranscriptReply, Error> {
+        self.read_at(session, offset as i64, limit, exact).await
+    }
+
+    /// session: a chat's id, or a subagent's transcript's (state::agent_transcript).
+    async fn read_at(&self, session: &str, offset: i64, limit: u64, exact: bool) -> Result<TranscriptReply, Error> {
+        // (a host updated to an older one since: it'd take a subagent's transcript asked for as its chat's)
+        if crate::state::of_agent(session).is_some() && !self.agent_pages {
+            return Err(Error::Refused { error: "too old to send a subagent's pages".into(), code: None, detail: None });
+        }
+        let (session, agent) = crate::state::of_agent(session).map_or((session, None), |(chat, file)| (chat, Some(file)));
         self.call(&TranscriptRequest {
             op: TranscriptOp::Value,
             req: None,
             trace: None,
             session: session.to_owned(),
-            offset: Some((offset as i64).into()),
+            agent: agent.map(str::to_owned),
+            offset: Some(offset.into()),
             limit: Some((limit as i64).into()),
             exact: exact.then_some(true),
         })

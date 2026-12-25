@@ -577,7 +577,13 @@ impl Shell {
             rows.get(nth)
         };
         let Some((item, depth)) = pick.cloned() else { return };
-        let Some(bounds) = ROWS.with_borrow(|r| r.get(&item).copied()) else { return };
+        // (one out of sight isn't drawn: scrolled to first)
+        let Some(bounds) = ROWS.with_borrow(|r| r.get(&item).copied()) else {
+            if self.sessions.show_chat(&item) {
+                cx.notify();
+            }
+            return;
+        };
         self.scene_row_menu = None;
         let at = gpui::point(bounds.origin.x + gpui::px(40.), bounds.origin.y + bounds.size.height / 2.);
         self.open_row_menu(item, depth, at, window, cx);

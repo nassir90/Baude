@@ -21,11 +21,15 @@ use gpui_kit::ActiveTheme;
 use super::{
     super::{
         Shell,
+        agent_talk::Place,
         skin::Skin,
         view::{Metrics, column, icon},
     },
     lists, widgets,
 };
+
+/// Its transcript's blocks' keys (agent_talk_list's salt).
+const KEYS: usize = 1_000_000;
 
 /// What the page keeps while another is shown (each chat's is in Side.lists).
 #[derive(Default)]
@@ -121,7 +125,7 @@ pub fn render(
             let mut task = chat.work.agent(&id).cloned().unwrap_or_default();
             // (its numbers, where its stream and notes didn't give them: from its own transcript)
             if !task.told_usage {
-                task.usage = chat.subagents.usage();
+                task.usage = chat.subagents.files.usage();
             }
             let status = chat.work.status(&task, listing).to_owned();
             let index = folded.live.iter().position(|r| r.id == id).unwrap_or(0);
@@ -132,7 +136,7 @@ pub fn render(
                     .unwrap_or_else(|| say("side_panel.subagent", &[])),
                 describe(&task, &status),
                 Mark::of(&status),
-                chat.subagents.blocks().to_vec(),
+                !chat.subagents.files.blocks().is_empty(),
                 index,
                 id,
             )
@@ -179,7 +183,7 @@ pub fn render(
         }
         page
     };
-    let Some((title, info, mark, transcript, index, id)) = detail else {
+    let Some((title, info, mark, read, index, id)) = detail else {
         if let Some((m, t)) = moving
             && !m.opening
         {
@@ -246,25 +250,18 @@ pub fn render(
     let whose = lists::Whose::Agent(id);
     let mut talk = lists::thread(shell, &item, &whose, cx);
     if let Some(words) = lists::scene_values(&scene, "find:").first()
-        && !transcript.is_empty()
+        && read
         && lists::with(shell, cx, |chat, _, _| chat.scened.insert("find".into())) == Some(true)
     {
         let find = lists::find_in(shell, &item, &whose, &talk, window, cx);
         find.update(cx, |find, cx| find.look_for(words, window, cx));
         talk.find = Some(find);
+    } else if let Some(find) = &talk.find
+        && lists::with(shell, cx, |chat, _, _| lists::scene_ask(&scene, chat, "find-earlier")) == Some(true)
+    {
+        find.update(cx, |find, cx| find.step(false, window, cx));
     }
-    let blocks = lists::transcript_blocks(
-        shell,
-        &transcript,
-        1_000_000,
-        // (the panel's, less its sides, the inset's right gap and its edges)
-        shell.panel_width_now() - 16. - 6. - 2.,
-        metrics,
-        talk.find.as_ref().map(|find| (find, &talk.scroll)),
-        None,
-        window,
-        cx,
-    );
+    let transcript = shell.agent_talk_list(&Place::Page(item.clone()), &item, talk.find.clone(), KEYS, metrics, window, cx);
     column()
         .size_full()
         .child(header)
@@ -276,17 +273,7 @@ pub fn render(
                 .min_h_0()
                 .track_focus(&talk.focus)
                 .children(talk.find)
-                .child(
-                    div()
-                        .id("agent-transcript")
-                        .flex_1()
-                        .min_h_0()
-                        .w_full()
-                        .overflow_y_scroll()
-                        .track_scroll(&talk.scroll)
-                        .py(px(12.))
-                        .children(blocks),
-                ),
+                .child(transcript.py(px(12.))),
         )
         .into_any_element()
 }

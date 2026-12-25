@@ -1047,7 +1047,6 @@ impl Render for DocsPane {
                         .bg(theme.popover)
                         .text_color(theme.popover_foreground)
                         .shadow_lg()
-                        .occlude()
                         .picks_on_release();
                     for (name, file) in entries {
                         let pick = name.clone();
@@ -1127,7 +1126,7 @@ impl Render for DocsPane {
                 let file = self.core.has_file(name);
                 let mark = self.core.mark(name).map(str::to_owned);
                 let picked = *name == shown_page;
-                let guides = tree::Geometry::pages(&depths, i).drawn(tree::ROW, theme.foreground.opacity(0.3));
+                let guides = tree::drawn(&tree::Geometry::pages(&depths, i), tree::ROW, theme.foreground.opacity(0.3));
                 let mut label = div().truncate().child(short_page(name).to_owned());
                 if !file {
                     label = label.text_color(theme.muted_foreground);

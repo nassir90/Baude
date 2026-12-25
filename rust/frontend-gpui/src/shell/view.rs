@@ -11,13 +11,13 @@ use std::{collections::BTreeSet, rc::Rc};
 use client_core::{
     chat::{self, ChatSetting},
     copy::say,
-    desktop::{self, Dot},
+    desktop,
     history::ChatBlock,
     state::SidebarGrouping,
     wire::types::SessionState,
 };
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Anchor, Div, FontWeight, Hsla, InteractiveElement,
+    AnyElement, App, Context, Anchor, Div, FontWeight, Hsla, InteractiveElement,
     IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
     StyledImage, Window, anchored, deferred, div, img, list, prelude::FluentBuilder, px, relative,
     svg,
@@ -46,7 +46,7 @@ pub(super) fn session_highlight(query: &str, cx: &App) -> Option<(String, Hsla)>
 
 /// Baude's frame and the boxes in it, as the package's CSS names them (GTK's nodes and classes).
 pub(super) const FRAME: Node = Node::new("box", &["baude-frame"]);
-const SIDEBAR: Node = Node::new("box", &["baude-sidebar", "session-sidebar"]);
+pub(super) const SIDEBAR: Node = Node::new("box", &["baude-sidebar", "session-sidebar"]);
 pub(super) const INSIDE: Node = Node::new("box", &["baude-inside"]);
 
 pub(super) const SIDEBAR_WIDTH: f32 = 250.;
@@ -581,7 +581,7 @@ impl Render for Shell {
         let sidebar_shown = self.sidebar_moves(window);
         let header = self.quad_header(cx).unwrap_or_else(||self.header(&skin, metrics, window.is_fullscreen(), cx).into_any_element());
         let sidebar = sidebar_shown.then(|| {
-            let bar = self.sidebar_view(&skin, metrics, cx);
+            let bar = self.sidebar_view(&skin, metrics, window, cx);
             match self.sidebar_slide {
                 None => bar.into_any_element(),
                 // (sliding, it goes past the window's left edge whole, its right edge the chat's)
@@ -917,6 +917,20 @@ pub(super) fn block_key(block: &ChatBlock) -> usize {
     h.finish() as usize
 }
 
+/// Each block's key, one saying what another nearer the end says told apart by how many do, counted from the end (an
+/// older page in front doesn't move it).
+pub(super) fn block_keys(blocks: &[std::sync::Arc<ChatBlock>]) -> Vec<usize> {
+    let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+    let mut keys = vec![0usize; blocks.len()];
+    for (i, block) in blocks.iter().enumerate().rev() {
+        let base = block_key(block);
+        let n = seen.entry(base).or_default();
+        keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        *n += 1;
+    }
+    keys
+}
+
 #[test]
 fn sender_expansion_distinguishes_messages_with_the_same_header() {
     let header = format!("<baude-sender kind=\"chat\">{} </baude-sender>", "x".repeat(90));
@@ -950,7 +964,7 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
                             // (over the scene: what's under it isn't the scene's to pick)
-                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().picks_on_release().child(menu)),
+                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).picks_on_release().child(menu)),
                     )
                     .with_priority(1),
                 ),
@@ -1618,7 +1632,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Mode),
             ))
-            .child(super::side_panel::signal::header_button(header_ink, cx))
+            .child(super::side_panel::signal::header_button(header_ink, size, cx))
             .child(wear(
                 "panel-toggle",
                 &panel_look,
@@ -1743,137 +1757,14 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
         )
     }
 
-    /// A group's heading: its name small, bold and faint (the window's folder's in the
-    /// accent), an arrow beside it that folds it, shown while the pointer's near or while it's folded; its + at the end
-    /// starts a chat in its folder, on its host.
-    #[allow(clippy::too_many_arguments)]
-    fn group_heading(
-        &self,
-        group: &desktop::SidebarGroup,
-        folded: bool,
-        first: bool,
-        dressed: bool,
-        folder_ink: Option<Hsla>,
-        metrics: Metrics,
-        skin: &Rc<Skin>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
-        let key = group.key.clone();
-        let hover_group = SharedString::from(format!("heading:{}", group.key));
-        // (the package's own CSS for a heading: its words' colour, and what the row's painted with, XP's white slab)
-        let list = Node::new("list", &["navigation-sidebar"]);
-        let heading = Node::new("row", &[]).at(first, false);
-        let folder = Node::new("label", if group.current { &["sidebar-folder", "current"] } else { &["sidebar-folder"] });
-        let words = skin.css(&[FRAME, SIDEBAR, list, heading, folder]);
-        let slab = Some(skin.css(&[FRAME, SIDEBAR, list, heading])).filter(|css| !dressed && css.has_background());
-        // (none of its own for the current folder's: that stays the accent)
-        let plain = || skin.css(&[FRAME, SIDEBAR, list, heading, Node::new("label", &["sidebar-folder"])]).color;
-        let own = words.color.filter(|c| !dressed && !(group.current && plain() == Some(*c))).map(hsla).map(|c| {
-            if slab.is_some() { c } else { Hsla { a: c.a, ..frontend_gpui::theme::seen_on(c, theme.sidebar, theme.foreground) } }
-        });
-        let folder_ink = folder_ink.or(own.filter(|_| slab.is_some()));
-        let (colour, opacity) = if let Some(own) = own {
-            (own, 1.)
-        } else if group.current {
-            (if dressed { skin.gold() } else { theme.link }, 1.)
-        } else {
-            (folder_ink.unwrap_or(theme.foreground), if dressed { 1. } else { 0.6 })
-        };
-        let arrow = tree::fold_button(
-            SharedString::from(format!("fold:{}", group.key)), folded, folder_ink.unwrap_or(theme.foreground),
-        )
-            .opacity(if folded { 0.75 } else { 0. })
-            .group_hover(hover_group.clone(), |s| s.opacity(0.75))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.view.folded_groups.remove(&key) {
-                    this.view.folded_groups.insert(key.clone());
-                }
-                cx.notify();
-            }));
-        // (its +: a new chat in the folder, on its host; one here only while the folder's still there)
-        let plus = group
-            .start_in
-            .clone()
-            .filter(|(host, folder)| self.frame.local.as_ref() != Some(host) || self.sidebar_dirs.exists(folder))
-            .map(|(host, folder)| {
-                let mine = self.frame.local.as_ref() == Some(&host);
-                let tip = if mine {
-                    say("sidebar.new_session_in", &[("folder", group.tooltip.as_str().into())])
-                } else {
-                    let name = self.frame.new_hosts.iter().find(|h| h.remote == host).map_or(host.clone(), |h| h.name.clone());
-                    say(
-                        "sidebar.new_session_in_on",
-                        &[("folder", group.tooltip.as_str().into()), ("host", name.into())],
-                    )
-                };
-                div()
-                    .id(SharedString::from(format!("plus:{}", group.key)))
-                    .size(px(24.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(4.))
-                    .opacity(0.75)
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.foreground.opacity(0.08)))
-                    .child(tinted("adwaita/list-add-symbolic.svg", folder_ink.unwrap_or(theme.foreground)))
-                    .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.new_host = Some(host.clone());
-                        this.start(Some(folder.clone()), cx)
-                    }))
-            });
-        let tooltip = if group.tooltip.is_empty() { group.title.clone() } else { group.tooltip.clone() };
-        let face = row();
-        let face = match &slab {
-            Some(css) => skin.dress(face, css),
-            None => face,
-        };
-        face
-            .id(SharedString::from(format!("group:{}", group.key)))
-            .group(hover_group)
-            .gap(px(2.))
-            .mt(px(if first { 0. } else { tree::HEADER_TOP } + tree::SPACE))
-            .mx(px(tree::MARGIN + if dressed { 6. } else { 0. }))
-            .pl(px(tree::PAD_H + tree::HEADER_START))
-            .pr(px(tree::PAD_H))
-            .min_h(px(tree::ROW))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_color(colour)
-                    .opacity(opacity)
-                    .when(!dressed || skin.font("title").is_none(), |el| {
-                        el.text_size(px(metrics.body * 0.85)).font_weight(FontWeight::BOLD)
-                    })
-                    .when_some(skin.font("title").filter(|_| dressed), |el, font| {
-                        el.font_family(font).text_size(px(metrics.body * 1.45))
-                    })
-                    .child(group.title.clone()),
-            )
-            .child(arrow)
-            .child(div().flex_1())
-            .children(plus)
-            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tooltip.clone()).build(window, cx))
-            .into_any_element()
-    }
-
     fn sidebar_view(
-        &self,
+        &mut self,
         skin: &Rc<Skin>,
         metrics: Metrics,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        // (the chats open in the wells besides the active one: each pane's own open chat, marked in the list)
-        let lit_chat = self.lit_chat().cloned();
-        let in_panes: Vec<client_core::state::HostItem> = {
-            let active = self.active_well();
-            let mut ids: Vec<_> = self.wells.iter().map(|w| w.id).collect();
-            ids.push(super::wells::MAIN);
-            ids.into_iter().filter(|id| *id != active).filter_map(|id| self.well_chat(id)).collect()
-        };
+        let sessions = self.session_list_view(skin, metrics, window, cx);
         let theme = cx.theme().clone();
         let look = &skin.look;
         let dressed = look.dressed();
@@ -1924,7 +1815,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 return face
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
                     .child(icon(path).text_color(theme.foreground))
-                    .child(label);
+                    .child(div().min_w_0().truncate().child(label));
             }
             // (what it doesn't say left as libadwaita's: its corners; its look the same under the pointer, as a classic
             // raised button's is)
@@ -1936,7 +1827,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             skin.dress(face, &css)
                 .text_color(ink)
                 .child(icon(path).text_color(ink).when(hidden, |i| i.opacity(0.)))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         // (GTK's menu buttons: a button's height, 34; the two centred under the search, as GTK's (owner, 2026-12-14))
         let filter_ink = skin.css(&[FRAME, SIDEBAR, Node::new("label", &["dim-label"])]).color.map(hsla).unwrap_or(dim);
@@ -1995,7 +1886,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .pt(px(8.))
             .pb(px(4.))
             .child(
+                // (the host's button as tall as New session, whatever the text's and icons' size: stretched to the row)
                 row()
+                    .items_stretch()
                     .gap(px(2.))
                     .child(
                         nav_row(
@@ -2006,6 +1899,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             false,
                         )
                         .flex_1()
+                        .min_w_0()
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new("Ctrl+N").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
@@ -2016,11 +1910,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         {
                             let bounds = self.host_button_bounds.clone();
                             div()
+                            .flex()
+                            .min_w_0()
                             .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
                             .id("new-host-menu")
-                            .child(flat("new-host").selected(self.menu == Some(Menu::Host))
+                            .child(flat("new-host").h_auto().flex_shrink(1.).min_w_0().selected(self.menu == Some(Menu::Host))
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
-                                .child(row().gap(px(6.)).text_size(px(metrics.body)).child(host)
+                                .child(row().min_w_0().gap(px(6.)).text_size(px(metrics.body)).child(div().min_w_0().truncate().child(host))
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
                                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
@@ -2040,7 +1936,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 })))
                         },
                         menu_for(Menu::Host),
-                    )),
+                    // (a long name cut short: New session keeps some of the row)
+                    ).flex().min_w_0().max_w(gpui::relative(0.6))),
             )
             // (Open folder: the open chat carried on in a folder picked, else a new chat there; on another machine's
             // host picked beside New session, a folder there: Shell::open_folder)
@@ -2136,360 +2033,6 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             head
         };
 
-        let mut rows = column()
-            .id("session-list")
-            .flex_1()
-            .overflow_y_scroll()
-            // (a navigation list's own padding above its first row, as GTK's)
-            .pt(px(if dressed { 0. } else { 8. }))
-            .pb(px(12.))
-            .gap(px(if dressed { 8. } else { 0. }));
-        let folder_ink = skin.header_ink().filter(|_| dressed);
-        let searching = !self.view.sidebar_query.trim().is_empty();
-        let found = session_highlight(&self.view.sidebar_query, cx);
-        use super::row_menu::{ChatDrag, MoveBadge};
-        let picked_rows = Rc::new(self.picks.picked.clone());
-        let target_ink = theme.primary.opacity(0.32);
-        let mut first_header = true;
-        // (hosts deactivated: their chats greyed, no crossed-out cloud: it's not a lost connection)
-        let off_hosts: std::collections::BTreeSet<String> =
-            self.network.read(|app| app.hosts.remotes.iter().filter(|(_, r)| r.deactivated).map(|(k, _)| k.clone()).collect());
-        for group in &self.frame.groups {
-            let folded = self.view.folded_groups.contains(&group.key) && !searching;
-            // (the Bots have no heading of their own: their pictures say it)
-            if !group.bots {
-                rows = rows.child(self.group_heading(group, folded, first_header, dressed, folder_ink, metrics, skin, cx));
-                first_header = false;
-            }
-            if folded && !group.bots {
-                continue;
-            }
-            // (a skin's cards: each top-level chat and the sub-chats under it one card (card-top … card-bottom),
-            // its paper picked for it, its rows' tree lines in its ink: its kind, key, ink and rows so far)
-            let mut card: Option<(String, String, Hsla, Vec<AnyElement>, Option<baude_theme::skin::BotLook>)> = None;
-            // (a group whose kind isn't a card this skin draws: its rows plain, as GTK leaves them)
-            let mut plain_card = false;
-            let mut parents = Vec::new();
-            for (row_idx, chat_row) in group.rows.iter().enumerate() {
-                parents.truncate(chat_row.depth);
-                let ancestors = Rc::new(parents.clone());
-                parents.push(chat_row.item());
-                let chat = &chat_row.item();
-                let active = self.view.selected_chat.as_ref() == Some(chat) && !self.view.inbox_open && self.aside.is_none();
-                // (open in another of the window's wells, or a frame's: a fainter shade of the selected row's, no edge)
-                let in_pane = !active && in_panes.contains(chat);
-                // (picked in ⌘K or the @ list: which of these it is)
-                let lit = lit_chat.as_ref() == Some(chat);
-                const SELECTED: &[&str] = &["selected"];
-                let list = Node::new("list", &["navigation-sidebar"]);
-                let chat_node = Node::new("row", &["chat-row"]).with_states(if active { SELECTED } else { &[] });
-                let title = desktop::chat_title(&chat_row.chat);
-                let depth = chat_row.depth;
-                let is_bot = (group.bots && depth == 0) || chat_row.bot_row();
-                let a_bot = chat_row.chat.bot.as_ref().and_then(Option::as_ref);
-                let sub_bot = a_bot.is_some() && depth > 0;
-                let picture = a_bot
-                    .filter(|_| is_bot || sub_bot)
-                    .and_then(|b| b.picture.as_ref()?.as_ref())
-                    .map(|p| p.to_string())
-                    .and_then(|stamp| self.bot_pictures.get(&(chat.host.clone(), chat.id.clone(), stamp)).cloned());
-                let geometry = tree::Geometry::of(&group.rows, row_idx, group.bots);
-                let item = chat.clone();
-                // (a theme that sets a row's words in a colour of their own (XP's, and the selected one's in XP and
-                // IceWM): everything on the row is drawn in it, dimmed where it'd be dim)
-                let label = skin.css(&[FRAME, SIDEBAR, list, chat_node, Node::new("label", &[])]);
-                let row_ink = label.color.map(hsla).filter(|_| !dressed);
-                let dim = row_ink.map_or(dim, |ink| ink.opacity(0.7));
-                let ink = if chat_row.asleep { dim } else { row_ink.unwrap_or(theme.foreground) };
-                let line_colour = ink.opacity(0.35);
-                let avatar = |size: f32| -> AnyElement {
-                    match picture.clone() {
-                        // (set into the page, as GTK's picture-frame and its shade)
-                        Some(picture) => frontend_gpui::faces::shaded(
-                            img(picture).size_full().rounded_full().object_fit(gpui::ObjectFit::Cover),
-                            size,
-                        ),
-                        None => super::prefs_kit::avatar(&title, size),
-                    }
-                };
-                // (its line: Title ··· [cloud] [zzz] [dot]; a Bot's picture and name in its place)
-                let mut line = row()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .pr(px(tree::END))
-                    .gap(px(if is_bot { tree::AVATAR_GAP } else { tree::GAP }));
-                line = if is_bot {
-                    line.pl(px(tree::BOT_START)).child(avatar(tree::AVATAR))
-                } else {
-                    line.pl(px(tree::start(depth)))
-                        .when(sub_bot, |el| el.child(avatar(tree::SUB_AVATAR)))
-                };
-                let dot = match chat_row.dot {
-                    Dot::Working => Some((row_ink.unwrap_or(theme.foreground).opacity(0.55), say("common.working", &[]))),
-                    Dot::Waiting => Some((gpui::rgb(0xe5a50a).into(), say("asks.waiting", &[]))),
-                    // (blue on a selected row's blue isn't seen: its words' colour there)
-                    Dot::Done => Some((row_ink.filter(|_| active).unwrap_or(gpui::rgb(0x3584e4).into()), say("sidebar.finished", &[]))),
-                    Dot::Inactive => None,
-                };
-                let line = line
-                    .child(
-                        // (cut where it's too long, faded out there, never "…")
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
-                            .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
-                            .when_some(row_ink.filter(|_| active || !self.meta.marked.contains(chat)), |el, ink| el.text_color(ink))
-                            // (greyed as a whole with its subscription disabled, in the theme's muted ink)
-                            .when(chat_row.asleep, |el| el.text_color(dim))
-                            // (greyed, as GTK's dim-label: its host out of reach or deactivated; a Bot's finished
-                            // child on its archive clock; archived, and open (or up the open one's chain), where it was)
-                            .when(
-                                chat_row.dead
-                                    || chat_row.chat.bot_child_archive_at.as_ref().is_some_and(Option::is_some)
-                                    || (chat_row.chat.archived == Some(true) && group.key != "archived"),
-                                |el| el.text_color(dim),
-                            )
-                            // (what's searched for shaded in its name, found.match's tint)
-                            .child(super::fade_text::fade_text_found(title.clone(), found.clone())),
-                    )
-                    .when(chat_row.dead && !off_hosts.contains(&chat.host), |el| {
-                        el.child(
-                            div()
-                                .id(SharedString::from(format!("dead:{}:{}", chat.host, chat.id)))
-                                .child(tinted("baude/baude-no-connection-symbolic.svg", dim))
-                                .tooltip(|window, cx| {
-                                    gpui_kit::tooltip::Tooltip::new(say("sidebar.no_connection", &[])).build(window, cx)
-                                }),
-                        )
-                    })
-                    // (the chat a call's on (BaudeInternal#667): its waves, in the accent, wherever the window's looking)
-                    .when(self.voice_owner() == Some(chat), |el| {
-                        el.child(
-                            div()
-                                .id(SharedString::from(format!("voice:{}:{}", chat.host, chat.id)))
-                                .flex_shrink_0()
-                                .child(tinted("adwaita/audio-volume-high-symbolic.svg", row_ink.unwrap_or(theme.primary)))
-                                .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("voice.on_here_tip", &[])).build(window, cx)),
-                        )
-                    })
-                    // (answers held for it (P314-1): a small "held" tag, dim)
-                    .when(client_core::held::has_held(&chat_row.chat) || (!self.scene_held.is_empty() && self.view.selected_chat.as_ref() == Some(chat)), |el| {
-                        el.child(
-                            div()
-                                .flex_shrink_0()
-                                .px(px(5.))
-                                .rounded(px(4.))
-                                .bg(row_ink.unwrap_or(theme.foreground).opacity(if row_ink.is_some() { 0.2 } else { 0.08 }))
-                                .text_size(px(11.))
-                                .text_color(dim)
-                                .child(say("sidebar.held", &[])),
-                        )
-                    })
-                    // (its subscription disabled: a zzz in the muted ink the row is greyed in, as GTK's: BaudeInternal#625)
-                    .when(chat_row.asleep, |el| {
-                        el.child(
-                            div()
-                                .id(SharedString::from(format!("asleep:{}:{}", chat.host, chat.id)))
-                                .child(tinted("baude/baude-sleeping-symbolic.svg", dim))
-                                .tooltip(|window, cx| {
-                                    gpui_kit::tooltip::Tooltip::new(say("sidebar.subscription_disabled", &[]))
-                                        .build(window, cx)
-                                }),
-                        )
-                    })
-                    .children(dot.map(|(colour, tip)| {
-                        let colour = if chat_row.asleep { dim } else { colour };
-                        // (a working chat's pulsing: a view of its own, so its frames draw it
-                        // alone, not the window)
-                        let pulsing = chat_row.dot == Dot::Working && !chat_row.asleep;
-                        let drawn: AnyElement = if pulsing {
-                            let still = self.scene_still;
-                            let pulse = self
-                                .pulse_dots
-                                .borrow_mut()
-                                .entry(chat.clone())
-                                .or_insert_with(|| gpui::AppContext::new(cx, |_| super::fade_text::PulseDot::new(colour, still)))
-                                .clone();
-                            pulse.update(cx, |p, _| p.colour = colour);
-                            pulse.into_any_element()
-                        } else {
-                            tinted("baude/baude-dot-symbolic.svg", colour).into_any_element()
-                        };
-                        div()
-                            .id(SharedString::from(format!("dot:{}:{}", chat.host, chat.id)))
-                            .flex_shrink_0()
-                            .child(drawn)
-                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    }));
-                let tip = self.frame.row_tips.get(chat).cloned();
-                let height = if is_bot { tree::BOT_ROW } else { tree::ROW };
-                let (picked, cut) = (self.picks.picked.contains(chat), self.picks.cut.contains(chat));
-                let scene_rows = self.scene_row_menu.is_some() || (cfg!(feature = "snapshot")
-                    && self.area.scene.as_ref().is_some_and(|(s, _)| matches!(s.as_str(), "sidebar-pick" | "sidebar-drop")));
-                let menu_item = chat.clone();
-                let down = chat.clone();
-                // (a right-click → New session not sent yet: grey where it'll be, nothing to open or right-click)
-                let pending = chat.id.is_empty() || chat_row.unsaved;
-                let marked = self.meta.marked.contains(chat);
-                let drag = ChatDrag { item: chat.clone(), title: title.clone(), picked: picked_rows.clone() };
-                let (over, target, name) = (chat.clone(), chat.clone(), title.clone());
-                let hover_parents = ancestors.clone();
-                let live_drag = self.chat_drag.clone();
-                // (a tint over the row's own ground; where the theme gives its words a colour, on the page's: a tint alone
-                // would leave them on the bar's)
-                let tinted_ground = |tint: Hsla| if row_ink.is_some() && !active { theme.background.blend(tint) } else { tint };
-                let target_ink = tinted_ground(target_ink);
-                let rowed = |el: gpui::Stateful<Div>| {
-                    if pending {
-                        return el.opacity(0.5);
-                    }
-                    el.when_some(tip.clone(), |el, tip| {
-                        el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    })
-                    .cursor_pointer()
-                    // (lit while it's picked, dimmed while it's cut: waiting to be pasted under a Bot)
-                    .when(picked, |el| el.bg(tinted_ground(theme.primary.opacity(0.22))))
-                    .when(cut, |el| el.opacity(0.45))
-                    // (pointed out by Meta (highlight_chats): its words in the accent till the next, as GTK's .accent)
-                    .when(marked, |el| el.text_color(theme.primary))
-                    // (its place kept only for the row-menu scene)
-                    .when(scene_rows, |el| el.child(super::row_menu::place(menu_item.clone())))
-                    .on_drag(drag, move |drag: &ChatDrag, offset, _, cx| {
-                        live_drag.set(true);
-                        gpui::AppContext::new(cx, |_| MoveBadge(drag.label(), live_drag.clone(), offset))
-                    })
-                    .when(!chat_row.dead, |el| el
-                        .drag_over::<ChatDrag>(move |style, drag, _, _| {
-                            if drag.can_nest(&over, &hover_parents) { style.bg(target_ink) } else { style }
-                        })
-                        .on_drop(cx.listener(move |this, drag: &ChatDrag, _, cx| {
-                            this.drop_chats(drag, &target, &name, &ancestors, cx);
-                        })))
-                    // (its menu: client_core::row_menu)
-                    .on_mouse_down(
-                        gpui::MouseButton::Right,
-                        cx.listener(move |this, ev: &gpui::MouseDownEvent, window, cx| {
-                            if super::row_menu::control_click(ev.modifiers.control) {
-                                this.pick_click(&menu_item, true, ev.modifiers.shift, cx);
-                            } else {
-                                this.open_row_menu(menu_item.clone(), depth, ev.position, window, cx);
-                            }
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
-                        let m = ev.modifiers;
-                        if m.secondary(cx) || m.control || m.shift {
-                            this.pick_click(&down, m.secondary(cx) || m.control, m.shift, cx);
-                        }
-                    }))
-                    .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
-                        // GPUI's modifiers() reports mouse-up. Releasing Ctrl
-                        // before the button must not open the row as well.
-                        if let ClickEvent::Mouse(click) = ev {
-                            let m = click.down.modifiers;
-                            if m.control || m.secondary(cx) || m.shift { return; }
-                        }
-                        this.pick_click(&item, false, false, cx);
-                        this.open_chat(item.clone(), window, cx);
-                    }))
-                };
-                let id = SharedString::from(format!("{}:{}", chat.host, chat.id));
-                if dressed && (depth == 0 || (card.is_none() && !plain_card)) {
-                    // (a top-level chat starts a card: as GTK's dress_sidebar, its paper by how many hang under it, a
-                    // Bot's its own look's; while searching, what it was before (the rows under it may be hidden))
-                    if let Some((kind, key, _, els, bot_look)) = card.take() {
-                        rows = rows.child(dress(skin, &kind, &key, els, bot_look).mx(px(12.)));
-                    }
-                    let kids = group.rows[row_idx + 1..].iter().take_while(|r| r.depth > 0).count();
-                    let bot = is_bot && !chat_row.dead;
-                    let bot_look = look.bot_look(&chat.id).filter(|_| bot);
-                    let picked = bot_look.map_or_else(|| look.card_for(&chat.id, kids, bot), |l| l.0.to_owned());
-                    let kind = if searching {
-                        self.cards_kept.borrow().get(&chat.id).cloned().unwrap_or(picked)
-                    } else {
-                        let mut kept = self.cards_kept.borrow_mut();
-                        for r in std::iter::once(chat_row).chain(group.rows[row_idx + 1..].iter().take_while(|r| r.depth > 0)) {
-                            kept.insert(r.chat.id.clone(), picked.clone());
-                        }
-                        picked
-                    };
-                    plain_card = !baude_theme::skin::KINDS.contains(&kind.as_str()) || kind == "blob" && look.blob.is_none();
-                    if !plain_card {
-                        let ink = look.paper_of(&kind).map_or(theme.foreground, |p| hsla(p.ink));
-                        // (a Bot's look kept for its trims while its paper's the one picked; searching, its paper alone)
-                        let bot_look = bot_look.filter(|l| l.0 == kind);
-                        card = Some((kind, chat.id.clone(), ink, Vec::new(), bot_look));
-                    }
-                }
-                if dressed && let Some((_, _, ink, els, _)) = card.as_mut() {
-                    let first = els.is_empty();
-                    // (in the card's own room, whatever its kind leaves; its tree's lines, measured from a plain row's
-                    // margins, moved back by them; the open one framed in gold, as GTK's .skin-card:selected)
-                    let gold = skin.gold();
-                    els.push(
-                        div()
-                            .relative()
-                            .when(!first, |el| el.pt(px(tree::SPACE)))
-                            .child(
-                                rowed(
-                                    div()
-                                        .id(id)
-                                        .h(px(height))
-                                        .flex()
-                                        .items_center()
-                                        .rounded(px(4.))
-                                        .when(active, |el| el.bg(ink.opacity(0.12)).border_2().border_color(gold))
-                                        .hover(|s| s.bg(ink.opacity(0.06))),
-                                )
-                                .child(line),
-                            )
-                            .children(geometry.drawn(height, ink.opacity(0.35)).into_iter().map(|seg| {
-                                seg.ml(px(-(tree::MARGIN + tree::PAD_H))).when(first, |s| s.mt(px(-tree::SPACE)))
-                            }))
-                            .into_any_element(),
-                    );
-                    continue;
-                }
-                rows = rows.child({
-                    // (the package's own CSS on the row, GTK's list.navigation-sidebar > row.chat-row, where it
-                    // paints one: IceWM's navy selection; else the tokens' shade)
-                    let css = skin.look(&[FRAME, SIDEBAR, list, chat_node]);
-                    let inner = div()
-                        .id(id)
-                        .h(px(height))
-                        .px(px(tree::PAD_H))
-                        .flex()
-                        .items_center()
-                        .rounded(px(if is_bot { 10. } else { 6. }));
-                    let inner = if css.rest.has_background() {
-                        let hover = css.hover.clone();
-                        skin.dress(inner, &css.rest).hover(move |s| super::skin::refine(s, &hover))
-                    } else {
-                        inner
-                            .when(active, |el| el.bg(theme.foreground.opacity(0.1)))
-                            .when(in_pane, |el| el.bg(theme.foreground.opacity(0.05)))
-                            .when_some(css.rest.color, |el, color| el.text_color(hsla(color)))
-                            .hover(|s| s.bg(theme.foreground.opacity(0.05)))
-                    };
-                    // (over what the row has: the open chat may be the one picked)
-                    let inner = inner.when(lit, |el| {
-                        let tint = div().absolute().inset_0().rounded(px(if is_bot { 10. } else { 6. })).bg(theme.link.opacity(0.16));
-                        el.relative().child(tint)
-                    });
-                    // (each row a row's space below the last, its tree's lines drawn over the gap between them)
-                    tree::wrap(rowed(inner).child(line).into_any_element(), geometry.drawn(height, line_colour))
-                });
-            }
-            // (the group's last card)
-            if let Some((kind, key, _, els, bot_look)) = card.take() {
-                rows = rows.child(dress(skin, &kind, &key, els, bot_look).mx(px(12.)));
-            }
-        }
         // (its right edge dragged to make it wider or narrower, as GTK's paned: owner, 2026-12-13)
         let grip = div()
             .id("sidebar-rule")
@@ -2527,10 +2070,12 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .children(start)
             .child(head)
             .children(host_note)
-            .child(rows)
+            .child(sessions)
             // The permanent headings are folders or dates. Offer actual
             // saved groups as drop targets without renaming any folder.
             .when(self.chat_drag.get() && cx.has_active_drag(), |bar| {
+                use super::row_menu::ChatDrag;
+                let target_ink = theme.primary.opacity(0.32);
                 let mut targets = column().id("chat-group-drops").max_h(px(150.)).overflow_y_scroll()
                     .flex_shrink_0().border_t_1().border_color(theme.border).py(px(4.));
                 let mut groups = self.network.read(|app| client_core::row_menu::move_groups(app, &self.area.settings));
@@ -2868,6 +2413,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 // (a group's own menu, over the Groups list it came from: a click there's its alone)
                 if this.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle())) {
+                    return;
+                }
+                if frontend_gpui::menu_ui::over_list(this, window) {
                     return;
                 }
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));
@@ -3832,50 +3380,74 @@ pub(super) fn keep_faces(network: &client_core::network::Network, pictures: &std
     FACES.with_borrow_mut(|f| *f = Some((network.clone(), pictures.clone())));
 }
 
-/// Keep the transcript and copy source intact. Only decorate links in prose.
+/// Keep the transcript and copy source intact. Only decorate links in prose: an artifact's address reads as its title
+/// (what it is, till that's known), a link with words of its own as them, each with ↗.
 fn artifact_links<'a>(text: &'a str, publications: &client_core::history::Publications) -> std::borrow::Cow<'a, str> {
-    use client_core::side_panel::artifacts::url_re;
-    use pulldown_cmark::{Event, Parser, Tag, TagEnd};
-    if !text.contains("claude.ai/") {
+    use client_core::side_panel::artifacts::{address, links, may_link, unnamed};
+    use pulldown_cmark::{Event, LinkType, Parser, Tag, TagEnd};
+    if !may_link(text) {
         return text.into();
     }
-    let mut out = String::new();
-    let mut next = 0;
-    let mut replace = |range: std::ops::Range<usize>, url: &str| {
+    let titled = |url: &str| {
         let title = publications.values().rev().filter(|(_, info)| info.url == url)
-            .find_map(|(_, info)| info.title.as_ref().filter(|t| !t.trim().is_empty()).cloned()).unwrap_or_else(|| say("references.claude_artifact", &[]));
-        out.push_str(&text[next..range.start]);
-        out.push('[');
+            .find_map(|(_, info)| info.title.as_ref().filter(|t| !t.trim().is_empty()).cloned()).unwrap_or_else(|| unnamed(url));
+        let mut label = String::from("[");
         for ch in title.chars() {
             if ch.is_ascii_punctuation() {
-                out.push('\\');
+                label.push('\\');
             }
-            out.push(if ch.is_control() { ' ' } else { ch });
+            label.push(if ch.is_control() { ' ' } else { ch });
         }
-        out.push_str(" ↗](");
-        out.push_str(url);
-        out.push(')');
+        label + " ↗](" + url + ")"
+    };
+    let mut out = String::new();
+    let mut next = 0;
+    let mut replace = |range: std::ops::Range<usize>, with: &str| {
+        out.push_str(&text[next..range.start]);
+        out.push_str(with);
         next = range.end;
     };
     let mut skip = 0usize;
+    // (the artifact's link being read: its address, whether its words name it too ("[words]", its address elsewhere), and
+    // where its own words are)
+    let mut link: Option<(String, bool, Option<std::ops::Range<usize>>)> = None;
     for (event, range) in Parser::new(text).into_offset_iter() {
+        if let (Some((_, _, words)), false) = (&mut link, matches!(event, Event::End(TagEnd::Link))) {
+            *words = Some(words.as_ref().map_or(range.start, |w| w.start)..range.end.max(words.as_ref().map_or(0, |w| w.end)));
+        }
         match event {
-            Event::Start(Tag::Link { dest_url, .. }) => {
-                if skip == 0 && url_re().find(&dest_url).is_some_and(|m| m.as_str() == dest_url.as_ref()) {
-                    replace(range, &dest_url);
+            Event::Start(Tag::Link { dest_url, link_type, .. }) => {
+                if skip == 0 {
+                    let named = matches!(link_type, LinkType::Shortcut | LinkType::Collapsed);
+                    link = address(&dest_url).map(|url| (url.to_owned(), named, None));
                 }
                 skip += 1;
             }
+            Event::End(TagEnd::Link) => {
+                skip = skip.saturating_sub(1);
+                if let Some((url, named, words)) = link.take() {
+                    match words.filter(|w| address(&text[w.clone()]) != Some(&url)) {
+                        // ("[words][]": its range may stop before the "[]")
+                        Some(words) if named => {
+                            let end = range.end + if text[range.clone()].ends_with("[]") || !text[range.end..].starts_with("[]") { 0 } else { 2 };
+                            replace(range.start..end, &format!("[{} ↗]({url})", &text[words]));
+                        }
+                        Some(words) => replace(words.end..words.end, " ↗"),
+                        None => replace(range, &titled(&url)),
+                    }
+                }
+            }
             Event::Start(Tag::Image { .. } | Tag::CodeBlock(_)) => skip += 1,
-            Event::End(TagEnd::Image | TagEnd::Link | TagEnd::CodeBlock) => skip = skip.saturating_sub(1),
+            Event::End(TagEnd::Image | TagEnd::CodeBlock) => skip = skip.saturating_sub(1),
             Event::Text(_) if skip == 0 => {
-                for m in url_re().find_iter(&text[range.clone()]) {
-                    let start = range.start + m.start();
-                    let end = range.start + m.end();
+                // (read to its line's end: an address may go on past an underscore, which ends the piece)
+                let line = text[range.end..].find('\n').map_or(text.len(), |n| range.end + n);
+                for (at, url) in links(&text[range.start..line]).take_while(|(at, _)| range.start + at.start < range.end) {
+                    let (start, end) = (range.start + at.start, range.start + at.end);
                     if !text[..start].ends_with(|c: char| c.is_alphanumeric() || "/=?&".contains(c))
                         && !text[end..].starts_with(['/', '?', '#', '%'])
                     {
-                        replace(start..end, m.as_str());
+                        replace(start..end, &titled(url));
                     }
                 }
             }
@@ -3900,6 +3472,26 @@ fn artifact_labels_skip_code_and_keep_the_actual_destination() {
     let later = Artifact { url: url.into(), ..Default::default() };
     let publications = std::sync::Arc::new([(0, (None, known)), (1, (None, later))].into());
     assert_eq!(artifact_links(url, &publications), format!("[Week 1 ↗]({url})"));
+    // (a link with words of its own keeps them)
+    assert_eq!(artifact_links(&format!("**[See *the* week]({url})**."), &publications), format!("**[See *the* week ↗]({url})**."));
+    for named in ["[Mine]", "[Mine][]"] {
+        assert_eq!(artifact_links(&format!("{named}.\n\n[Mine]: {url}"), &publications), format!("[Mine ↗]({url}).\n\n[Mine]: {url}"));
+    }
+}
+
+#[test]
+fn a_sites_links_read_as_an_artifacts_do() {
+    use client_core::side_panel::artifacts::Artifact;
+    let url = "https://garden-planner-12.example-0001.chatgpt.site";
+    let none = Default::default();
+    assert_eq!(artifact_links(&format!("Up at {url}."), &none), format!("Up at [ChatGPT Site ↗]({url})."));
+    let known = Artifact { url: url.into(), title: Some("Garden planner".into()), ..Default::default() };
+    let known = std::sync::Arc::new([(0, (None, known))].into());
+    assert_eq!(artifact_links(&format!("{url}/, <{url}/>"), &known), format!("[Garden planner ↗]({url}), [Garden planner ↗]({url})"));
+    // (a page within it is a link like any other: which page it is would be lost)
+    for as_is in [format!("{url}/beds.html"), format!("{url}/@ana"), format!("{url}/\\_ana"), format!("[the beds]({url}/beds.html)"), format!("`{url}`")] {
+        assert_eq!(artifact_links(&as_is, &known), as_is);
+    }
 }
 
 /// What the views of messages just sent are kept by, apart from the chat's own blocks' (Shell::rekey) and Meta's.
@@ -3952,8 +3544,6 @@ pub(super) fn transcript_item_beside(
         _ => None,
     };
     let markdown_as = |id: gpui::ElementId, text: &str, window: &mut Window, cx: &mut App| {
-        let mono = theme.mono_font_family.clone();
-        let dim = theme.muted_foreground;
         // (how it looks is every view's: gpui_kit's TextViewStyle)
         let mut refinement = gpui::StyleRefinement::default();
         // (as tall as its lines, up to code_max; past that it scrolls inside)
@@ -3964,14 +3554,16 @@ pub(super) fn transcript_item_beside(
             .shared_selection(true)
             .links_from(super::md_links::find_in_chat).picture_lines(true)
             .style(TextViewStyle::default().code_block(refinement).over(over))
-            .code_block_actions(move |block, _, _| {
+            .code_block_actions(move |block, _, cx| {
+                // (as the theme is when it's drawn: the text keeps this from when it was first parsed, themes ago)
+                let (mono, dim) = (cx.theme().mono_font_family.clone(), cx.theme().muted_foreground);
                 let code = block.code();
                 let id = SharedString::from(format!("copy:{:x}", frontend_gpui::ui::hash(&code)));
                 row()
                     .gap(px(6.))
                     .text_size(px(11.))
                     .text_color(dim)
-                    .font_family(mono.clone())
+                    .font_family(mono)
                     .children(block.lang().map(|lang| div().child(lang)))
                     .child(
                         div()
@@ -4537,7 +4129,7 @@ fn queued_turns(
 }
 
 /// A sidebar card's rows on their paper: a Bot's with its look's trims (Skin::bot_card), else the kind's card.
-fn dress(skin: &super::skin::Skin, kind: &str, key: &str, rows: Vec<AnyElement>, bot: Option<baude_theme::skin::BotLook>) -> Div {
+pub(super) fn dress(skin: &super::skin::Skin, kind: &str, key: &str, rows: Vec<AnyElement>, bot: Option<baude_theme::skin::BotLook>) -> Div {
     match bot {
         Some(look) => skin.bot_card(look, key, column().children(rows)),
         None => skin.card(kind, key, false, column().children(rows)),

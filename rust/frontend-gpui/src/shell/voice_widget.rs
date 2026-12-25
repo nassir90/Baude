@@ -320,7 +320,7 @@ fn session_list(
                     .on_click(move |_, window, cx| pick(item.clone(), window, cx))
             } else { entry.opacity(0.5) };
             let tree = tree::Geometry::of(&group.rows, i, group.bots);
-            list = list.child(tree::wrap(entry.into_any_element(), tree.drawn(height, theme.foreground.opacity(0.35))));
+            list = list.child(tree::wrap(entry.into_any_element(), tree::drawn(&tree, height, theme.foreground.opacity(0.35))));
         }
     }
     model_palette::search_list(search, "voice-session", list, (!any).then(|| say("find.no_matches", &[])), theme.muted_foreground, cx)

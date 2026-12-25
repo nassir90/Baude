@@ -205,7 +205,7 @@ impl Bar {
     /// New session: a blank chat on the host picked, in the folder last opened there (else its home).
     pub fn new_session(&self) {
         let Some((host, name)) = untrack(|| self.new_host()) else {
-            return self.over.say(say("hosts.none_reached", &[]));
+            return self.over.say(say("server.no_host", &[]));
         };
         if let Some(why) = self.in_the_way(&host, &name) {
             return self.over.say(why);

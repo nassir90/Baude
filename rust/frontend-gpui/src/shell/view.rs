@@ -950,7 +950,7 @@ fn hang(trigger: impl IntoElement, menu: Option<AnyElement>) -> Div {
                             .anchor(Anchor::TopCenter)
                             .snap_to_window_with_margin(px(8.))
                             // (over the scene: what's under it isn't the scene's to pick)
-                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).occlude().picks_on_release().child(menu)),
+                            .child(div().id("hung-menu").pt(px(TAIL_H - 1.)).picks_on_release().child(menu)),
                     )
                     .with_priority(1),
                 ),
@@ -1618,7 +1618,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 ),
                 menu_for(Menu::Mode),
             ))
-            .child(super::side_panel::signal::header_button(header_ink, cx))
+            .child(super::side_panel::signal::header_button(header_ink, size, cx))
             .child(wear(
                 "panel-toggle",
                 &panel_look,
@@ -1924,7 +1924,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                 return face
                     .hover(|s| s.bg(theme.foreground.opacity(0.06)))
                     .child(icon(path).text_color(theme.foreground))
-                    .child(label);
+                    .child(div().min_w_0().truncate().child(label));
             }
             // (what it doesn't say left as libadwaita's: its corners; its look the same under the pointer, as a classic
             // raised button's is)
@@ -1936,7 +1936,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             skin.dress(face, &css)
                 .text_color(ink)
                 .child(icon(path).text_color(ink).when(hidden, |i| i.opacity(0.)))
-                .child(label)
+                .child(div().min_w_0().truncate().child(label))
         };
         // (GTK's menu buttons: a button's height, 34; the two centred under the search, as GTK's (owner, 2026-12-14))
         let filter_ink = skin.css(&[FRAME, SIDEBAR, Node::new("label", &["dim-label"])]).color.map(hsla).unwrap_or(dim);
@@ -1995,7 +1995,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .pt(px(8.))
             .pb(px(4.))
             .child(
+                // (the host's button as tall as New session, whatever the text's and icons' size: stretched to the row)
                 row()
+                    .items_stretch()
                     .gap(px(2.))
                     .child(
                         nav_row(
@@ -2006,6 +2008,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             false,
                         )
                         .flex_1()
+                        .min_w_0()
                         .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new("Ctrl+N").build(window, cx))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let cwd = this.cwd.clone();
@@ -2016,11 +2019,13 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                         {
                             let bounds = self.host_button_bounds.clone();
                             div()
+                            .flex()
+                            .min_w_0()
                             .on_children_prepainted(move |children, _, _| bounds.set(children.first().copied()))
                             .id("new-host-menu")
-                            .child(flat("new-host").selected(self.menu == Some(Menu::Host))
+                            .child(flat("new-host").h_auto().flex_shrink(1.).min_w_0().selected(self.menu == Some(Menu::Host))
                                 .tooltip(say("sidebar.host_picker_tip", &[]))
-                                .child(row().gap(px(6.)).text_size(px(metrics.body)).child(host)
+                                .child(row().min_w_0().gap(px(6.)).text_size(px(metrics.body)).child(div().min_w_0().truncate().child(host))
                                     .child(tinted("adwaita/pan-down-symbolic.svg", theme.foreground)))
                                 .on_mouse_down(gpui::MouseButton::Right, cx.listener(|this, ev: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
@@ -2040,7 +2045,8 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                                 })))
                         },
                         menu_for(Menu::Host),
-                    )),
+                    // (a long name cut short: New session keeps some of the row)
+                    ).flex().min_w_0().max_w(gpui::relative(0.6))),
             )
             // (Open folder: the open chat carried on in a folder picked, else a new chat there; on another machine's
             // host picked beside New session, a folder there: Shell::open_folder)
@@ -2868,6 +2874,9 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .on_mouse_down_out(cx.listener(|this, _, window, cx| {
                 // (a group's own menu, over the Groups list it came from: a click there's its alone)
                 if this.row_menu_open.as_ref().is_some_and(|m| m.over(window.window_handle())) {
+                    return;
+                }
+                if frontend_gpui::menu_ui::over_list(this, window) {
                     return;
                 }
                 this.menu_closed = this.menu.take().map(|m| (m, std::time::Instant::now()));

@@ -150,6 +150,33 @@ class ChatBoxTest {
         assertTrue("the code block's end in sight, its own scrolling too: $code", code != null && code.bottom <= box)
     }
 
+    /** Where a long message was being read, its pages put beside the chat: the same words, drawn narrower. */
+    @Test fun itsPlaceAsThePagesOpenBesideIt() {
+        chat.lines.add(Line("you", "How are the beds laid out?"))
+        chat.lines.add(Line("bot", (1..80).joinToString("\n\n") { "Bed $it is dug over, watered well and left to stand for a day before the next one." }))
+        chat.lines.add(Line("you", "Thanks"))
+        chat.loaded.value = true
+        var beside by mutableStateOf(false)
+        activity.setContent { BaudeTheme {
+            if (beside) Row { Box(Modifier.width(220.dp).fillMaxHeight()) { ChatPage(chat, "Beds") } }
+            else Box(Modifier.fillMaxWidth()) { ChatPage(chat, "Beds") }
+        } }
+        stepped()
+        Find.query[Find.key(chat)] = "Bed 40 "
+        Find.open[Find.key(chat)] = true
+        stepped()
+        Find.open[Find.key(chat)] = false
+        stepped()
+        fun top() = (1..80).first { seen("Bed $it ") != null }
+        val before = top()
+        assertTrue("$before", before in 20..40)
+        for (now in listOf(true, false)) {
+            beside = now
+            stepped()
+            assertTrue("beside $now: from Bed $before, not ${top()}", kotlin.math.abs(top() - before) <= 1)
+        }
+    }
+
     /** A chat opened by a listing from before its turn: its call was taken for cut short, and goes on. */
     @Test fun aCallGoesOnOnceItsChatIsListedAtWork() {
         val calls = ChatCalls()
@@ -161,12 +188,17 @@ class ChatBoxTest {
         call("new")
         settle(calls, "idle")
         assertEquals("interrupted", calls.byId["new"]!!.state)
-        goingOn(calls, lines)
+        listed(calls, lines, working = true)
         assertEquals("running", calls.byId["new"]!!.state)
         assertEquals("an earlier turn's stays cut", "interrupted", calls.byId["old"]!!.state)
+        listed(calls, lines, working = false)
+        settle(calls, "idle")
+        listed(calls, lines, working = true) // (the next turn, before what you wrote for it is read)
+        assertEquals("one whose turn ended stays so", "interrupted", calls.byId["new"]!!.state)
+        call("stopped")
         settle(calls, "idle")
         took(calls, lines, Line("stopped", ""))
-        goingOn(calls, lines)
-        assertEquals("one that was stopped stays so", "interrupted", calls.byId["new"]!!.state)
+        listed(calls, lines, working = true)
+        assertEquals("and one that was stopped", "interrupted", calls.byId["stopped"]!!.state)
     }
 }

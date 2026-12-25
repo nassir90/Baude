@@ -149,7 +149,10 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     androidx.compose.runtime.DisposableEffect(chat) { onDispose { Mesh.flushDraft(chat) } } // (left: saved now)
     var revealed by remember(chat) { mutableStateOf<String?>(null) } // (the message whose revert button's shown)
     val placeKey = if (chat.sender == null) "${chat.hostId}/${chat.sid}" else null // (a host's chat's place is kept)
-    val left = remember(chat) { placeKey?.let { ChatPlaces.left(it) } } // (where it was left; none: at its end)
+    val left = remember(chat) { // (where it was left; none: at its end. This page in another's place, its pages put beside
+        chat.keepPlace?.invoke() // it: the other goes only once this is made, and says where it is now)
+        placeKey?.let { ChatPlaces.left(it) }
+    }
     // (at its end from the first: begun at its top, the first messages are drawn too, and thrown away. An index past the
     // last is the last, and it's kept till there are lines)
     val list = remember(chat) { androidx.compose.foundation.lazy.LazyListState(if (left == null) PAST_LAST else 0) }
@@ -270,7 +273,11 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             repeat(2) { androidx.compose.runtime.withFrameNanos { } } // (its last lines in the list)
             val n = list.layoutInfo.totalItemsCount
             if (restored || n == 0) return
-            list.scrollToItem((n - at.fromEnd).coerceIn(0, n - 1), at.offset)
+            val row = (n - at.fromEnd).coerceIn(0, n - 1)
+            // (drawn wider or narrower than it was, its pages put beside it or the phone turned: as far into it as then)
+            if (at.size > 0) list.scrollToItem(row)
+            val tall = list.rowAt(row)?.size?.takeIf { at.size > 0 } ?: 1
+            list.scrollToItem(row, (at.offset.toLong() * tall / maxOf(at.size, 1)).toInt())
             follow = false
             restored = true
         }
@@ -305,7 +312,14 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         }
     }
     androidx.compose.runtime.DisposableEffect(chat) {
-        onDispose { if (placed && restored && placeKey != null) ChatPlaces.keep(placeKey, list, follow) }
+        val keep = { if (placed && restored && placeKey != null) ChatPlaces.keep(placeKey, list, follow) }
+        chat.keepPlace = keep
+        onDispose {
+            if (chat.keepPlace === keep) { // (else another page has it now: its place is that one's)
+                keep()
+                chat.keepPlace = null
+            }
+        }
     }
     LaunchedEffect(chat.jump.value) { // (Made by this chat: the call it names, its group opened)
         val id = chat.jump.value ?: return@LaunchedEffect
@@ -922,11 +936,14 @@ private fun senderName(kind: String?, name0: String?, hostName: String?): String
     return if (where.isNotBlank() && kind.orEmpty() != "host") Wording.Senders.on(who = who, where = where) else who
 }
 
+/** The row at index as it's drawn, if it is. */
+private fun androidx.compose.foundation.lazy.LazyListState.rowAt(index: Int) = layoutInfo.visibleItemsInfo.firstOrNull { it.index == index }
+
 /** Where each host's chat was left, as Baude keeps it (WindowView.PLACES): by its host and session, measured from its
- * end (items after the one at the top, and how far into that one), for opening it there again; one left at its end
+ * end (items after the one at the top, how far into that one, and how tall it was), for opening it there again; one left at its end
  * isn't kept (opened at its end, as one never opened is). The 500 last left. */
 object ChatPlaces {
-    class Left(val fromEnd: Int, val offset: Int)
+    class Left(val fromEnd: Int, val offset: Int, val size: Int)
 
     private var places: LinkedHashMap<String, Left>? = null
 
@@ -936,7 +953,7 @@ object ChatPlaces {
     private fun all(): LinkedHashMap<String, Left> = places ?: LinkedHashMap<String, Left>().also { m ->
         runCatching {
             val a = org.json.JSONArray(prefs().getString("places", null) ?: "[]")
-            for (i in 0 until a.length()) a.getJSONArray(i).let { m[it.getString(0)] = Left(it.getInt(1), it.getInt(2)) }
+            for (i in 0 until a.length()) a.getJSONArray(i).let { m[it.getString(0)] = Left(it.getInt(1), it.getInt(2), it.optInt(3)) }
         }
         places = m
     }
@@ -948,12 +965,13 @@ object ChatPlaces {
         places.remove(key)
         val n = list.layoutInfo.totalItemsCount
         if (!atEnd && list.canScrollForward && n > 0) {
-            places[key] = Left(n - list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset)
+            places[key] = Left(n - list.firstVisibleItemIndex, list.firstVisibleItemScrollOffset,
+                list.rowAt(list.firstVisibleItemIndex)?.size ?: 0)
             while (places.size > 500) places.remove(places.keys.first())
         }
         runCatching {
             val a = org.json.JSONArray()
-            for ((k, v) in places) a.put(org.json.JSONArray().put(k).put(v.fromEnd).put(v.offset))
+            for ((k, v) in places) a.put(org.json.JSONArray().put(k).put(v.fromEnd).put(v.offset).put(v.size))
             prefs().edit().putString("places", a.toString()).apply()
         }
     }

@@ -343,4 +343,21 @@ class ChatReadTest {
         assertEquals(transcript.size, feed.request("s").getJSONObject("have").getJSONArray("agent-a1.jsonl").getInt(0))
         Mesh.leaveAgentPage(page)
     }
+
+    @Test fun whyATurnFailedWaitsForAReadThatWorked() {
+        transcript = rows(0, 3)
+        listed()
+        val chat = Mesh.openChat("h", "s")
+        answer()
+        transcript += rows(3, 4)
+        chat.turnEnds.add(FailedTurn(JSONObject().put("is_error", true).put("result", "no room"), transcript.size.toLong()))
+        Mesh.read(chat)
+        asked.last().second(JSONObject().put("op", "error").put("error", "went"))
+        shadowOf(Looper.getMainLooper()).idle()
+        assertEquals(3, chat.lines.size)
+        Mesh.read(chat)
+        answer()
+        assertEquals(5, chat.lines.size)
+        assertEquals(Wording.ChatNotes.turnError(why = "no room"), chat.lines.last().text)
+    }
 }

@@ -165,7 +165,8 @@ private fun result(chat: Chat, m: JSONObject) {
     if (m.optBoolean("is_error") && OVERFLOW.containsMatchIn(m.optString("result"))) c.outgrown.value = true
     val login = loginAsk(chat, m)
     if (!c.keepsLogin && !c.loginAsked) login?.let { Logins.ask(chat, it) } // (in place of the error)
-    chat.turnEnd = m.takeIf { login == null } // (why it failed, if it did: said once its transcript's read to here)
+    if (login == null && m.optBoolean("is_error")) // (why it failed: said once its transcript's read to here)
+        chat.turnEnds.add(FailedTurn(m, chat.endedAt?.takeIf { it.uuid == m.str("uuid") }?.size?.toLong()))
     c.loginAsked = false
     c.turnSent = null
     if (c.restartAfterTurn) { // (signed in while it ran: its claude there started again on it now)
@@ -177,22 +178,27 @@ private fun result(chat: Chat, m: JSONObject) {
     CompactMarks.turnEnded(chat)
 }
 
-/** (its transcript read to where its last turn ended) Why that turn failed, if it did, after what it said. */
-internal fun sayTurnFailed(chat: Chat) {
-    val end = chat.turnEnd ?: return
-    chat.turnEnd = null
-    turnFailed(end, chat.lines, chat.calls)?.let { chat.lines.add(Line("note", it)) }
+/** A turn that failed: its result, and its transcript's size as it ended (null: its host doesn't say, as for a chat
+ * another started). */
+internal class FailedTurn(val result: JSONObject, val size: Long?)
+
+/** (its transcript taken up to [upTo]) Why each turn that had ended by there failed, after what it said. last: nothing
+ * more of it to read for now, so also one whose end isn't known. */
+internal fun sayTurnsFailed(chat: Chat, upTo: Long, last: Boolean = false) {
+    if (chat.turnEnds.isEmpty()) return
+    for (end in chat.turnEnds.toList()) {
+        if (if (end.size == null) !last else end.size > upTo) continue
+        chat.turnEnds.remove(end)
+        turnFailed(end.result, chat.lines, chat.stopped)?.let { chat.lines.add(Line("note", it)) }
+    }
 }
 
 /** What a turn that failed says of why, in a quiet line (history.rs's, as the desktop says it): the error its result
  * has, or its kind where it has none; nothing for one stopped, or whose error is already what the chat ends on. */
-internal fun turnFailed(m: JSONObject, lines: List<Line>, calls: ChatCalls): String? {
-    if (!m.optBoolean("is_error") || m.optString("subtype") == "error_during_execution") return null
+internal fun turnFailed(m: JSONObject, lines: List<Line>, stopped: Boolean): String? {
+    if (stopped || !m.optBoolean("is_error") || m.optString("subtype") == "error_during_execution") return null
     val why = m.str("result")?.ifBlank { null } ?: m.str("subtype")?.ifBlank { null } ?: return null
-    val turn = lines.takeLastWhile { it.kind != "you" }
-    if (turn.any { it.kind == "note" && it.text == Wording.ChatNotes.interrupted ||
-            it.kind == "call" && calls.byId[it.text]?.state == "interrupted" }) return null
-    val last = turn.lastOrNull()
+    val last = lines.lastOrNull()
     if (last?.kind == "error" || last?.kind == "bot" && last.text.trim() == why.trim().trimStart('\u26a0').trim()) return null
     return if ("already has an active writer" in why) Wording.ChatNotes.codexThreadBusy else Wording.ChatNotes.turnError(why = why)
 }

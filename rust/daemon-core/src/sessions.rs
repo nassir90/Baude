@@ -977,7 +977,7 @@ fn session_request(
         _ => (Level::BaudeWrite, server.allowed(conn, Level::BaudeWrite, Some(session))),
     };
     if !may {
-        return Ok(Some(Outgoing::from(denied(server, req_of(msg), level))));
+        return Ok(Some(Outgoing::from(denied(server, req_of(msg), server.lacking(conn, level, session)))));
     }
     if crate::tasks::takes(request) {
         return Ok(Some(crate::tasks::session_op(server, conn, request, session)));
@@ -991,7 +991,7 @@ fn session_request(
             if (attach.env.is_some() || !tools.is_empty())
                 && (!writes || !server.allowed(conn, Level::HostWrite, Some(session)))
             {
-                return Ok(Some(Outgoing::from(denied(server, req_of(msg), if writes { Level::HostWrite } else { Level::BaudeWrite }))));
+                return Ok(Some(Outgoing::from(denied(server, req_of(msg), Level::HostWrite))));
             }
             if writes {
                 if let Some(env) = &attach.env {

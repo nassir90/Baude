@@ -1169,6 +1169,17 @@ fn find(server: &Server, conn: u64, aid: &str, as_: Option<&str>, write: bool) -
     Ok(aid.to_owned())
 }
 
+/// find, to answer it: somebody who sees the ask but may not write to its chat is told so, not that there's none.
+fn find_to_answer(server: &Server, conn: u64, aid: &str, as_: Option<&str>) -> Action<String> {
+    find(server, conn, aid, as_, true).map_err(|gone| {
+        let session = server.inbox.get(aid).and_then(|a| server.sessions.get(&a.session));
+        match session.filter(|s| server.allowed(conn, Level::BaudeRead, Some(s))) {
+            Some(session) => ActionError::Access(server.lacking(conn, Level::BaudeWrite, session)),
+            None => gone.into(),
+        }
+    })
+}
+
 /// A task's run's script, as its requests name it: its run's id and token.
 struct Run<'a> {
     run: &'a str,
@@ -1510,7 +1521,7 @@ fn version_of(p: &wire::InboxPress) -> Option<i64> {
 
 fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Action<String> {
     let as_ = p.r#as.clone().flatten();
-    let aid = find(server, conn, &p.ask, as_.as_deref(), true)?;
+    let aid = find_to_answer(server, conn, &p.ask, as_.as_deref())?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
     let writer = writer_for(server, conn, &ask.session)?;
     if ask.question.is_some() {
@@ -1753,7 +1764,7 @@ fn attachment(server: &mut Server, block: &Block) -> Result<wire::InboxAskCommen
 }
 
 fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Action<String> {
-    let aid = find(server, conn, &w.ask, None, true)?;
+    let aid = find_to_answer(server, conn, &w.ask, None)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
     let writer = writer_for(server, conn, &ask.session)?;
     // (sent again, its head never told it was taken: it was, whatever's become of the ask since. BaudeInternal#743)
@@ -1836,7 +1847,7 @@ fn say_op(server: &mut Server, conn: u64, w: &wire::InboxSay) -> Action<String> 
 }
 
 fn dismiss(server: &mut Server, conn: u64, d: &wire::InboxDismiss) -> Action<String> {
-    let aid = find(server, conn, &d.ask, None, true)?;
+    let aid = find_to_answer(server, conn, &d.ask, None)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
     let writer = if d.quiet == Some(true) && ask.question.is_none() {
         None
@@ -1873,7 +1884,7 @@ fn dismiss(server: &mut Server, conn: u64, d: &wire::InboxDismiss) -> Action<Str
 }
 
 fn send_now(server: &mut Server, conn: u64, n: &wire::InboxSendNow) -> Action<String> {
-    let aid = find(server, conn, &n.ask, None, true)?;
+    let aid = find_to_answer(server, conn, &n.ask, None)?;
     let ask = server.inbox.get(&aid).cloned().unwrap();
     let pending: Vec<&wire::InboxAskCommentsItem> = ask.comments.iter().filter(|c| c.pending).collect();
     if pending.is_empty() || !n.comment.is_empty() && !pending.iter().any(|c| c.id == n.comment) {
@@ -1924,7 +1935,7 @@ fn sent_text(server: &Server, ask: &KeptAsk, note: Option<&str>, host: bool) -> 
 }
 
 fn route(host: &Host, server: &mut Server, conn: u64, r: &wire::InboxRoute) -> Action<(String, Option<String>)> {
-    let aid = find(server, conn, &r.ask, None, true)?;
+    let aid = find_to_answer(server, conn, &r.ask, None)?;
     if server.inbox.get(&aid).unwrap().status != Status::Waiting {
         return Err(say("inbox.not_waiting", &[]).into());
     }

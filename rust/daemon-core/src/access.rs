@@ -388,6 +388,17 @@ impl Access {
         }
     }
 
+    /// The level that would let somebody refused do what needs one: writing in a chat they didn't start takes Host
+    /// Write (or a share of it), as Baude Write only asks of others'.
+    pub fn lacking(&self, origin: Option<&Origin>, needs: Level, session: Option<&Session>) -> Level {
+        match (origin, session) {
+            (Some(origin), Some(session)) if needs == Level::BaudeWrite && !origin.parties().all(|p| self.started(p, session)) => {
+                Level::HostWrite
+            }
+            _ => needs,
+        }
+    }
+
     /// A level given by an invitation as it's used.
     pub fn invited(&mut self, operator: &str, level: Level, by: Option<String>) -> Result<(), String> {
         let who = Who::Operator(operator.to_owned());

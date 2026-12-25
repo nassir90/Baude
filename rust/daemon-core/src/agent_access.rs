@@ -37,7 +37,7 @@ impl Writer {
             Self::Unknown => Origin::default(),
         };
         if !server.access.allows(Some(&origin), Level::BaudeWrite, Some(session)) {
-            return Err(Level::BaudeWrite);
+            return Err(server.access.lacking(Some(&origin), Level::BaudeWrite, Some(session)));
         }
         if configures && server.access.level(Some(&origin)) < Level::HostWrite {
             return Err(Level::HostWrite);

@@ -637,6 +637,11 @@ impl Server {
         self.access.allows(origin, needs, session)
     }
 
+    /// The level a connection refused with a chat would need.
+    pub fn lacking(&self, conn: u64, needs: Level, session: &Session) -> Level {
+        self.access.lacking(self.connections.get(&conn).and_then(|c| c.origin.as_ref()), needs, Some(session))
+    }
+
     /// What a connection may do with a chat.
     pub fn right(&self, conn: u64, session: &Session) -> Right {
         self.access.right(self.connections.get(&conn).and_then(|c| c.origin.as_ref()), session)
@@ -1382,8 +1387,8 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
         Request::Autofix(autofix) => {
             let session = server.sessions.get(&autofix.session);
             let level = if autofix.on.is_none() { Level::BaudeRead } else { Level::BaudeWrite };
-            if session.is_some_and(|s| !server.allowed(conn, level, Some(s))) {
-                Some(denied(&server, req_of(&msg), level).into())
+            if let Some(s) = session.filter(|s| !server.allowed(conn, level, Some(s))) {
+                Some(denied(&server, req_of(&msg), server.lacking(conn, level, s)).into())
             } else {
                 crate::autofix::op(host, &server, conn, autofix)
             }

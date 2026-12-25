@@ -166,6 +166,37 @@ impl Hashed {
     }
 }
 
+/// macOS told that something its user asked for is under way, till it's dropped: an app whose windows are covered or
+/// hidden is slowed to a crawl otherwise (App Nap), and a computer nobody's at goes to sleep.
+struct Awake {
+    #[cfg(target_os = "macos")]
+    activity: objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2::runtime::NSObjectProtocol>>,
+}
+
+// SAFETY: an activity is only ever given back to NSProcessInfo, which any thread may do.
+#[cfg(target_os = "macos")]
+unsafe impl Send for Awake {}
+
+impl Awake {
+    fn new() -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            activity: objc2_foundation::NSProcessInfo::processInfo().beginActivityWithOptions_reason(
+                objc2_foundation::NSActivityOptions::UserInitiated,
+                objc2_foundation::ns_string!("Sending a file"),
+            ),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Awake {
+    fn drop(&mut self) {
+        // SAFETY: the activity beginActivity gave, ended once.
+        unsafe { objc2_foundation::NSProcessInfo::processInfo().endActivity(&self.activity) };
+    }
+}
+
 /// One file sent by a connection, from wherever its host has it to: its path there.
 async fn send<R: Future<Output = Result<Vec<u8>, String>>>(
     client: &Client,
@@ -183,6 +214,7 @@ async fn send<R: Future<Output = Result<Vec<u8>, String>>>(
         }
         Ok(data)
     };
+    let _awake = Awake::new();
     let first: FileAttached = client.call(&asked(session, file)).await?;
     let mut at = have(&first);
     progress.set(at);

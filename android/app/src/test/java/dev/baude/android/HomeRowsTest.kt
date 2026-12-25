@@ -57,6 +57,8 @@ class HomeRowsTest {
         activity.finish()
         Mesh.deactivated.clear()
         FixtureConnection.down()
+        Mesh.sessions.clear()
+        Mesh.hosts.clear()
         HomePrefs.host.value = ""
         HomePrefs.hostName.value = ""
         HealthNotices.clear()
@@ -119,6 +121,33 @@ class HomeRowsTest {
         assertEquals("the Bot's as the chat's", a, b)
     }
 
+    /** At its top, the list stays there as a chat moves over the one that was first; scrolled down, it isn't moved. */
+    @Test fun whatsNowFirstIsInSight() {
+        Mesh.hosts.add(Host(id = "h1", name = "studio", user = "dev", address = "studio.example"))
+        HomePrefs.host.value = "h1"
+        HomePrefs.by.value = "folder"
+        HomeScroll.reset()
+        fun chats(newest: Int) = (1..40).map { Msg.Session(id = "c$it", title = "Chat $it", cwd = "/garden", state = "idle",
+            said = if (it == newest) 1000 else 100 - it, updated = if (it == newest) 1000 else 100 - it) }
+        Mesh.sessions["h1"] = chats(newest = 1)
+        fun home() { activity.setContent { BaudeTheme { Home(open = { _, _ -> }, feedback = {}) } }; drawn(activity.window.decorView) }
+        home()
+        assertTrue("${words()}", "Chat 1" in words())
+        Mesh.sessions["h1"] = chats(newest = 30)
+        drawn(activity.window.decorView)
+        assertTrue("${words()}", "Chat 30" in words())
+        activity.setContent {} // (a chat opened over it, and written in)
+        settle()
+        Mesh.sessions["h1"] = chats(newest = 35)
+        home()
+        assertTrue("${words()}", "Chat 35" in words())
+        HomeScroll.list.requestScrollToItem(20)
+        drawn(activity.window.decorView)
+        Mesh.sessions["h1"] = chats(newest = 38)
+        drawn(activity.window.decorView)
+        assertFalse("where it was scrolled to: ${words()}", "Chat 38" in words())
+    }
+
     /** The chat's own strip: what home says of its host; one not known by the name home has picked isn't called by it. */
     @Test fun aChatOpenThere() {
         fun strip(at: String): List<String> {
@@ -146,8 +175,7 @@ class HomeRowsTest {
             assertEquals(1, out.single().lineCount)
             assertEquals("all of it, on one line", name.length, out.single().getLineEnd(0))
             val x = n.positionInRoot.x + out.single().getHorizontalPosition(0, true)
-            val wide = 120 * activity.resources.displayMetrics.density
-            return out.single().getParagraphDirection(0) to (x in -1f..wide + 1f)
+            return out.single().getParagraphDirection(0) to (x in n.boundsInRoot.left - 1..n.boundsInRoot.right + 1)
         }
         assertEquals(ResolvedTextDirection.Ltr to true, line("How often the compost heap wants turning over the winter"))
         assertEquals(ResolvedTextDirection.Rtl to true, line("תיקון the login page crashes when the network goes away"))

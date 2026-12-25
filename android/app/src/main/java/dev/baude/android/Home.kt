@@ -56,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -475,6 +476,12 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
         LaunchedEffect(over) { // (the stage come: shown, not scrolled past; only when it comes, not each time Home does)
             if (over && !HomeScroll.over) listState.scrollToItem(0)
             HomeScroll.over = over
+        }
+        val first = all.firstOrNull()?.run { "$key/${rows.firstOrNull()?.run { "$hostId/$id" }}" }
+        SideEffect { // (at its top, it stays there as another comes first, while a chat was open over it too: a lazy
+            // list keeps to the row it had first, the one just written to out of sight above it)
+            if (HomeScroll.first != first && !listState.canScrollBackward) listState.requestScrollToItem(0)
+            HomeScroll.first = first
         }
         if (all.isEmpty() && !over) {
             Spacer(Modifier.weight(1f))
@@ -1073,10 +1080,12 @@ object HomeScroll {
     var list = androidx.compose.foundation.lazy.LazyListState()
         private set
     var over = false
+    var first: String? = null // (the row it began with)
 
     /** As the app starts (the tests' each scene: none inherits another's scroll). */
     fun reset() {
         list = androidx.compose.foundation.lazy.LazyListState()
         over = false
+        first = null
     }
 }

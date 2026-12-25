@@ -426,7 +426,7 @@ mod tests {
         for (tunnel, line, listing) in
             [(1, "old", true), (1, "turn_ended", false), (2, "two's", true), (1, "new", true), (1, "answer", false)]
         {
-            out.push(tunnel, line.into(), listing);
+            out.push(tunnel, line.into(), if listing { Goes::Listing } else { Goes::Next });
         }
         let said: String = std::iter::from_fn(|| out.piece()).map(|p| String::from_utf8(p).unwrap()).collect();
         assert_eq!(said, "turn_ended\nnew\nanswer\ntwo's\n");

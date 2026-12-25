@@ -59,6 +59,9 @@ async fn read(network: &Network, client: &Client, chat: &HostItem, lifetime: &We
         let (next, size) = (unsigned(&start.next).unwrap_or(0), unsigned(&start.size).unwrap_or(0));
         landed(network, chat, next).await;
         at = Newest::of(size);
+        if next >= size {
+            return Ok(());
+        }
         if at.from <= next {
             let (to, _) = client.read_on_from(&chat.id, next).await?;
             landed(network, chat, to).await;

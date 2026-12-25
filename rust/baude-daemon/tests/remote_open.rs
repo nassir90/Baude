@@ -391,8 +391,7 @@ impl Set {
         let key = self.key(&self.far_id);
         self.lists(&key, 1);
         let first = began.elapsed();
-        self.open(&HostItem { host: key.clone(), id: chat.into() }, newest);
-        let text = began.elapsed();
+        let text = began.elapsed() + self.open(&HostItem { host: key.clone(), id: chat.into() }, newest).text;
         self.lists(&key, CHATS);
         [first, text, began.elapsed()]
     }

@@ -26,7 +26,7 @@ const SECOND: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 
 pub(super) struct Lab {
     pub(super) home: PathBuf,
-    socket: PathBuf,
+    pub(super) socket: PathBuf,
     _daemon: super::Daemon,
 }
 
@@ -51,6 +51,22 @@ impl Lab {
     }
 
     pub(super) fn restart(&mut self) {
+        self._daemon.restart(&self.socket);
+    }
+
+    /// Its host told to stop, as an update does, and started again.
+    pub(super) fn restart_kindly(&mut self) {
+        let host = self._daemon.child.id().to_string();
+        assert!(std::process::Command::new("/bin/kill").arg(host).status().unwrap().success());
+        self._daemon.child.wait().unwrap();
+        self._daemon.restart(&self.socket);
+    }
+
+    /// Its host ended, its folder changed, and it started again.
+    pub(super) fn restart_with(&mut self, change: impl FnOnce(&std::path::Path)) {
+        self._daemon.child.kill().unwrap();
+        self._daemon.child.wait().unwrap();
+        change(&self.home);
         self._daemon.restart(&self.socket);
     }
 

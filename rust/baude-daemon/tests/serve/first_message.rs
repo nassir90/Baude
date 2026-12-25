@@ -8,7 +8,25 @@ fn now() -> f64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64()
 }
 
+/// The subscription's five hours used up till resets.
+fn use_up(home: &Path, resets: f64) {
+    let seen = json!({"":{"five_hour":{"percent":100.0,"resets":resets,"seen":now()}}});
+    fs::write(home.join("state/usage_seen.json"), seen.to_string()).unwrap();
+}
+
 impl Lab {
+    pub(super) fn used_up() -> Self {
+        Self::with(|home| {
+            fs::create_dir_all(home.join("state")).unwrap();
+            use_up(home, now() + 3600.0);
+        })
+    }
+
+    /// Its limit reset, a second from now.
+    pub(super) fn resets(&self) {
+        use_up(&self.home, now() + 1.0);
+    }
+
     /// A new session as a head opens one: nothing said in it yet.
     fn unwritten(&self) -> String {
         let started = self.head().ask(json!({"op":"start","mode":"default","draft":true,"prompt":""}));
@@ -16,18 +34,18 @@ impl Lab {
         started["session"]["id"].as_str().unwrap().to_owned()
     }
 
-    fn disable(&self, on: bool) {
+    pub(super) fn disable(&self, on: bool) {
         let done = self.head().ask(json!({"op":"accounts","what":"disable","id":"","provider":"claude","on":on}));
         assert_ne!(done["op"], "error", "{done}");
     }
 
     /// The chat as it's kept on disk, which is all a host has of it after a restart.
-    fn kept(&self, sid: &str) -> Option<Value> {
+    pub(super) fn kept(&self, sid: &str) -> Option<Value> {
         serde_json::from_slice(&fs::read(self.home.join(format!("state/sessions/{sid}.json"))).ok()?).ok()
     }
 
     /// The first message, waiting: the chat listed as one written in, titled by it, and kept on disk with it.
-    fn waits(&self, sid: &str, words: &str) {
+    pub(super) fn waits(&self, sid: &str, words: &str) {
         let open = self.head().ask(json!({"op":"attach","session":sid,"live":true}));
         assert_eq!(open["queue"]["turns"][0]["text"], words, "{open}");
         assert_eq!(open["queue"]["turns"].as_array().unwrap().len(), 1, "{open}");
@@ -39,7 +57,7 @@ impl Lab {
         assert_eq!(self.told(words), 0, "not sent while its subscription is out");
     }
 
-    fn told_within(&self, words: &str, secs: u64) -> usize {
+    pub(super) fn told_within(&self, words: &str, secs: u64) -> usize {
         let end = std::time::Instant::now() + Duration::from_secs(secs);
         while std::time::Instant::now() < end && !fs::read_to_string(self.home.join("heard")).unwrap_or_default().contains(words) {
             std::thread::sleep(Duration::from_millis(100));
@@ -66,19 +84,12 @@ fn a_new_chats_first_message_waits_for_a_disabled_subscription() {
 
 #[test]
 fn a_new_chats_first_message_waits_for_a_used_up_subscription() {
-    let used_up = |home: &Path, resets: f64| {
-        let seen = json!({"":{"five_hour":{"percent":100.0,"resets":resets,"seen":now()}}});
-        fs::write(home.join("state/usage_seen.json"), seen.to_string()).unwrap();
-    };
-    let lab = Lab::with(|home| {
-        fs::create_dir_all(home.join("state")).unwrap();
-        used_up(home, now() + 3600.0);
-    });
+    let lab = Lab::used_up();
     let sid = lab.unwritten();
     let sent = lab.head().ask(message(&sid, FIRST, "Read the clocks"));
     assert_eq!(sent["op"], "accepted", "{sent}");
     lab.waits(&sid, "Read the clocks");
-    used_up(&lab.home, now() + 1.0);
+    lab.resets();
     assert_eq!(lab.told_within("Read the clocks", 90), 1, "sent once, as its limit resets");
 }
 
@@ -107,16 +118,4 @@ fn a_bot_made_of_a_new_chat_is_kept_before_its_written_in() {
     let kept = lab.kept(&sid).unwrap();
     assert_eq!(kept["queue"]["turns"][0]["text"], "Sort the seeds", "{kept}");
     assert_eq!(kept["bot_child_reused"], true, "{kept}");
-}
-
-/// A chat started with its message (another chat's start_session, a task's session, a head's own) isn't an empty one:
-/// kept from the start, whatever its subscription.
-#[test]
-fn a_chat_started_with_its_message_is_kept() {
-    let lab = Lab::new();
-    lab.disable(true);
-    let started = lab.head().ask(json!({"op":"start","mode":"default","prompt":"Count the jars"}));
-    assert_eq!(started["op"], "started", "{started}");
-    let kept = lab.kept(started["session"]["id"].as_str().unwrap()).expect("kept on disk");
-    assert_eq!(kept["prompt"], "Count the jars");
 }

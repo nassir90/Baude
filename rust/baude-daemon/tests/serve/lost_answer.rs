@@ -26,7 +26,7 @@ const SECOND: &str = "aaaaaaaa-0000-4000-8000-000000000002";
 
 pub(super) struct Lab {
     pub(super) home: PathBuf,
-    socket: PathBuf,
+    pub(super) socket: PathBuf,
     _daemon: super::Daemon,
 }
 

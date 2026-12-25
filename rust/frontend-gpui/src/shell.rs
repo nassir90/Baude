@@ -257,7 +257,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (wait:MS, as GTK's scene: the snapshot taken that much later than the window's settled)
             let wait = launch.scene.iter().find_map(|s| s.strip_prefix("wait:")?.parse::<u64>().ok()).unwrap_or(0);
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
-            let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some());
+            let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
+                || cycle_probe::rest(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
 
             let frame_scene = launch.scene.iter().any(|s| s == "voice:frame-meta" || s == "voice:frame-keys" || s == "voice:frame-links" || s == "voice:enter-sends:frame" || s == "select-edge:frame" || s == "copy-tools:frame" || s == "voice:click-media:frame");
@@ -1684,7 +1685,7 @@ impl Shell {
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
-        if let Some(rounds) = cycle_probe::rounds(&launch.scene) {
+        if let Some(rounds) = cycle_probe::rounds(&launch.scene).or(cycle_probe::rest(&launch.scene).map(|_| 0)) {
             Self::cycle_chats(rounds, &launch.scene, window.window_handle(), cx);
         }
         // (the site looked at for a newer Baude, hourly; update-bar: one shown as ready, nothing downloaded)

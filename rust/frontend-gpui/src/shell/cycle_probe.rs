@@ -3,6 +3,9 @@
 //! times over; then held as it is till the snapshot's taken (wait:MS). Each round's end is said on stderr. What the
 //! window opened with (--open inbox) is shown first, 2 s or cycle-after:SECS. The window's never shown (open_shell): its
 //! frames are drawn here.
+//!
+//! The rest:SECS scene, after it if both are asked: nothing done for SECS, and how many frames the window asked for
+//! meanwhile, of those it could have been given (rest_frames).
 
 use std::time::{Duration, Instant};
 
@@ -15,7 +18,7 @@ use super::Shell;
 const OPENED_IN: Duration = Duration::from_secs(20);
 const PAGE: Duration = Duration::from_millis(30);
 /// The pages scrolled up through at most, a chat.
-const PAGES: usize = 400;
+const PAGES: usize = 1500;
 
 /// The rounds the scene asks, if it's one.
 pub fn rounds(scene: &[String]) -> Option<usize> {
@@ -24,7 +27,7 @@ pub fn rounds(scene: &[String]) -> Option<usize> {
 
 /// Whether the scene only measures: its window's never shown.
 pub fn hidden(scene: &[String]) -> bool {
-    rounds(scene).is_some() || scroll_cost(scene).is_some() || scene.iter().any(|s| s == OTHER)
+    rounds(scene).is_some() || rest(scene).is_some() || scroll_cost(scene).is_some() || scene.iter().any(|s| s == OTHER)
 }
 
 /// The scroll-cost:PX scene's step a frame: the chat it opened read to its start, then scrolled down and up again by PX
@@ -33,6 +36,14 @@ pub fn hidden(scene: &[String]) -> bool {
 pub fn scroll_cost(scene: &[String]) -> Option<f32> {
     scene.iter().find_map(|s| s.strip_prefix("scroll-cost:")?.parse().ok())
 }
+
+/// How long the rest:SECS scene watches the window, if it's one. (It draws the window itself: its snapshot isn't taken.)
+pub fn rest(scene: &[String]) -> Option<Duration> {
+    scene.iter().find_map(|s| s.strip_prefix("rest:")?.parse().ok()).map(Duration::from_secs)
+}
+
+/// How many frames a second the rest scene offers a window that asks for them.
+const OFFERED: u32 = 20;
 
 /// How many frames each way of the scroll-cost scene.
 const FRAMES: usize = 400;
@@ -52,7 +63,7 @@ pub fn after(scene: &[String]) -> Duration {
 
 impl Shell {
     pub(super) fn cycle_chats(rounds: usize, scene: &[String], window: AnyWindowHandle, cx: &mut Context<Self>) {
-        let (after, windows) = (after(scene), windows(scene));
+        let (after, windows, watched) = (after(scene), windows(scene), rest(scene));
         cx.spawn(async move |weak, cx| {
             // (the hosts' listings in, the launch's own chat shown)
             cx.background_executor().timer(after).await;
@@ -87,6 +98,9 @@ impl Shell {
                 let _ = other.update(cx, |_, window, _| window.remove_window());
                 cx.background_executor().timer(Duration::from_millis(600)).await;
                 eprintln!("cycle-windows: {n} of {windows} closed, its shell {}", if shell.upgrade().is_some() { "still held" } else { "gone" });
+            }
+            if let Some(watched) = watched {
+                rest_frames(window, watched, cx).await;
             }
         })
         .detach();
@@ -134,6 +148,43 @@ impl Shell {
     }
 }
 
+/// The window drawn whenever it asks to be for a while, as its screen would, nothing done to it: how often it asked, and
+/// what drawing it took. (App::debug_state is the one place that says a window wants a frame.)
+async fn rest_frames(window: AnyWindowHandle, watched: Duration, cx: &mut AsyncApp) {
+    #[cfg(feature = "snapshot")]
+    {
+        // (what it opened with, in and drawn; then watched)
+        for (said, frames) in [("settling", OFFERED * 5), ("at rest", watched.as_secs() as u32 * OFFERED)] {
+            let (mut drawn, mut took) = (0, Duration::ZERO);
+            for _ in 0..frames {
+                cx.background_executor().timer(Duration::from_secs(1) / OFFERED).await;
+                let wants = cx.update(|cx| {
+                    let state = cx.debug_state();
+                    let id = window.window_id().as_u64();
+                    let ours = state["windows"].as_array().and_then(|all| all.iter().find(|w| w["id"].as_u64() == Some(id)));
+                    ours.is_some_and(|w| w["frame"]["dirty"] == true || w["frame"]["next_frame_callbacks"].as_u64() > Some(0))
+                });
+                if !wants {
+                    continue;
+                }
+                let since = Instant::now();
+                let drew = cx.update_window(window, |_, window, cx| {
+                    window.simulate_next_frame(cx);
+                    window.draw(cx).clear(cx);
+                });
+                if drew.is_err() {
+                    return;
+                }
+                drawn += 1;
+                took += since.elapsed();
+            }
+            eprintln!("rest: {said}: {drawn} of {frames} frames asked for, {:.1} ms drawing", took.as_secs_f64() * 1000.);
+        }
+    }
+    #[cfg(not(feature = "snapshot"))]
+    let _ = (window, watched, OFFERED, cx);
+}
+
 /// One chat opened and scrolled from its end to its top. None: the window's gone.
 async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostItem, cx: &mut AsyncApp) -> Option<()> {
     let draw = |cx: &mut AsyncApp| cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx)).ok();
@@ -149,7 +200,8 @@ async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostIt
         }
         cx.background_executor().timer(PAGE).await;
     }
-    // (at its top this many pages running: an older page asked for as it got there would have come in in front)
+    // (at its top this many pages running, its first page in: an older one asked for as it got there would have come in in
+    // front)
     let mut at_top = 0;
     for _ in 0..PAGES {
         draw(cx)?;
@@ -160,7 +212,10 @@ async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostIt
                 let at = this.list.logical_scroll_top();
                 this.list.scroll_by(-this.list.viewport_bounds().size.height);
                 cx.notify();
-                at.item_ix == 0 && at.offset_in_item <= px(0.5)
+                let read = this.network.read(|app| {
+                    app.hosts.remotes.get(&chat.host).and_then(|h| h.transcripts.get(&chat.id)?.held()).is_none_or(|(first, _)| first == 0)
+                });
+                read && this.reading_pages.is_none() && at.item_ix == 0 && at.offset_in_item <= px(0.5)
             })
             .ok()?;
         at_top = if top { at_top + 1 } else { 0 };

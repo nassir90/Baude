@@ -699,3 +699,73 @@ fn another_hosts_restart_is_told_and_forced_only_as_its_rules_let() {
     let mut rest = String::new();
     while terminal.read_line(&mut rest).expect("b went on running") > 0 {}
 }
+
+/// What a member is told of a host's pending restart unasked (hello, subscribe, what's pushed after) names no more than
+/// restart_status does: with its terminals not the member's to see, that there's one, never which or what it runs.
+#[test]
+fn what_holds_a_restart_is_named_only_to_who_may_see_it() {
+    const SECRET: [&str; 2] = ["Release build", "/bin/sleep 612"];
+    let lab = Lab::new();
+    lab.host("a", false);
+    lab.host("b", false);
+    lab.link("a", "b");
+    let b = lab.id("b");
+    let open = |host: &str| {
+        let out = UnixStream::connect(lab.socket(host)).unwrap();
+        out.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+        BufReader::new(out)
+    };
+    let tell = |to: &mut BufReader<UnixStream>, msg: Value| writeln!(to.get_mut(), "{msg}").unwrap();
+    // (the first line that says something of b's restart)
+    let restart = |from: &mut BufReader<UnixStream>, now: &dyn Fn(&Value) -> bool| loop {
+        let mut line = String::new();
+        assert!(from.read_line(&mut line).expect("told in time") > 0, "the host hung up");
+        let got: Value = serde_json::from_str(&line).unwrap();
+        if now(&got["server"]["restart"]) {
+            return (got["server"]["restart"].clone(), line);
+        }
+    };
+    let rule = |who: &str| {
+        let set = json!({"op": "access_set", "capability": "shell", "rule": {"who": who}, "req": 5});
+        assert_ne!(lab.ask("b", None, &set).unwrap()["op"], "error");
+    };
+    let mut terminal = open("b");
+    tell(&mut terminal, json!({"op": "terminal", "req": 1, "title": SECRET[0], "argv": ["/bin/sleep", "612"]}));
+    terminal.read_line(&mut String::new()).unwrap();
+    rule("nobody");
+
+    // (a member's app and one on b itself, both listening as the restart's asked for)
+    let (mut member, mut here) = (open("a"), open("b"));
+    tell(&mut member, json!({"op": "relay", "to": b, "req": 0}));
+    for head in [&mut member, &mut here] {
+        tell(head, json!({"op": "subscribe", "req": 1}));
+    }
+    // (changes: as the phone and the desktop take them)
+    let mut changes = open("a");
+    tell(&mut changes, json!({"op": "relay", "to": b, "req": 0}));
+    tell(&mut changes, json!({"op": "subscribe", "changes": true, "req": 1}));
+    thread::sleep(Duration::from_secs(2));
+    assert_eq!(lab.ask("b", None, &json!({"op": "restart", "do": "free", "req": 2})).unwrap()["op"], "restart_pending");
+
+    let hidden = json!([{"kind": "terminal", "name": ""}]);
+    let pending = |r: &Value| r.is_object();
+    for (what, head) in [("pushed", &mut member), ("pushed as changes", &mut changes)] {
+        let (got, line) = restart(head, &pending);
+        println!("{what} to a member not let: {got}");
+        assert_eq!(got["blockers"], hidden, "{what}");
+        assert!(SECRET.iter().all(|s| !line.contains(s)), "{what}: {line}");
+    }
+    assert_eq!(restart(&mut here, &pending).0["blockers"][0]["name"], SECRET[0], "an app on the host itself is told all");
+    let hello = lab.ask("a", Some(&b), &json!({"op": "hello", "client": "tool", "version": 57, "req": 1})).unwrap();
+    assert_eq!(hello["server"]["restart"]["blockers"], hidden, "hello");
+    let listed = lab.ask("a", Some(&b), &json!({"op": "subscribe", "req": 1})).unwrap();
+    assert_eq!(listed["server"]["restart"]["blockers"], hidden, "subscribe");
+    let status = lab.ask("a", Some(&b), &json!({"op": "restart_status", "req": 3})).unwrap();
+    assert_eq!(status["blockers"], hidden, "the same as it's told when it asks");
+
+    // (let see them after all: told at once, by name)
+    rule("everybody");
+    let named = |r: &Value| r["blockers"][0]["name"] == SECRET[0];
+    restart(&mut member, &named);
+    restart(&mut changes, &named);
+}

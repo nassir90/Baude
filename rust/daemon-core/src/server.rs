@@ -785,7 +785,7 @@ impl Server {
                         .map(|v| v.id.clone())
                         .collect()
                 });
-                let shown = Shown { info: info.clone(), chats: self.last_sessions.clone(), archived: conn.archived, visible };
+                let shown = Shown { info: crate::selfupdate::info_shown(self, id, &info), chats: self.last_sessions.clone(), archived: conn.archived, visible };
                 to.push(PublishTo { tx: conn.tx.clone(), how, shown });
             }
             self.last_info = Some(info);
@@ -1195,7 +1195,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             }
             Some(Outgoing::from(wire::HelloReply {
                 req,
-                server: Some(server.info()),
+                server: Some(wire::Info::clone(&crate::selfupdate::info_shown(&server, conn, &Arc::new(server.info())))),
                 ..Default::default()
             }))
         }
@@ -1243,6 +1243,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             // again for each subscribe (the mesh, the heads, every model), it was most of subscribe's time under the
             // lock: BaudeInternal#618)
             let info = server.last_info.clone().unwrap_or_else(|| Arc::new(server.info()));
+            let info = crate::selfupdate::info_shown(&server, conn, &info);
             let (dir, tx) = (server.dir.clone(), server.connections[&conn].tx.clone());
             let seen = server.last_sessions.clone();
             let made = {
@@ -1270,7 +1271,8 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                         server.last_sessions = listing;
                     } else {
                         listing = server.last_sessions.clone();
-                        answered = answer(server.last_info.as_ref().unwrap_or(&info), &listing);
+                        let newer = server.last_info.as_ref().map(|i| crate::selfupdate::info_shown(&server, conn, i));
+                        answered = answer(newer.as_ref().unwrap_or(&info), &listing);
                     }
                     let (line, shown) = answered;
                     let _ = if changes { tx.send_whole(line, shown) } else { tx.send(line) };
@@ -1308,7 +1310,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
             server.info_dirty = true;
             Some(Outgoing::from(wire::RestartPending {
                 req,
-                restart: Some(server.restart_state()),
+                restart: Some(server.restart_state().map(|s| crate::selfupdate::restart_shown(&server, conn, s))),
                 ..Default::default()
             }))
         }
@@ -1317,7 +1319,7 @@ fn dispatch_as(host: &Host, conn: u64, msg: Value, restored: bool) -> Dispatch {
                 Request::Quit(q) => (q.if_idle == Some(true), q.restart == Some(true)),
                 _ => (false, true),
             };
-            let blockers = server.blockers();
+            let blockers = crate::selfupdate::shown(&server, conn, server.blockers());
             if if_idle && !blockers.is_empty() {
                 let sessions: Vec<String> = blockers
                     .iter()

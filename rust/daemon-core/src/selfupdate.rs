@@ -339,10 +339,12 @@ pub(crate) fn restart_state(server: &Server) -> Option<wire::RestartState> {
     })
 }
 
-/// restart_status: where the restart stands, and what one forced would stop, as conn may see it.
-pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req) -> wire::RestartStatusReply {
-    // (a chat's, a task's by its Bot's chat, and a terminal's name and command are theirs who may read them; that
-    // there's one is said to anybody reached)
+/// What holds a restart, or one ends, as conn may see it: a chat's, a task's (by its Bot's chat), an agent's and a
+/// terminal's name and command are theirs whom the access rules let read them; that there's one is said to anybody
+/// reached. Everything said of a restart to a connection goes through this.
+pub(crate) fn shown(server: &Server, conn: u64, all: Vec<wire::RestartBlocker>) -> Vec<wire::RestartBlocker> {
+    // (a connection gone since is told nothing it might not have seen)
+    let here = server.connections.contains_key(&conn);
     let sees = |b: &wire::RestartBlocker| match b.kind {
         wire::RestartBlockerKind::Terminal => server.allowed(conn, "shell", None),
         wire::RestartBlockerKind::Chat | wire::RestartBlockerKind::Task => {
@@ -350,11 +352,29 @@ pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req
         }
         wire::RestartBlockerKind::Agent => server.allowed(conn, "manage_read", None),
     };
-    let shown = |all: Vec<wire::RestartBlocker>| -> Vec<wire::RestartBlocker> {
-        all.into_iter()
-            .map(|b| if sees(&b) { b } else { wire::RestartBlocker { kind: b.kind, name: String::new(), ..Default::default() } })
-            .collect()
-    };
+    all.into_iter()
+        .map(|b| if here && sees(&b) { b } else { wire::RestartBlocker { kind: b.kind, name: String::new(), ..Default::default() } })
+        .collect()
+}
+
+/// A pending restart as conn may see it.
+pub(crate) fn restart_shown(server: &Server, conn: u64, state: wire::RestartState) -> wire::RestartState {
+    wire::RestartState { blockers: shown(server, conn, state.blockers), ..state }
+}
+
+/// The host's Info as conn may see it: its restart's, the rest is the same to everyone (and the same Info, uncopied,
+/// where nothing's left out).
+pub(crate) fn info_shown(server: &Server, conn: u64, info: &std::sync::Arc<wire::Info>) -> std::sync::Arc<wire::Info> {
+    let Some(state) = info.restart.clone().flatten() else { return info.clone() };
+    let seen = restart_shown(server, conn, state.clone());
+    if seen == state {
+        return info.clone();
+    }
+    std::sync::Arc::new(wire::Info { restart: Some(Some(seen)), ..wire::Info::clone(info) })
+}
+
+/// restart_status: where the restart stands, and what one forced would stop, as conn may see it.
+pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req) -> wire::RestartStatusReply {
     let cuts = server
         .sessions
         .values()
@@ -366,8 +386,8 @@ pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req
         to: server.restart_requested().then(|| server.setup.restart_to.clone()).flatten(),
         pending: server.restart_requested(),
         paused: server.restart_paused(),
-        blockers: shown(server.restart_blockers()),
-        left: shown(crate::terminal::left(server)),
+        blockers: shown(server, conn, server.restart_blockers()),
+        left: shown(server, conn, crate::terminal::left(server)),
         cuts: (cuts as i64).into(),
         may_restart: server.allowed(conn, "access_write", None),
         ..Default::default()
@@ -376,7 +396,7 @@ pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req
 
 /// update: the checkout brought up to date, and restarted onto once nothing blocks it; the apps on this machine told
 /// to, once they're idle. On a thread: it fetches (and builds).
-pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::server::Req) {
+pub(crate) fn update(host: &Host, server: &Server, conn: u64, tx: Sender, req: crate::server::Req) {
     let (started, root) = (started(server), root(server));
     let weak = std::sync::Arc::downgrade(host);
     tokio::task::spawn_blocking(move || {
@@ -407,6 +427,7 @@ pub(crate) fn update(host: &Host, server: &Server, tx: Sender, req: crate::serve
         for c in heads {
             server.send(c, wire::AppsUpdate { to: commit.clone(), ..Default::default() });
         }
+        let state = state.map(|s| restart_shown(&server, conn, s));
         crate::server::send_on(&tx, wire::Updating { req, to: commit, restart: Some(state), ..Default::default() });
     });
 }

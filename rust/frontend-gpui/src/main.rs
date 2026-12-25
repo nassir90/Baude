@@ -7,6 +7,7 @@ mod shell;
 
 #[cfg(feature = "gpui")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    client_core::app_start::watch();
     baude_children::inherited();
     baude_voice::init_tls();
     if let Some(code) = baude_voice::dependencies::install_command() {

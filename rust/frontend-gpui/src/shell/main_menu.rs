@@ -48,7 +48,7 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-v", gpui_kit::input::Paste, Some("BaudeComposer")),
         KeyBinding::new("shift-insert", gpui_kit::input::Paste, Some("BaudeComposer")),
     ]);
-    // (not in a terminal: a key its program has a use for is the program's)
+    // (not in a terminal, whose program has them: ⌘K, ⌘F, ⌘P, ⌘, and the zoom are the window's there too)
     let shell = Some("BaudeShell && !Terminal");
     // macOS accepts Control as well as Command for zoom and Find.
     #[cfg(target_os = "macos")]
@@ -344,5 +344,27 @@ impl MenuHost for Shell {
     }
     fn menu_open_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_settings(Some("subscriptions"), window, cx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{KeyContext, Keystroke};
+
+    /// Given the main window's keys, when one a shell uses is pressed in a terminal, then no command of the window's
+    /// has it; anywhere else in the window, its command does.
+    #[gpui::test]
+    fn a_shells_keys_are_the_windows_only_outside_a_terminal(cx: &mut gpui::TestAppContext) {
+        cx.update(bind_keys);
+        let taken = |key: &'static str, within: &[&'static str]| {
+            let path: Vec<_> = within.iter().map(|c| KeyContext::parse(c).unwrap()).collect();
+            cx.update(|cx| !cx.key_bindings().borrow().bindings_for_input(&[Keystroke::parse(key).unwrap()], &path).0.is_empty())
+        };
+        for key in ["tab", "shift-tab", "ctrl-n", gpui_kit::secondary!("a"), gpui_kit::secondary!("w")] {
+            assert!(taken(key, &["Root", "BaudeShell"]), "{key}: the window's");
+            assert!(!taken(key, &["Root", "BaudeShell", "Terminal"]), "{key}: the terminal's");
+        }
+        assert!(taken(gpui_kit::secondary!("k"), &["Root", "BaudeShell", "Terminal"]));
     }
 }

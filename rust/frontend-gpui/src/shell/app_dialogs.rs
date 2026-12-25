@@ -89,9 +89,14 @@ impl Shell {
         let asks = (updates || matches!(self.area.overlays.last(), Some(Overlay::Alert { .. })))
             && !self.overlay_focus.contains_focused(window, cx)
             && !self.dialog_up(window, cx);
-        if asks || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
-            // (an update's gives them back to what had them: view.rs)
-            if updates && self.area.overlays.len() == 1 && self.dialog_took.is_none() {
+        // (nor from the terminal behind it, which keeps Tab and Escape to itself)
+        let terminal = !self.area.overlays.is_empty()
+            && !self.overlay_focus.contains_focused(window, cx)
+            && !self.dialog_up(window, cx)
+            && window.context_stack().iter().any(|c| c.contains("Terminal"));
+        if asks || terminal || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
+            // (an update's, and one over a terminal, gives them back to what had them: view.rs)
+            if (updates || terminal) && self.area.overlays.len() == 1 && self.dialog_took.is_none() {
                 self.dialog_took = window.focused(cx);
             }
             window.focus(&self.overlay_focus, cx);

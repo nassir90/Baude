@@ -48,10 +48,11 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-v", gpui_kit::input::Paste, Some("BaudeComposer")),
         KeyBinding::new("shift-insert", gpui_kit::input::Paste, Some("BaudeComposer")),
     ]);
+    // (not in a terminal: a key its program has a use for is the program's)
+    let shell = Some("BaudeShell && !Terminal");
     // macOS accepts Control as well as Command for zoom and Find.
     #[cfg(target_os = "macos")]
     {
-        let shell = Some("BaudeShell && !Terminal");
         cx.bind_keys([
             KeyBinding::new("ctrl-f", OpenFind, shell),
             KeyBinding::new("ctrl-=", ZoomIn, shell),
@@ -83,24 +84,25 @@ pub fn bind_keys(cx: &mut gpui::App) {
         KeyBinding::new("ctrl-m", ToggleMeta, Some("BaudeShell")),
         // (the main area's tabs (main_tabs.rs): ⌘W the one in front closed (the chat stays); ⌥⌘ ← → ↑ a browser's back,
         // forward and up)
-        // (not in a terminal: its own ⌘W closes its tab, Ctrl+W is readline's)
-        KeyBinding::new(gpui_kit::secondary!("w"), CloseTab, Some("BaudeShell && !Terminal")),
-        KeyBinding::new(gpui_kit::secondary!("alt-left"), TabBack, Some("BaudeShell && !Terminal")),
-        KeyBinding::new(gpui_kit::secondary!("alt-right"), TabForward, Some("BaudeShell && !Terminal")),
-        KeyBinding::new(gpui_kit::secondary!("alt-up"), TabUp, Some("BaudeShell && !Terminal")),
+        // (a terminal's own ⌘W closes its tab, Ctrl+W is readline's)
+        KeyBinding::new(gpui_kit::secondary!("w"), CloseTab, shell),
+        KeyBinding::new(gpui_kit::secondary!("alt-left"), TabBack, shell),
+        KeyBinding::new(gpui_kit::secondary!("alt-right"), TabForward, shell),
+        KeyBinding::new(gpui_kit::secondary!("alt-up"), TabUp, shell),
         // (another window: ⌘N on a Mac, Ctrl+Shift+N elsewhere, as GTK's; Ctrl+N stays New session there)
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-n", NewWindow, None),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-shift-n", NewWindow, None),
-        // (a new chat: Ctrl+N, as the sidebar's New session says)
-        KeyBinding::new("ctrl-n", NewSession, Some("BaudeShell")),
-        // (the chat's text: ⌘A all of it, ⌘C what's selected, when the chat has the focus (the box keeps its own))
-        KeyBinding::new(gpui_kit::secondary!("a"), SelectChat, Some("BaudeShell")),
+        // (a new chat: Ctrl+N, as the sidebar's New session says; in a terminal, the next command)
+        KeyBinding::new("ctrl-n", NewSession, shell),
+        // (the chat's text: ⌘A all of it, ⌘C what's selected, when the chat has the focus (the box keeps its own);
+        // in a terminal, Ctrl+A is the line's start)
+        KeyBinding::new(gpui_kit::secondary!("a"), SelectChat, shell),
         KeyBinding::new(gpui_kit::secondary!("c"), gpui_kit::input::Copy, Some("BaudeShell")),
         // (over gpui-component's Root, whose Tab walks the whole window: an open dialog keeps Tab to itself)
-        KeyBinding::new("tab", DialogTab, Some("BaudeShell")),
-        KeyBinding::new("shift-tab", DialogTabBack, Some("BaudeShell")),
+        KeyBinding::new("tab", DialogTab, shell),
+        KeyBinding::new("shift-tab", DialogTabBack, shell),
     ]);
 }
 

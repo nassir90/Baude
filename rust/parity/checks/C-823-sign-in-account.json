@@ -2,6 +2,6 @@
   "id": "C-823-sign-in-account",
   "rows": [],
   "feature": "Sign in on the sign-in card, for a chat on an added Claude account",
-  "check": "Given a chat on an added Claude account whose sign-in expired, then its sign-in card names that account. When Sign in is pressed (or /login sent), an account with a token asks for a new one, and one with a folder starts that account's own sign-in; Claude Code's own sign-in on that machine is left as it was. A new token takes the card away; a finished sign-in is said on it, with Send again. The next message runs on the new token or sign-in. A chat on Claude Code's own sign-in signs in to that one, as before.",
-  "gpui": "--open chat of a chat on an added account whose message failed for want of signing in, --scene say:/login"
+  "check": "Given a chat on an added Claude account whose sign-in expired, then its sign-in card names that account. When Sign in is pressed (or /login sent), an account with a token asks for a new one, and one with a folder starts that account's own sign-in; Claude Code's own sign-in on that machine is left as it was. The card then says \"Token replaced\" or that it's signed in, with Send again. The next message runs on the new token or sign-in, in that chat and in any other on the account whose agent was already running. A chat on Claude Code's own sign-in signs in to that one, as before.",
+  "gpui": "--session ID of a chat on an added account whose message failed for want of signing in, --scene say:/login; cargo test -p baude-daemon --test serve sign_in_card"
 }

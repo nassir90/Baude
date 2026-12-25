@@ -2206,7 +2206,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
                             .items_center()
                             .when(is_bot, |el| el.font_weight(FontWeight::SEMIBOLD))
                             .when(depth > 0, |el| el.opacity(if chat_row.asleep { 0.55 } else { 0.85 }))
-                            .when_some(row_ink.filter(|_| active || !marked), |el, ink| el.text_color(ink))
+                            .when_some(row_ink.filter(|_| active || !self.meta.marked.contains(chat)), |el, ink| el.text_color(ink))
                             // (greyed as a whole with its subscription disabled, in the theme's muted ink)
                             .when(chat_row.asleep, |el| el.text_color(dim))
                             // (greyed, as GTK's dim-label: its host out of reach or deactivated; a Bot's finished

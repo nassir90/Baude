@@ -51,6 +51,11 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
     }
     let (mut at, mut held) = (point(px(0.), px(0.)), None);
     let modifiers = Modifiers::default();
+    // (all of it: what's animating asks for its next frame, which none comes for in a window drawn by hand)
+    let drawn = |_: gpui::AnyView, window: &mut gpui::Window, cx: &mut gpui::App| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    };
     for step in steps.split_whitespace() {
         let events = if let Some((button, to)) = step.split_once('@') {
             let button = if button == "right" { MouseButton::Right } else { MouseButton::Left };
@@ -70,7 +75,7 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
         } else if let Some(ms) = step.strip_prefix("wait=").and_then(|ms| ms.parse::<u64>().ok()) {
             for _ in 0..ms / 100 {
                 cx.background_executor().timer(Duration::from_millis(100)).await;
-                let _ = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
+                let _ = cx.update_window(window, drawn);
             }
             vec![]
         } else {
@@ -82,7 +87,7 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
         }
         for _ in 0..4 {
             cx.background_executor().timer(Duration::from_millis(100)).await;
-            let _ = cx.update_window(window, |_, window, cx| window.draw(cx).clear(cx));
+            let _ = cx.update_window(window, drawn);
         }
     }
 }

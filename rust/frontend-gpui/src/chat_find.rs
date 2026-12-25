@@ -178,6 +178,10 @@ impl ChatFind {
     }
 
     fn set_words(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // (a space more: the same match still)
+        if words.trim() == self.words {
+            return;
+        }
         self.words = words.trim().to_owned();
         for said in &mut self.said {
             said.count = count(&said.text, &self.words);

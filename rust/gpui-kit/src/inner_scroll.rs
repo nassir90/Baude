@@ -38,7 +38,7 @@ pub fn wheel(handle: &ScrollHandle) -> (Wheel, Wheel) {
 }
 
 thread_local! {
-    static CODE_WRAPS: Cell<bool> = const { Cell::new(false) };
+    static CODE_WRAPS: Cell<bool> = const { Cell::new(true) };
 }
 
 /// Whether code's long lines wrap at the width of the box it's in (the person's setting), or keep to a line each and

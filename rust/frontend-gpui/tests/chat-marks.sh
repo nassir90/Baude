@@ -1,6 +1,6 @@
 # What a chat's marked by, in Baude's chats and Record's: the prompt it was started with from outside, in its box, and a
 # compaction's summary, its heading pinned at the top while it's read; and its code's long lines, wrapped or scrolled
-# sideways (code*, cards*: a wrapped one's Wrap long lines is on). Run from rust/ on macOS with the
+# sideways (code*, cards*: a wrapped one's Wrap long lines was never switched, the others' is off). Run from rust/ on macOS with the
 # snapshot-enabled apps and the daemon built: bash frontend-gpui/tests/chat-marks.sh TARGET/debug PICTURES [case…]
 # Everything runs in a sandbox of its own, on chats written here.
 set -eu
@@ -28,7 +28,7 @@ case $bin in /*) ;; *) bin=$PWD/$bin ;; esac
 export BAUDE_CLAUDE=$bin/fake-claude
 trail=$HOME/projects/trail
 mkdir -p "$trail" "$RECORD_DATA" "$XDG_CONFIG_HOME/baude" "$XDG_DATA_HOME" "$XDG_STATE_HOME/baude/run" "$XDG_CACHE_HOME" "$CLAUDE_CONFIG_DIR" "$XDG_RUNTIME_DIR" "$BAUDE_RUNTIME_DIR"
-case $case in *wrapped*) settings='{"code_wrap": true}' ;; *) settings='{}' ;; esac
+case $case in *code|*code-dark|cards|cards-dark) settings='{"code_wrap": false}' ;; *) settings='{}' ;; esac
 echo "$settings" > "$XDG_CONFIG_HOME/baude/settings.json"
 marks=5e0c3f7a-1111-4111-8111-000000000001 lone=5e0c3f7a-1111-4111-8111-000000000002 code=5e0c3f7a-1111-4111-8111-000000000003 items=5e0c3f7a-1111-4111-8111-000000000004
 python3 - "$trail" "$CLAUDE_CONFIG_DIR" "$marks" "$lone" "$code" "$items" <<'PY'

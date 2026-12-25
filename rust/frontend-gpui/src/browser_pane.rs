@@ -79,6 +79,17 @@ pub struct BrowserPane {
     covering: Option<gpui::WeakEntity<crate::emission::EmissionView>>,
 }
 
+/// The character k types; with a shortcut's key held, which types nothing, the one it's named by. None for a key that
+/// isn't a character's, and for a dead key or Compose, which gpui says by a name guessed from where it is on the keyboard.
+pub(crate) fn typed(k: &gpui::Keystroke) -> Option<char> {
+    let m = &k.modifiers;
+    let one = |s: &str| {
+        let mut chars = s.chars();
+        chars.next().filter(|_| chars.next().is_none())
+    };
+    k.key_char.as_deref().and_then(one).or_else(|| (m.control || m.alt || m.platform).then(|| one(&k.key)).flatten())
+}
+
 impl BrowserPane {
     /// The listing looked at every second while the page is shown (the glow as the Bot's turn is, its browser on a
     /// phone or back); stopped once it's hidden, started again as it's shown.
@@ -412,16 +423,10 @@ impl BrowserPane {
     fn on_page_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         let m = mods(&k.modifiers);
-        let ch = k.key_char.as_ref().and_then(|s| {
-            let mut chars = s.chars();
-            let c = chars.next()?;
-            chars.next().is_none().then_some(c)
-        });
-        let ch = ch.or_else(|| {
-            let mut chars = k.key.chars();
-            let c = chars.next()?;
-            chars.next().is_none().then_some(c)
-        });
+        let ch = typed(k);
+        if ch.is_none() && k.key.chars().count() == 1 {
+            return; // (a dead key: what it makes comes with the next)
+        }
         let took = self.pane.key(&k.key, ch, m);
         let primary = if core::input::primary_is_cmd() {
             m.cmd && !m.ctrl

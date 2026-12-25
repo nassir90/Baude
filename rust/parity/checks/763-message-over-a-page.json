@@ -1,0 +1,7 @@
+{
+ "id": "763-message-over-a-page",
+ "rows": [],
+ "feature": "A message or question of Emission's is over the page, not under it (BaudeInternal#763)",
+ "check": "Given a page open in Emission on a system whose messages are drawn in the window (Linux), when sign-ins have been copied to a Bot, or the history is asked to be cleared, then the message is drawn whole over a picture of the page, and once it's answered the page is back and can be typed in.",
+ "gpui": "rust/frontend-gpui/tests/by-hand/emission.py signins (Linux)"
+}

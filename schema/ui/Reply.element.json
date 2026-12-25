@@ -50,9 +50,10 @@
     },
     {
       "name": "links",
-      "shows": "In the link colour, underlined on hover. Kinds: [text](url) and bare http(s):// addresses (trailing punctuation left out) open in the browser. A path that exists (absolute, ~/, ./, ../, relative with an extension, or relative in a folder; optionally :line or :line:col), in prose or in `code`, relative to the chat's folder, is a link; its tooltip is the full path. A [text](path) link to an existing file (with #L12 or :12 for a line) is too, even without an extension. Paths that don't exist stay plain text. A claude.ai artifact link (https://claude.ai/artifact/… or /code/artifact/…) reads as the artifact's title followed by ↗ (\"Ops Dashboard ↗\"), or \"Claude artifact ↗\" until its title is known, tooltip the URL; a [text](artifact-url) keeps its own text plus ↗. A GitHub pull-request link is drawn as a PR pill (its state's colour, see the Signal area). Links are never fetched to preview.",
+      "shows": "In the link colour, underlined on hover. Kinds: [text](url) and bare http(s):// addresses (trailing punctuation left out) open in the browser. A path that exists (absolute, ~/, ./, ../, relative with an extension, or relative in a folder; optionally :line or :line:col), in prose or in `code`, relative to the chat's folder, is a link; its tooltip is the full path. A [text](path) link to an existing file (with #L12 or :12 for a line) is too, even without an extension. Paths that don't exist stay plain text. A claude.ai artifact link (https://claude.ai/artifact/… or /code/artifact/…) reads as the artifact's title followed by ↗ (\"Ops Dashboard ↗\"), or \"Claude artifact ↗\" until its title is known, tooltip the URL; a ChatGPT Site's (https://….chatgpt.site) the same, \"ChatGPT Site ↗\" until then, a page within one an ordinary link; a [text](artifact-url) keeps its own text plus ↗. A GitHub pull-request link is drawn as a PR pill (its state's colour, see the Signal area). Links are never fetched to preview.",
       "copy": [
         "references.claude_artifact",
+        "references.chatgpt_site",
         "references.copy_name",
         "tabs.copy_link",
         "code_view.copy_path"

@@ -2660,7 +2660,7 @@ impl Shell {
                     })));
             }
             button = button.child(div().absolute().bottom(px(30.)).right_0().child(
-                gpui::deferred(gpui::anchored().anchor(gpui::Anchor::BottomRight)
+                gpui::deferred(gpui_kit::anchored().anchor(gpui::Anchor::BottomRight)
                     .snap_to_window_with_margin(px(8.)).child(list)).with_priority(2)));
         }
         Corner::default().button(Some(button.on_click(cx.listener(move |this,_,window,cx| {

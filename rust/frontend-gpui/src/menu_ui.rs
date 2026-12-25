@@ -189,7 +189,7 @@ pub fn family_row<H: MenuHost>(this: &mut H, action: Action, look: Look, cx: &mu
         let list = this.res_host_list(&id, items, &[], false, on_pick, cx);
         let at = gpui::canvas(|bounds, window, _| LIST.set(Some((window.window_handle().window_id(), bounds))), |_, _, _, _| {});
         let list = div().relative().child(crate::host_list::dropdown(&id, list, look, 236.)).child(at.absolute().inset_0());
-        gpui::deferred(gpui::anchored().snap_to_window_with_margin(px(8.)).child(list)).with_priority(3)
+        gpui::deferred(gpui_kit::anchored().snap_to_window_with_margin(px(8.)).child(list)).with_priority(3)
     });
     kit::row().w_full().child(name).child(div().relative().child(caret).children(list)).into_any_element()
 }

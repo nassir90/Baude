@@ -27,8 +27,9 @@ use futures::future::BoxFuture;
 use gpui::{
     AnyElement, App, Context, Div, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
     ListState, ParentElement, Pixels, Point, Render, ScrollHandle, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, StyledText, Window, anchored, deferred, div, point, prelude::FluentBuilder, px,
+    Styled, StyledText, Window, deferred, div, point, prelude::FluentBuilder, px,
 };
+use gpui_kit::anchored;
 use gpui_kit::{ActiveTheme, Disableable, Selectable, Theme, input::InputState, press::{OpensOnPress as _, PicksOnRelease as _}, switch::Switch, tooltip::Tooltip};
 
 use split::Split;
@@ -495,7 +496,7 @@ fn popover(from: Option<Point<Pixels>>, at: Point<Pixels>, corner: gpui::Anchor,
         }
     }));
     [
-        deferred(anchored().position(point(px(0.), px(0.))).child(behind)).with_priority(1).into_any_element(),
+        deferred(gpui::anchored().position(point(px(0.), px(0.))).child(behind)).with_priority(1).into_any_element(),
         deferred(anchored().when_some(from, |el, from| el.position(from)).anchor(corner).offset(at).snap_to_window_with_margin(px(8.)).child(list)).with_priority(2).into_any_element(),
     ]
 }

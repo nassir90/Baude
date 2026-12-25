@@ -989,6 +989,11 @@ pub(crate) fn claude(session: &str, msg: &Value) -> wire::Claude {
     }
 }
 
+/// A message of the host's own in a chat, as its watchers are sent it.
+pub(crate) fn own(session: &str, said: &crate::agentmsg::out::Out) -> wire::Claude {
+    claude(session, &said.line())
+}
+
 enum Dispatch {
     Continue,
     Join(wire::Join),

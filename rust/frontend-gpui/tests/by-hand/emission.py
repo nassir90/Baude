@@ -1,5 +1,7 @@
 """Emission's own window used by hand (hand.m) on a Mac: python3 emission.py EMISSION HAND.DYLIB OUT CASE…
-Cases: keys (⌘C, ⌘X, ⌘V and ⌘A typed in a page), tabs (⌘Z in one of two), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
+On Linux (emission_x11.py): xvfb-run -a dbus-run-session -- python3 emission.py EMISSION - OUT CASE…
+Cases: keys (⌘C, ⌘X, ⌘V, ⌘A and ⌘Z typed in a page: Ctrl on Linux), tabs (⌘Z in one of two), aim (what's typed goes where
+the focus is, not the pointer), shut (⌘W with two tabs), signins (Copy Sign-ins to a Bot… whose browser isn't running), said
 (a download's banner), over (a menu, then a dialog, over the page). Everything's in a home of its own; a local page;
 nothing's opened."""
 import contextlib

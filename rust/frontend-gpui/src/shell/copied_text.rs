@@ -181,7 +181,8 @@ mod scene {
                 images: Vec::new(),
                 failed: false,
                 ended: true,
-                interrupted: false, background: None,
+                interrupted: false,
+                background: None,
             })
         };
         let run = |id: &str, said: &str| {

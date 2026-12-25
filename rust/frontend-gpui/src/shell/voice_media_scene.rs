@@ -173,6 +173,11 @@ impl Hands<'_> {
 
     /// The middle of what's drawn in a colour, once there's that much of it.
     async fn spotted(&mut self, what: &str, colour: [u8; 3], least: u64) -> Point<gpui::Pixels> {
+        self.spotted_below(px(0.), what, colour, least).await
+    }
+
+    /// The same under a place in the window: past another of that colour drawn above it.
+    async fn spotted_below(&mut self, top: gpui::Pixels, what: &str, colour: [u8; 3], least: u64) -> Point<gpui::Pixels> {
         let start = Instant::now();
         loop {
             let _ = self.cx.update(|window, cx| window.draw(cx).clear(cx));
@@ -183,12 +188,13 @@ impl Hands<'_> {
                 let (mut n, mut x, mut y) = (0u64, 0u64, 0u64);
                 // (the topmost of that colour: another lower down, as a link in the line over the message box, isn't it)
                 let mut first = None;
+                let scale = window.scale_factor();
+                let top = (f32::from(top) * scale) as u32;
                 for (px, py, p) in image.enumerate_pixels() {
-                    if near(p) && py <= *first.get_or_insert(py) + 100 {
+                    if py >= top && near(p) && py <= *first.get_or_insert(py) + 100 {
                         (n, x, y) = (n + 1, x + u64::from(px), y + u64::from(py));
                     }
                 }
-                let scale = window.scale_factor();
                 (n > least).then(|| gpui::point(px((x / n) as f32 / scale), px((y / n) as f32 / scale)))
             });
             if let Ok(Some(at)) = found {
@@ -995,7 +1001,8 @@ impl Shell {
             hands.until("the picture gone", |shell, _, _| shell.lightbox.is_none()).await;
             eprintln!("voice:frame-links: the web picture");
             let link = hands.cx.update(|_, cx| gpui::Rgba::from(gpui_kit::ActiveTheme::theme(&*cx).link)).expect("a theme");
-            let at = hands.spotted("the link", [link.r, link.g, link.b].map(|c| (c * 255.).round() as u8), 300).await;
+            // (under the picture: the line over it, its address, is a link that opens in the browser)
+            let at = hands.spotted_below(at.y, "the link", [link.r, link.g, link.b].map(|c| (c * 255.).round() as u8), 300).await;
             hands.press(at, MouseButton::Left).await;
             hands.until("the file opened in a dialog here", |shell, window, cx| shell.dialog_up(window, cx)).await;
             hands.cx.background_executor().timer(Duration::from_millis(700)).await;

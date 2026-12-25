@@ -119,11 +119,13 @@ class Lines(private val input: InputStream, private val most: Int = Int.MAX_VALU
 /** A host's listing (op sessions) as a head has it: what of it is the same as it was last time is what was made of it
  * then. A host that takes a subscribe's changes says only those that are new or not as they were, and the ids of those
  * gone; one from before that says all its sessions again as any of them changes, a megabyte for a thousand of them, and
- * all but one or two are as they were. One a connection, on its thread. */
+ * all but one or two are as they were. One that takes parts says them all, as it's subscribed to, in parts (more): what
+ * has come so far listed at each, and what's changed meanwhile kept over an older part's. One a connection, on its thread. */
 class Listing {
     private var kept: androidx.collection.LongObjectMap<Msg.Session> = androidx.collection.MutableLongObjectMap()
     private var last: List<Msg.Session>? = null
     private var server: Pair<Long, Msg.Info>? = null
+    private var newer: HashSet<String>? = null // (its parts coming: those changed or gone since they were asked for)
 
     /** The listing on this line; null if it isn't plainly one (read as any other line, then). */
     fun read(l: Lines): Listed? {
@@ -132,6 +134,7 @@ class Listing {
         var info: Msg.Info? = null
         var changed: List<Msg.Session>? = null
         var gone: Set<String>? = null
+        var more: Boolean? = null
         var odd = false
         val whole = JsonBytes.fields(b, l.from, l.to) { key, keyEnd, value, end ->
             when {
@@ -140,6 +143,7 @@ class Listing {
                 JsonBytes.same(b, key, keyEnd, GONE) -> gone = HashSet<String>().also { ids ->
                     if (!JsonBytes.items(b, value, end) { at, to -> JsonBytes.plain(b, at, to)?.let(ids::add) ?: run { odd = true } }) odd = true
                 }
+                JsonBytes.same(b, key, keyEnd, MORE) -> more = b[value] == 't'.code.toByte()
                 JsonBytes.same(b, key, keyEnd, SERVER) -> {
                     val mark = mark(b, value, end)
                     val was = server
@@ -150,8 +154,24 @@ class Listing {
             }
         }
         if (!whole || odd) return null
+        if (sessions != null) newer = null
+        val part = more != null
+        if (part && newer == null) { // (the first)
+            newer = HashSet()
+            last = null
+        }
+        val since = newer
+        if (since != null) {
+            if (part) changed = changed.orEmpty().filter { it.id !in since }
+            else {
+                changed?.mapNotNullTo(since) { it.id }
+                gone?.let(since::addAll)
+            }
+        }
         if (changed != null || gone != null) sessions = since(changed.orEmpty(), gone.orEmpty())
-        return Listed(Msg.Sessions(sessions = sessions, server = info))
+        if (more == false) newer = null
+        return Listed(Msg.Sessions(sessions = sessions, server = info),
+            newer?.let { Coming(changed.orEmpty().mapNotNullTo(HashSet()) { s -> s.id }, HashSet(it)) })
     }
 
     /** The sessions as last said, but for these changed (some new) and these gone: newest first, as the host has them. */
@@ -159,7 +179,7 @@ class Listing {
         val now = changed.associateByTo(LinkedHashMap()) { it.id }
         val list = last.orEmpty().filter { it.id !in gone }.map { now.remove(it.id) ?: it } + now.values
         kept = androidx.collection.emptyLongObjectMap() // (they're not all said again)
-        return list.sortedByDescending { it.said?.toDouble() ?: 0.0 }.also { last = it }
+        return newestFirst(list).also { last = it }
     }
 
     private fun rows(b: ByteArray, from: Int, to: Int): List<Msg.Session>? {
@@ -195,17 +215,34 @@ class Listing {
         return h xor (h ushr 32)
     }
 
-    private companion object {
-        val SESSIONS = "sessions".toByteArray()
-        val CHANGED = "changed".toByteArray()
-        val GONE = "gone".toByteArray()
-        val SERVER = "server".toByteArray()
-        val REQ = "req".toByteArray()
+    companion object {
+        private val SESSIONS = "sessions".toByteArray()
+        private val CHANGED = "changed".toByteArray()
+        private val GONE = "gone".toByteArray()
+        private val MORE = "more".toByteArray()
+        private val SERVER = "server".toByteArray()
+        private val REQ = "req".toByteArray()
+
+        /** Sessions as a host lists them: by when something was last said in each. */
+        fun newestFirst(list: List<Msg.Session>): List<Msg.Session> = list.sortedByDescending { it.said?.toDouble() ?: 0.0 }
     }
 }
 
-/** A listing as it's heard: a message whose sessions and server are made already (said). */
-class Listed(val said: Msg.Sessions) : JSONObject() {
+/** A listing whose parts are still coming: the sessions this message said (told), and those changed or gone since it
+ * was asked for (newer). */
+class Coming(private val told: Set<String>, private val newer: Set<String>) {
+    fun says(sid: String?): Boolean = sid in told
+
+    /** Those that have come, and of those there were before, the ones that haven't yet. */
+    fun with(come: List<Msg.Session>, before: List<Msg.Session>): List<Msg.Session> {
+        val have = come.mapTo(HashSet()) { it.id }
+        return Listing.newestFirst(come + before.filter { it.id !in have && it.id !in newer })
+    }
+}
+
+/** A listing as it's heard: a message whose sessions and server are made already (said); coming: there's more of it to
+ * come, and said's sessions are those that have. */
+class Listed(val said: Msg.Sessions, val coming: Coming? = null) : JSONObject() {
     init { put("op", Op.SESSIONS) }
 
     companion object {

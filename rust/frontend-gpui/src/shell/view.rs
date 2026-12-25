@@ -3313,7 +3313,7 @@ let sidebar_full = self.sidebar_full(&self.skin.clone());
             .child(div().flex_1().min_w_0().child(self.voice_field(false, &corner, window, cx)))
             .child(corner.over(cx).children(picker));
         let attached = self.attach_strip(metrics.card, cx);
-        let at_list = self.at_list_view(cx).or_else(|| self.slash_list_view(cx));
+        let at_list = self.at_list_view(window, cx).or_else(|| self.slash_list_view(window, cx));
         let chip = |text: String| host_chip(text, metrics.caption * 0.85, &theme);
         let host = self
             .view

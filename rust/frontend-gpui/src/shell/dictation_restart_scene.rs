@@ -104,7 +104,7 @@ impl Shell {
     }
 
     /// A window off the screen draws only when it's told to.
-    fn scene_keep_drawn(window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn scene_keep_drawn(window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |_, cx| {
             while cx.update(|window, cx| window.draw(cx).clear(cx)).is_ok() {
                 cx.background_executor().timer(Duration::from_millis(60)).await;

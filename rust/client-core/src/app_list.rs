@@ -616,12 +616,6 @@ fn install_bins_from(from: Option<&Path>) -> io::Result<Vec<PathBuf>> {
     Ok(written)
 }
 
-/// The commands written from a package just put in place (its programs' folder): what an update does before the
-/// version before is let go of, so no command runs a folder that's gone.
-pub fn refresh_bins_from(dir: &Path) -> io::Result<Vec<PathBuf>> {
-    install_bins_from(Some(dir))
-}
-
 fn install_bins() -> io::Result<Vec<PathBuf>> {
     install_bins_from(None)
 }
@@ -1080,7 +1074,7 @@ mod tests {
         for name in ["frontend-gpui", "record-gpui", "emission-gpui", "multiplex-gpui"] {
             program(&package.join(format!("{name}{x}")));
         }
-        refresh_bins_from(&package).unwrap();
+        install_bins_from(Some(&package)).unwrap();
         assert_eq!(wrapper_target(&command("baude")), Some(package.join(format!("frontend-gpui{x}"))));
         assert_eq!(wrapper_target(&command("multiplex")), Some(package.join(format!("multiplex-gpui{x}"))));
         // (no launchers yet: not ok, though every command runs)
@@ -1104,7 +1098,7 @@ mod tests {
         for name in ["frontend-gpui", "record-gpui", "emission-gpui", "multiplex-gpui"] {
             program(&newer.join(format!("{name}{x}")));
         }
-        refresh_bins_from(&newer).unwrap();
+        install_bins_from(Some(&newer)).unwrap();
         assert!(health().all_ok(), "{:?}", health());
         unsafe {
             std::env::remove_var("BAUDE_BINS");

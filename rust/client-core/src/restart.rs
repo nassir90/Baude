@@ -204,11 +204,24 @@ impl RestartState {
     }
 }
 
+/// Where a window was, as a restart keeps it, whichever app's (BaudeInternal#708).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Place {
+    pub size: Option<(i32, i32)>,
+    /// Where its top-left corner was: screen points from the main screen's top-left, y down (None: the head can't
+    /// tell, as GTK on Wayland and X11 can't; the window manager places it then).
+    pub position: Option<(i32, i32)>,
+    /// Whether it was maximized (its size then the one it has unmaximized).
+    pub maximized: bool,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct WindowState {
+    #[serde(flatten)]
+    pub place: Place,
     pub cwd: String,
     pub session: Option<String>,
-    pub size: Option<(i32, i32)>,
     pub panel: bool,
     /// Its panes (None: its chat alone).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -219,13 +232,6 @@ pub struct WindowState {
     pub wells: Vec<crate::wells::WellState>,
     #[serde(default)]
     pub active: crate::wells::WellId,
-    /// Where its top-left corner was: screen points from the main screen's top-left, y down (None: the head can't
-    /// tell, as GTK on Wayland and X11 can't; the window manager places it then). BaudeInternal#708.
-    #[serde(default)]
-    pub position: Option<(i32, i32)>,
-    /// Whether it was maximized (its size then the one it has unmaximized).
-    #[serde(default)]
-    pub maximized: bool,
     /// Its Inbox (None: neither shown nor with an ask open in a tab).
     #[serde(default)]
     pub inbox: Option<InboxState>,
@@ -386,7 +392,7 @@ fn own_state_path() -> Option<PathBuf> {
 }
 
 /// Kept for the next process (written whole, then it's exec'd, told the file by STATE_VAR).
-pub fn keep(state: &RestartState) -> std::io::Result<()> {
+pub fn keep(state: &impl Serialize) -> std::io::Result<()> {
     let path = own_state_path().ok_or_else(|| std::io::Error::other("no state folder"))?;
     // SAFETY: set on the window's thread just before this process execs itself; nothing else reads it meanwhile.
     unsafe { std::env::set_var(STATE_VAR, &path) };
@@ -439,7 +445,15 @@ pub(crate) fn use_copy() {
 /// What the last process kept, taken (read once, then gone).
 pub fn take() -> Option<RestartState> {
     // (the file the process before named, else the one place an older build kept it)
-    let path = std::env::var_os(STATE_VAR).map(PathBuf::from).or_else(state_path)?;
+    take_from(std::env::var_os(STATE_VAR).map(PathBuf::from).or_else(state_path)?)
+}
+
+/// What the last process of an app other than Baude kept, taken: only from the file it named.
+pub fn take_named<T: serde::de::DeserializeOwned>() -> Option<T> {
+    take_from(PathBuf::from(std::env::var_os(STATE_VAR)?))
+}
+
+fn take_from<T: serde::de::DeserializeOwned>(path: PathBuf) -> Option<T> {
     // SAFETY: read once as the window comes back, before any other thread looks at the environment.
     unsafe { std::env::remove_var(STATE_VAR) };
     let bytes = std::fs::read(&path).ok()?;
@@ -453,7 +467,7 @@ pub fn window_args(window: &WindowState) -> Vec<String> {
     if let Some(session) = &window.session {
         args.extend(["--session".to_owned(), session.clone()]);
     }
-    if let Some((w, h)) = window.size {
+    if let Some((w, h)) = window.place.size {
         args.extend(["--size".to_owned(), format!("{w}x{h}")]);
     }
     if window.panel {
@@ -466,7 +480,7 @@ pub fn window_args(window: &WindowState) -> Vec<String> {
 /// drags it by: its top MIN_SHOWN points, at least MIN_SHOWN of them wide) is still on one of the displays (each
 /// (x, y, width, height) in the same points: the main screen's top-left, y down); else None, for the head to place it
 /// (a display unplugged, or moved, since). BaudeInternal#708.
-pub fn placed(window: &WindowState, displays: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
+pub fn placed(window: &Place, displays: &[(i32, i32, i32, i32)]) -> Option<(i32, i32)> {
     const MIN_SHOWN: i32 = 40;
     let (x, y) = window.position?;
     let (w, h) = window.size.unwrap_or((MIN_SHOWN, MIN_SHOWN));
@@ -899,7 +913,7 @@ fn whats_unfinished_comes_back_with_its_window_and_only_for_the_same_questions()
 
 #[test]
 fn every_window_after_the_first_is_opened_again() {
-    let window = |cwd: &str| WindowState { cwd: cwd.into(), session: None, size: Some((800, 600)), panel: false, ..Default::default() };
+    let window = |cwd: &str| WindowState { cwd: cwd.into(), place: Place { size: Some((800, 600)), ..Default::default() }, ..Default::default() };
     let state = RestartState { windows: vec![window("/a"), window("/b"), window("/c")], ..Default::default() };
     let rest: Vec<_> = others(&state).iter().map(|w| w.cwd.as_str()).collect();
     assert_eq!(rest, ["/b", "/c"]);
@@ -909,7 +923,7 @@ fn every_window_after_the_first_is_opened_again() {
 
 #[test]
 fn placed_on_a_display_only() {
-    let at = |position: Option<(i32, i32)>| WindowState { size: Some((800, 600)), position, ..Default::default() };
+    let at = |position: Option<(i32, i32)>| Place { size: Some((800, 600)), position, ..Default::default() };
     let main = (0, 0, 1440, 900);
     let right = (1440, 0, 1920, 1080);
     // (where it was, on the main screen or a second)
@@ -924,7 +938,7 @@ fn placed_on_a_display_only() {
     assert_eq!(placed(&at(Some((-700, 100))), &[main]), Some((-700, 100)));
     // (not kept, as GTK on Wayland; a size that's no size)
     assert_eq!(placed(&at(None), &[main]), None);
-    assert_eq!(placed(&WindowState { size: Some((0, 600)), position: Some((10, 10)), ..Default::default() }, &[main]), None);
+    assert_eq!(placed(&Place { size: Some((0, 600)), position: Some((10, 10)), ..Default::default() }, &[main]), None);
 }
 
 #[cfg(test)]

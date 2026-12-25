@@ -158,7 +158,7 @@
     },
     {
       "name": "restarted",
-      "shows": "After ☰ → Restart Record or an auto-update the window comes back as it was: the notebook, the tab, window size and place, right column width and page, what was typed in Meta's box with its caret and quote, the page's caret and an un-kept new title, and every open page, chat and Meta's own scroll position. A toast says it updated (\"Record updated\", with the count of new commits)."
+      "shows": "After ☰ → Restart Record or an auto-update the window comes back as it was: the notebook, the tab, window size and place, right column width and page, what was typed in Meta's box with its caret and quote, the page's caret and an un-kept new title, every open page and chat in the same order, and Meta's conversation, which the next message goes on with; the one shown and Meta's are scrolled as far down as they were. A message still on its way to Meta is under \"Restore unsent question\"; one being reverted still is. On another host's notebook, or a Bot's, the tabs come back once that host has answered. A toast says it updated (\"Record updated\", with the count of new commits)."
     }
   ],
   "removed": [

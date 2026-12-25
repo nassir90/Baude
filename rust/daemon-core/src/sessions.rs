@@ -787,7 +787,7 @@ fn start(server: &mut Server, conn: u64, s: &wire::Start, msg: &Value) -> Result
     if let Some(theirs) = &spawner_cwd {
         crate::claudetrust::inherit(theirs, &session.meta.cwd);
     }
-    if let Some((_, text)) = server.prefetched.take_if(|(c, _)| *c == conn) {
+    if let Some(text) = server.ahead.memory(conn) {
         session.remote_bot_memory = Some(text);
     }
     // (its head's own tools, run by its claude as relays to it: apptools.rs)
@@ -1353,7 +1353,7 @@ fn session_request(
                     conn,
                     move || memory_reply(&dir, &request, &meta),
                     // Its docs changed: info's notes key with them.
-                    move |server, _| server.info_dirty |= written,
+                    move |server, _| if written { server.info_dirty.set() },
                 ));
             }
         }
@@ -1371,7 +1371,7 @@ fn session_request(
                     }
                     Err(issue) => crate::server::failed(request.req.clone(), issue).into(),
                 },
-                move |server, answer| server.info_dirty |= changed && answer.op() == "bot_docs",
+                move |server, answer| if changed && answer.op() == "bot_docs" { server.info_dirty.set() },
             ));
         }
         Request::BookmarkAdd(_) | Request::Bookmarks(_) => {
@@ -1392,7 +1392,7 @@ fn session_request(
                     }
                 },
                 // Its docs changed: info's notes key with them.
-                move |server, answer| server.info_dirty |= written && answer.op() == "bookmarks_reply",
+                move |server, answer| if written && answer.op() == "bookmarks_reply" { server.info_dirty.set() },
             ));
         }
         Request::DraftSave(d) => return save_draft(server, conn, d, session).map(Some),
@@ -1892,7 +1892,7 @@ fn ensure(server: &mut Server, session: &mut Session) -> Result<(), Failure> {
     // What the claude before ran is gone with it; heads attached told of its background tasks.
     if session.track.is_tracking() {
         let ended = session.track.forget();
-        if !ended.is_empty() && !server.stopped {
+        if !ended.is_empty() && !server.stopped.is_set() {
             let sid = session.session_id().to_owned();
             server.session_event(
                 session,
@@ -2411,7 +2411,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                             msg["response"]["response"]["models"] = json!(server.all_models());
                         }
                         let _ = session.save(&server.dir);
-                        server.info_dirty = true;
+                        server.info_dirty.set();
                         if session.meta.context_usage.is_none() {
                             ask_context(server, &mut session);
                         }
@@ -2501,7 +2501,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                         server.identity.mcp_servers = Some(named);
                         let _ =
                             write_json_indented(&server.dir.join("server.json"), &server.identity);
-                        server.info_dirty = true;
+                        server.info_dirty.set();
                     }
                 }
                 if kind == "system"
@@ -2652,7 +2652,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                     }
                     if !held
                         && !session.busy
-                        && !server.stopped
+                        && !server.stopped.is_set()
                         && session.deleting.is_none()
                         && !session.meta.archived
                         && queued(&session)
@@ -2680,7 +2680,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             let stopping = proc.stopping;
             let restarting = proc.restarting;
             let at_turn = session.busy;
-            if session.busy && !server.stopped && !restarting {
+            if session.busy && !server.stopped.is_set() && !restarting {
                 // (a task's run's chat, stopped or gone before its turn's end: its Bot told)
                 let said = if stopping {
                     "stopped".to_owned()
@@ -2708,7 +2708,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             session.peeks.clear();
             // Its claude's gone: what it ran with it; heads told of background tasks only for a restart.
             let ended = session.track.forget();
-            if restarting && !ended.is_empty() && !server.stopped {
+            if restarting && !ended.is_empty() && !server.stopped.is_set() {
                 server.session_event(
                     &session,
                     crate::server::own(&sid, &Out::TasksEnded { task_ids: ended }),
@@ -2734,7 +2734,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
             }
             let _ = session.rescan(&server.dir);
             let _ = session.save(&server.dir);
-            if !server.stopped && !restarting {
+            if !server.stopped.is_set() && !restarting {
                 let exited = wire::Exited {
                     session: sid.clone(),
                     code: Some(code.map(|c| i64::from(c).into())),
@@ -2744,7 +2744,7 @@ pub(crate) fn agent_event(server: &mut Server, event: Event) {
                 server.session_event(&session, exited, true, None);
             }
             let due = std::mem::take(&mut session.queue_due);
-            if (at_turn || due) && !server.stopped && session.deleting.is_none() {
+            if (at_turn || due) && !server.stopped.is_set() && session.deleting.is_none() {
                 // (its turn over, stopped outright: what was queued at it sent now)
                 let held = std::mem::take(&mut session.queue_held);
                 session.queue_left = held && queued(&session);
@@ -3367,17 +3367,16 @@ fn peek_cached(
 ) -> PeekData {
     let kinds: BTreeSet<String> = peeks.keys().cloned().collect();
     {
-        let mut server = host.lock().unwrap();
-        if let Some(had) = server.peeked.get(sid)
+        let mut peeked = host.fixed.peeked.lock().unwrap();
+        if let Some(had) = peeked.get(sid)
             && (had.busy || had.at.elapsed() < PEEK_FRESH && kinds.is_subset(&had.kinds))
         {
             return had.out.clone();
         }
-        let out = server
-            .peeked
+        let out = peeked
             .get(sid)
             .map_or_else(PeekData::default, |had| had.out.clone());
-        server.peeked.insert(
+        peeked.insert(
             sid.to_owned(),
             Peeked {
                 busy: true,
@@ -3392,8 +3391,8 @@ fn peek_cached(
         peek(peeks, browser, checkout)
     }));
     let out = peeked.as_ref().map_or_else(|_| PeekData::default(), Clone::clone);
-    let mut server = host.lock().unwrap();
-    server.peeked.insert(
+    let mut all = host.fixed.peeked.lock().unwrap();
+    all.insert(
         sid.to_owned(),
         Peeked {
             busy: false,
@@ -3402,10 +3401,8 @@ fn peek_cached(
             out: out.clone(),
         },
     );
-    server
-        .peeked
-        .retain(|_, v| v.at.elapsed() <= Duration::from_secs(60));
-    drop(server);
+    all.retain(|_, v| v.at.elapsed() <= Duration::from_secs(60));
+    drop(all);
     if let Err(panic) = peeked {
         std::panic::resume_unwind(panic);
     }

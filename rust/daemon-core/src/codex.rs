@@ -1911,7 +1911,7 @@ fn refresh(exe: &Path, profile: &str) {
             }
         }
         server.dirty |= dirty;
-        server.info_dirty = true;
+        server.info_dirty.set();
     }
 }
 

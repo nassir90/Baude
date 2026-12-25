@@ -39,8 +39,8 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
         models= seconds=${AFTER_S:-16}
         case $how in
             program) cp "$bin" "$bins/update"; go="{\"program\":\"$bins/update\"}" ;;
-            # (back only after longer than a restart takes)
-            late) printf '#!/bin/sh\nsleep 65\nexec "%s" "$@"\n' "$bins/baude" >"$bins/late"; chmod +x "$bins/late"; go="{\"program\":\"$bins/late\"}" ;;
+            # (back too late: what was kept, made to say it went down long ago)
+            late) printf '#!/bin/sh\nsed -i.old -E '"'"'s/("paused":(true|false),"at":)[0-9.e]+/\\11000/'"'"' "$BAUDE_RESTART_STATE"\nexec "%s" "$@"\n' "$bins/baude" >"$bins/late"; chmod +x "$bins/late"; go="{\"program\":\"$bins/late\"}" ;;
             # (the speech models gone by the time it's back)
             missing) mkdir -p "$sandbox/no-models"; models=$sandbox/no-models go='"menu"' ;;
             # (an update that can't be started)
@@ -54,8 +54,8 @@ for case in ${CASES:-menu-on menu-off program-on rebuilt-on rebuilt-speaking reb
         run_app() {
             "$bins/baude" --cwd "$HOME/projects/sessions-proj" --session "$(id login)" --size "${SIZE:-1250x760}" "$@" >>"$out/$name.log" 2>&1 </dev/null &
             local app=$!
-            for _ in $(seq 800); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
-            kill -KILL "$app" 2>/dev/null && echo "$name: took longer than 400 s"
+            for _ in $(seq 1800); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
+            kill -KILL "$app" 2>/dev/null && echo "$name: took longer than 15 min"
             wait "$app" 2>/dev/null || { echo "$name failed"; status=1; }
         }
         : >"$out/$name.log"

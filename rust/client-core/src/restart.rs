@@ -229,7 +229,8 @@ pub struct DictationState {
 
 impl DictationState {
     /// The longest after the app went down that the microphone still comes on by itself: later, nobody's waiting on it.
-    pub const SOON: f64 = 60.;
+    /// (Minutes, as macOS checks a program file it's not started before, an update's: 5 min seen on a busy Mac.)
+    pub const SOON: f64 = 600.;
 
     /// Whether it may still come back on now (never by a clock set back since).
     pub fn due(&self, now: f64) -> bool {
@@ -699,7 +700,7 @@ fn a_dictation_comes_back_with_its_window_and_only_soon() {
     let back: RestartState = serde_json::from_str(&json).unwrap();
     assert_eq!(back.windows[0].dictation, None);
     assert_eq!(back.windows[1].dictation.as_ref(), Some(&dictation));
-    for (now, due) in [(999., false), (1000., true), (1060., true), (1061., false), (90_000., false)] {
+    for (now, due) in [(999., false), (1000., true), (1600., true), (1601., false), (90_000., false)] {
         assert_eq!(dictation.due(now), due, "{now}");
     }
 }

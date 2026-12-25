@@ -120,7 +120,7 @@ impl Shell {
     /// `ask-file:shown` (BaudeInternal#771): the first ask in the Inbox opened, and how long its picture or video took to
     /// be drawn; or that it never came. Run by rust/scenes/attach.sh with ASK=1.
     pub(super) fn scene_ask_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        super::cycle_probe::stay_awake();
+        frontend_gpui::snapshot::stay_awake();
         cx.spawn_in(window, async move |owner, cx| {
             let wait = |cx: &gpui::AsyncWindowContext, ms| cx.background_executor().timer(Duration::from_millis(ms));
             wait(cx, 3000).await;

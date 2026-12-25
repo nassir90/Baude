@@ -9,14 +9,18 @@ pub mod app_list;
 pub mod counters;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
+pub mod encoded;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pictures;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod app_start;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_update;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod chat_login;
 pub mod chat_tiles;
 pub mod wells;
+pub mod filesend;
 pub mod folder_browser;
 pub mod folders;
 #[cfg(not(target_arch = "wasm32"))]
@@ -56,6 +60,8 @@ pub mod mac_input;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod docs;
 pub mod dots;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod opening;
 pub mod follow;
 pub mod keys;
 pub mod kube_contexts;
@@ -89,6 +95,8 @@ pub mod inboxask;
 /// What ⌘K and the @ list search: every host's chats and the open folder's names, ranked as typed.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ref_search;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod folder_names;
 pub mod mesh_card;
 /// What in a reply's text is a link: web addresses, and paths of files that exist.
 #[cfg(not(target_arch = "wasm32"))]
@@ -105,6 +113,8 @@ pub mod linked_media;
 /// Another host's files looked for, and brought here to be shown.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod host_files;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod host_stream;
 /// Images, PDFs and paths attached to a message as it's written.
 #[cfg(not(target_arch = "wasm32"))]
 pub mod attach;
@@ -122,6 +132,8 @@ pub mod meta;
 pub mod meta_access;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_forms;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod meta_models;
 pub mod meta_settings;
 pub mod models;
 pub mod provider_picker;
@@ -140,6 +152,7 @@ pub mod record_launch;
 pub mod resources;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod restart;
+pub mod revert;
 pub mod restart_status;
 pub mod row_menu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -161,6 +174,8 @@ pub mod tool_view;
 pub mod transcript_report;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod transcript_search;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod unsaved_pages;
 pub mod when;
 
 pub use baude_wire as wire;

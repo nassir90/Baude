@@ -7,6 +7,8 @@ mod shell;
 
 #[cfg(feature = "gpui")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    client_core::app_start::watch();
+    baude_children::inherited();
     baude_voice::init_tls();
     if let Some(code) = baude_voice::dependencies::install_command() {
         std::process::exit(code);
@@ -18,6 +20,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    #[cfg(target_os = "linux")]
+    client_core::startup::graphics_can_draw();
     shell::run()
 }
 

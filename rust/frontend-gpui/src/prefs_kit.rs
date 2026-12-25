@@ -5,7 +5,7 @@
 //! drawn as Baude's: owner, 2026-12-16).
 
 use gpui::{
-    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement,
+    AnyElement, App, Div, ElementId, FontWeight, Hsla, InteractiveElement, ParentElement, Window,
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
     svg,
 };
@@ -18,6 +18,8 @@ use gpui_kit::{
 use crate::words::words;
 
 pub const DIALOG_RADIUS: f32 = 14.;
+/// The window left seen round a dialog.
+pub const DIALOG_ROUND: f32 = 24.;
 pub const CARD_RADIUS: f32 = 12.;
 pub const ROW_MIN_H: f32 = 50.;
 
@@ -355,6 +357,42 @@ pub fn switcher_button(
         .child(div().font_weight(FontWeight::BOLD).child(label.into()))
 }
 
+/// The same switcher along a narrow dialog's foot (Adw.ViewSwitcherBar): each page its icon over its name.
+pub fn foot_switcher_button(
+    id: impl Into<ElementId>,
+    icon_path: SharedString,
+    label: impl Into<SharedString>,
+    on: bool,
+    look: Look,
+) -> Stateful<Div> {
+    column()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap(px(3.))
+        .px(px(2.))
+        .py(px(5.))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .when(on, |d| d.bg(look.fg.opacity(0.1)))
+        .hover(|s| s.bg(look.fg.opacity(0.07)))
+        .child(icon(icon_path, 16.).text_color(look.fg))
+        .child(div().max_w_full().truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).child(label.into()))
+}
+
+/// How wide words are at a size and weight.
+pub fn text_width(said: &str, size: f32, weight: FontWeight, window: &Window) -> f32 {
+    let mut run = window.text_style().to_run(said.len());
+    run.font.weight = weight;
+    f32::from(window.text_system().layout_line(said, px(size), &[run], None).width)
+}
+
+/// How wide a dialog that's wide at most is in this window.
+pub fn dialog_width(wide: f32, window: &Window) -> f32 {
+    (f32::from(window.viewport_size().width) - 2. * DIALOG_ROUND).min(wide)
+}
+
 /// A dialog over the window: the window shaded under it, the dialog centred, rounded, its header then its body.
 pub fn dialog(
     id: impl Into<ElementId>,
@@ -387,7 +425,7 @@ pub fn dialog(
         .flex()
         .items_center()
         .justify_center()
-        .p(px(24.))
+        .p(px(DIALOG_ROUND))
         .child(card)
 }
 
@@ -477,8 +515,54 @@ pub fn alert(
         .flex()
         .items_center()
         .justify_center()
-        .p(px(24.))
+        .p(px(DIALOG_ROUND))
         .child(card)
+}
+
+/// Whether what has a window's focus is still drawn there. Left on what's gone, gpui sends keys to its root view alone,
+/// past every listener of the window's.
+#[derive(Default)]
+pub struct DrawnFocus {
+    /// What had the focus, not drawn, at the last draw.
+    unseen: Option<Option<gpui::FocusHandle>>,
+}
+
+impl DrawnFocus {
+    /// Asked once a draw: nothing under root (the window's own, tracked) has the focus. Read against the frame last
+    /// drawn, which hasn't something focused just now (a field, a menu) in it yet: so only if it's still not drawn a
+    /// draw later.
+    pub fn lost(&mut self, root: &gpui::FocusHandle, window: &mut Window, cx: &mut App) -> bool {
+        let focused = window.focused(cx);
+        let lost = focused.is_none() || !root.contains_focused(window, cx);
+        let was = std::mem::replace(&mut self.unseen, lost.then(|| focused.clone()));
+        if !lost {
+            return false;
+        }
+        if was.as_ref() != Some(&focused) {
+            window.refresh();
+            return false;
+        }
+        self.unseen = None;
+        true
+    }
+}
+
+/// Tab (forward) or Shift+Tab with a dialog open, all of it inside dialog's focus: the next of its own stops in its tab
+/// order, round from the last to the first (libadwaita's dialogs).
+pub fn tab_in_dialog(dialog: &gpui::FocusHandle, forward: bool, window: &mut Window, cx: &mut App) {
+    // (the window's stops walked till one inside the dialog: its own come in its tab_index order)
+    for _ in 0..512 {
+        if forward {
+            window.focus_next(cx);
+        } else {
+            window.focus_prev(cx);
+        }
+        if dialog.contains_focused(window, cx) && !dialog.is_focused(window) {
+            window.refresh();
+            return;
+        }
+    }
+    window.focus(dialog, cx);
 }
 
 /// A response button stretched to share the alert's foot.
@@ -507,18 +591,29 @@ pub enum Response {
     Destructive,
 }
 
-/// A toast at the window's foot: its words, and a button where it has one.
-pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>) -> Div {
+/// A toast at the window's foot: its words, a button where it has one, and its ✕ (toast_close). Long words
+/// wrap, the rest beside them still shown; a press on it is its own, not what's under it.
+pub fn toast(text: impl Into<SharedString>, button: Option<AnyElement>, close: Button) -> Div {
     row()
+        .occlude()
+        .max_w(px(640.))
+        .mx(px(16.))
         .gap(px(12.))
-        .px(px(16.))
+        .pl(px(16.))
+        .pr(px(8.))
         .py(px(8.))
-        .rounded_full()
+        .rounded(px(22.))
         .bg(gpui::rgb(0x353535))
         .text_color(gpui::white())
         .shadow_lg()
-        .child(text.into())
+        .child(div().min_w_0().child(text.into()))
         .children(button)
+        .child(close)
+}
+
+/// A toast's ✕, white on it in light and dark.
+pub fn toast_close(id: impl Into<ElementId>) -> Button {
+    round_button(id, "✕").text_color(gpui::white()).tooltip(client_core::copy::say("common.close", &[]))
 }
 
 /// A host's name in a faint rounded box.

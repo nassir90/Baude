@@ -11,7 +11,6 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, Subscription, Window,
 };
-use smol::Timer;
 
 use crate::{
     animation::cubic_bezier,
@@ -76,6 +75,8 @@ pub struct Notification {
     content_builder: Option<Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) -> AnyElement>>,
     on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
     closing: bool,
+    /// Its ✕ always there, after its words and its button, not only under the pointer.
+    close_shown: bool,
 }
 
 impl From<String> for Notification {
@@ -131,6 +132,7 @@ impl Notification {
             content_builder: None,
             on_click: None,
             closing: false,
+            close_shown: false,
         }
     }
 
@@ -218,6 +220,11 @@ impl Notification {
         self
     }
 
+    pub fn close_shown(mut self) -> Self {
+        self.close_shown = true;
+        self
+    }
+
     pub fn autohide(mut self, autohide: bool) -> Self {
         self.autohide = autohide;
         self
@@ -251,7 +258,7 @@ impl Notification {
 
         // Dismiss the notification after 0.15s to show the animation.
         cx.spawn(async move |view, cx| {
-            Timer::after(Duration::from_secs_f32(0.15)).await;
+            cx.background_executor().timer(Duration::from_secs_f32(0.15)).await;
             cx.update(|cx| {
                 if let Some(view) = view.upgrade() {
                     view.update(cx, |view, cx| {
@@ -283,7 +290,7 @@ impl Styled for Notification {
 impl Render for Notification {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.content_builder.clone().map(|builder| builder(self, window, cx));
-        let action = self.action_builder.clone().map(|builder| builder(self, window, cx).small().mr_3p5());
+        let action = self.action_builder.clone().map(|builder| builder(self, window, cx).small().when(!self.close_shown, |b| b.mr_3p5()));
 
         let closing = self.closing;
         let icon = match self.type_ {
@@ -334,21 +341,26 @@ impl Render for Notification {
                     on_click(event, window, cx);
                 }))
             })
-            .child(
-                h_flex()
-                    .absolute()
-                    .top_3p5()
-                    .right_3p5()
-                    .invisible()
-                    .group_hover("", |this| this.visible())
-                    .child(
-                        Button::new("close")
-                            .icon(IconName::Close)
-                            .ghost()
-                            .xsmall()
-                            .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx))),
-                    ),
-            )
+            .map(|this| {
+                let shown = self.close_shown;
+                let close = Button::new("close")
+                    .icon(IconName::Close)
+                    .ghost()
+                    .xsmall()
+                    .on_click(cx.listener(|this, _, window, cx| this.dismiss(window, cx)));
+                if shown {
+                    return this.child(close);
+                }
+                this.child(
+                    h_flex()
+                        .absolute()
+                        .top_3p5()
+                        .right_3p5()
+                        .invisible()
+                        .group_hover("", |this| this.visible())
+                        .child(close),
+                )
+            })
             .with_animation(
                 ElementId::NamedInteger("slide-down".into(), closing as u64),
                 Animation::new(Duration::from_secs_f64(0.25))
@@ -420,7 +432,7 @@ impl NotificationList {
         if autohide {
             // (hidden once it's been shown for its time: shown_for, 5 s unless set)
             cx.spawn_in(window, async move |_, cx| {
-                Timer::after(shown_for).await;
+                cx.background_executor().timer(shown_for).await;
 
                 if let Err(err) =
                     notification.update_in(cx, |note, window, cx| note.dismiss(window, cx))

@@ -53,8 +53,8 @@ pub enum Overlay {
     Feedback,
     /// Mark Regions over a feedback note's capture (which, and the drag: area.feedback.marking).
     MarkRegions,
-    /// A host's restart (its key): what it waits for, Restart and Force Restart.
-    Restart(String),
+    /// A host's restart: what it waits for, Restart and Force Restart, the restart paused meanwhile.
+    Restart(client_core::restart_status::Shown),
     BotSettings {
         host: String,
         session: String,
@@ -208,6 +208,8 @@ pub enum ToastAction {
     OpenUrl(String),
     OpenFolder(std::path::PathBuf),
     WaitingFor(String),
+    /// Settings, at Dependencies.
+    OpenDependencies,
     /// Delete Group's Undo: the groups as they were.
     /// (and whether the Groups filter picked it)
     RestoreGroups(client_core::row_menu::GroupsBefore, bool, std::rc::Rc<std::cell::Cell<bool>>),
@@ -219,9 +221,13 @@ pub struct Area {
     pub file: Option<SettingsFile>,
     pub settings: Settings,
     pub overlays: Vec<Overlay>,
-    /// app_dialogs_ui::watch_restarts' number.
-    pub restarts_watch: u64,
+    pub restarts: frontend_gpui::app_dialogs_ui::Restarts,
     pub toasts: Vec<Toast>,
+    /// The hosts' restarts paused after a restart dialog's See Thread, while the chat's looked at: the health light's,
+    /// till its dialog's opened again and closed, or the restart's no longer waiting.
+    pub paused: Vec<client_core::restart_status::Shown>,
+    /// They're being kept so (keep_paused's loop goes on).
+    pub keeping: bool,
     /// The notices shown lately, newest first, RECENT_MOST at most: the health light's Recent.
     pub recent: std::collections::VecDeque<Recent>,
     pub drop: Option<String>,
@@ -250,8 +256,10 @@ impl Default for Area {
             file,
             settings,
             overlays: vec![],
-            restarts_watch: 0,
+            restarts: Default::default(),
             toasts: vec![],
+            paused: vec![],
+            keeping: false,
             recent: Default::default(),
             drop: None,
             pages: Default::default(),
@@ -490,8 +498,7 @@ impl Shell {
         frontend_gpui::host_pages::input(placeholder, text, window, cx)
     }
 
-    /// A Rename box (BaudeInternal#692): its name in it all selected, and focused, so typing replaces it and Enter
-    /// renames; focused again as the next frame's drawn, the click that opened it (a menu's) done with by then.
+    /// A Rename box (host_pages::rename_input).
     pub(super) fn rename_entry(
         &self,
         placeholder: &str,
@@ -499,16 +506,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Entity<InputState> {
-        let entry = self.input(placeholder, text, window, cx);
-        entry.update(cx, |s, cx| {
-            s.select_all_text(cx);
-            s.focus(window, cx);
-        });
-        let again = entry.clone();
-        window.on_next_frame(move |window, cx| {
-            again.update(cx, |s, cx| s.focus(window, cx))
-        });
-        entry
+        frontend_gpui::host_pages::rename_input(placeholder, text, window, cx)
     }
 
     /// A scene's --open, once the window's ready: what it names opened, the ready file written once it's settled.

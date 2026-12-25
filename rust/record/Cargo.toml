@@ -19,6 +19,7 @@ snapshot = ["gpui", "frontend-gpui/snapshot"]
 gpui = ["dep:gpui", "dep:gpui-kit", "dep:gpui_platform", "dep:frontend-gpui", "frontend-gpui/gpui", "dep:baude-scene", "dep:baude-nouns", "dep:futures-util"]
 
 [dependencies]
+baude-children.workspace = true
 baude-scene = { workspace = true, optional = true }
 baude-nouns = { workspace = true, optional = true }
 baude-theme.workspace = true
@@ -42,4 +43,7 @@ objc2-app-kit = { version = "0.3", features = ["NSSpellChecker"] }
 libloading = "0.8"
 
 [dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
 libloading = "0.8"
+rusqlite.workspace = true
+tempfile = "3"

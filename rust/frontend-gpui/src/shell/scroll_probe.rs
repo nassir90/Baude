@@ -101,7 +101,7 @@ fn key_of(block: &ChatBlock) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     std::mem::discriminant(block).hash(&mut h);
     match block {
-        ChatBlock::User(t) | ChatBlock::StartPrompt(t) | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => t.hash(&mut h),
+        ChatBlock::User(t) | ChatBlock::StartPrompt { text: t, .. } | ChatBlock::Reply(t) | ChatBlock::Thinking(t) | ChatBlock::ApiError(t) => t.hash(&mut h),
         ChatBlock::Tool(t) => t.id.hash(&mut h),
         ChatBlock::Tools(run) => run.calls().next().map(|t| t.id.as_str()).hash(&mut h),
         ChatBlock::Fold { title, text } => (title, text).hash(&mut h),

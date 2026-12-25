@@ -2,9 +2,12 @@
 //! be stopped by one forced. The one source for the restart dialog and for ☰ → Mesh, of this machine's host and every
 //! other: asked of each host itself (look), kept on its Remote (HostState::restart), read from there.
 
-use baude_wire::types::{ErrorCode, RestartBlocker, RestartBlockerKind, RestartStatus, RestartStatusOp, RestartStatusReply};
+use baude_wire::types::{
+    ErrorCode, Restart, RestartBlocker, RestartBlockerKind, RestartDo, RestartOp, RestartPending, RestartStatus, RestartStatusOp,
+    RestartStatusReply,
+};
 
-use crate::{connection::Client, copy::say, host_ask, network::Network, state::AppState};
+use crate::{connection::Client, copy::say, host_ask, network::Network, state::{AppState, HostItem}};
 
 /// The wire's "unsupported operation" code: an older host's answer to restart.
 pub const UNSUPPORTED: ErrorCode = ErrorCode::UnsupportedOperation;
@@ -30,6 +33,92 @@ pub enum Known {
 pub struct Asked {
     pub(crate) known: Option<(u64, Known)>,
     pub(crate) asking: bool,
+    /// How many of this app's views show what its restart waits for (Shown), which pauses it.
+    pub(crate) shown: usize,
+    /// The connection the pause was asked on: it goes with that.
+    pub(crate) paused_on: Option<u64>,
+}
+
+/// What a host's restart waits for is shown (its dialog, or a chat of its See Thread being looked at): the restart's
+/// paused till this is dropped (BaudeInternal#253). Only one that's pending is: none is asked for by it, or by its end.
+pub struct Shown {
+    network: Network,
+    key: String,
+    /// The host's slot: its key may change while it's shown.
+    slot: Option<u64>,
+}
+
+impl Shown {
+    pub fn new(network: &Network, key: &str) -> Self {
+        let slot = network.read(|app| app.hosts.remotes.get(key).map(|r| r.slot));
+        if let Some(slot) = slot {
+            network.restart_shown(slot, true);
+        }
+        Self { network: network.clone(), key: key.to_owned(), slot }
+    }
+
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    /// Whether this app's pause of it holds a restart, as the host last said: one not reached now, or not asked since
+    /// it's back, may still have it pending (look pauses it again).
+    pub fn pausing(&self) -> bool {
+        self.network.read(|app| {
+            let paused = app.hosts.remotes.get(&self.key).is_some_and(|r| r.restart.paused_on.is_some());
+            paused
+                && match known(app, &self.key) {
+                    None | Some(Known::Unanswered(_)) => true,
+                    Some(_) => pending(app, &self.key),
+                }
+        })
+    }
+}
+
+impl Drop for Shown {
+    fn drop(&mut self) {
+        if let Some(slot) = self.slot {
+            self.network.restart_shown(slot, false);
+        }
+    }
+}
+
+/// Whether a restart is pending on the host at key, as it last answered.
+pub(crate) fn pending(app: &AppState, key: &str) -> bool {
+    status(app, key).is_some_and(|s| s.pending)
+}
+
+/// Whether the restart of the host at key is to be paused now: shown, pending, this app's to change, and not paused
+/// by it on the connection there is (one made since the pause was asked needs it asked again, as does a restart let go
+/// of or withdrawn since).
+pub(crate) fn to_pause(app: &AppState, key: &str) -> bool {
+    let Some(remote) = app.hosts.remotes.get(key).filter(|r| r.alive()) else { return false };
+    remote.restart.shown > 0
+        && status(app, key).is_some_and(|s| {
+            s.pending && s.may_restart && (!s.paused || remote.restart.paused_on != Some(remote.connection))
+        })
+}
+
+/// A pending restart paused, or this app's pause of it let go of.
+async fn pause(client: Client, on: bool) -> bool {
+    let msg = if on { pause_msg() } else { Restart { r#do: RestartDo::Free, ..pause_msg() } };
+    matches!(host_ask::call_or_error::<Restart, RestartPending>(Some(client), &msg).await, Ok(Ok(_)))
+}
+
+pub fn pause_msg() -> Restart {
+    Restart { op: RestartOp::Value, req: None, trace: None, r#do: RestartDo::Pause }
+}
+
+/// This app's pause let go of, by the connection it was asked on. (The wire's "free" asks for a restart where none is
+/// pending: only said where the host says one still is; older: whether one was by its info, of one too old to ask.)
+pub(crate) async fn let_go(client: Client, older: bool) {
+    if match ask(client.clone()).await {
+        Known::Told(status) => status.pending,
+        Known::Older => older,
+        Known::Unanswered(_) => false,
+    } {
+        pause(client, false).await;
+    }
 }
 
 async fn ask(client: Client) -> Known {
@@ -42,11 +131,21 @@ async fn ask(client: Client) -> Known {
     }
 }
 
-/// The host at key asked where its restart stands, unless it's being asked already.
+/// The host at key asked where its restart stands, unless it's being asked already; a pending one paused where what it
+/// waits for is shown (Shown).
 pub async fn look(network: &Network, key: &str) {
     let Some((slot, connection, client)) = network.restart_asking(key) else { return };
-    let known = ask(client).await;
+    let known = ask(client.clone()).await;
     network.restart_known(slot, connection, known);
+    if network.restart_pausing(slot, connection) {
+        let paused = pause(client.clone(), true).await;
+        if network.restart_paused(slot, connection, paused) {
+            // (closed while it was being asked)
+            let_go(client.clone(), network.read(|app| pending(app, key))).await;
+        }
+        let known = ask(client).await;
+        network.restart_known(slot, connection, known);
+    }
 }
 
 /// The hosts to look at for ☰ → Mesh: each reached that's a host process (a phone has none).
@@ -82,6 +181,15 @@ fn status(app: &AppState, key: &str) -> Option<RestartStatusReply> {
     }
 }
 
+/// The Bot whose picture a row has: the chat itself, or the Bot its subchat works for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockerBot {
+    pub chat: HostItem,
+    pub name: String,
+    /// Its picture's stamp, if it has one.
+    pub picture: Option<String>,
+}
+
 /// A row of the restart dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Blocker {
@@ -95,14 +203,15 @@ pub struct Blocker {
     pub session: Option<String>,
     /// The host that chat is on, by its id, where it's another's (an agent run's).
     pub host: Option<String>,
-    /// A Bot's (the chat's own, or the Bot its subchat works for): (host key, chat id, name), drawn as its picture.
-    pub bot: Option<(String, String, String)>,
+    /// A Bot's (the chat's own, or the Bot its subchat works for): drawn as its picture.
+    pub bot: Option<BlockerBot>,
 }
 
-/// The restart dialog's rows: what holds a restart, as the host says it. bot: the Bot a chat's is, by the chat's id.
+/// The restart dialog's rows: what holds a restart, as the host says it. bot: the Bot a chat is or works for, by the
+/// chat's id.
 pub fn blockers(
     blockers: &[RestartBlocker],
-    bot: impl Fn(&str) -> Option<(String, String, String)>,
+    bot: impl Fn(&str) -> Option<BlockerBot>,
 ) -> Vec<Blocker> {
     blockers
         .iter()
@@ -110,8 +219,9 @@ pub fn blockers(
             let bot = b.session.as_deref().and_then(&bot);
             let title = bot
                 .as_ref()
-                .filter(|_| b.kind == RestartBlockerKind::Chat)
-                .map(|(_, _, name)| name.clone())
+                // (a subchat has its own name beside its Bot's picture)
+                .filter(|bot| b.kind == RestartBlockerKind::Chat && b.session.as_ref() == Some(&bot.chat.id))
+                .map(|bot| bot.name.clone())
                 .into_iter()
                 .chain([b.name.clone()])
                 .chain(b.what.clone())
@@ -149,8 +259,13 @@ pub fn blockers(
 fn rows(app: &AppState, key: &str, these: &[RestartBlocker]) -> Vec<Blocker> {
     let mut rows = blockers(these, |id| {
         let chat = app.hosts.remotes.get(key)?.chats.iter().find(|c| c.id == id)?;
-        let bot = chat.bot.as_ref().and_then(Option::as_ref)?;
-        Some((key.to_owned(), id.to_owned(), bot.name.clone()))
+        let of = app.hosts.bot_behind(&HostItem { host: key.to_owned(), id: id.to_owned() }, chat)?;
+        let bot = app.hosts.remotes.get(&of.host)?.chats.iter().find(|c| c.id == of.id)?.bot.as_ref()?.as_ref()?;
+        Some(BlockerBot {
+            chat: of,
+            name: bot.name.clone(),
+            picture: bot.picture.as_ref().and_then(Option::as_ref).map(ToString::to_string),
+        })
     });
     for row in &mut rows {
         if let Some(id) = row.host.take() {
@@ -311,6 +426,24 @@ mod tests {
         let titles: Vec<String> = d.rows.unwrap().into_iter().map(|r| r.title).collect();
         assert_eq!(titles, ["Juniper", "Release build", "Nightly", "Something you don't have access to see"]);
         assert!(d.can);
+    }
+
+    #[test]
+    fn a_subchat_has_its_own_name_and_its_bots_picture() {
+        let mut app = app(told(&WAITING.replacen(r#""session": "b""#, r#""session": "kid""#, 1)));
+        let remote = app.hosts.remotes.get_mut(HOST).unwrap();
+        remote.chats = serde_json::from_str(
+            r#"[{"id": "b", "bot": {"name": "Juniper", "picture": 12.5}}, {"id": "kid", "bot_of": {"id": "b"}}]"#,
+        ).unwrap();
+        let rows = dialog(&app, HOST).rows.unwrap();
+        let juniper = BlockerBot {
+            chat: HostItem { host: HOST.into(), id: "b".into() },
+            name: "Juniper".into(),
+            picture: Some("12.5".into()),
+        };
+        assert_eq!((rows[0].title.as_str(), &rows[0].bot), ("its first message", &Some(juniper.clone())));
+        assert_eq!((rows[2].title.as_str(), &rows[2].bot), ("Nightly", &Some(juniper)));
+        assert_eq!(rows[1].bot, None);
     }
 
     #[test]

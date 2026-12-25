@@ -798,6 +798,8 @@ class Info(Obj):
             again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't
             say would refuse an inbox_say with one, may queue a message its agent has had, and start another
             chat.
+        takes_files (boolean): true: it takes files sent for a chat's agent (attach_file); one that doesn't say
+            has to be updated for that.
         models (array of object): Every model it can run: {value, displayName}, a Codex model's as its catalogue
             has it.
         host (string): Its machine's host name.
@@ -1230,7 +1232,9 @@ class RestartState(Obj):
             version).
         to (string): The commit it'll restart onto, when its updater asked.
         paused (boolean): A head is showing what it waits for: it won't restart till that head's let go.
-        blockers (array of RestartBlocker): What it waits for, oldest session first.
+        blockers (array of RestartBlocker): What it waits for, oldest session first. One of a chat or terminal
+            the access rules of the host don't let the one told see has its kind only, its name empty (as
+            restart_status says it).
     """
     _refs = {"blockers": "RestartBlocker"}
 
@@ -1238,7 +1242,8 @@ class RestartState(Obj):
 class Running(Obj):
     """A command a session's agent is running, as quit's busy and info's update list them.
 
-        session (string): The session's id.
+        session (string): The session's id. Empty in info's update where the access rules of the host don't let
+            the one told see that chat, what it runs left out too.
         what (string): What it runs.
     """
 
@@ -1349,6 +1354,8 @@ class Session(Obj):
         commands (array of Command): What its agent is running; none once its agent's gone.
         running_tasks (array of string): The task_ids of background tasks and subagents its agent is running
             now; none once its agent's gone.
+        running_subagents (array of Subagent): The subagents its agent is running now; none once its agent's
+            gone.
         cut (number or None): When the host process stopped its agent at a turn or asking (shutting down, a
             quit, a restart), so a head can offer to carry it on; null once a user message is sent to it.
         bot (BotListing or None): A Bot's; null for a chat.
@@ -1426,7 +1433,7 @@ class Session(Obj):
             user wrote in it since. Ended and not seen: every head keeps its notification of it, and its dot,
             till it is; then every head takes them back.
     """
-    _refs = {"commands": "Command", "bot": "BotListing", "autofix": "AutofixPull", "context": "ContextUsage",
+    _refs = {"commands": "Command", "running_subagents": "Subagent", "bot": "BotListing", "autofix": "AutofixPull", "context": "ContextUsage",
              "browser": "BotRef", "bot_of": "BotOf", "task_run": "TaskRunRef", "account": "Account",
              "held": "HeldMessage", "asks": "Ask", "ended": "TurnEnd", "seen": "TurnEnd"}
 
@@ -1468,6 +1475,18 @@ class StoredSender(Obj):
             failed: an error, or its agent ended before its turn did).
         shown (string): What heads show of the message in place of its text: set by the host only (a held answer
             sent: its shown, its agent having been told more).
+    """
+
+
+class Subagent(Obj):
+    """A subagent its agent is running (one a subagent of its started too), from its Agent call till it ends.
+
+        id (string): Its Agent call's tool_use_id: what a head knows a subagent by.
+        task (string): Its task_id, once its agent's said it: its transcript is agent-<task>.jsonl.
+        what (string): What it was started for, 80 characters at most.
+        kind (string): The kind of subagent, where its call names one.
+        since (number): When it started, epoch seconds.
+        parent (string): The Agent call of the subagent that started it, if one did.
     """
 
 
@@ -2837,6 +2856,16 @@ class File(Obj):
     """
 
 
+class FileAttached(Obj):
+    """attach_file's answer.
+
+        session (string): The chat's id.
+        id (string): The file's id.
+        have (integer): How much of it is there, in bytes: where its next piece goes.
+        path (string): Where it is on the host, once all of it is there.
+    """
+
+
 class FixesReply(Obj):
     """fixes' answer: list {repo, items, can_write, locations}, or an error (gh's, or what was asked for); shot {data};
     the rest {}.
@@ -3480,6 +3509,8 @@ class TranscriptReply(Obj):
         offset (integer): Where data starts.
         next (integer): Where the next read starts.
         size (integer): The transcript's size.
+        line (integer): Where the line that data starts part way through begins (left out if data starts at a line's
+            start).
         data (string): The lines.
     """
 
@@ -3546,7 +3577,8 @@ TYPES = {"AccessChat": AccessChat, "AccessMember": AccessMember, "AccessRule": A
          "Record": Record, "RestartBlocker": RestartBlocker, "RestartState": RestartState, "Running": Running,
          "Sender": Sender, "ServerAccount": ServerAccount, "ServerHost": ServerHost, "ServerPair": ServerPair,
          "ServerPaired": ServerPaired, "ServerPairing": ServerPairing, "ServerSignIn": ServerSignIn,
-         "Session": Session, "SignalRef": SignalRef, "StoredSender": StoredSender, "SubagentFile": SubagentFile,
+         "Session": Session, "SignalRef": SignalRef, "StoredSender": StoredSender, "Subagent": Subagent,
+         "SubagentFile": SubagentFile,
          "Tab": Tab, "Task": Task, "TaskBinding": TaskBinding, "TaskChoice": TaskChoice, "TaskField": TaskField,
          "TaskLogLine": TaskLogLine, "TaskRun": TaskRun, "TaskRunRef": TaskRunRef, "TaskTrigger": TaskTrigger,
          "TaskVariable": TaskVariable, "TelemetryCount": TelemetryCount, "TelemetryCounters": TelemetryCounters,
@@ -4451,6 +4483,28 @@ class Ops(Area):
         """
         return self._call("attach", {"session": session, "live": live, "answers": answers, "app_tools": app_tools,
                                      "always_allow": always_allow, "env": env}, host, Obj)
+
+    def attach_file(self, *, session=None, id=None, name=None, size=None, offset=None, data=None, sha256=None, drop=None,
+                    host=None):
+        """attach_file (AttachFile): A file for a chat's agent, sent with a message to it: a piece at a time, in
+        order, kept in the chat's own attachments folder on its host (BaudeInternal#771). Taken from one who may
+        write to the chat, as a message is; sent only to a host whose hello says it takes them (Info's
+        takes_files). Answered with how much of it is there; the message then names its path.
+
+            session (string): The chat it's for.
+            id (string): The file's id, the client's pick (a uuid): each of its pieces has it, and one sent
+                again by it goes on from where it was.
+            name (string): Its name. The host makes a safe file name of it, and numbers one that's taken.
+            size (integer): How big all of it is, in bytes.
+            offset (integer): Where in it data goes: how much of it is there already, else nothing is written
+                and the answer says how much is.
+            data (string): This piece of it, base64. None: how much of it is there is asked.
+            sha256 (string): All of its sha256 in hex, with its last piece: it has its name only if that's what
+                came.
+            drop (boolean): true: it's not wanted after all, and what's there of it is let go of.
+        """
+        return self._call("attach_file", {"session": session, "id": id, "name": name, "size": size, "offset":
+                                        offset, "data": data, "sha256": sha256, "drop": drop}, host, Obj)
 
     def autofix(self, *, session=None, on=None, host=None):
         """autofix (Autofix): A chat's Auto-fix: on, its branch's open pull request found (gh) and followed; off; or as
@@ -5790,15 +5844,17 @@ class Ops(Area):
         """themes (Themes): The themes this host keeps, each worked out (Settings → Theme, on every app)."""
         return self._call("themes", {}, host, ThemesReply)
 
-    def transcript(self, *, session=None, offset=None, limit=None, host=None):
+    def transcript(self, *, session=None, offset=None, limit=None, exact=None, host=None):
         """transcript (Transcript): Whole lines of a session's transcript.
 
             session (string): The session's id.
             offset (integer): From here.
             limit (integer): This much at most.
+            exact (boolean): Just that much, though it ends part way through a line: a long line (a picture's) read
+                in pieces. (A host from before it sends on to the line's end.)
         """
         return self._call("transcript", {"session": session, "offset": offset,
-                                         "limit": limit}, host, TranscriptReply)
+                                         "limit": limit, "exact": exact}, host, TranscriptReply)
 
     def trust_folder(self, *, session=None, folder=None, config=None, host=None):
         """trust_folder (TrustFolder): Claude Code told to trust a chat's folder (its .claude.json's

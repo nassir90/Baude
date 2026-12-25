@@ -49,6 +49,8 @@ pub struct Message<T> {
     pub again: bool,
     /// Given to its host for its chat's queue: sent again there, not as an ordinary one.
     pub queued: bool,
+    /// How long its chat's transcript was as it was first given to its host (Network::length).
+    pub after: Option<u64>,
     pub at: Instant,
     stage: Stage,
     pub with: T,
@@ -94,15 +96,15 @@ impl<T> Outbox<T> {
         let id = Uuid::new_v4().to_string();
         let behind = self.busy(&to);
         let stage = if hearing { Stage::Hearing } else { Stage::Ready };
-        self.0.push(Message { id: id.clone(), to, text, now, behind, again: false, queued: false, at: Instant::now(), stage, with });
+        self.0.push(Message { id: id.clone(), to, text, now, behind, again: false, queued: false, after: None, at: Instant::now(), stage, with });
         id
     }
 
     /// One given to its host before the app restarted, which hadn't said whether it has it: sent again, by the id it
     /// was sent with, so it's taken once (crate::resend).
-    pub fn again(&mut self, id: String, to: To, text: String, queued: bool, with: T) {
+    pub fn again(&mut self, id: String, to: To, text: String, queued: bool, after: Option<u64>, with: T) {
         let behind = self.busy(&to);
-        self.0.push(Message { id, to, text, now: false, behind, again: true, queued, at: Instant::now(), stage: Stage::Ready, with });
+        self.0.push(Message { id, to, text, now: false, behind, again: true, queued, after, at: Instant::now(), stage: Stage::Ready, with });
     }
 
     pub fn get(&self, id: &str) -> Option<&Message<T>> {
@@ -111,6 +113,11 @@ impl<T> Outbox<T> {
 
     pub fn get_mut(&mut self, id: &str) -> Option<&mut Message<T>> {
         self.0.iter_mut().find(|m| m.id == id)
+    }
+
+    /// Where each goes, and what's kept with it, to be put right (its chat's host known by another id).
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = &mut Message<T>> {
+        self.0.iter_mut()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &Message<T>> {

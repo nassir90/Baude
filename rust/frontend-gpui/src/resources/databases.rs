@@ -10,7 +10,7 @@ use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Instant};
 use client_core::{
     copy::say,
     db_view::{self, Rect, View},
-    wire::types::{DatabasesReply, DbLink, DbServer, DbTable},
+    wire::types::{DatabasesReply, DbLink, DbServer, DbTable, Dep},
 };
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
@@ -74,6 +74,8 @@ pub struct DbView {
     mark_column: Option<String>,
     summary: String,
     status: String,
+    /// What the host needs for them and hasn't (Docker), shown in the diagram's place.
+    missing: Option<Box<Dep>>,
     faded: bool,
     generation: u64,
     rows_generation: u64,
@@ -99,6 +101,27 @@ impl DbView {
 
     pub fn has_cards(&self) -> bool {
         !self.cards.is_empty()
+    }
+
+    /// dep isn't on the host: shown in the diagram's place, what was read before (its pickers, cards and rows) gone.
+    fn lacks(&mut self, dep: Dep) {
+        self.missing = Some(Box::new(dep));
+        // (nor what's still being read shown over it)
+        self.generation += 1;
+        self.rows_generation += 1;
+        self.servers.clear();
+        self.dbs.clear();
+        (self.server, self.database, self.selected, self.pending) = (None, None, None, None);
+        self.tables.clear();
+        self.links_all.clear();
+        self.spaces.clear();
+        self.cards.clear();
+        self.links.clear();
+        self.matches.clear();
+        self.match_at = None;
+        self.mark_column = None;
+        self.summary.clear();
+        (self.rows, self.rows_open) = (None, false);
     }
 }
 
@@ -154,6 +177,7 @@ pub trait DatabasesOps: ResCore {
                 mark_column: None,
                 summary: String::new(),
                 status: String::new(),
+                missing: None,
                 faded: false,
                 generation,
                 rows_generation: generation,
@@ -200,6 +224,10 @@ pub trait DatabasesOps: ResCore {
             return;
         }
         let Some((host, generation)) = self.views().databases.as_ref().map(|d| (d.host.clone(), d.generation)) else { return };
+        // (asked again: what was missing goes, for what's said meanwhile to be seen)
+        if let Some(d) = self.views_mut().databases.as_mut() {
+            d.missing = None;
+        }
         let Some(client) = self.res_network().client(&host) else {
             return self.db_say(say("host_status.connection_dropped", &[]), cx);
         };
@@ -219,9 +247,11 @@ pub trait DatabasesOps: ResCore {
                     Ok(Err(e)) => return this.db_say(e.to_string(), cx),
                     Err(e) => return this.db_say(e.to_string(), cx),
                 };
-                if let Some(missing) = &r.missing {
-                    // (what's missing on the host, said as the host says it)
-                    return this.db_say(serde_json::to_value(missing).ok().and_then(|v| v.get("why").or(v.get("name")).and_then(|w| w.as_str().map(str::to_owned))).unwrap_or_else(|| say("databases.no_postgres", &[])), cx);
+                if let Some(dep) = r.missing {
+                    if let Some(d) = this.views_mut().databases.as_mut() {
+                        d.lacks(dep);
+                    }
+                    return this.db_say(String::new(), cx);
                 }
                 if let Some(e) = r.error.clone().filter(|e| !e.is_empty()) {
                     return this.db_say(e, cx);
@@ -257,11 +287,17 @@ pub trait DatabasesOps: ResCore {
     fn db_pick_server(&mut self, i: usize, cx: &mut Context<Self>) {
         let Some(d) = self.views_mut().databases.as_mut() else { return };
         let Some(server) = d.servers.get(i) else { return };
-        let names = d.dbs.get(&server.container).cloned().unwrap_or_default();
+        let container = server.container.clone();
+        let listed = d.dbs.get(&container).cloned();
+        let names = listed.clone().unwrap_or_default();
         d.server = Some(i);
-        let db = d.database.clone().filter(|n| names.contains(n)).or_else(|| db_view::first_database(&names));
-        if let Some(db) = db {
+        // (one with no list: the database a link names is tried all the same)
+        let named = d.database.clone().filter(|n| names.contains(n) || (listed.is_none() && d.target.as_ref().is_some_and(|t| t.database == *n)));
+        if let Some(db) = named.or_else(|| db_view::first_database(&names)) {
             self.db_load(&db, cx);
+        } else if listed.is_none() {
+            let why = say("lookup.database_no_list", &[]);
+            self.db_say(format!("{container}: {why}"), cx);
         }
     }
 
@@ -801,6 +837,15 @@ pub trait DatabasesOps: ResCore {
         let bar = if detached {
             crate::header::Header::new().start(bar).into_any_element()
         } else { bar.into_any_element() };
+        let missing = d.missing.as_deref().map(|dep| {
+            crate::missing::missing(
+                dep,
+                "window.database_schemas",
+                cx.listener(|this, _, _, cx| this.res_toast(say("deps.copied_try_again", &[]), cx)),
+                cx.listener(|this, _, _, cx| this.db_discover(cx)),
+                cx,
+            )
+        });
         let stage = div()
             .id("db-stage")
             .relative()
@@ -857,9 +902,11 @@ pub trait DatabasesOps: ResCore {
                 .child(div().id("db-rows-scroll").flex_1().min_h_0().overflow_scroll().when(d.rows_loading, |el| el.opacity(0.5)).child(grid))
         });
         let find = d.find.clone();
+        let focus = d.focus.clone();
         Some(
             div()
                 .id("databases-view")
+                .track_focus(&focus)
                 .absolute()
                 .inset_0()
                 .flex()
@@ -894,7 +941,10 @@ pub trait DatabasesOps: ResCore {
                         .rounded(px(8.))
                         .bg(theme.background)
                         .overflow_hidden()
-                        .child(stage)
+                        .map(|el| match missing {
+                            Some(missing) => el.child(div().flex_1().min_h_0().child(missing)),
+                            None => el.child(stage),
+                        })
                         .children(rows_pane),
                 )
                 .into_any_element(),

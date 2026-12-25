@@ -133,8 +133,10 @@ pub(super) struct InboxInputs {
     /// The asks selected (Shift- or ⌘-click on a card, as the sidebar's rows), for Dismiss Selected.
     picked: std::collections::BTreeSet<HostItem>,
     registered: BTreeMap<(gpui::WindowId, String, String), usize>,
-    sources: BTreeMap<String, (String, String, usize, String)>,
-    picture_paths: BTreeMap<(String, String, usize, String), std::path::PathBuf>,
+    sources: BTreeMap<String, PictureKey>,
+    /// Each ask's picture's place here, and when it was last asked for (asks counts them).
+    picture_paths: std::collections::HashMap<PictureKey, (std::path::PathBuf, u64)>,
+    asks: u64,
     ready: std::collections::BTreeSet<std::path::PathBuf>,
     /// Each ask's picture buttons' row as wide as it was last laid out (its units as many to a row as fit).
     grid_widths: std::rc::Rc<std::cell::RefCell<BTreeMap<String, f32>>>,
@@ -155,6 +157,53 @@ pub(super) struct InboxInputs {
     filled_from: BTreeMap<String, String>,
 }
 
+/// An ask's picture: its host, the ask, which version of it, the picture's name.
+type PictureKey = (String, String, usize, String);
+
+/// The Inbox's pictures known at a time: more than any window draws.
+const PICTURES: usize = 4096;
+
+impl InboxInputs {
+    /// Where an ask's picture is kept here.
+    fn picture_path(&mut self, key: PictureKey) -> std::path::PathBuf {
+        self.asks += 1;
+        if let Some((path, asked)) = self.picture_paths.get_mut(&key) {
+            *asked = self.asks;
+            return path.clone();
+        }
+        let path = inboxask::kept_picture(&key.0, &key.1, key.2, &key.3);
+        let path = if frontend_gpui::looping_video::is_video(&path) { frontend_gpui::looping_video::looping_path(&path) } else { path };
+        self.sources.insert(path.to_string_lossy().into_owned(), key.clone());
+        self.picture_paths.insert(key, (path.clone(), self.asks));
+        if self.picture_paths.len() > PICTURES {
+            super::linked_media::trim(&mut self.picture_paths, PICTURES, |(_, asked)| *asked);
+            self.sources.retain(|_, key| self.picture_paths.contains_key(key));
+            self.ready.retain(|path| self.sources.contains_key(path.to_string_lossy().as_ref()));
+            // (an ask whose pictures went is told of again as it's next drawn)
+            self.registered.clear();
+        }
+        path
+    }
+}
+
+#[test]
+fn only_the_pictures_lately_asked_for_are_known() {
+    let mut inputs = InboxInputs::default();
+    let key = |n: usize| ("host".to_owned(), "ask".to_owned(), 1, format!("{n}.png"));
+    let first = inputs.picture_path(key(0));
+    inputs.ready.insert(first.clone());
+    let second = inputs.picture_path(key(1));
+    inputs.ready.insert(second.clone());
+    for n in 2..PICTURES * 3 {
+        inputs.picture_path(key(n));
+        assert_eq!(inputs.picture_path(key(0)), first);
+        assert!(inputs.picture_paths.len() <= PICTURES && inputs.sources.len() == inputs.picture_paths.len());
+    }
+    assert!(inputs.ready.contains(&first) && !inputs.ready.contains(&second));
+    assert_eq!(inputs.sources.get(first.to_string_lossy().as_ref()), Some(&key(0)));
+    assert_eq!(inputs.picture_path(key(1)), second, "asked for again, it's known again");
+}
+
 type Position = gpui::Point<gpui::Pixels>;
 
 /// Keep both ends in content coordinates so a scroll moves the shading
@@ -165,6 +214,8 @@ struct InboxSelection {
     focus: Option<gpui::FocusHandle>,
     anchor: Option<Position>,
     end: Option<Position>,
+    /// What the two move by, in boxes of code scrolled sideways since.
+    asides: (gpui_kit::inner_scroll::Aside, gpui_kit::inner_scroll::Aside),
     dragging: bool,
 }
 
@@ -172,12 +223,14 @@ impl InboxSelection {
     fn clear(&mut self) {
         self.anchor = None;
         self.end = None;
+        self.asides = Default::default();
         self.dragging = false;
     }
 
     fn select_all(&mut self) {
         self.anchor = Some(gpui::point(px(-1e7), px(-1e7)));
         self.end = Some(gpui::point(px(1e7), px(1e7)));
+        self.asides = Default::default();
         self.dragging = false;
     }
 
@@ -185,7 +238,8 @@ impl InboxSelection {
         let id = window.window_handle().window_id();
         let delta = self.scroll.offset();
         let bounds = self.scroll.bounds();
-        let points = self.anchor.zip(self.end).map(|(a, b)| (a + delta, b + delta));
+        let aside = |by: &gpui_kit::inner_scroll::Aside| gpui::point(by.moved(), px(0.));
+        let points = self.anchor.zip(self.end).map(|(a, b)| (a + delta + aside(&self.asides.0), b + delta + aside(&self.asides.1)));
         gpui_kit::text::set_shared_lane(id, points.map(|_| (bounds.left(), bounds.right())));
         gpui_kit::text::set_shared_selection(id, points);
     }
@@ -200,12 +254,15 @@ impl Shell {
     fn inbox_text_down(&mut self, ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let sel = &mut self.inbox_inputs.selection;
         let pos = ev.position - sel.scroll.offset();
+        let aside = gpui_kit::inner_scroll::Aside::at(window.window_handle().window_id(), ev.position);
         if ev.modifiers.shift && sel.anchor.is_some() {
             sel.end = Some(pos);
+            sel.asides.1 = aside;
             if let Some(focus) = &sel.focus { window.focus(focus, cx); }
         } else {
             sel.clear();
             sel.anchor = Some(pos);
+            sel.asides.0 = aside;
         }
         sel.dragging = true;
         cx.notify();
@@ -570,6 +627,7 @@ impl Shell {
                 let pos = ev.position - sel.scroll.offset();
                 if let Some(start) = sel.anchor && (pos.x - start.x).abs() + (pos.y - start.y).abs() > px(3.) {
                     sel.end = Some(pos);
+                    sel.asides.1 = gpui_kit::inner_scroll::Aside::at(window.window_handle().window_id(), ev.position);
                     if let Some(focus) = &sel.focus { window.focus(focus, cx); }
                     cx.notify();
                 }
@@ -1026,12 +1084,12 @@ impl Shell {
             });
         }
         // (what you wrote that its host hasn't confirmed it has: still to be sent again, not out of sight)
-        for (words, why) in self.unanswered_replies(&HostItem { host: ask.host.clone(), id: id.clone() }) {
+        for (words, files, why) in self.unanswered_replies(&HostItem { host: ask.host.clone(), id: id.clone() }) {
             card = card.child(div().flex().flex_col().gap(px(4.)).w_full()
                 .child(div().flex().justify_end().w_full().child(
                     div().max_w(gpui::relative(0.86)).rounded(px(12.)).bg(theme.primary.opacity(0.15)).px(px(12.)).py(px(8.)).child(words),
                 ))
-                .child(super::outgoing::unanswered_line(&why, &cx.weak_entity(), cx)));
+                .children(super::outgoing::going_under(&files, Some(&why), &cx.weak_entity(), cx)));
         }
         if matches!(ask.ask.status, InboxAskStatus::Answered | InboxAskStatus::Withdrawn) {
             // (done: how, when nothing was said to it (AskCard.done_summary): Withdrawn, Dismissed, or Dismissed without
@@ -1112,12 +1170,13 @@ impl Shell {
             } else {
                 let (host, id6) = (ask.host.clone(), id.clone());
                 said = said.items_start()
-                    .child(div().flex_1().flex().flex_col().gap(px(2.))
+                    .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
                         .child(div().when(status == Some(InboxProposalStatus::Ready), |d| d.font_weight(FontWeight::BOLD)).child(head))
                         .children(why))
                     // (put away: the ask sent to nobody, answered by the person as it was)
-                    .child(div().id(gpui::SharedString::from(format!("proposal-off-{id}"))).cursor_pointer()
-                        .px(px(10.)).py(px(4.)).rounded(px(6.)).font_weight(FontWeight::BOLD)
+                    .child(div().id(gpui::SharedString::from(format!("proposal-off-{id}"))).flex_shrink_0().cursor_pointer()
+                        // (the size of the ask's own Dismiss, below)
+                        .px(px(14.)).py(px(6.)).rounded(px(8.)).font_weight(FontWeight::BOLD)
                         .hover(|s| s.bg(theme.foreground.opacity(0.08)))
                         .child(say("code_apart.dismiss", &[]))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1547,10 +1606,7 @@ impl Shell {
                 let w = cx.new(|cx| {
                     // (several lines, wrapped at the box's width and growing with them, as the chat's box: one line
                     // ran on out of sight (BaudeInternal#679, #681))
-                    InputState::new(window, cx)
-                        .auto_grow(1, 10)
-                        .placeholder(say("inbox.reply_tip", &[]))
-                        .styled(frontend_gpui::markdown_style::styler())
+                    frontend_gpui::message_box::dress(InputState::new(window, cx), 10).placeholder(say("inbox.reply_tip", &[]))
                 });
                 // (Enter's sending is the box's: reply_box)
                 cx.subscribe_in(&w, window, move |_, _, event, _, cx| {
@@ -1901,13 +1957,7 @@ impl Shell {
     /// An ask's picture fetched from its host and kept (inboxask::kept_picture), the page drawn again once it's here;
     /// each asked once.
     fn register_picture(&mut self, host: &str, ask: &str, number: usize, name: &str) -> std::path::PathBuf {
-        let key = (host.to_owned(), ask.to_owned(), number, name.to_owned());
-        if let Some(path) = self.inbox_inputs.picture_paths.get(&key) { return path.clone(); }
-        let path = inboxask::kept_picture(host, ask, number, name);
-        let path = if frontend_gpui::looping_video::is_video(&path) { frontend_gpui::looping_video::looping_path(&path) } else { path };
-        self.inbox_inputs.sources.insert(path.to_string_lossy().into_owned(), key.clone());
-        self.inbox_inputs.picture_paths.insert(key, path.clone());
-        path
+        self.inbox_inputs.picture_path((host.to_owned(), ask.to_owned(), number, name.to_owned()))
     }
 
     fn picture_failed(&self, host: &str, ask: &str, number: usize, name: &str) -> bool {
@@ -2155,15 +2205,15 @@ impl Shell {
             .items_end()
             .when(takes_files, |r| r.child(attach))
             // (Enter sends, unless an input method's composing (its Enter commits the text); Shift+Enter inserts a new
-            // line via gpui_kit::input::ShiftEnter, as Meta's box)
+            // line via gpui_kit::input::ShiftEnter)
             .child(div().flex_1().min_w_0()
                 .capture_action({
                     let input = write.clone();
-                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| super::markdown_input::indent_message(&input, 1, window, cx))
+                    cx.listener(move |_, _: &gpui_kit::input::IndentInline, window, cx| frontend_gpui::message_box::indent(&input, 1, window, cx))
                 })
                 .capture_action({
                     let input = write.clone();
-                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| super::markdown_input::indent_message(&input, -1, window, cx))
+                    cx.listener(move |_, _: &gpui_kit::input::OutdentInline, window, cx| frontend_gpui::message_box::indent(&input, -1, window, cx))
                 })
                 .capture_action({
                     let (input, item) = (write.clone(), item.clone());
@@ -2439,7 +2489,7 @@ impl Shell {
     /// portrait), each PREVIEW_TALL tall and as wide as its shape (cropped to PREVIEW_SHAPES), "+n" on the last where
     /// The listing itself is not a request for every attachment. A missing
     /// preview (including a remote one) is asked for only inside its clip.
-    fn ask_thumbnail(&self, ask: &AskRef, number: usize, name: String, path: Option<std::path::PathBuf>, label: PictureLabel, cx: &mut Context<Self>) -> AnyElement {
+    fn ask_thumbnail(&self, ask: &AskRef, number: usize, name: String, path: Option<std::path::PathBuf>, label: PictureLabel, tile: gpui::Size<gpui::Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let (host, id) = (ask.host.clone(), ask.ask.id.clone());
         let failed = self.picture_failed(&host, &id, number, &name);
         let weak = cx.entity().downgrade();
@@ -2452,7 +2502,7 @@ impl Shell {
                     PictureLabel::Button(text) => tile.child(text),
                 }).into_any_element();
             if let Some(path) = path {
-                return match gpui_kit::thumbnail::resolve(path.into(), window, cx) {
+                return match gpui_kit::thumbnail::resolve(frontend_gpui::picture::cover(path.into(), tile), window, cx) {
                     None => frontend_gpui::picture::loading(cx)(),
                     Some(Err(_)) => fallback(cx),
                     Some(Ok(image)) => gpui::img(image).size_full().object_fit(gpui::ObjectFit::Cover).into_any_element(),
@@ -2483,7 +2533,7 @@ impl Shell {
             let width = (PREVIEW_TALL * (w / h).clamp(PREVIEW_SHAPES.0, PREVIEW_SHAPES.1)).round();
             let path = self.register_picture(&ask.host, &ask.ask.id, number, &p.name);
             let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
-            let thumb = self.ask_thumbnail(ask, number, p.name.clone(), drawn.clone(), PictureLabel::Gallery(String::new()), cx);
+            let thumb = self.ask_thumbnail(ask, number, p.name.clone(), drawn.clone(), PictureLabel::Gallery(String::new()), gpui::size(px(width), px(PREVIEW_TALL)), cx);
             let here = drawn.is_some();
             let more = (k + 1 == shown.len() && previews.len() > shown.len()).then(|| previews.len() - shown.len());
             let opens = path.to_string_lossy().into_owned();
@@ -2541,7 +2591,7 @@ impl Shell {
         let tall = (width * (h.max(1.) / w.max(1.))).min(width * PICTURE_TALL);
         let path = self.register_picture(&ask.host, &ask.ask.id, number, name);
         let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
-        let thumb = self.ask_thumbnail(ask, number, name.to_owned(), drawn.clone(), PictureLabel::Button(label.to_owned()), cx);
+        let thumb = self.ask_thumbnail(ask, number, name.to_owned(), drawn.clone(), PictureLabel::Button(label.to_owned()), gpui::size(px(width), px(tall)), cx);
         let here = drawn.is_some();
         let opens = path.to_string_lossy().into_owned();
         div().flex().flex_col().gap(px(6.)).w(px(width))
@@ -2600,7 +2650,8 @@ impl Shell {
             return div().w_full().pt(px(80.)).text_center().text_color(theme.muted_foreground).child(frontend_gpui::words::words("inbox-empty", empty)).into_any_element();
         }
         // (as wide as it's laid out, measured as it's drawn)
-        let wide = self.inbox_inputs.gallery_width.get();
+        // (not laid out yet: about what it'll be, so its pictures aren't read for tiles of no width first)
+        let wide = Some(self.inbox_inputs.gallery_width.get()).filter(|w| *w > 0.).unwrap_or((GALLERY_TILE + GALLERY_GAP) * GALLERY_ROW as f32);
         let per_row = (((wide + GALLERY_GAP) / (GALLERY_TILE + GALLERY_GAP)).floor() as usize).clamp(1, GALLERY_ROW);
         let tile_w = ((wide - GALLERY_GAP * (per_row - 1) as f32) / per_row as f32).max(80.);
         // (the pictures here, in the gallery's order: one clicked opens large, ← → through them all)
@@ -2615,7 +2666,7 @@ impl Shell {
                     let number = ask.ask.versions.len().max(1);
                     let path = self.register_picture(&ask.host, &ask.ask.id, number, &preview.name);
                     let drawn = self.inbox_inputs.ready.contains(&path).then(|| path.clone());
-                    let thumb = self.ask_thumbnail(ask, number, preview.name.clone(), drawn.clone(), PictureLabel::Gallery(preview.alt.to_string()), cx);
+                    let thumb = self.ask_thumbnail(ask, number, preview.name.clone(), drawn.clone(), PictureLabel::Gallery(preview.alt.to_string()), gpui::size(px(tile_w), px(tile_w * 10. / 16.)), cx);
                     let here = drawn.is_some();
                     kept_all.push(path.to_string_lossy().into_owned());
                     let id = format!("gallery-{d}-{r}-{i}");

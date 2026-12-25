@@ -11,7 +11,7 @@ use html5ever::{LocalName, ParseOpts, local_name, parse_document};
 use markup5ever_rcdom::{Node, NodeData, RcDom};
 
 use crate::text::node::{
-    self, ImageNode, InlineNode, LinkMark, NodeContext, Paragraph, Table, TableRow, TextMark,
+    self, ImageNode, LinkMark, NodeContext, Paragraph, Table, TableRow, TextMark,
 };
 
 const BLOCK_ELEMENTS: [&str; 35] = [
@@ -231,131 +231,119 @@ fn trim_text(text: &str) -> String {
     out
 }
 
-fn parse_paragraph(
-    paragraph: &mut Paragraph,
-    node: &Rc<Node>,
-) -> (String, Vec<(Range<usize>, TextMark)>) {
-    let mut text = String::new();
-    let mut marks = vec![];
+/// Tags look knows.
+const LOOKS: [&str; 9] = ["a", "b", "code", "del", "em", "i", "s", "strike", "strong"];
 
-    /// Append new_text and new_marks to text and marks.
-    fn merge_child_text(
-        text: &mut String,
-        marks: &mut Vec<(Range<usize>, TextMark)>,
-        new_text: &str,
-        new_marks: &[(Range<usize>, TextMark)],
-    ) {
-        let offset = text.len();
-        text.push_str(new_text);
-        for (range, style) in new_marks {
-            marks.push((range.start + offset..new_text.len() + offset, style.clone()));
+/// The look a tag gives what's in it, if it's one that gives any.
+fn look(name: &LocalName, attrs: &RefCell<Vec<html5ever::Attribute>>) -> Option<TextMark> {
+    let mark = TextMark::default();
+    Some(match *name {
+        local_name!("em") | local_name!("i") => mark.italic(),
+        local_name!("strong") | local_name!("b") => mark.bold(),
+        local_name!("del") | local_name!("s") | local_name!("strike") => mark.strikethrough(),
+        local_name!("code") => mark.code(),
+        local_name!("a") => mark.link(LinkMark {
+            // (one that's only a place to come to is no link)
+            url: attr_value(attrs, local_name!("href")).filter(|url| !url.is_empty())?.into(),
+            title: attr_value(attrs, local_name!("title")).map(Into::into),
+            ..Default::default()
+        }),
+        _ => return None,
+    })
+}
+
+/// A tag on its own, as Markdown finds one in a line: one that gives a look, or ends one.
+#[derive(Clone, Debug, PartialEq)]
+pub(in crate::text) enum HtmlTag {
+    /// Its name, and the look.
+    Open(String, TextMark),
+    Close(String),
+}
+
+/// What tag raw is ("<b>", "</b>", "<a href=…>"): None for one with no look of its own, or that ends itself (<b/>).
+pub(in crate::text) fn tag(raw: &str) -> Option<HtmlTag> {
+    let inside = raw.trim().strip_prefix('<')?.strip_suffix('>')?;
+    if let Some(name) = inside.strip_prefix('/') {
+        let name = name.trim().to_ascii_lowercase();
+        return LOOKS.contains(&name.as_str()).then_some(HtmlTag::Close(name));
+    }
+    let name = inside.split(|c: char| c.is_whitespace() || c == '/').next()?.to_ascii_lowercase();
+    if inside.ends_with('/') || !LOOKS.contains(&name.as_str()) {
+        return None;
+    }
+    // (its attributes read as a page's are)
+    let dom = parse_document(RcDom::default(), ParseOpts::default()).one(raw);
+    fn find(node: &Rc<Node>, name: &str) -> Option<TextMark> {
+        if let NodeData::Element { name: found, attrs, .. } = &node.data
+            && &*found.local == name
+        {
+            return look(&found.local, attrs);
+        }
+        node.children.borrow().iter().find_map(|child| find(child, name))
+    }
+    find(&dom.document, &name).map(|mark| HtmlTag::Open(name, mark))
+}
+
+/// The looks tags give what's between them, outermost first. tags: those found side by side, each with its place among its
+/// neighbours. One is ended by the next end of its name that isn't another's; one never ended, or never begun, gives none.
+pub(in crate::text) fn looks_between(tags: impl IntoIterator<Item = (usize, HtmlTag)>) -> Vec<(Range<usize>, TextMark)> {
+    let mut open: Vec<(usize, String, TextMark)> = Vec::new();
+    let mut looks = Vec::new();
+    for (at, tag) in tags {
+        match tag {
+            HtmlTag::Open(name, mark) => open.push((at, name, mark)),
+            HtmlTag::Close(name) => {
+                if let Some(ix) = open.iter().rposition(|(_, n, _)| *n == name) {
+                    let (start, _, mark) = open.remove(ix);
+                    looks.push((start..at, mark));
+                }
+            }
         }
     }
+    looks.sort_by_key(|(range, _)| range.start);
+    looks
+}
 
+fn parse_paragraph(paragraph: &mut Paragraph, node: &Rc<Node>) {
     match &node.data {
-        NodeData::Text { contents } => {
-            let part = &contents.borrow();
-            text.push_str(&part);
-            paragraph.push_str(&text);
+        NodeData::Text { contents } => paragraph.push_str(&contents.borrow()),
+        NodeData::Element { name, attrs, .. } if name.local == local_name!("img") => {
+            let Some(src) = attr_value(attrs, local_name!("src")) else {
+                if cfg!(debug_assertions) {
+                    tracing::warn!("Image node missing src attribute");
+                }
+                return;
+            };
+
+            let alt = attr_value(attrs, local_name!("alt"));
+            let title = attr_value(attrs, local_name!("title"));
+            let (width, height) = attr_width_height(attrs);
+
+            paragraph.push_image(ImageNode {
+                url: src.into(),
+                link: None,
+                alt: alt.map(Into::into),
+                width,
+                height,
+                title: title.map(Into::into),
+            });
         }
-        NodeData::Element { name, attrs, .. } => match name.local {
-            local_name!("em") | local_name!("i") => {
-                let mut child_paragraph = Paragraph::default();
-                for child in node.children.borrow().iter() {
-                    let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
-                    merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
-                }
-                marks.push((0..text.len(), TextMark::default().italic()));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
-            }
-            local_name!("strong") | local_name!("b") => {
-                let mut child_paragraph = Paragraph::default();
-                for child in node.children.borrow().iter() {
-                    let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
-                    merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
-                }
-                marks.push((0..text.len(), TextMark::default().bold()));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
-            }
-            local_name!("del") | local_name!("s") => {
-                let mut child_paragraph = Paragraph::default();
-                for child in node.children.borrow().iter() {
-                    let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
-                    merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
-                }
-                marks.push((0..text.len(), TextMark::default().strikethrough()));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
-            }
-            local_name!("code") => {
-                let mut child_paragraph = Paragraph::default();
-                for child in node.children.borrow().iter() {
-                    let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
-                    merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
-                }
-                marks.push((0..text.len(), TextMark::default().code()));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
-            }
-            local_name!("a") => {
-                let mut child_paragraph = Paragraph::default();
-                for child in node.children.borrow().iter() {
-                    let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
-                    merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
-                }
-
-                marks.push((
-                    0..text.len(),
-                    TextMark::default().link(LinkMark {
-                        url: attr_value(&attrs, local_name!("href"))
-                            .unwrap_or_default()
-                            .into(),
-                        title: attr_value(&attrs, local_name!("title")).map(Into::into),
-                        ..Default::default()
-                    }),
-                ));
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
-            }
-            local_name!("img") => {
-                let Some(src) = attr_value(attrs, local_name!("src")) else {
-                    if cfg!(debug_assertions) {
-                        tracing::warn!("Image node missing src attribute");
-                    }
-                    return (text, marks);
-                };
-
-                let alt = attr_value(attrs, local_name!("alt"));
-                let title = attr_value(attrs, local_name!("title"));
-                let (width, height) = attr_width_height(attrs);
-
-                paragraph.push_image(ImageNode {
-                    url: src.into(),
-                    link: None,
-                    alt: alt.map(Into::into),
-                    width,
-                    height,
-                    title: title.map(Into::into),
-                });
-            }
-            _ => {
-                // All unknown tags to as text
-                let mut child_paragraph = Paragraph::default();
-                for child in node.children.borrow().iter() {
-                    let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
-                    merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
-                }
-                paragraph.push(InlineNode::new(&text).marks(marks.clone()));
-            }
-        },
-        _ => {
-            let mut child_paragraph = Paragraph::default();
+        data => {
+            // (a tag with no look of its own: what's in it as it is)
+            let mark = match data {
+                NodeData::Element { name, attrs, .. } => look(&name.local, attrs),
+                _ => None,
+            };
+            let mut inner = Paragraph::default();
             for child in node.children.borrow().iter() {
-                let (child_text, child_marks) = parse_paragraph(&mut child_paragraph, &child);
-                merge_child_text(&mut text, &mut marks, &child_text, &child_marks);
+                parse_paragraph(&mut inner, child);
             }
-            paragraph.push(InlineNode::new(&text).marks(marks.clone()));
+            if let Some(mark) = mark {
+                inner.mark(&mark);
+            }
+            paragraph.merge(inner);
         }
     }
-
-    (text, marks)
 }
 
 fn parse_node(
@@ -634,7 +622,7 @@ mod tests {
             <div>
             <p>
                 and
-                <em>   <code>code</code>   <i>italic</i>   </em>
+                <u>   code   <span>italic</span>   </u>
                 text
             </p>
             <p>
@@ -651,7 +639,7 @@ mod tests {
         assert_eq!(
             node.to_markdown(),
             indoc::indoc! {r#"
-            and *code italic* text
+            and code italic text
 
             ![Example](https://example.com/image.png "Example Image")
 

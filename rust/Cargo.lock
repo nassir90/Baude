@@ -1062,6 +1062,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-children"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "baude-clears"
 version = "0.1.0"
 
@@ -1069,11 +1076,13 @@ version = "0.1.0"
 name = "baude-daemon"
 version = "0.1.0"
 dependencies = [
+ "baude-children",
  "baude-git",
  "baude-kube",
  "baude-mcp",
  "baude-providers",
  "baude-telemetry",
+ "client-core",
  "daemon-core",
  "serde_json",
  "tempfile",
@@ -1287,6 +1296,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "sherpa-onnx",
+ "tempfile",
  "tokio",
  "ureq 3.6.0",
  "webrtc",
@@ -1955,6 +1965,7 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "baude-bundled-themes",
+ "baude-children",
  "baude-clears",
  "baude-mcp",
  "baude-notesync",
@@ -1965,6 +1976,7 @@ dependencies = [
  "baude-toolnames",
  "baude-units",
  "baude-wire",
+ "block2 0.6.2",
  "cbc 0.1.2",
  "crc32fast",
  "csv",
@@ -1983,6 +1995,7 @@ dependencies = [
  "lsp-types",
  "markup5ever_rcdom",
  "md-5 0.10.6",
+ "memmap2",
  "mime_guess",
  "notify 9.0.0",
  "notify-debouncer-mini",
@@ -2739,6 +2752,7 @@ dependencies = [
  "base64 0.22.1",
  "baude-accounts",
  "baude-bundled-themes",
+ "baude-children",
  "baude-clears",
  "baude-glossary",
  "baude-mcp",
@@ -2790,6 +2804,7 @@ dependencies = [
  "url",
  "uuid",
  "which 6.0.3",
+ "windows-sys 0.61.2",
  "zip 2.6.1",
 ]
 
@@ -3084,6 +3099,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -3868,6 +3884,7 @@ dependencies = [
  "allsorts",
  "anyhow",
  "baude-bundled-themes",
+ "baude-children",
  "baude-scene",
  "baude-theme",
  "baude-voice",
@@ -3875,6 +3892,7 @@ dependencies = [
  "client-core",
  "core-foundation",
  "core-foundation-sys",
+ "dispatch2",
  "env_logger",
  "fontdb 0.23.0",
  "futures",
@@ -3886,6 +3904,7 @@ dependencies = [
  "image",
  "include_dir",
  "jiff 0.2.46",
+ "libc",
  "mp4",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -5385,6 +5404,7 @@ dependencies = [
  "tree-sitter-json",
  "unicode-segmentation",
  "uuid",
+ "windows-sys 0.61.2",
  "zed-sum-tree",
 ]
 
@@ -10651,6 +10671,7 @@ dependencies = [
 name = "record"
 version = "0.1.0"
 dependencies = [
+ "baude-children",
  "baude-nouns",
  "baude-scene",
  "baude-theme",
@@ -10666,7 +10687,9 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "regex",
+ "rusqlite",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

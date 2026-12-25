@@ -134,6 +134,7 @@ pub fn render(
                 Mark::of(&status),
                 chat.subagents.blocks().to_vec(),
                 index,
+                id,
             )
         });
         (folded, chat.agents_finished, detail)
@@ -144,7 +145,7 @@ pub fn render(
             .into_any_element();
     };
     lists::refold_at(shell, folded.due, cx);
-    let moving = shell.side.lists.progress(Page::Subagents);
+    let moving = shell.side.lists.progress(Page::Subagents, cx.reduce_motion());
     if moving.is_some() {
         window.request_animation_frame();
     }
@@ -178,7 +179,7 @@ pub fn render(
         }
         page
     };
-    let Some((title, info, mark, transcript, index)) = detail else {
+    let Some((title, info, mark, transcript, index, id)) = detail else {
         if let Some((m, t)) = moving
             && !m.opening
         {
@@ -201,12 +202,21 @@ pub fn render(
             .into_any_element();
     };
     // its page: its row as its header, its chat in the inset
-    let header = widgets::detail_header(
+    let item = lists::chat_item(shell);
+    let to_pane = item.clone().map(|chat| {
+        let call = id.clone();
+        let task = shell.side.lists.chats.get(&chat).and_then(|c| Some(c.work.agent(&id)?.task_id.clone())).filter(|t| !t.is_empty());
+        lists::icon_button("agent-pane", "adwaita/view-grid-symbolic.svg", say("side_panel.open_in_pane", &[]), &theme)
+            .on_click(cx.listener(move |this, _, window, cx| this.agent_to_pane(chat.clone(), call.clone(), task.clone(), window, cx)))
+            .into_any_element()
+    });
+    let header = widgets::detail_header_with(
         "agent-back",
         client_core::side_panel::BackTo::Subagents,
         Some(lists::mark(mark, &theme)),
         title,
         (!info.is_empty()).then_some(info),
+        to_pane,
         metrics,
         &theme,
         cx.listener(move |this, _, _, cx| {
@@ -230,6 +240,19 @@ pub fn render(
             700.,
         );
     }
+    let Some(item) = item else {
+        return div().into_any_element();
+    };
+    let whose = lists::Whose::Agent(id);
+    let mut talk = lists::thread(shell, &item, &whose, cx);
+    if let Some(words) = lists::scene_values(&scene, "find:").first()
+        && !transcript.is_empty()
+        && lists::with(shell, cx, |chat, _, _| chat.scened.insert("find".into())) == Some(true)
+    {
+        let find = lists::find_in(shell, &item, &whose, &talk, window, cx);
+        find.update(cx, |find, cx| find.look_for(words, window, cx));
+        talk.find = Some(find);
+    }
     let blocks = lists::transcript_blocks(
         shell,
         &transcript,
@@ -237,6 +260,8 @@ pub fn render(
         // (the panel's, less its sides, the inset's right gap and its edges)
         shell.panel_width_now() - 16. - 6. - 2.,
         metrics,
+        talk.find.as_ref().map(|find| (find, &talk.scroll)),
+        None,
         window,
         cx,
     );
@@ -248,11 +273,17 @@ pub fn render(
                 .flex_1()
                 .mt(px(6.))
                 .mr(px(6.))
+                .min_h_0()
+                .track_focus(&talk.focus)
+                .children(talk.find)
                 .child(
                     div()
                         .id("agent-transcript")
-                        .size_full()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
                         .overflow_y_scroll()
+                        .track_scroll(&talk.scroll)
                         .py(px(12.))
                         .children(blocks),
                 ),

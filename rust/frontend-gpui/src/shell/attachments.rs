@@ -1,12 +1,20 @@
 //! What's attached to the message being written:
 //! its chips over the box (an image's thumbnail, a PDF's icon and name, each with ✕), filled by the box's + (a file
 //! dialog), by pasting an image or files, and by dropping files on the box. Sent with the message (Shell::send). A file
-//! that isn't an image or a PDF goes as its path, put in what's written. What a file is made into (an image scaled to
-//! what the API takes) is client-core's (attach.rs).
+//! that isn't an image or a PDF the model reads, of any size, goes to the chat's host as a file (client_core::filesend),
+//! its chip saying how much of it is there. What a file is made into (an image scaled to what the API takes) is
+//! client-core's (attach.rs).
 
 use std::{path::PathBuf, sync::Arc};
 
-use client_core::{attach::Picked, copy::say, inboxask::Attachment, state::HostItem};
+use client_core::{
+    attach::Picked,
+    copy::say,
+    filesend::{GivenFile, Progress},
+    inboxask::Attachment,
+    resend::Attached,
+    state::HostItem,
+};
 use gpui::{
     AnyElement, ClipboardEntry, Context, InteractiveElement, IntoElement, ParentElement, PathPromptOptions, SharedString,
     StatefulInteractiveElement, Styled, Window, div, px,
@@ -22,34 +30,89 @@ use super::{
 /// A picture's thumbnail fits in this square.
 const THUMB: f32 = 48.;
 
-/// One thing attached, its bytes shared with the large view.
+/// One thing attached.
 #[derive(Clone)]
 pub(super) struct Held {
     /// Which one it is: what a send took off, and what ✕ removes (an index goes stale as others come and go).
     pub(super) id: u64,
-    name: String,
-    media_type: String,
-    data: Arc<[u8]>,
+    what: What,
+}
+
+#[derive(Clone)]
+enum What {
+    /// In the message itself, its bytes shared with the large view.
+    Inline { name: String, media_type: String, data: Arc<client_core::encoded::Encoded> },
+    /// Sent to the chat's host as a file, read from where it is as it goes.
+    File(GivenFile, Progress),
 }
 
 impl Held {
-    pub(super) fn of(attachment: Attachment) -> Self {
+    pub(super) fn of(attached: Attached) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        Held { id, name: attachment.name, media_type: attachment.media_type, data: attachment.data.into() }
+        let what = match attached {
+            Attached::Inline(a) => What::Inline { name: a.name, media_type: a.media_type, data: Arc::new(a.data.into()) },
+            Attached::File(file) => What::File(file, Progress::default()),
+        };
+        Held { id, what }
     }
 
-    pub(super) fn attachment(&self) -> Attachment {
-        Attachment { name: self.name.clone(), media_type: self.media_type.clone(), data: self.data.to_vec() }
+    pub(super) fn attached(&self) -> Attached {
+        match &self.what {
+            What::Inline { .. } => Attached::Inline(self.inline().expect("inline")),
+            What::File(file, _) => Attached::File(file.clone()),
+        }
     }
 
-    fn shown(&self) -> Shown {
-        Shown { data: self.data.clone(), name: self.name.clone(), ..Default::default() }
+    /// As it goes in the message itself, if it does.
+    pub(super) fn inline(&self) -> Option<Attachment> {
+        match &self.what {
+            What::Inline { name, media_type, data } => Some(Attachment { name: name.clone(), media_type: media_type.clone(), data: data.to_vec() }),
+            What::File(..) => None,
+        }
     }
 
-    fn picture(&self) -> bool {
-        self.media_type != "application/pdf"
+    /// As its chat's host is sent it, if it's a file, and how much of it is there.
+    pub(super) fn file(&self) -> Option<(GivenFile, Progress)> {
+        match &self.what {
+            What::Inline { .. } => None,
+            What::File(file, done) => Some((file.clone(), done.clone())),
+        }
     }
+
+    fn name(&self) -> &str {
+        match &self.what {
+            What::Inline { name, .. } => name,
+            What::File(file, _) => &file.name,
+        }
+    }
+
+    /// A picture's, as the large view has it.
+    fn picture(&self) -> Option<Shown> {
+        match &self.what {
+            What::Inline { name, media_type, data } if media_type != "application/pdf" => Some(Shown { data: data.clone(), name: name.clone(), ..Default::default() }),
+            _ => None,
+        }
+    }
+}
+
+/// A file on its way to its chat's host with a message, under it: its chip, a line along its foot for how much is there.
+pub(super) fn going_chip(file: &GivenFile, done: &Progress, cx: &gpui::App) -> AnyElement {
+    let (theme, done) = (cx.theme(), done.get().min(file.size));
+    let said = client_core::filesend::progress_said(&middle(&file.name, 40), done, file.size);
+    let part = if file.size == 0 { 1. } else { done as f32 / file.size as f32 };
+    div()
+        .relative()
+        .overflow_hidden()
+        .max_w_full()
+        .rounded(px(8.))
+        .bg(theme.foreground.opacity(0.06))
+        .child(row().gap(px(6.)).pl(px(6.)).pr(px(10.)).pt(px(4.)).pb(px(6.))
+            .child(tinted("adwaita/x-office-document-symbolic.svg", theme.foreground))
+            .child(div().min_w_0().child(said)))
+        .child(div().absolute().left_0().bottom_0().h(px(2.)).w_full().bg(theme.foreground.opacity(0.1)))
+        .child(div().absolute().left_0().bottom_0().h(px(2.)).w(gpui::relative(part)).bg(theme.primary))
+        .into_any_element()
 }
 
 /// Whose box a tray is: a chat's (the open one, or None: a new chat's), or an Inbox ask's box (its host's, its id),
@@ -87,8 +150,8 @@ impl Shell {
         let mut png = Vec::new();
         let _ = image::DynamicImage::ImageRgba8(picture).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png);
         let held = self.ask_attachments.entry(ask).or_default();
-        held.push(Held::of(Attachment { name: "mockup.png".into(), media_type: "image/png".into(), data: png }));
-        held.push(Held::of(Attachment { name: "release-checklist.pdf".into(), media_type: "application/pdf".into(), data: b"%PDF-1.4\n%scene\n".to_vec() }));
+        held.push(Held::of(Attached::Inline(Attachment { name: "mockup.png".into(), media_type: "image/png".into(), data: png })));
+        held.push(Held::of(Attached::Inline(Attachment { name: "release-checklist.pdf".into(), media_type: "application/pdf".into(), data: b"%PDF-1.4\n%scene\n".to_vec() })));
     }
 
     /// The box's +: files picked in a dialog, attached.
@@ -122,7 +185,7 @@ impl Shell {
         if paths.is_empty() {
             return;
         }
-        self.attach_with(tray, move || paths.iter().map(|p| Ok(client_core::attach::from_path(p))).collect(), cx);
+        self.attach_with(tray, move || paths.iter().map(|p| client_core::attach::from_path(p)).collect(), cx);
     }
 
     /// A paste into the box: files copied (in Finder) attached as dropped ones are, an image with no text beside it
@@ -187,44 +250,80 @@ impl Shell {
     }
 
     fn attach_picked(&mut self, tray: Tray, picked: Vec<Result<Picked, String>>, cx: &mut Context<Self>) {
-        // (the box a path's put in: the chat's, while its chat's still open; an ask's, while it's still there)
-        let input = match &tray {
-            Tray::Chat(chat) => (self.box_key() == *chat).then(|| self.composer.clone()),
-            Tray::Ask(ask) => self.inbox_inputs.writes.get(ask).cloned(),
-        };
         let mut paths = String::new();
         let mut over = false;
         for picked in picked {
-            match picked {
-                Ok(Picked::Attached(attachment)) => {
-                    let held = self.tray_held_mut(&tray);
-                    if held.len() < Attachment::MOST {
-                        held.push(Held::of(attachment));
-                    } else {
-                        over = true;
+            let attached = match picked {
+                Ok(Picked::Attached(attachment)) => Attached::Inline(attachment),
+                Ok(Picked::File(file)) => Attached::File(file),
+                // (a folder's never sent: its path's in what's written, for an agent on this machine alone)
+                Ok(Picked::Folder(path)) => {
+                    match self.away(&tray) {
+                        None => paths.push_str(&format!("{} ", path.display())),
+                        Some(host) => {
+                            let name = path.file_name().unwrap_or(path.as_os_str()).to_string_lossy().into_owned();
+                            self.failure = Some(say("attachments.folder", &[("name", name.into()), ("host", host.into())]));
+                        }
                     }
+                    continue;
                 }
-                // (a file that isn't one: its path in what's written, at the caret, while its chat's still open)
-                Ok(Picked::Path(path)) if input.is_some() => paths.push_str(&format!("{} ", path.display())),
-                Ok(Picked::Path(_)) => {}
-                Err(error) => self.failure = Some(error),
-            }
+                Err(error) => {
+                    self.failure = Some(error);
+                    continue;
+                }
+            };
+            let held = self.tray_held_mut(&tray);
+            if held.len() < Attachment::MOST { held.push(Held::of(attached)) } else { over = true }
         }
         if over {
             self.failure = Some(say("attachments.too_many", &[("most", (Attachment::MOST as i64).into())]));
         }
-        if !paths.is_empty()
-            && let Some(composer) = input
-        {
-            let _ = self.window.update(cx, |_, window, cx| {
-                composer.update(cx, |input, cx| input.insert(paths, window, cx));
-            });
-        }
+        if !paths.is_empty() { self.write_paths(&tray, paths, cx); }
         cx.notify();
     }
 
+    /// Paths put in a box: at its caret, or, its chat no longer the open one, after its draft.
+    fn write_paths(&mut self, tray: &Tray, paths: String, cx: &mut Context<Self>) {
+        let input = match tray {
+            Tray::Chat(chat) if self.box_key() == *chat => Some(self.composer.clone()),
+            Tray::Chat(Some(chat)) => {
+                let draft = self.drafts.get(chat).map(|t| t.to_string()).unwrap_or_default();
+                self.drafts.insert(chat.clone(), super::outgoing::after(&draft, &paths).into());
+                None
+            }
+            Tray::Chat(None) => None,
+            Tray::Ask(ask) => self.inbox_inputs.writes.get(ask).cloned(),
+        };
+        let Some(input) = input else { return };
+        let _ = self.window.update(cx, |_, window, cx| input.update(cx, |input, cx| input.insert(paths, window, cx)));
+    }
+
+    /// The name of the host a box's chat is on, if it isn't this machine.
+    fn away(&self, tray: &Tray) -> Option<String> {
+        let host = match tray {
+            Tray::Chat(Some(item)) | Tray::Ask(item) => item.host.clone(),
+            Tray::Chat(None) => self.host_for_new()?,
+        };
+        let here = self.network.read(|app| app.hosts.remotes.get(&host).is_some_and(|r| r.is_local()));
+        (!here).then(|| self.new_host_name(&host))
+    }
+
+    /// ✕ on a chip: what its host has of a file already sent some of is let go of there.
+    fn detach(&mut self, tray: &Tray, id: u64) {
+        let gone: Vec<_> = self.tray_held_mut(tray).extract_if(.., |h| h.id == id).collect();
+        let chat = match tray {
+            Tray::Chat(chat) => chat.clone(),
+            Tray::Ask(ask) => self.asking(ask),
+        };
+        let Some(chat) = chat else { return };
+        for (file, _) in gone.iter().filter_map(Held::file).filter(|(_, done)| done.get() > 0) {
+            let (network, chat) = (self.network.clone(), chat.clone());
+            self.runtime.spawn(async move { network.drop_file(&chat, &file).await });
+        }
+    }
+
     /// The chips over the box, while anything's attached: an image's thumbnail (clicked, the large view stepping
-    /// through what's attached), a PDF's icon and name; each with ✕.
+    /// through what's attached), a document's icon and name, a file's size too; each with ✕.
     pub(super) fn attach_strip(&self, card_radius: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.attach_strip_of(&Tray::Chat(self.box_key()), card_radius, cx)
     }
@@ -237,7 +336,7 @@ impl Shell {
             Tray::Ask(ask) => format!("ask-{}-{}", ask.host, ask.id),
         };
         let theme = cx.theme().clone();
-        let pictures: Vec<Shown> = held.iter().filter(|h| h.picture()).map(Held::shown).collect();
+        let pictures: Vec<Shown> = held.iter().filter_map(Held::picture).collect();
         let shell = cx.entity().downgrade();
         let chips = held.iter().enumerate().map(|(at, h)| {
             let id = h.id;
@@ -257,16 +356,15 @@ impl Shell {
                 // (the box keeps the keyboard: Space, Enter and Escape are its own while it's dictated into)
                 .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.tray_held_mut(&tray).retain(|h| h.id != id);
+                    this.detach(&tray, id);
                     cx.notify();
                 }));
-            let name: SharedString = h.name.clone().into();
+            let name: SharedString = h.name().to_owned().into();
             let chip = row().id(SharedString::from(format!("attach-chip-{ids}-{at}"))).gap(px(4.)).flex_shrink_0();
-            if h.picture() {
+            if let Some(me) = h.picture() {
                 // (.attach-chip.image: no plate, the thumbnail fitted in 48 px, rounded)
-                let (w, h_) = super::lightbox::dims(&h.data);
+                let (w, h_) = super::lightbox::dims(&me.data);
                 let scale = (THUMB / w).min(THUMB / h_);
-                let me = h.shown();
                 let thumb = div()
                     .id(SharedString::from(format!("attach-thumb-{ids}-{at}")))
                     .w(px(w * scale))
@@ -288,7 +386,11 @@ impl Shell {
                     .bg(theme.foreground.opacity(0.06))
                     .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(name.clone()).build(window, cx))
                     .child(tinted("adwaita/x-office-document-symbolic.svg", theme.foreground))
-                    .child(div().child(middle(&h.name, 22)))
+                    .child(div().child(middle(h.name(), 22)))
+                    .children(h.file().map(|(file, _)| {
+                        let size = client_core::size::said(Some(file.size as f64), client_core::size::Bytes::Decimal);
+                        div().text_color(theme.muted_foreground).child(size)
+                    }))
                     .child(remove)
                     .into_any_element()
             }

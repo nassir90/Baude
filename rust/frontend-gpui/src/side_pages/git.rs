@@ -69,7 +69,7 @@ struct State {
     toasts: Vec<(String, Instant)>,
     scene: Option<Vec<String>>,
     /// Authors' pictures' files (None: not kept, till more's read).
-    pictures: std::collections::HashMap<String, Option<Arc<[u8]>>>,
+    pictures: std::collections::HashMap<String, Option<Arc<client_core::encoded::Encoded>>>,
 }
 
 impl Default for State {
@@ -529,7 +529,7 @@ fn render(page: &mut GitPage, skin: &Rc<Skin>, metrics: Metrics, window: &mut Wi
     }
     let body = match state.view.shown {
         Shown::List => workbench(page, &look, window, cx),
-        Shown::Missing => missing_page(state, &look.theme, cx),
+        Shown::Missing => missing_page(state, cx),
     };
     let theme = &look.theme;
     let toast = toast.map(|t| {
@@ -654,7 +654,7 @@ fn autofix(page: &mut GitPage, cx: &mut Context<GitPage>) -> Option<AnyElement> 
 
 /// Someone's picture set into the page (shaded_picture): their picture if it's read, else their initials on
 /// Adw.Avatar's colour; round, with GTK's picture shade over it (shaded).
-pub fn avatar(name: &str, picture: Option<Arc<[u8]>>, size_px: f32) -> AnyElement {
+pub fn avatar(name: &str, picture: Option<Arc<client_core::encoded::Encoded>>, size_px: f32) -> AnyElement {
     match picture {
         Some(picture) => faces::shaded(gpui::img(crate::picture::source_in(&picture, px(size_px))).size_full().rounded_full(), size_px),
         None => faces::initials(name, size_px),
@@ -717,12 +717,12 @@ fn faces_wide(co: usize, size_px: f32) -> f32 {
 }
 
 /// Someone's picture's file, if it's been read.
-fn picture(state: &mut State, email: &str) -> Option<Arc<[u8]>> {
+fn picture(state: &mut State, email: &str) -> Option<Arc<client_core::encoded::Encoded>> {
     let email = email.to_lowercase();
     if let Some(p) = state.pictures.get(&email) {
         return p.clone();
     }
-    let data = core::avatars::picture_of(&email).map(|p| Arc::from(p.as_slice()));
+    let data = core::avatars::picture_of(&email).map(|p| Arc::new(p.to_vec().into()));
     state.pictures.insert(email, data.clone());
     data
 }
@@ -747,46 +747,21 @@ fn read_pictures(page: &mut GitPage, cx: &mut Context<GitPage>) {
     .detach();
 }
 
-fn missing_page(state: &mut State, theme: &Theme, cx: &mut Context<GitPage>) -> AnyElement {
-    let dep = state.view.page.as_ref().and_then(|p| p.missing.as_ref());
-    let name = dep
-        .map(|d| d.name.as_str())
-        .filter(|n| !n.is_empty())
-        .unwrap_or("Git")
-        .to_owned();
-    let fix = dep
-        .and_then(|d| d.fix.as_ref())
-        .and_then(Option::as_deref)
-        .unwrap_or("")
-        .to_owned();
-    column()
-        .size_full()
-        .items_center()
-        .justify_center()
-        .gap(px(10.))
-        .px(px(24.))
-        .child(
-            icon("adwaita/package-x-generic-symbolic.svg")
-                .size(px(32.))
-                .text_color(theme.muted_foreground),
-        )
-        .child(
-            div()
-                .text_size(px(20.))
-                .font_weight(FontWeight::BOLD)
-                .child(say("deps.not_installed", &[("dep", name.as_str().into())])),
-        )
-        .when(!fix.is_empty(), |el| {
-            el.child(div().font_family(theme.mono_font_family.clone()).child(fix))
-        })
-        .child(
-            gpui_kit::button::Button::new("git-again")
-                .label(say("common.try_again", &[]))
-                .on_click(cx.listener(|page, _, _, cx| {
-                    let asks = page.state.view.load(false, None);
-                    send(page, asks, cx);
-                    cx.notify();
-                })),
-        )
-        .into_any_element()
+fn missing_page(state: &State, cx: &mut Context<GitPage>) -> AnyElement {
+    let Some(dep) = state.view.page.as_ref().and_then(|p| p.missing.as_ref()) else { return div().into_any_element() };
+    crate::missing::missing(
+        dep,
+        "git.title",
+        cx.listener(|page, _, _, cx| {
+            page.state.view.toasts.push(say("deps.copied_try_again", &[]));
+            cx.notify();
+        }),
+        cx.listener(|page, _, _, cx| {
+            let asks = page.state.view.load(false, None);
+            send(page, asks, cx);
+            cx.notify();
+        }),
+        cx,
+    )
+    .into_any_element()
 }

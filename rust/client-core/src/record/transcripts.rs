@@ -15,7 +15,10 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
-use crate::copy::say;
+use crate::{
+    copy::say,
+    history::{CompactMeta, CompactState, Compaction},
+};
 
 /// What a chat says, as Record shows it.
 #[derive(Clone, Debug, PartialEq)]
@@ -32,12 +35,8 @@ pub enum Said {
         failed: bool,
         id: Option<String>,
     },
-    /// Where it was compacted, and the summary written, once read.
-    Compact {
-        text: String,
-        summary: Option<String>,
-        id: Option<String>,
-    },
+    /// Where it was compacted, its summary with it once read.
+    Compact { compaction: Compaction, id: Option<String> },
 }
 
 impl Said {
@@ -46,8 +45,17 @@ impl Said {
             Said::User { text, .. }
             | Said::Assistant { text, .. }
             | Said::Start { text, .. }
-            | Said::Note { text, .. }
-            | Said::Compact { text, .. } => text,
+            | Said::Note { text, .. } => text,
+            // (its line's Baude's own words)
+            Said::Compact { .. } => "",
+        }
+    }
+
+    /// The words a passage selected in it is from: a compaction's are its summary's, not its line's.
+    pub fn passages(&self) -> &str {
+        match self {
+            Said::Compact { compaction, .. } => compaction.summary.as_deref().unwrap_or_default(),
+            said => said.text(),
         }
     }
 
@@ -87,19 +95,6 @@ struct TranscriptMessage {
     id: Option<String>,
     #[serde(default)]
     content: Option<MessageContent>,
-}
-
-/// Metadata attached to a Claude Code `compact_boundary` record.
-#[derive(Default, Deserialize)]
-pub struct CompactMeta {
-    #[serde(default, alias = "preTokens")]
-    pub pre_tokens: Option<u64>,
-    #[serde(default, alias = "postTokens")]
-    pub post_tokens: Option<u64>,
-    #[serde(default, alias = "durationMs")]
-    pub duration_ms: Option<f64>,
-    #[serde(default)]
-    pub trigger: Option<String>,
 }
 
 #[derive(Default, Deserialize)]
@@ -197,6 +192,15 @@ fn text_of(content: Option<&MessageContent>) -> String {
     }
 }
 
+/// What's written, whole (a summary's: its reminders read by history::summary_tools).
+fn raw_text(content: Option<&MessageContent>) -> String {
+    match content {
+        Some(MessageContent::Text(s)) => s.clone(),
+        Some(MessageContent::Blocks(blocks)) => blocks.iter().filter(|b| b.kind == "text").filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n\n"),
+        _ => String::new(),
+    }
+}
+
 fn is_noise(text: &str) -> bool {
     let s = text.trim_start();
     s.is_empty()
@@ -283,32 +287,6 @@ pub fn task_note(text: &str) -> Option<(String, bool)> {
     ))
 }
 
-/// What a compaction did, as its marker says it: "Conversation compacted automatically · 167k tokens of context → 18k".
-pub fn compact_text(meta: &CompactMeta) -> String {
-    let mut parts = vec![match meta.trigger.as_deref() {
-        Some("auto") => say("compaction.compacted_auto", &[]),
-        Some("manual") => say("compaction.compacted_manual", &[]),
-        _ => say("compaction.compacted", &[]),
-    }];
-    if let Some(pre) = meta.pre_tokens.filter(|p| *p > 0) {
-        let pre = crate::chat::fmt_tokens(pre);
-        parts.push(match meta.post_tokens.filter(|p| *p > 0) {
-            Some(post) => say(
-                "compaction.tokens_before_after",
-                &[
-                    ("pre", pre.as_str().into()),
-                    ("post", crate::chat::fmt_tokens(post).as_str().into()),
-                ],
-            ),
-            None => say("compaction.tokens_before", &[("pre", pre.as_str().into())]),
-        });
-    }
-    if let Some(ms) = meta.duration_ms.filter(|t| *t >= 1000.0) {
-        parts.push(crate::when::span(ms / 1000.0));
-    }
-    parts.join(" · ")
-}
-
 /// Reads a chat's records as they come (a chat followed live: its file read on from where it was).
 #[derive(Default)]
 pub struct Reader {
@@ -385,23 +363,23 @@ impl Reader {
                 && d.is_sidechain != Some(true)
             {
                 let meta = d.compact_metadata.unwrap_or_default();
-                self.items.push(Said::Compact {
-                    text: compact_text(&meta),
-                    summary: None,
-                    id: uuid,
-                });
+                self.items.push(Said::Compact { compaction: Compaction { meta, ..Compaction::default() }, id: uuid });
                 continue;
             }
             let msg = d.message;
-            if d.is_compact_summary == Some(true) {
-                if let Some(Said::Compact { summary, .. }) = self
-                    .items
-                    .iter_mut()
-                    .rev()
-                    .find(|i| matches!(i, Said::Compact { .. }))
-                    && summary.is_none()
-                {
-                    *summary = Some(text_of(msg.as_ref().and_then(|m| m.content.as_ref())));
+            if d.is_compact_summary == Some(true) && d.is_sidechain != Some(true) {
+                let (said, used) = crate::history::summary_tools(&raw_text(msg.as_ref().and_then(|m| m.content.as_ref())));
+                let mark = self.items.iter_mut().rev().find_map(|i| match i {
+                    Said::Compact { compaction, .. } => Some(compaction),
+                    _ => None,
+                });
+                match mark {
+                    Some(compaction) if compaction.summary.is_none() => (compaction.summary, compaction.tools) = (Some(said), used),
+                    // (where it happened isn't in it: alone)
+                    _ => self.items.push(Said::Compact {
+                        compaction: Compaction { state: CompactState::Unmarked, summary: Some(said), tools: used, ..Compaction::default() },
+                        id: uuid,
+                    }),
                 }
                 continue;
             }
@@ -475,12 +453,16 @@ pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
             Said::Start { text, .. } => format!("**Started with:**\n\n{text}"),
             Said::Assistant { text, .. } => format!("**Claude:**\n\n{text}"),
             Said::Note { .. } => continue,
-            Said::Compact { text, summary, .. } => match summary {
-                Some(s) if !s.is_empty() => {
-                    format!("*{text}*\n\n**Summary of the earlier conversation:**\n\n{s}")
+            Said::Compact { compaction, .. } => {
+                let text = compaction.line();
+                match &compaction.summary {
+                    Some(s) if text.is_empty() => format!("**Summary of the earlier conversation:**\n\n{s}"),
+                    Some(s) if !s.is_empty() => {
+                        format!("*{text}*\n\n**Summary of the earlier conversation:**\n\n{s}")
+                    }
+                    _ => format!("*{text}*"),
                 }
-                _ => format!("*{text}*"),
-            },
+            }
         });
     }
     parts.join("\n\n")
@@ -985,6 +967,41 @@ mod tests {
         );
         r.take([r#"{"type":"last-prompt","rewound":true,"leafUuid":"a3"}"#].into_iter());
         assert_eq!(r.items.len(), 2);
+    }
+
+    #[test]
+    fn a_compactions_summary_is_kept_under_its_mark_and_alone_without_one() {
+        let summary = |uuid: &str, words: &str| {
+            format!(r#"{{"type":"user","uuid":"{uuid}","isCompactSummary":true,"message":{{"content":"{words}"}}}}"#)
+        };
+        let mark = r#"{"type":"system","subtype":"compact_boundary","uuid":"c1","compactMetadata":{"trigger":"auto","preTokens":167000,"postTokens":18000}}"#;
+        let (first, second) = (summary("s1", "We painted the shed."), summary("s2", "We planted the beans."));
+        let mut r = Reader::default();
+        // (a subagent's own, in the same file: not this chat's)
+        let aside = summary("s0", "Counted the pots.").replacen('{', r#"{"isSidechain":true,"#, 1);
+        r.take([aside.as_str(), mark, first.as_str(), second.as_str()].into_iter());
+        assert_eq!(r.items.len(), 2);
+        let Said::Compact { compaction, id } = &r.items[0] else { panic!("expected a compaction") };
+        let text = compaction.line();
+        assert!(text.contains("167k") && !text.contains("shed"), "{text}");
+        assert_eq!((compaction.summary.as_deref(), id.as_deref()), (Some("We painted the shed."), Some("c1")));
+        assert_eq!(r.items[0].passages(), "We painted the shed.");
+        // (a second summary with no mark of its own: never in place of the first's)
+        assert!(matches!(&r.items[1], Said::Compact { compaction, .. }
+            if compaction.line().is_empty() && compaction.summary.as_deref() == Some("We planted the beans.")));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_lone_summary_is_copied_as_one_without_its_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.jsonl");
+        let lines = [
+            r#"{"type":"user","uuid":"s1","isCompactSummary":true,"message":{"content":"We painted the shed.\n<system-reminder><tools-used-before-summary>Bash, Read</tools-used-before-summary></system-reminder>"}}"#,
+            r#"{"type":"user","uuid":"u1","message":{"content":"And the fence?"}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(chat_text(&path, "Garden", "/sample"), "# Garden\n\n/sample\n\n**Summary of the earlier conversation:**\n\nWe painted the shed.\n\n**You:**\n\nAnd the fence?");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

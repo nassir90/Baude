@@ -3,62 +3,12 @@
 //! and the box as it was; sending makes the revert (claude's rewind_conversation, its turn stopped if it's running),
 //! what's sent waiting in the outbox (outgoing.rs) till the chat's cut back.
 
-use std::{rc::Rc, time::{Duration, Instant}};
+use std::{rc::Rc, time::Duration};
 
 use client_core::{copy::say, state::HostItem};
 use gpui::{Context, Window};
 
 use super::Shell;
-
-/// Keep the current opacity when the pointer reverses direction. GPUI
-/// owns this state only while the corresponding message row is rendered.
-#[derive(Default)]
-pub(super) struct HoverFade {
-    pub over: bool,
-    from: f32,
-    start: Option<Instant>,
-}
-
-impl HoverFade {
-    const DURATION: Duration = Duration::from_millis(150);
-
-    pub fn sample(&self, now: Instant, reduced: bool) -> (f32, bool) {
-        let target = if self.over { 1. } else { 0. };
-        if !reduced && let Some(start) = self.start {
-            let elapsed = now.saturating_duration_since(start);
-            if elapsed < Self::DURATION && self.from != target {
-                let left = 1. - elapsed.as_secs_f32() / Self::DURATION.as_secs_f32();
-                return (target + (self.from - target) * left * left, true);
-            }
-        }
-        (target, false)
-    }
-
-    pub fn set(&mut self, over: bool, now: Instant, reduced: bool) {
-        if self.over != over {
-            self.from = self.sample(now, reduced).0;
-            self.start = (!reduced).then_some(now);
-            self.over = over;
-        }
-    }
-}
-
-#[test]
-fn revert_hover_eases_reverses_and_stops() {
-    let start = Instant::now();
-    let mut fade = HoverFade::default();
-    assert_eq!(fade.sample(start, false), (0., false));
-    fade.set(true, start, false);
-    let half = start + Duration::from_millis(75);
-    assert_eq!(fade.sample(half, false), (0.75, true));
-    assert_eq!(fade.sample(start + HoverFade::DURATION, false), (1., false));
-    fade.set(false, half, false);
-    assert_eq!(fade.sample(half, false), (0.75, true));
-    assert_eq!(fade.sample(half + Duration::from_millis(75), false), (0.1875, true));
-    assert_eq!(fade.sample(half + HoverFade::DURATION, false), (0., false));
-    fade.set(true, half, true);
-    assert_eq!(fade.sample(half, true), (1., false));
-}
 
 /// A revert not sent yet: from which of the shown blocks it hides, the message's uuid, its chat, and the box's text
 /// before it (Esc's).
@@ -93,7 +43,7 @@ impl Shell {
         self.reverting = Some(Reverting { uuid: uuid.into(), chat, draft, well, asked: false });
         let composer = self.composer.clone();
         composer.update(cx, |input, cx| {
-            input.set_value(text, window, cx);
+            frontend_gpui::message_box::put_back(input, &text, window, cx);
             input.focus(window, cx);
         });
         self.list.remeasure();
@@ -127,22 +77,17 @@ impl Shell {
             return true;
         }
         let (chat, uuid, well) = (rev.chat.clone(), rev.uuid.clone(), rev.well);
-        let Some(client) = self.network.client(&chat.host) else {
+        if self.network.client(&chat.host).is_none() {
             self.failure = Some(say("chat_turns.couldnt_revert", &[("why", say("chat_tile.host_away", &[("host", chat.host.as_str().into())]).into())]));
             cx.notify();
             return false;
-        };
+        }
         // Offline attempts must leave Escape and retry available. Each new
         // preview owns a distinct Rc, even when revisiting the same message.
         rev.asked = true;
         self.cutting.push((chat.clone(), uuid.clone()));
-        let (id, target) = (chat.id.clone(), uuid.to_string());
-        let task = self.runtime.spawn(async move {
-            client
-                .control(&id, &client_core::chat::ControlRequest::RewindConversation { target_message_uuid: target, interrupt_if_running: true })
-                .await
-                .map_err(|e| e.to_string())
-        });
+        let (network, to, target) = (self.network.clone(), chat.clone(), uuid.to_string());
+        let task = self.runtime.spawn(async move { client_core::revert::rewind(&network, &to, &target).await });
         cx.spawn(async move |weak, cx| {
             let asked = task.await.unwrap_or_else(|e| Err(e.to_string()));
             // (said, and the revert left waiting: Esc puts it back, sending asks again; its chat left since, only said)
@@ -157,7 +102,7 @@ impl Shell {
                         true
                     });
                     if shown != Some(true) { this.toast(why, cx); }
-                    this.give_back_waiting(&chat, cx);
+                    this.give_back_waiting(&client_core::outbox::To::Chat(chat.clone()), cx);
                     cx.notify();
                 });
             };

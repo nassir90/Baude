@@ -181,13 +181,13 @@ fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx
 
 /// Keep the same action order in a call and in a standalone prompt, wrapping
 /// whole buttons first and shortening a label only when it cannot fit alone.
-fn ask_actions() -> gpui::Div {
+pub(super) fn ask_actions() -> gpui::Div {
     row().w_full().flex_wrap().gap(px(6.))
 }
 
 /// A permission ask's button: look Some(true) the one suggested, Some(false) the one that refuses, None a plain one;
 /// faint and still once the ask's answered.
-fn ask_button(
+pub(super) fn ask_button(
     id: String,
     word: String,
     look: Option<bool>,
@@ -277,12 +277,7 @@ pub(super) fn disclosure_head(
         let key = key.to_owned();
         head.on_children_prepainted(move |parts, _, _| super::disclosure_probe::laid_out(&key, parts))
     };
-    head.id(SharedString::from(id))
-        .gap(px(6.))
-        .cursor_pointer()
-        .child(icon(if open { "adwaita/pan-down-symbolic.svg" } else { "adwaita/pan-end-symbolic.svg" }).text_color(arrow))
-        .child(words)
-        .on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
+    frontend_gpui::chat_marks::disclosure(head, SharedString::from(id), open, arrow, words).on_click(move |_, _, cx| toggle(&shell, toggle_key.clone(), index, cx))
 }
 
 /// A run of calls folded into one line: "› 5 tool calls, 1 failed", a spinner after it while one
@@ -952,7 +947,7 @@ fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, on: gpui:
     let red = frontend_gpui::theme::token_or("diff.removed-line", colour([0xe5, 0x53, 0x4b]).opacity(0.22), cx);
     let green = frontend_gpui::theme::token_or("diff.added-line", colour([0x57, 0xab, 0x5a]).opacity(0.22), cx);
     let theme = cx.theme().clone();
-    let mut lines = column().w_full();
+    let mut lines = column();
     let colours = hunk.line_colours(lang, theme.mode.is_dark());
     for (n, (prefix, line, put_in)) in diff_rows(hunk).enumerate() {
         let bg = put_in.map(|put_in| if put_in { green } else { red });
@@ -966,7 +961,7 @@ fn diff_box(hunk: &tool_view::Hunk, lang: &str, key: &str, m: Metrics, on: gpui:
             div().w_full().px(px(8.)).when_some(bg, |d, bg| d.bg(bg)).when(bg.is_none(), |d| d.text_color(theme.muted_foreground)).child(words),
         );
     }
-    code_frame(key, lines.into_any_element(), hunk.put_in(), 0., m, on, cx)
+    code_frame(key, lines.into_any_element(), hunk.put_in(), 0., m, on, window, cx)
 }
 
 /// The box code's drawn in: its text with its highlights, Copy (copying `copied`) in its corner.
@@ -983,32 +978,30 @@ fn styled_box(
     // (selectable by the chat's own selection, as the Markdown around it: a part of an output copied as it's dragged
     // over, not only all of it by Copy)
     let inner = gpui_kit::text::SharedText::new(SharedString::from(format!("code-text:{key}")), text, highlights, window, cx);
-    code_frame(key, inner.into_any_element(), copied, 8., m, on, cx)
+    code_frame(key, inner.into_any_element(), copied, 8., m, on, window, cx)
 }
 
 /// The box code's drawn in, around inner (pad: its sides' room; a diff's rows run to its edges), Copy (copying
 /// `copied`) in its corner.
-fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics, on: gpui::Hsla, cx: &mut App) -> AnyElement {
+fn code_frame(key: &str, inner: AnyElement, copied: String, pad: f32, m: Metrics, on: gpui::Hsla, window: &mut Window, cx: &mut App) -> AnyElement {
     let theme = cx.theme().clone();
     // (by where it is, its call's and its part's, not its text: two boxes with the same text are two boxes)
     let key = frontend_gpui::ui::hash(key);
     let dim = theme.muted_foreground;
-    div()
-        .relative()
+    let id = SharedString::from(format!("code:{key:x}"));
+    let handle = window.use_keyed_state(gpui::ElementId::from((gpui::ElementId::from(id.clone()), "scroll")), cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
+    let on_box = div()
+        .id(id)
+        .max_h(px(m.code_max))
+        .overflow_y_scroll()
+        .rounded(px(m.code))
+        .bg(gpui_kit::text::code_shade(cx))
+        .py(px(8.))
+        .px(px(pad))
+        .font_family(theme.mono_font_family.clone())
+        .text_size(px(m.mono));
+    gpui_kit::inner_scroll::code_scroll(on_box, &handle, inner, window, cx)
         .w_full()
-        .child(
-            div()
-                .id(SharedString::from(format!("code:{key:x}")))
-                .max_h(px(m.code_max))
-                .overflow_y_scroll()
-                .rounded(px(m.code))
-                .bg(gpui_kit::text::code_shade(cx))
-                .py(px(8.))
-                .px(px(pad))
-                .font_family(theme.mono_font_family.clone())
-                .text_size(px(m.mono))
-                .child(inner),
-        )
         .child(
             gpui_kit::text::CodeCorner::new(
                 on,
@@ -1047,45 +1040,121 @@ fn picture(tool: &ToolCall, image: &ToolImage, n: usize, c: &Ctx, cx: &mut App) 
         .border_color(theme.border.opacity(0.5))
         .w(px(w * scale))
         .max_w_full()
-        .child(shaped(image, w / h));
+        .child(shaped(image, w / h, PICTURE_MAX_H));
     // (a click opens it large, flown out of here; right-click, its menu: lightbox.rs)
     super::lightbox::interactive(el, key, super::lightbox::shown_of(tool, image), c.shell.clone())
 }
 
 /// A picture as wide as what it's in, and as tall as its shape makes that (a narrow chat's smaller, never cut off).
-fn shaped(image: &ToolImage, shape: f32) -> impl IntoElement + use<> {
+fn shaped(image: &ToolImage, shape: f32, tall: f32) -> impl IntoElement + use<> {
     div().relative().w_full().child(div().w_full().aspect_ratio(shape))
-        .child(frontend_gpui::picture::thumbnail(&image.data, px(PICTURE_MAX_H)).absolute().inset_0().size_full())
+        .child(frontend_gpui::picture::thumbnail(&image.data, px(tall)).absolute().inset_0().size_full())
 }
 
 /// The pictures sent with a message: each as a tool's picture is drawn (at most PICTURE_MAX_H tall, the chat's width),
 /// in a row on your side. (Drawn simply for now; no large view on a click yet.)
 pub(super) fn sent_pictures(images: &[ToolImage], c: &Ctx, cx: &mut App) -> AnyElement {
-    let m = c.metrics;
-    let theme = cx.theme().clone();
-    let room = (m.chat_max * 0.86).max(40.);
-    div()
-        .flex()
-        .flex_wrap()
-        .justify_end()
-        .gap(px(8.))
-        .children(images.iter().enumerate().filter_map(|(n, image)| {
+    let room = (c.metrics.chat_max * 0.86).max(40.);
+    div().flex().flex_wrap().justify_end().gap(px(8.)).children(sent_each(images, room, PICTURE_MAX_H, c, cx)).into_any_element()
+}
+
+/// Pictures sent to the chat, each at most wide × tall, viewed large by a click.
+pub(super) fn sent_each(images: &[ToolImage], wide: f32, tall: f32, c: &Ctx, cx: &App) -> Vec<AnyElement> {
+    let edge = cx.theme().border.opacity(0.5);
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(n, image)| {
             let (w, h) = frontend_gpui::picture::size(&image.data)?;
             let (w, h) = (w.max(1) as f32, h.max(1) as f32);
-            let scale = (room / w).min(PICTURE_MAX_H / h).min(1.);
+            let scale = (wide / w).min(tall / h).min(1.);
             // (a click opens it large, among the chat's pictures in their order: lightbox.rs)
             let key = format!("sent:{:p}:{n}", std::sync::Arc::as_ptr(&image.data));
             let el = div()
                     .id(SharedString::from(key.clone()))
                     .rounded(px(4.))
                     .border_1()
-                    .border_color(theme.border.opacity(0.5))
+                    .border_color(edge)
                     .w(px(w * scale))
                     .max_w_full()
-                    .child(shaped(image, w / h));
+                    .child(shaped(image, w / h, tall));
             Some(super::lightbox::interactive(el, key, super::lightbox::shown_sent(image), c.shell.clone()))
-        }))
-        .into_any_element()
+        })
+        .collect()
+}
+
+impl Shell {
+    /// A chat's list with an open summary's heading pinned over its top as it's read (chat_marks::pinned). well: the
+    /// chat's; none: Meta's conversation.
+    pub(super) fn with_pinned(&self, list: AnyElement, well: Option<client_core::wells::WellId>, body: f32, cx: &gpui::Context<Self>) -> gpui::Div {
+        let shell = cx.entity().downgrade();
+        frontend_gpui::chat_marks::pinned(list, cx.theme().list, body, move |open, window, cx| {
+            let _ = shell.update(cx, |this, cx| {
+                // (a click in a tile makes it the active one: the heading's over the chat, which didn't hear it)
+                if let Some(well) = well {
+                    this.activate_well(well, true, window, cx);
+                }
+                match well {
+                    Some(well) => drop(this.with_well(well, |this| {
+                        this.collapse_room = None;
+                        let list = this.list.clone();
+                        this.fold_to_mark(open, &list);
+                    })),
+                    None => {
+                        let list = this.meta.list().clone();
+                        this.fold_to_mark(open, &list);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .flex_1()
+        .min_h_0()
+        .w_full()
+    }
+
+    /// The `summary:PX` scene: the chat's compaction's summary opened once it's read, the chat scrolled PX past its mark.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn summary_scene(past: f32, cx: &mut gpui::Context<Self>) {
+        cx.spawn(async move |weak, cx| {
+            let mut found = None;
+            for _ in 0..100 {
+                cx.background_executor().timer(std::time::Duration::from_millis(100)).await;
+                found = weak.update(cx, |this, cx| {
+                    let (index, key) = this.shown.iter().enumerate().find_map(|(i, b)| match b.as_ref() {
+                        client_core::history::ChatBlock::Compaction(c) => c.summary.is_some().then(|| (i, super::copied_text::compaction_key(c))),
+                        _ => None,
+                    })?;
+                    this.disclosed.insert((key, false));
+                    this.list.remeasure_items(index..index + 1);
+                    cx.notify();
+                    Some(index)
+                }).ok().flatten();
+                if found.is_some() {
+                    break;
+                }
+            }
+            let Some(index) = found else { return };
+            // (laid out open first)
+            cx.background_executor().timer(std::time::Duration::from_millis(500)).await;
+            let _ = weak.update(cx, |this, cx| {
+                this.list.pause_following_tail();
+                this.list.scroll_to(gpui::ListOffset { item_ix: index, offset_in_item: px(past) });
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// A summary folded from its pinned heading: its mark at the top of the chat.
+    fn fold_to_mark(&mut self, open: &frontend_gpui::chat_marks::Open, list: &gpui::ListState) {
+        self.disclosed.remove(&(open.key.clone(), false));
+        if open.index < list.item_count() {
+            list.pause_following_tail();
+            list.remeasure_items(open.index..open.index + 1);
+            list.scroll_to(gpui::ListOffset { item_ix: open.index, offset_in_item: px(0.) });
+        }
+    }
 }
 
 /// The `tools` scene: a call of each kind its card draws differently, their parts opened, for a shot of them all
@@ -1111,7 +1180,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let edit = call(
         "scene-edit",
         "Edit",
-        serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\nfn three() {}"}),
+        serde_json::json!({"file_path": "/tmp/x.rs", "old_string": "fn one() {}\nfn two() {}", "new_string": "fn one() -> u8 { 1 }\nfn two() {}\n/// Three, whose line is longer than the card is wide: it wraps there or scrolls sideways, as Wrap long lines says, its colour under all of it.\nfn three() {}"}),
         Some("The file /tmp/x.rs has been updated successfully."),
     );
     let todo = call(
@@ -1152,7 +1221,7 @@ pub(super) fn scene_blocks() -> (Vec<Arc<history::ChatBlock>>, Vec<(String, bool
     let shell_mcp = call(
         "scene-shell-mcp",
         "Bash",
-        serde_json::json!({"command": "for id in $(mcp__mesh__chats --host cache | jq -r '.[].id'); do\n  mcp__mesh__read_chat --session \"$id\" --last 1\ndone | mcp__chat__ask_user --text \"$(cat)\"", "description": "Read each chat's last message"}),
+        serde_json::json!({"command": "for id in $(mcp__mesh__chats --host cache | jq -r '.[].id'); do\n  mcp__mesh__read_chat --session \"$id\" --last 1 | jq -r '.messages[-1].text' | tr '\\n' ' ' | sed 's/  */ /g' | cut -c1-200 >> /tmp/last-messages.txt\ndone | mcp__chat__ask_user --text \"$(cat)\"", "description": "Read each chat's last message"}),
         Some("asked"),
     );
     let first = call("scene-run-0", "Grep", serde_json::json!({"pattern": "fn main", "path": "src"}), Some("src/main.rs"));

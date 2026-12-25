@@ -258,9 +258,15 @@ pub fn set_root_images(cx: &mut App, images: impl Fn() -> RootImages + 'static) 
 }
 
 impl Root {
+    /// Whether a dialog is open in this window.
+    pub fn dialog_open(&self) -> bool {
+        !self.active_dialogs.is_empty()
+    }
+
     /// Create a new Root view.
     pub fn new(view: impl Into<AnyView>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         crate::spare_surfaces::drop_when_hidden(window, cx);
+        crate::motion::watch(window, cx);
         Self {
             previous_focus_handle: None,
             active_sheet: None,

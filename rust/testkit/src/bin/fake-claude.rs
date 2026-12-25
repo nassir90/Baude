@@ -3,6 +3,7 @@
 //! requests, and plays one scripted turn per user message:
 //! - FAKE_ANSWERS ({words in the message: the answer}) answers as a scene wants;
 //! - FAKE_CLAUDE_REJECTED says each turn's rate_limit_event rejected (a usage limit refused it);
+//! - a side question gets a short answer, FAKE_SIDE_S after it's asked (0);
 //! - "STEPS" runs FAKE_STEPS Bash calls, each FAKE_STEP_S apart, taking in messages sent meanwhile; a step's command
 //!   asked to the background (background_tasks) goes there, a background task till the turn ends;
 //! - "QUESTION" asks AskUserQuestion;
@@ -11,8 +12,15 @@
 //! - "search the web" searches it (WebSearch, as an Antigravity web search is shown too), its prose result Markdown;
 //! - "BACKGROUND" starts a background task (as a run_in_background shell or a Monitor) and ends its turn, the task
 //!   left running;
+//! - "SUBAGENTS" starts three subagents in the background, the first of which starts one of its own, and ends its turn:
+//!   each works for FAKE_AGENTS_S (30), a step each FAKE_STEP_S, its transcript kept as claude keeps one; the third
+//!   ends after its first step;
+//! - "COMPACT" compacts the conversation, FAKE_COMPACT_S long (1), its mark and summary kept in its transcript;
 //! - "SHELLS" leaves three commands running in the background, then two end, one of them failed;
 //! - anything else gets thinking, streamed markdown, a Bash call that asks permission, its result and a closing line.
+//!
+//! `auth login` is a sign-in: a page (example.org's, never opened by it) and a code asked for, "right" the right one;
+//! `auth status` says whether its config folder had one.
 //!
 //! Every line it receives goes to FAKE_CLAUDE_LOG, after a START line. FAKE_CLAUDE_SESSION_IDS takes the id it's
 //! given (--session-id, --resume; a fork gets its own); FAKE_CLAUDE_TRANSCRIPTS keeps transcripts in
@@ -117,7 +125,11 @@ impl Fake {
         }
     }
 
-    fn out(&mut self, obj: Value) {
+    fn out(&mut self, mut obj: Value) {
+        // (a message is told by the uuid its transcript keeps it by)
+        if matches!(obj["type"].as_str(), Some("assistant" | "user")) && obj["uuid"].is_null() {
+            obj["uuid"] = json!(uuid::Uuid::new_v4().to_string());
+        }
         let mut stdout = std::io::stdout().lock();
         if obj["type"] == "result" {
             let _ = writeln!(stdout, "{}", self.rate_limit_event());
@@ -135,7 +147,12 @@ impl Fake {
             }
             Some(kind @ ("assistant" | "user")) => {
                 let kind = kind.to_owned();
-                self.keep(&kind, &obj["message"], &[]);
+                let mut extra = vec![("uuid", obj["uuid"].clone())];
+                // (a compaction's summary, streamed as a synthetic message)
+                if obj["isSynthetic"] == true {
+                    extra.push(("isCompactSummary", json!(true)));
+                }
+                self.keep(&kind, &obj["message"], &extra);
             }
             Some("result") if !self.said_text.is_empty() => {
                 self.keep(
@@ -265,6 +282,7 @@ impl Fake {
                 }
                 json!({})
             }
+            "rewind_conversation" => self.rewind(req["target_message_uuid"].as_str().unwrap_or_default()),
             _ => json!({}),
         };
         self.out(json!({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": resp}}));
@@ -281,6 +299,30 @@ impl Fake {
             }
             _ => {}
         }
+    }
+
+    /// A message taken back with all after it: said in the transcript as claude does, by the last record it keeps.
+    fn rewind(&self, target: &str) -> Value {
+        if has("--no-session-persistence") {
+            return json!({"rewound": true});
+        }
+        let Some(file) = Self::kept_in().map(|f| f.join(format!("{}.jsonl", self.session))) else {
+            return json!({"rewound": false, "error": "no transcript is kept"});
+        };
+        let mut kept = Value::Null;
+        for line in fs::read_to_string(&file).unwrap_or_default().lines() {
+            let id = serde_json::from_str::<Value>(line).map(|r| r["uuid"].clone()).unwrap_or_default();
+            if id == target {
+                if let Ok(mut f) = OpenOptions::new().append(true).open(&file) {
+                    let _ = writeln!(f, "{}", json!({"type": "last-prompt", "rewound": true, "leafUuid": kept, "sessionId": self.session}));
+                }
+                return json!({"rewound": true});
+            }
+            if !id.is_null() {
+                kept = id;
+            }
+        }
+        json!({"rewound": false, "error": "the message isn't in the conversation"})
     }
 
     fn can_bypass(&self) -> bool {
@@ -542,6 +584,25 @@ impl Fake {
         self.result(&done);
     }
 
+    /// "COMPACT": the conversation compacted, as claude tells it, live and in the transcript.
+    fn compact(&mut self, n: u64) {
+        let s = self.session.clone();
+        let long = env::var("FAKE_COMPACT_S").ok().and_then(|v| v.parse().ok()).unwrap_or(1.);
+        self.out(json!({"type": "system", "subtype": "status", "status": "compacting", "session_id": s}));
+        std::thread::sleep(Duration::from_secs_f64(long));
+        self.out(json!({"type": "system", "subtype": "status", "status": null, "compact_result": "success", "session_id": s}));
+        let id = json!(uuid::Uuid::new_v4().to_string());
+        self.out(json!({"type": "system", "subtype": "compact_boundary", "uuid": id, "session_id": s,
+            "compact_metadata": {"trigger": "auto", "pre_tokens": 167_000, "post_tokens": 18_000, "duration_ms": 41_000}}));
+        self.keep("system", &Value::Null, &[("subtype", json!("compact_boundary")), ("uuid", id),
+            ("compactMetadata", json!({"trigger": "auto", "preTokens": 167_000, "postTokens": 18_000, "durationMs": 41_000}))]);
+        let steps: Vec<String> = (1..=12).map(|i| format!("{i}. Went over part {i} of the notes, and wrote down what it settled.")).collect();
+        let summary = format!("The notes were read from the start.\n\n## What was done\n\n{}\n\n## What's left\n\n- The open questions at the end\n<system-reminder><tools-used-before-summary>Read, Grep</tools-used-before-summary></system-reminder>", steps.join("\n"));
+        self.out(json!({"type": "user", "isSynthetic": true, "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s, "message": {"role": "user", "content": summary}}));
+        self.say("Carrying on from the notes.", &format!("compact{n}"));
+        self.result("compacted");
+    }
+
     /// "SHELLS": three commands left running in the background (run_in_background) as the turn ends, each writing to a
     /// file; then one completes and one fails, as claude tells it, live and in the transcript.
     fn shells(&mut self, n: u64) {
@@ -578,6 +639,78 @@ impl Fake {
                 "summary": summary, "output_file": file.display().to_string(), "uuid": uuid::Uuid::new_v4().to_string(), "session_id": s}));
             let told = format!("<task-notification>\n<task-id>{task}</task-id>\n<tool-use-id>{call}</tool-use-id>\n<output-file>{}</output-file>\n<status>{status}</status>\n<summary>{summary}</summary>\n</task-notification>", file.display());
             self.keep("user", &json!({"role": "user", "content": told}), &[]);
+        }
+    }
+
+    /// A line of a subagent's transcript (or its meta.json, whole), where claude keeps them.
+    fn keep_agent(&self, agent: &str, kind: &str, content: Value) {
+        let Some(folder) = Self::kept_in().map(|f| f.join(&self.session).join("subagents")) else { return };
+        let _ = fs::create_dir_all(&folder);
+        if kind == "meta" {
+            let _ = fs::write(folder.join(format!("agent-{agent}.meta.json")), content.to_string());
+            return;
+        }
+        let role = if kind == "assistant" { "assistant" } else { "user" };
+        let line = json!({"parentUuid": null, "isSidechain": true, "agentId": agent, "type": kind, "uuid": uuid::Uuid::new_v4().to_string(),
+            "timestamp": now_stamp(), "sessionId": self.session,
+            "message": {"id": uuid::Uuid::new_v4().to_string(), "model": "fake", "role": role, "content": content}});
+        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(folder.join(format!("agent-{agent}.jsonl"))) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+
+    fn subagents(&mut self, n: u64) {
+        let secs = |name: &str, or: f64| env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(or);
+        let (lasts, step_s) = (secs("FAKE_AGENTS_S", 30.0), secs("FAKE_STEP_S", 2.0));
+        let s = self.session.clone();
+        // (what each is for, its kind, the one that started it, and what it looks at, step by step)
+        let agents = [
+            ("Trace the login redirect", "Explore", None, ["src/login/session.rs", "src/login/token.rs", "tests/login.rs"]),
+            ("Check the settings format", "Explore", None, ["src/settings/format.rs", "src/settings/load.rs", "README.md"]),
+            ("Read the deploy notes", "general-purpose", None, ["deploy/compose.yaml", "README.md", "README.md"]),
+            ("Find where the token is refreshed", "Explore", Some(0), ["src/login/token.rs", "src/login/session.rs", "src/main.rs"]),
+        ];
+        let call = |i: usize| format!("agent{n}_{i}");
+        let task = |i: usize| format!("a{n}{i}");
+        for (i, (what, kind, parent, _)) in agents.iter().enumerate() {
+            let prompt = format!("{what}, and say what you find in a few lines.");
+            self.out(json!({"type": "assistant", "parent_tool_use_id": parent.map(call), "session_id": s, "message": {"id": format!("{}m", call(i)),
+                "model": "fake", "role": "assistant", "content": [{"type": "tool_use", "id": call(i), "name": "Agent",
+                "input": {"description": what, "prompt": prompt, "subagent_type": kind, "run_in_background": true}}]}}));
+            self.out(json!({"type": "system", "subtype": "task_started", "task_id": task(i), "tool_use_id": call(i), "task_type": "local_agent",
+                "description": what, "subagent_type": kind, "is_backgrounded": true, "session_id": s}));
+            let mut meta = json!({"agentType": kind, "description": what, "toolUseId": call(i), "spawnDepth": 1});
+            if let Some(p) = parent {
+                meta["parentAgentId"] = json!(task(*p));
+            }
+            self.keep_agent(&task(i), "meta", meta);
+            self.keep_agent(&task(i), "user", json!(prompt));
+            self.out(json!({"type": "user", "parent_tool_use_id": parent.map(call), "session_id": s, "message": {"role": "user", "content": [{"type": "tool_result",
+                "tool_use_id": call(i), "is_error": false, "content": format!("Async agent launched successfully.\nagentId: {} (internal ID)", task(i))}]}}));
+        }
+        self.say("Four subagents are looking into it.", &format!("agents{n}"));
+        self.result("looking into it");
+        let began = Instant::now();
+        let mut step = 0;
+        while began.elapsed().as_secs_f64() < lasts {
+            for (i, (what, kind, _, files)) in agents.iter().enumerate() {
+                let file = files[step % files.len()];
+                if i == 2 && step > 0 {
+                    continue;
+                }
+                let tool = format!("{}_{step}", call(i));
+                self.keep_agent(&task(i), "assistant", json!([{"type": "text", "text": format!("Reading `{file}` next.")}]));
+                self.keep_agent(&task(i), "assistant", json!([{"type": "tool_use", "id": tool, "name": "Read", "input": {"file_path": file}}]));
+                self.keep_agent(&task(i), "user", json!([{"type": "tool_result", "tool_use_id": tool, "content": format!("1\t// {file}\n2\tfn main() {{}}")}]));
+                if i == 2 {
+                    self.keep_agent(&task(i), "assistant", json!([{"type": "text", "text": "The notes cover **one** service, started by `docker compose up`."}]));
+                    self.keep_agent(&task(i), "meta", json!({"agentType": kind, "description": what, "toolUseId": call(i), "spawnDepth": 1, "finished": true}));
+                    self.out(json!({"type": "system", "subtype": "task_notification", "task_id": task(i), "tool_use_id": call(i), "status": "completed",
+                        "summary": format!("Agent \"{what}\" completed"), "session_id": s}));
+                }
+            }
+            step += 1;
+            std::thread::sleep(Duration::from_secs_f64(step_s));
         }
     }
 
@@ -639,7 +772,41 @@ fn models() -> Value {
     ])
 }
 
+/// What a sign-in here leaves in its config folder, for `auth status` to find.
+fn signed_in() -> Option<std::path::PathBuf> {
+    Some(std::path::Path::new(&env::var_os("CLAUDE_CONFIG_DIR")?).join("fake-signed-in"))
+}
+
+/// `auth status --json`: signed in where `auth login` was gone through, in the same config folder.
+fn auth_status() {
+    let logged_in = signed_in().is_some_and(|f| f.exists());
+    println!("{}", json!({"loggedIn": logged_in, "email": logged_in.then_some("juniper@example.org")}));
+}
+
+/// `auth login`: a page to open, then the code it shows asked for till it's "right".
+fn auth_login() {
+    println!("Opening browser to sign in…");
+    println!("If the browser didn't open, visit: https://example.org/sign-in");
+    for line in std::io::stdin().lines().map_while(Result::ok) {
+        if line.trim() == "right" {
+            if let Some(f) = signed_in() {
+                std::fs::write(f, "").expect("the config folder takes a file");
+            }
+            println!("Login successful.");
+            return;
+        }
+        println!("Invalid code. Please make sure the full code was copied.");
+    }
+    std::process::exit(1);
+}
+
 fn main() {
+    if env::args().skip(1).take(2).eq(["auth", "login"]) {
+        return auth_login();
+    }
+    if env::args().skip(1).take(2).eq(["auth", "status"]) {
+        return auth_status();
+    }
     let mut session = "fake-session-0001".to_owned();
     let mut forked_from = None;
     if env::var_os("FAKE_CLAUDE_SESSION_IDS").is_some() {
@@ -733,16 +900,18 @@ fn main() {
         // (what was asked, not what the app told it with it: Meta's index names every chat)
         let text = text.split("\n\n<app_index>").next().unwrap_or_default().to_owned();
         if has("--no-session-persistence") {
-            // (a side question: a short answer, no tools)
+            // (a side question: a short answer, no tools, FAKE_SIDE_S after it's asked)
+            if let Some(wait) = env::var("FAKE_SIDE_S").ok().and_then(|v| v.parse().ok()) {
+                std::thread::sleep(Duration::from_secs_f64(wait));
+            }
             let question = text.rsplit("\n\n").next().unwrap_or_default().to_owned();
             let from = match (has("--fork-session"), arg("--resume")) {
                 (true, Some(r)) => format!("forked from {r}"),
                 _ => "no context".to_owned(),
             };
-            fake.say(
-                &format!("Side answer ({from}) to: {question}"),
-                &format!("btw{turns}"),
-            );
+            let known = answers.iter().find(|(k, _)| question.contains(k.as_str())).map(|(_, a)| a.clone());
+            let answer = known.unwrap_or_else(|| format!("Side answer ({from}) to: {question}"));
+            fake.say(&answer, &format!("btw{turns}"));
             fake.result("side answer");
         } else if let Some((_, a)) = answers.iter().find(|(k, _)| text.contains(k.as_str())) {
             let a = a.clone();
@@ -756,6 +925,10 @@ fn main() {
             fake.ask_question(turns);
         } else if text.to_lowercase().contains("search the web") {
             fake.web_search(turns);
+        } else if text.contains("SUBAGENTS") {
+            fake.subagents(turns);
+        } else if text.contains("COMPACT") {
+            fake.compact(turns);
         } else if text.contains("SHELLS") {
             fake.shells(turns);
         } else if text.contains("BACKGROUND") {

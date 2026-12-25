@@ -98,7 +98,7 @@ pub fn ref_row(r: &Row, words: &[String], picked: bool, cx: &App) -> gpui::Div {
             svg().path(format!("links/{file}.svg")).size(px(ICON_PX)).flex_shrink_0().text_color(theme.foreground).into_any_element()
         }
     };
-    let name = middle(&item.surface, NAME_MOST);
+    let name = middle(item.label.as_deref().unwrap_or(&item.surface), NAME_MOST);
     let said = if item.summary != item.what { item.summary.as_str() } else { "" };
     let tip = item.tip.clone().filter(|t| !t.is_empty());
     row()
@@ -143,8 +143,13 @@ pub fn middle(text: &str, n: usize) -> String {
 pub trait AtHost: Sized + 'static {
     fn at_list(&mut self) -> &mut Option<AtList>;
     fn at_list_ref(&self) -> Option<&AtList>;
-    /// What @ searches now (ref_search::space's), and the host it's from (its names first).
-    fn at_space(&self) -> (Vec<RefItem>, String);
+    /// What @ finds for what's typed, best first, at most limit; how many matched, and out of how many
+    /// (ref_search::search over the chats and the folder's names).
+    fn at_search(&self, query: &str, limit: usize) -> (Vec<RefItem>, usize, usize);
+    /// Whether the folder's names are still coming (the dots at a list's foot).
+    fn names_loading(&self) -> bool {
+        false
+    }
     /// The marks that bring a list up as they're typed: @ (names) everywhere; + (the notebook's pages) and # (the
     /// folder's GitHub issues and pull requests) where the host has them (Record's pages: recordnotes').
     fn at_marks(&self) -> &'static str {
@@ -228,11 +233,7 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
             let n = issues.len();
             (issues, n, n)
         }
-        _ => {
-            let (items, host) = this.at_space();
-            let (found, matched) = ref_search::search(&items, &q, PICK_LIMIT, &host);
-            (found, matched, items.len())
-        }
+        _ => this.at_search(&q, PICK_LIMIT),
     };
     let pick = this.at_list_ref().filter(|l| same_query && l.moved).map_or(0, |l| {
         ref_search::refreshed_pick(l.shown.get(l.pick).map(|row| &row.item), l.pick, &found)
@@ -245,7 +246,12 @@ pub fn follow<H: AtHost>(this: &mut H, value: &str, caret: usize, before: Option
         l.pick = pick;
         l.refresh = false;
         l.typed = Some(q);
-        l.scroll.scroll_to_item(pick, ScrollStrategy::Top);
+        // (names that came leave the list where it's been scrolled to)
+        if !same_query {
+            l.scroll.scroll_to_item(pick, ScrollStrategy::Top);
+        } else if l.moved {
+            l.scroll.scroll_to_item(pick, ScrollStrategy::Nearest);
+        }
     }
 }
 
@@ -325,16 +331,27 @@ pub fn keys<H: AtHost>(el: gpui::Stateful<gpui::Div>, input: &Entity<InputState>
         }))
 }
 
-/// The @ list over the box, its left on the @'s.
-pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>) -> Option<AnyElement> {
-    let l = this.at_list_ref().filter(|l| !l.shown.is_empty())?;
-    let spot = input.read(cx).bounds_for_offset(l.at)?;
+/// Where the words a list's for are, from its mark at byte `at` to the caret: they may have gone onto another line.
+pub fn written(input: &InputState, at: usize) -> Option<gpui::Bounds<Pixels>> {
+    let mut words = input.bounds_for_offset(at)?;
+    if let Some(caret) = input.bounds_for_offset(input.cursor()) {
+        words.size.height = words.size.height.max(caret.bottom() - words.top());
+    }
+    Some(words)
+}
+
+/// The @ list by its line, its left on the @'s.
+pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, window: &Window, cx: &mut Context<H>) -> Option<AnyElement> {
+    // (nothing of the name yet, with more to come: the foot and its dots, for a word and not a sentence)
+    let coming = |l: &AtList| l.mark == '@' && this.names_loading() && l.typed.as_deref().is_some_and(|q| !q.trim().contains(' '));
+    let l = this.at_list_ref().filter(|l| !l.shown.is_empty() || coming(l))?;
+    let spot = written(input.read(cx), l.at)?;
     let input = input.clone();
     let words: Rc<Vec<String>> = Rc::new(l.typed.clone().unwrap_or_default().split_whitespace().map(str::to_owned).collect());
     let (shown, pick, live) = (l.shown.clone(), l.pick, l.live);
     let host = cx.entity().downgrade();
-    let height = (shown.len() as f32 * ROW_H).min(AT_HEIGHT);
-    let list = uniform_list("at-list", shown.len(), move |range, _, cx| {
+    let rows = shown.len();
+    let list = uniform_list("at-list", rows, move |range, _, cx| {
         range
             .map(|i| {
                 let (s, input) = (host.clone(), input.clone());
@@ -346,8 +363,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
             })
             .collect()
     })
-    .track_scroll(&l.scroll)
-    .h(px(height));
+    .track_scroll(&l.scroll);
     // (+'s: how many pages, or that none's named that yet (recordnotes'); the rest: matched out of all)
     let count = ref_search::list_foot(l.mark, l.matched, l.total);
     let moved = cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
@@ -361,7 +377,7 @@ pub fn view<H: AtHost>(this: &H, input: &Entity<InputState>, cx: &mut Context<H>
                 _ => {}
             }
         });
-    Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot.origin, list, count, |pop| pop.on_mouse_move(moved), cx))
+    Some(crate::ui::caret_list("at-pop", AT_WIDTH, spot, list, rows, count, l.mark == '@' && this.names_loading(), |pop| pop.on_mouse_move(moved), window, cx))
 }
 
 /// A name's card, the pointer over it in a page: its row as the lists draw it (logo, name,

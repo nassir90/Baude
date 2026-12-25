@@ -54,7 +54,7 @@ impl Launch {
                 "--theme" => launch.theme = Some(value()?.into()),
                 "--dark" => launch.dark = true,
                 "--frontend" => launch.frontend = Some(value()?),
-                "--snapshot" => launch.snapshot = Some(value()?.into()),
+                "--snapshot" => launch.snapshot = Some(frontend_gpui::snapshot::to(value()?)?),
                 "--size" => launch.size = Some(window_size(&value()?)?),
                 "-ApplePersistenceIgnoreState" => {
                     let _ = value();
@@ -104,6 +104,8 @@ fn main() -> ExitCode {
         eprintln!("{why}");
         return ExitCode::FAILURE;
     }
+    #[cfg(target_os = "linux")]
+    client_core::startup::graphics_can_draw();
     if let Some(bot) = &launch.bot {
         let pid = bot_profile(bot, launch.name.as_deref());
         launch.profile = profiles()

@@ -1,0 +1,8 @@
+{
+  "id": "760-subagent-panes",
+  "rows": [],
+  "feature": "Subagents running in any chat are found, and shown each in a pane",
+  "check": "Given a chat whose agent has started three subagents that are still running, one of them started by another, and a second chat open in the window. When Meta is asked to find every running subagent and lay them out in a grid, then each has a pane beside the open chat, without that other chat being opened: its bar has a spinner, what the subagent was started for and the name of the chat it's in, and its transcript starts with its prompt, stays at its newest and grows as it works. When one ends, then its spinner becomes a tick and its transcript stays. When a pane is scrolled up, then it stays where it's put. When ⌘F is pressed in one, then a find bar opens in that pane, and Escape closes it. When a pane's × is pressed, then those beside it take its room and the subagent goes on. When the app restarts, then the panes come back. Given a subagent's page in the side panel, when Open in a Pane is pressed, then it's shown in a pane right of the chat, the next one under it; pressed again, no second pane is made.",
+  "gtk": "",
+  "gpui": "SCENES=subagent-panes rust/scenes/scenes.sh DIR; fix-shots subagent-panes/"
+}

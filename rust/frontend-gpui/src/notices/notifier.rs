@@ -1,5 +1,5 @@
-//! macOS's notifications: posted by a small app of Baude's own (tools/notifier/main.swift, compiled into this program by
-//! build.rs), so they show Baude's name and logo and a Bot's picture, and a click opens the chat. It's put in
+//! macOS's notifications: posted by a small app of Baude's own, and one of Record's (tools/notifier/main.swift, compiled
+//! into both by build.rs), so they show the app's name and logo and a Bot's picture, and a click opens the chat. It's put in
 //! ~/.local/state/baude/notifier (Notification Center ignores an app in a temporary folder) and signed there: with the
 //! certificate tools/macos-sign.sh made, if there is one, else ad hoc. What it can't show, osascript does (credited to
 //! Script Editor, with no picture and no click).
@@ -19,6 +19,8 @@ use futures::StreamExt;
 use gpui::{AnyWindowHandle, App, Global, WindowId};
 use serde::{Deserialize, Serialize};
 
+use super::Sender;
+
 const PROGRAM: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/notifier"));
 const SOURCE: &str = include_str!("../../../../tools/notifier/main.swift");
 const SIGN: &str = include_str!("../../../../tools/macos-sign.sh");
@@ -26,6 +28,7 @@ const SIGN: &str = include_str!("../../../../tools/macos-sign.sh");
 /// The notifier as an app on this Mac.
 #[derive(Clone)]
 struct Bundle {
+    icon: &'static str,
     /// What its notifications are credited to.
     name: String,
     id: String,
@@ -33,10 +36,11 @@ struct Bundle {
 }
 
 impl Bundle {
-    fn baude() -> Self {
+    fn of(by: &'static Sender) -> Self {
         Self {
-            name: "Baude".into(),
-            id: format!("{}.Notifier", app_list::BAUDE_DESKTOP_ID),
+            icon: by.icon,
+            name: by.name.into(),
+            id: format!("{}.Notifier", by.id),
             folder: client_core::folders::state().join("baude/notifier"),
         }
     }
@@ -66,7 +70,7 @@ impl Bundle {
         let lock = fs::File::create(self.folder.join(".lock"))?;
         lock.lock()?;
         // (the logo as the app's own icon has it, whatever the accent: a new one would sign it anew)
-        let logo = app_list::baude_logo(None);
+        let logo = app_list::logo(self.icon, None);
         let stamp = app_list::sha1_hex(&[SOURCE, &self.plist(), &logo, signer.map_or("-", |(_, certificate)| certificate)].join("\0"));
         let built = "Contents/Resources/built";
         if fs::read_to_string(self.path().join(built)).is_ok_and(|was| was == stamp) && self.program().is_file() {
@@ -149,6 +153,8 @@ pub(super) struct Post {
     pub title: String,
     pub body: String,
     pub chat: HostItem,
+    /// The command that starts the app for a click once it's quit (opens).
+    pub open: Vec<String>,
     /// The Bot's picture, kept till Notification Center has it.
     pub picture: Option<tempfile::NamedTempFile>,
 }
@@ -166,7 +172,7 @@ enum Ask<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         picture: Option<&'a Path>,
         chat: &'a HostItem,
-        open: Vec<String>,
+        open: &'a [String],
     },
 }
 
@@ -187,26 +193,26 @@ enum Do {
     Gone(u64),
 }
 
-/// The command that starts Baude on a chat, for a click once it's quit.
-fn opens(chat: &HostItem) -> Vec<String> {
+/// The command that starts an app (on a chat, if it opens them so), for a click once it's quit.
+pub(super) fn opens(by: &Sender, chat: &HostItem) -> Vec<String> {
     let me = std::env::current_exe().unwrap_or_default();
-    opens_from(&me, &app_list::command("baude"), chat)
+    let mut open = opens_from(&me, &app_list::command(by.icon));
+    open.extend(by.chat_flag.into_iter().flat_map(|flag| [flag.to_owned(), chat.id.clone()]));
+    open
 }
 
-/// A packaged Baude as an app of its own, not the notifier's child (macOS would ask the notifier for its microphone);
+/// A packaged app as an app of its own, not the notifier's child (macOS would ask the notifier for its microphone);
 /// else its command (me, where that isn't there) through the login shell, as its launcher's.
-fn opens_from(me: &Path, command: &Path, chat: &HostItem) -> Vec<String> {
+fn opens_from(me: &Path, command: &Path) -> Vec<String> {
     let bundle = me.parent().filter(|dir| dir.ends_with("Contents/MacOS")).and_then(|dir| dir.ancestors().nth(2));
-    let mut open: Vec<String> = match bundle {
+    match bundle {
         Some(app) => ["/usr/bin/open", "-n", "-a", &app.to_string_lossy(), "--args"].map(str::to_owned).into(),
         None => {
             let shell = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "/bin/zsh".into());
             let baude = if command.is_file() { command } else { me };
             vec![shell, "-lc".into(), "exec \"$0\" \"$@\"".into(), baude.display().to_string()]
         }
-    };
-    open.extend(["--session".into(), chat.id.clone()]);
-    open
+    }
 }
 
 /// A notifier that quits sooner than this isn't started again till there's a post for it.
@@ -300,7 +306,7 @@ fn say(stdin: &mut ChildStdin, n: u64, post: &Post) -> io::Result<()> {
         open_label: client_core::copy::say("common.open", &[]),
         picture: post.picture.as_ref().map(|file| file.path()),
         chat: &post.chat,
-        open: opens(&post.chat),
+        open: &post.open,
     })?;
     line.push(b'\n');
     stdin.write_all(&line)
@@ -327,14 +333,15 @@ impl Global for Notifier {}
 
 /// A window that can open a chat clicked on in a notification. The first starts the notifier if it's been made before,
 /// so a click on one posted before a restart reaches this Baude; else the first post does.
-pub(super) fn join(
+pub fn join(
+    by: &'static Sender,
     window: AnyWindowHandle,
     open: impl Fn(HostItem, &mut App) + 'static,
     another: impl Fn(HostItem, &mut App) + 'static,
     cx: &mut App,
 ) {
     if !cx.has_global::<Notifier>() {
-        let bundle = Bundle::baude();
+        let bundle = Bundle::of(by);
         let made = bundle.program().is_file();
         let (click, mut clicks) = futures::channel::mpsc::unbounded();
         let to = start(move || bundle.build(), osascript, move |chat| drop(click.unbounded_send(chat)));
@@ -382,7 +389,7 @@ mod tests {
     }
 
     fn told(id: &str, picture: Option<tempfile::NamedTempFile>) -> Post {
-        Post { title: format!("Bot {id}"), body: "2 * 3 in \"__init__.py\"".into(), chat: chat(id), picture }
+        Post { title: format!("Bot {id}"), body: "2 * 3 in \"__init__.py\"".into(), chat: chat(id), open: opens(&super::super::BAUDE, &chat(id)), picture }
     }
 
     /// A stand-in for the notifier: what it's asked kept in asked, and script's answer given.
@@ -456,16 +463,18 @@ n=${line#*\"n\":}; echo "{\"event\":\"failed\",\"n\":${n%%,*},\"error\":\"off\"}
 
     #[test]
     fn a_packaged_baude_is_started_as_its_own_app() {
-        let packaged = opens_from(Path::new("/x/Baude GPUI.app/Contents/MacOS/frontend-gpui"), Path::new("/nowhere/baude"), &chat("a"));
-        assert_eq!(packaged, ["/usr/bin/open", "-n", "-a", "/x/Baude GPUI.app", "--args", "--session", "a"]);
-        let built = opens_from(Path::new("/x/target/release/frontend-gpui"), Path::new("/nowhere/baude"), &chat("a"));
-        assert_eq!(built[3..], ["/x/target/release/frontend-gpui", "--session", "a"]);
+        let packaged = opens_from(Path::new("/x/Baude GPUI.app/Contents/MacOS/frontend-gpui"), Path::new("/nowhere/baude"));
+        assert_eq!(packaged, ["/usr/bin/open", "-n", "-a", "/x/Baude GPUI.app", "--args"]);
+        let built = opens_from(Path::new("/x/target/release/frontend-gpui"), Path::new("/nowhere/baude"));
+        assert_eq!(built[3..], ["/x/target/release/frontend-gpui"]);
+        // (Record's Meta is with it as it starts: no chat to name)
+        assert_eq!(opens(&super::super::RECORD, &chat("a")).len() + 2, opens(&super::super::BAUDE, &chat("a")).len());
     }
 
     #[test]
     fn two_at_once_make_one_and_a_failing_certificate_leaves_it_signed_ad_hoc() {
         let folder = tempfile::tempdir().unwrap();
-        let bundle = Bundle { name: "Baude Test".into(), id: "dev.baude.test.Unregistered".into(), folder: folder.path().join("notifier") };
+        let bundle = Bundle { icon: "baude", name: "Baude Test".into(), id: "dev.baude.test.Unregistered".into(), folder: folder.path().join("notifier") };
         let refuses = folder.path().join("sign");
         fs::write(&refuses, "echo no key >&2; exit 1").unwrap();
         let registered = std::sync::atomic::AtomicUsize::new(0);
@@ -484,7 +493,7 @@ n=${line#*\"n\":}; echo "{\"event\":\"failed\",\"n\":${n%%,*},\"error\":\"off\"}
     #[test]
     fn the_app_is_signed_and_left_be_till_its_source_changes() {
         let folder = tempfile::tempdir().unwrap();
-        let bundle = Bundle { name: "Baude Test".into(), id: "dev.baude.test.Unregistered".into(), folder: folder.path().join("notifier") };
+        let bundle = Bundle { icon: "baude", name: "Baude Test".into(), id: "dev.baude.test.Unregistered".into(), folder: folder.path().join("notifier") };
         let program = bundle.make(None, |_| {}).unwrap();
         let verified = Command::new("/usr/bin/codesign").args(["--verify", "--strict"]).arg(bundle.path()).status().unwrap();
         assert!(verified.success());
@@ -536,7 +545,7 @@ n=${line#*\"n\":}; echo "{\"event\":\"failed\",\"n\":${n%%,*},\"error\":\"off\"}
     fn a_real_notification() {
         let id = std::env::var("BAUDE_NOTIFIER_TEST").unwrap();
         let folder = std::env::var("BAUDE_NOTIFIER_FOLDER").unwrap().into();
-        let bundle = Bundle { name: "Baude Test".into(), id, folder };
+        let bundle = Bundle { icon: "baude", name: "Baude Test".into(), id, folder };
         let clock = std::time::Instant::now();
         let said = move |what: &str, chat: &HostItem| println!("{:.1}s {what} {}", clock.elapsed().as_secs_f32(), chat.id);
         let to = start(move || bundle.build(), move |post| said("osascript's instead", &post.chat), move |chat| said("clicked", &chat));
@@ -546,6 +555,7 @@ n=${line#*\"n\":}; echo "{\"event\":\"failed\",\"n\":${n%%,*},\"error\":\"off\"}
                 title: "Test Bot".into(),
                 body: format!("Test notification {n}, with synthetic text"),
                 chat: chat(&format!("test-{n}")),
+                open: Vec::new(),
                 picture: notify::picture(face, None),
             };
             println!("{:.1}s posting test-{n}, picture {}", clock.elapsed().as_secs_f32(), post.picture.is_some());

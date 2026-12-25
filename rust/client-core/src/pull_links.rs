@@ -223,6 +223,14 @@ pub fn took(repo: &str, pulls: Vec<Pull>) -> bool {
     })
 }
 
+/// A scene's: a host's folder of repo's, and its pull requests (each one's number, where it stands).
+#[cfg(feature = "meta-scenes")]
+pub fn scene(host: &str, folder: &str, repo: &str, pulls: &[(u64, &str)]) {
+    known(|k| k.own.insert((host.to_owned(), folder.to_owned()), (Instant::now(), Some(repo.to_owned()))));
+    let pulls = pulls.iter().map(|(number, state)| Pull { number: *number, state: Some((*state).into()), ..Pull::default() });
+    took(repo, pulls.collect());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

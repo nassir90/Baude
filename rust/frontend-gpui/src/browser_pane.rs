@@ -96,8 +96,12 @@ impl BrowserPane {
                         p.ticking = false;
                         return false;
                     }
-                    p.pane.presence_check();
-                    cx.notify();
+                    // (its pointer's to fade out by now; its browser's still to be brought here, asked for as it's
+                    // drawn (hosted))
+                    let fades = p.pane.presence_wanted() && p.pane.pointer.busy();
+                    if p.pane.presence_check() || fades || p.to_host() {
+                        cx.notify();
+                    }
                     true
                 });
                 if !matches!(going, Ok(true)) {
@@ -247,10 +251,9 @@ impl BrowserPane {
         }
     }
 
-    /// The pane's Bot's browser, if it's hosted in Baude (macOS, a Bot of this Mac's host, in this window): its pages
-    /// drawn here themselves; the takeover asked for if it isn't yet (emission/host.rs want), streamed meanwhile.
+    /// Whose browser it is, if it's one that can be hosted here.
     #[cfg(target_os = "macos")]
-    fn hosted(&self, window: &Window, cx: &mut App) -> Option<Entity<crate::emission::EmissionView>> {
+    fn hostable(&self) -> Option<&client_core::side_panel::browser::Whose> {
         // (a scene's picture of a page (browser-frame): drawn as it is, not this Mac's real page over it)
         if self.pane.still() {
             return None;
@@ -258,9 +261,24 @@ impl BrowserPane {
         let whose = self.pane.whose.as_ref().filter(|w| !w.default)?;
         // (only this Mac's own host's Bots: another host's browser is its own machine's)
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
-        if here.is_none() || self.pane.remote != here {
-            return None;
-        }
+        (here.is_some() && self.pane.remote == here).then_some(whose)
+    }
+
+    /// Whether its browser's one to be hosted here that isn't yet.
+    fn to_host(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        return self.hostable().is_some_and(|whose| {
+            crate::emission::host::here(&whose.id, Some(whose.name.as_str()).filter(|n| !n.is_empty())).is_none()
+        });
+        #[cfg(not(target_os = "macos"))]
+        false
+    }
+
+    /// The pane's Bot's browser, if it's hosted in Baude (macOS, a Bot of this Mac's host, in this window): its pages
+    /// drawn here themselves; the takeover asked for if it isn't yet (emission/host.rs want), streamed meanwhile.
+    #[cfg(target_os = "macos")]
+    fn hosted(&self, window: &Window, cx: &mut App) -> Option<Entity<crate::emission::EmissionView>> {
+        let whose = self.hostable()?;
         let name = Some(whose.name.as_str()).filter(|n| !n.is_empty());
         let Some(hosted) = crate::emission::host::here(&whose.id, name) else {
             crate::emission::host::want(&whose.id, name, cx);
@@ -804,6 +822,7 @@ impl Render for BrowserPane {
 
         // ---- the page
         let look = if self.pane.presence_wanted() {
+            self.pane.pointer.still = cx.reduce_motion();
             let look = self.pane.pointer.look();
             if self.pane.pointer.busy() {
                 window.request_animation_frame();

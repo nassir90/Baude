@@ -25,7 +25,7 @@ use gpui::{
 };
 use gpui_kit::input::InputState;
 
-use super::{Shell, chat_select, find, host_draft, palette, view::Metrics};
+use super::{Shell, chat_select, host_draft, palette, view::Metrics};
 
 /// The window's own well (its chat's place when it isn't split).
 pub(super) const MAIN: WellId = 0;
@@ -63,7 +63,7 @@ pub(super) struct Well {
     draft_put: Option<String>,
     draft_putting: Option<String>,
     draft_sent: Option<String>,
-    find: Option<find::Find>,
+    pub(super) find: Option<Entity<frontend_gpui::chat_find::ChatFind>>,
     dots: RefCell<client_core::dots::DotsClock>,
     chat_sel: Option<chat_select::ChatSel>,
     at_list: Option<palette::AtList>,
@@ -72,6 +72,7 @@ pub(super) struct Well {
     continuing: Option<HostItem>,
     cancelling: Option<HostItem>,
     applied_code_max: Cell<Option<f32>>,
+    applied_room: Cell<Option<f32>>,
     queued_seen: RefCell<(usize, Vec<(String, String)>)>,
     chat_focus: FocusHandle,
     /// Its chat as its host lists it (its state, model, folder, context), what's gone wrong under it, its mesh cards'
@@ -134,6 +135,7 @@ impl Shell {
         swap(&mut self.continuing, &mut w.continuing);
         swap(&mut self.cancelling, &mut w.cancelling);
         swap(&mut self.applied_code_max, &mut w.applied_code_max);
+        swap(&mut self.applied_room, &mut w.applied_room);
         swap(&mut self.queued_seen, &mut w.queued_seen);
         swap(&mut self.chat_focus, &mut w.chat_focus);
         swap(&mut self.frame.current, &mut w.current);
@@ -261,6 +263,7 @@ impl Shell {
             continuing: None,
             cancelling: None,
             applied_code_max: Cell::new(None),
+            applied_room: Cell::new(None),
             queued_seen: RefCell::default(),
             chat_focus: cx.focus_handle(),
             current: None,
@@ -277,10 +280,7 @@ impl Shell {
     /// The message box a well writes in: Enter a new line, ⌘↵ sends, typing kept by the chat's host (only the active
     /// well's box acts: another's is the active one's once it's clicked).
     pub(super) fn make_composer(&self, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let composer = cx.new(|cx| InputState::new(window, cx)
-            .auto_grow(1, 10)
-            .styled(frontend_gpui::markdown_style::styler())
-            .format_paste(client_core::markdown_box::pasted_list));
+        let composer = cx.new(|cx| frontend_gpui::message_box::dress(InputState::new(window, cx), 10));
         Self::watch_composer(&composer, window, cx);
         composer
     }

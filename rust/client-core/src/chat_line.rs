@@ -78,10 +78,11 @@ pub fn no_such_chat(error: &ChatOpenError) -> bool {
 }
 
 pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<ChatLine> {
-    let remote = app.hosts.remotes.get(&item.host);
+    let remote = app.hosts.known(&item.host);
     let mine = remote.is_some_and(|r| r.mine());
     // (this machine's host process is the daemon wherever it's named)
-    let label = remote.and_then(|r| r.label()).unwrap_or(&item.host);
+    let nameless = say("hosts.this_chats", &[]);
+    let label = app.hosts.name_of(&item.host).unwrap_or(&nameless);
     let (name, start) = if mine { ("daemon", "Daemon") } else { (label, label) };
     let there = remote.is_some_and(|r| r.alive());
     let wedged = remote.filter(|r| !r.alive() && !r.deactivated).and_then(|r| r.wedged.as_ref());
@@ -101,7 +102,10 @@ pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<
         };
         return Some(ChatLine::new(Kind::HostAway, said));
     }
-    if there && around.open_error.is_some_and(no_such_chat) {
+    // (known by another id than the chat's, its host has it no more: a chat it still has is moved to that id's)
+    let left = there && !app.hosts.remotes.contains_key(&item.host)
+        && remote.is_some_and(|r| r.chats_listed && !r.chats.iter().any(|c| c.id == item.id));
+    if left || there && around.open_error.is_some_and(no_such_chat) {
         let mut line = ChatLine::new(Kind::Missing, match around.not_taken {
             Some(why) => say("chat_banner.missing_because", &[("name", start.into()), ("reason", why.into())]),
             None => say("chat_banner.missing", &[("name", start.into())]),
@@ -161,8 +165,9 @@ pub fn chat_line(app: &AppState, item: &HostItem, around: Around<'_>) -> Option<
 /// Why the chat's earlier messages couldn't be read, though it can be written to: said with the window's other failures.
 pub fn unread(app: &AppState, item: &HostItem, error: Option<&ChatOpenError>) -> Option<String> {
     let Some(ChatOpenError::History(why)) = error else { return None };
-    let remote = app.hosts.remotes.get(&item.host).filter(|r| r.alive())?;
-    let name = if remote.mine() { "daemon" } else { remote.label().unwrap_or(&item.host) };
+    let remote = app.hosts.known(&item.host).filter(|r| r.alive())?;
+    let nameless = say("hosts.this_chats", &[]);
+    let name = if remote.mine() { "daemon" } else { app.hosts.name_of(&item.host).unwrap_or(&nameless) };
     Some(say("chat_banner.unread", &[("name", name.into()), ("why", why.to_string().into())]))
 }
 
@@ -198,6 +203,26 @@ mod tests {
         assert_eq!(said(&far, &item).as_deref(), Some("Can't connect to studio at the moment: timed out"));
         change(&mut far, |r| r.deactivated = true);
         assert_eq!(said(&far, &item).as_deref(), Some("studio is deactivated"));
+        // (known by another id than the chat's: by its name still; by none, plain words, never the id)
+        change(&mut far, |r| {
+            r.deactivated = false;
+            r.lost("timed out".into());
+            r.was.insert("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f".into());
+        });
+        let old = |id: &str| HostItem { host: id.into(), id: "c".into() };
+        let was = said(&far, &old("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f"));
+        assert_eq!(was.as_deref(), Some("Can't connect to studio at the moment: timed out"));
+        // (there, and it hasn't the chat; till it's said what it has, nothing's known to be in the way)
+        change(&mut far, |r| r.state.link = LinkState::Connected);
+        let was = |app: &AppState| chat_line(app, &old("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f"), Around::default());
+        assert_eq!(was(&far), None);
+        change(&mut far, |r| r.chats_listed = true);
+        let line = was(&far).unwrap();
+        assert_eq!((line.kind, line.text.as_str(), line.button.is_some()), (Kind::Missing, "studio no longer has this chat", true));
+        change(&mut far, |r| r.chats = vec![Session { id: "c".into(), ..Default::default() }]);
+        assert_eq!(was(&far), None);
+        let unknown = said(&far, &old("11111111-2222-4333-8444-555555555555"));
+        assert_eq!(unknown.as_deref(), Some("Looking for this chat's host on the network…"));
         let (mut here, item) = app(WhereVia::Local, LinkState::Connecting);
         assert_eq!(said(&here, &item).as_deref(), Some("Looking for daemon…"));
         change(&mut here, |r| r.lost("No such file or directory".into()));

@@ -120,10 +120,29 @@ pub fn installed_program(app: App) -> Option<PathBuf> {
 /// (its path and the folder's both followed through links, as the OS gives them), else 0 (a build run from
 /// elsewhere: the installed copy, or the site's, is newer to it).
 pub fn running_code(app: App) -> u64 {
+    crate::restart::program_path().map_or(0, |p| code_of(app, &p))
+}
+
+/// The version a program is of, by its folder in the apps folder (0: none of them).
+pub(crate) fn code_of(app: App, program: &Path) -> u64 {
     let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
-    let Some(exe) = crate::restart::program_path().map(|p| real(&p)) else { return 0 };
-    let folder = real(&app.folder());
-    code_in(&folder, &exe)
+    code_in(&real(&app.folder()), &real(program))
+}
+
+/// Whether a version's program is there.
+pub(crate) fn has(app: App, code: u64) -> bool {
+    app.program_in(&version_folder(app, code)).is_some()
+}
+
+/// The version named the installed one (written whole, then renamed over the last).
+pub(crate) fn write_installed(app: App, now: &Installed) -> std::io::Result<()> {
+    let bytes = serde_json::to_vec_pretty(now)?;
+    crate::files::write_atomic(&installed_file(app), &bytes).map_err(std::io::Error::other)
+}
+
+/// No version named the installed one.
+pub(crate) fn forget_installed(app: App) -> std::io::Result<()> {
+    std::fs::remove_file(installed_file(app))
 }
 
 fn code_in(folder: &Path, exe: &Path) -> u64 {
@@ -148,10 +167,6 @@ fn restart_candidate(app: App, name: &str, running: u64, enabled: bool, build: i
     let Found::Ready(mut ready) = installed_offer(app, &build(), &installed(app)?) else {
         return None;
     };
-    // Only Baude can show the unverified-package warning.
-    if name != "baude" && ready.sha256.is_none() {
-        return None;
-    }
     ready.program = suite_program(&ready.program, name)?;
     Some(ready)
 }
@@ -272,8 +287,14 @@ impl BuildInfo {
 }
 
 /// A release's name (0.1.N) from its version code (1000 + N).
-fn release_name(code: u64) -> String {
+pub(crate) fn release_name(code: u64) -> String {
     format!("0.1.{}", code.saturating_sub(1000))
+}
+
+/// This app's build (build_info): fixed till it restarts, so asked once, off the window's thread where one can.
+pub fn running_build() -> &'static BuildInfo {
+    static BUILD: std::sync::OnceLock<BuildInfo> = std::sync::OnceLock::new();
+    BUILD.get_or_init(|| build_info(this_app()))
 }
 
 /// The build this process runs (as it was embedded in it): the apps folder's version it runs, else the release it was
@@ -538,11 +559,11 @@ fn installed_offer(app: App, this: &This, i: &Installed) -> Found {
 
 /// The site's feed looked at, and a newer package than the installed one downloaded, checked and put in place:
 /// what this process can restart onto. Blocking (downloads, git): run off the main thread.
-pub fn look(app: App) -> Found {
+/// asked: someone asked for it, so one that didn't come up here is offered again.
+pub fn look(app: App, asked: bool) -> Found {
     let built = build_info(app);
     let running = running_code(app);
     let this = built.this();
-    let checkout = built.is_checkout();
     let ready = |i: &Installed| installed_offer(app, &this, i);
     let have = installed(app);
     // (what's installed, if it's newer: said whatever else this look finds, a failure to get a later one included)
@@ -562,6 +583,17 @@ pub fn look(app: App) -> Found {
     match weigh(&this, package.code, &package.name, package.commit.as_deref(), release_in) {
         Weighed::Ahead => return Found::AheadOfRelease { release_name: package.name.clone() },
         Weighed::Not => return as_is(None),
+        // (it was started here and didn't come up: not downloaded and gone for again by itself)
+        Weighed::Newer if !asked && crate::app_start::failed(app, package.code) => {
+            let on = match &built.source {
+                BuildSource::Packaged { name, .. } => name.clone(),
+                _ => built.label(),
+            };
+            return as_is(Some(crate::copy::say(
+                "update_bar.why_crashed",
+                &[("version", package.name.as_str().into()), ("running", on.into())],
+            )));
+        }
         Weighed::Newer if have.as_ref().is_some_and(|i| i.version_code >= package.code) => return as_is(None),
         Weighed::Newer => {}
     }
@@ -610,19 +642,12 @@ pub fn look(app: App) -> Found {
         notes: package.notes.clone(),
         apps,
     };
-    let written = serde_json::to_vec_pretty(&now)
-        .ok()
-        .and_then(|bytes| crate::files::write_atomic(&installed_file(app), &bytes).ok());
-    if written.is_none() {
+    if write_installed(app, &now).is_err() {
         return as_is(Some(unwritable()));
     }
-    // (the commands in ~/.local/bin, and so the launchers in Applications, run the new version's programs before
-    // the one before's let go of: never a command left running a folder that's gone. A checkout's own build's
-    // commands are its own: left.)
-    if !checkout && let Some(dir) = app.program_in(&target).and_then(|p| p.parent().map(Path::to_path_buf)) {
-        let _ = crate::app_list::refresh_bins_from(&dir);
-    }
-    prune(app, &[package.code, running, have.map_or(0, |i| i.version_code)]);
+    // (the commands in ~/.local/bin, and so the launchers in Applications, run the new version once it's been up
+    // (app_start::confirm), and till then the one before, which prune keeps)
+    prune(app, &[package.code, running, have.map_or(0, |i| i.version_code), crate::app_start::good(app).unwrap_or(0)]);
     ready(&now)
 }
 
@@ -653,7 +678,7 @@ fn receipt_file(app: App) -> PathBuf {
 /// How long a receipt's good for: a restart that hasn't checked it by then isn't this one's.
 const RECEIPT_GOOD_S: i64 = 24 * 60 * 60;
 
-fn now_s() -> i64 {
+pub(crate) fn now_s() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }
 
@@ -915,6 +940,14 @@ mod tests {
         }
         install(1056, "fedcba", None);
         assert!(pick("baude").unwrap().sha256.is_none());
+        // (Record offers what Baude does, its own program beside it: one that couldn't be checked too, to say so)
+        assert!(pick("record").is_none());
+        let record = version_folder(app, 1056).join(app.exe()).with_file_name(format!("record-gpui{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(version_folder(app, 1056).join(app.exe()), &record).unwrap();
+        let offer = pick("record").unwrap();
+        assert!(offer.sha256.is_none());
+        assert_eq!(offer.program, record);
+        std::fs::remove_file(record).unwrap();
         assert!(restart_candidate(app, "baude", 0, true, build).is_none());
         assert!(restart_candidate(app, "baude", 1055, false, build).is_none());
         install(1056, "fedcba", Some("a".repeat(64)));
@@ -1054,10 +1087,10 @@ mod tests {
     #[test]
     #[ignore]
     fn a_feeds_package_is_installed_and_offered() {
-        let found = look(App::Gpui);
+        let found = look(App::Gpui, false);
         assert!(matches!(found, Found::Ready(_)), "{found:?}");
         assert!(installed(App::Gpui).is_some());
         // (looked at again: nothing more downloaded, the installed one offered still)
-        assert!(matches!(look(App::Gpui), Found::Ready(_)));
+        assert!(matches!(look(App::Gpui, false), Found::Ready(_)));
     }
 }

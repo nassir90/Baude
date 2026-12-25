@@ -17,7 +17,7 @@ use baude_wire::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::connection::Client;
+use crate::connection::{Client, Error};
 
 /// What's at a path on a host.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +35,7 @@ const LISTED_FOR: Duration = Duration::from_secs(30);
 /// Asked for at a time.
 const PART: u64 = 2 * 1024 * 1024;
 const MOST: u64 = 512 * 1024 * 1024;
+const MOST_PREVIEWS: u64 = 64 * 1024 * 1024;
 
 type Listing = Arc<Vec<Item>>;
 static LISTED: LazyLock<Mutex<HashMap<(String, PathBuf), (Instant, Listing)>>> = LazyLock::new(Mutex::default);
@@ -96,32 +97,53 @@ pub async fn there(host: &str, client: &Client, paths: &[PathBuf]) -> HashMap<Pa
     out
 }
 
-/// A file on a host read a part at a time, each given to take; why it can't be. session: the chat that links it (what
-/// lets one outside the chats' folders be read). most: larger is refused.
+/// Part of a file on a host, as it answered.
+pub(crate) struct Part {
+    pub(crate) bytes: Vec<u8>,
+    /// How big the whole file is.
+    pub(crate) size: u64,
+    /// Whether there's more of it, and where this part starts, as far as it said.
+    pub(crate) more: bool,
+    pub(crate) offset: Option<u64>,
+}
+
+/// Up to limit bytes of a file on a host from offset on; the inner error, why the host won't. session: the chat that
+/// links it (what lets one outside the chats' folders be read).
+pub(crate) async fn part(client: &Client, session: &str, path: &Path, offset: u64, limit: u64) -> Result<Result<Part, String>, Error> {
+    let ask = ReadFile {
+        op: ReadFileOp::Value,
+        req: None,
+        trace: None,
+        path: Some(path.to_string_lossy().into_owned()),
+        limit: Some(Integer::from(limit as i64)),
+        offset: Some(Integer::from(offset as i64)),
+        session: (!session.is_empty()).then(|| session.to_owned()),
+    };
+    let got: File = client.call(&ask).await?;
+    if let Some(why) = got.error {
+        return Ok(Err(why));
+    }
+    let number = |n: Option<&Integer>| n.and_then(Integer::as_i64).and_then(|n| u64::try_from(n).ok());
+    Ok(STANDARD.decode(got.data.as_deref().unwrap_or_default()).map_err(|e| e.to_string()).map(|bytes| Part {
+        bytes,
+        size: number(got.size.as_ref()).unwrap_or(0),
+        more: got.truncated == Some(true),
+        offset: number(got.offset.as_ref()),
+    }))
+}
+
+/// A file on a host read a part at a time, each given to take; why it can't be. most: larger is refused.
 pub(crate) async fn read(client: &Client, session: &str, path: &Path, most: u64, mut take: impl FnMut(&[u8], u64) -> Result<(), String>) -> Result<(), String> {
     let mut done = 0u64;
     loop {
-        let ask = ReadFile {
-            op: ReadFileOp::Value,
-            req: None,
-            trace: None,
-            path: Some(path.to_string_lossy().into_owned()),
-            limit: Some(Integer::from(PART as i64)),
-            offset: Some(Integer::from(done as i64)),
-            session: (!session.is_empty()).then(|| session.to_owned()),
-        };
-        let got: File = client.call(&ask).await.map_err(|e| e.to_string())?;
-        if let Some(why) = got.error {
-            return Err(why);
-        }
-        let part = STANDARD.decode(got.data.as_deref().unwrap_or_default()).map_err(|e| e.to_string())?;
-        let size = got.size.as_ref().and_then(Integer::as_i64).unwrap_or(0).max(0) as u64;
-        if size > most {
+        let got = part(client, session, path, done, PART).await.map_err(|e| e.to_string())??;
+        if got.size > most {
             return Err(format!("{} is too big to open here", path.display()));
         }
-        done += part.len() as u64;
-        take(&part, size)?;
-        if part.is_empty() || done >= size || got.truncated != Some(true) && (part.len() as u64) < PART {
+        let come = got.bytes.len() as u64;
+        done += come;
+        take(&got.bytes, got.size)?;
+        if come == 0 || done >= got.size || !got.more && come < PART {
             return Ok(());
         }
     }
@@ -141,6 +163,40 @@ fn kept_at(root: &Path, host: &str, path: &Path, stamp: &str) -> PathBuf {
 /// It, if it's here already.
 pub fn here(host: &str, path: &Path, stamp: &str) -> Option<PathBuf> {
     Some(kept_at(&root(), host, path, stamp)).filter(|p| p.is_file())
+}
+
+fn previews() -> PathBuf {
+    crate::folders::cache().join("baude").join("linked-previews")
+}
+
+/// The preview kept of a host's file that isn't here (keep_preview): its picture, and how many milliseconds it lasts.
+pub fn preview(host: &str, path: &Path, stamp: &str) -> Option<(Vec<u8>, u64)> {
+    preview_in(&previews(), host, path, stamp)
+}
+
+fn preview_in(root: &Path, host: &str, path: &Path, stamp: &str) -> Option<(Vec<u8>, u64)> {
+    let at = std::fs::read_dir(kept_at(root, host, path, stamp).parent()?).ok()?.flatten().next()?.path();
+    let length = at.file_stem()?.to_str()?.parse().ok()?;
+    let picture = std::fs::read(&at).ok()?;
+    if let Ok(f) = std::fs::File::options().append(true).open(&at) {
+        let _ = f.set_modified(SystemTime::now());
+    }
+    Some((picture, length))
+}
+
+/// A host's file's preview kept for the next time it's shown: making it again would ask its host for parts of it.
+pub fn keep_preview(host: &str, path: &Path, stamp: &str, picture: &[u8], length: u64) -> std::io::Result<()> {
+    keep_preview_in(&previews(), host, path, stamp, picture, length)
+}
+
+fn keep_preview_in(root: &Path, host: &str, path: &Path, stamp: &str, picture: &[u8], length: u64) -> std::io::Result<()> {
+    let to = kept_at(root, host, path, stamp).with_file_name(format!("{length}.jpg"));
+    std::fs::create_dir_all(to.parent().unwrap_or(root))?;
+    let mut part = tempfile::NamedTempFile::new_in(root)?;
+    std::io::Write::write_all(&mut part, picture)?;
+    part.persist(&to)?;
+    tidy(root, &to, MOST_PREVIEWS);
+    Ok(())
 }
 
 /// A host's file brought here (got: how much of it so far): where it's kept.
@@ -169,6 +225,13 @@ pub async fn fetch(host: &str, client: &Client, session: &str, path: &Path, stam
 
 /// Those past most let go of, the least lately used first, never but.
 fn tidy(root: &Path, but: &Path, most: u64) {
+    // (one half written as the app stopped: each file's in a folder of its own once it's whole)
+    for left in std::fs::read_dir(root).into_iter().flatten().flatten() {
+        let old = |m: std::fs::Metadata| m.is_file() && m.modified().is_ok_and(|t| t.elapsed().is_ok_and(|e| e > Duration::from_secs(3600)));
+        if left.metadata().is_ok_and(old) {
+            let _ = std::fs::remove_file(left.path());
+        }
+    }
     let mut all: Vec<(SystemTime, u64, PathBuf)> = std::fs::read_dir(root)
         .into_iter()
         .flatten()
@@ -203,6 +266,23 @@ mod tests {
         assert_eq!(at("a", "1:2"), at("a", "1:2"));
         assert_ne!(at("a", "1:2"), at("a", "1:3"));
         assert_ne!(at("a", "1:2"), at("b", "1:2"));
+    }
+
+    #[test]
+    fn a_preview_is_kept_by_its_writing() {
+        let root = tempfile::tempdir().unwrap();
+        let film = Path::new("/g/films/dawn.mp4");
+        assert_eq!(preview_in(root.path(), "a", film, "1:2"), None);
+        keep_preview_in(root.path(), "a", film, "1:2", b"picture", 61_500).unwrap();
+        assert_eq!(preview_in(root.path(), "a", film, "1:2"), Some((b"picture".to_vec(), 61_500)));
+        assert_eq!(preview_in(root.path(), "a", film, "1:3"), None);
+        assert_eq!(preview_in(root.path(), "b", film, "1:2"), None);
+        // (one left half written goes, not one being written)
+        let (left, now) = (root.path().join(".tmpleft"), root.path().join(".tmpnow"));
+        std::fs::write(&now, "x").unwrap();
+        std::fs::File::create(&left).unwrap().set_modified(SystemTime::now() - Duration::from_secs(7200)).unwrap();
+        keep_preview_in(root.path(), "a", film, "1:4", b"again", 1).unwrap();
+        assert!(!left.exists() && now.exists());
     }
 
     #[test]

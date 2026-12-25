@@ -433,6 +433,22 @@ This connection attached to a session.
 | `always_allow` | array of string |  | Tools added to those allowed whenever it asks. |
 | `env` | object |  | As start's. |
 
+#### `attach_file` (AttachFile)
+
+A file for a chat's agent, sent with a message to it: a piece at a time, in order, kept in the chat's own attachments folder on its host (BaudeInternal#771). Taken from one who may write to the chat, as a message is; sent only to a host whose hello says it takes them (Info's takes_files). Answered with how much of it is there; the message then names its path.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `trace` | Trace |  | Who it's from (sent only to a host whose hello says it takes it: Info's traces). |
+| `session` | string | yes | The chat it's for. |
+| `id` | string | yes | The file's id, the client's pick (a uuid): each of its pieces has it, and one sent again by it goes on from where it was. |
+| `name` | string | yes | Its name. The host makes a safe file name of it, and numbers one that's taken. |
+| `size` | integer | yes | How big all of it is, in bytes. |
+| `offset` | integer |  | Where in it data goes: how much of it is there already, else nothing is written and the answer says how much is. |
+| `data` | string |  | This piece of it, base64. None: how much of it is there is asked. |
+| `sha256` | string |  | All of its sha256 in hex, with its last piece: it has its name only if that's what came. |
+| `drop` | boolean |  | true: it's not wanted after all, and what's there of it is let go of. |
+
 #### `autofix` (Autofix)
 
 A chat's Auto-fix: on, its branch's open pull request found (gh) and followed; off; or as it is, on left out. Refused, saying why, if the branch has no open pull request or gh can't ask GitHub.
@@ -1725,6 +1741,7 @@ Whole lines of a session's transcript.
 | `session` | string | yes | The session's id. |
 | `offset` | integer |  | From here. |
 | `limit` | integer |  | This much at most. |
+| `exact` | boolean |  | Just that much, though it ends part way through a line: a long line (a picture's) read in pieces. (A host from before it sends on to the line's end.) |
 
 #### `trust_folder` (TrustFolder)
 
@@ -2231,6 +2248,17 @@ read_file's answer.
 | `truncated` | boolean |  | Cut short. |
 | `data` | string |  | What it holds. |
 | `error` | string |  | Why it can't be read. |
+
+#### `file_attached` (FileAttached)
+
+attach_file's answer.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `session` | string | yes | The chat's id. |
+| `id` | string | yes | The file's id. |
+| `have` | integer | yes | How much of it is there, in bytes: where its next piece goes. |
+| `path` | string |  | Where it is on the host, once all of it is there. |
 
 #### `fixes` (FixesReply)
 
@@ -3827,6 +3855,7 @@ What a host is, as its hello says (and sessions carries).
 | `traces` | boolean |  | true: it takes a request's trace (Trace), and keeps who sent the requests it answers with an error; one that doesn't say would refuse a request with one. |
 | `lists_changes` | boolean |  | true: it takes a subscribe's changes; one that doesn't say would refuse a subscribe with it. |
 | `takes_once` | boolean |  | true: it takes an inbox_say's id, and an inbox_say, a queue's add or a start sent again by the same id (id, the turn's id, start_key) is answered and not done twice; one that doesn't say would refuse an inbox_say with one, may queue a message its agent has had, and start another chat. |
+| `takes_files` | boolean |  | true: it takes files sent for a chat's agent (attach_file); one that doesn't say has to be updated for that. |
 | `models` | array of object |  | Every model it can run: {value, displayName}, a Codex model's as its catalogue has it. |
 | `host` | string |  | Its machine's host name. |
 | `home` | string |  | Its user's home folder. |
@@ -4232,7 +4261,7 @@ A restart of the host process it's keeping till nothing blocks it: what asked fo
 | `by` | `head` \| `update` | yes | What asked for it: a head (Restart Daemon), or its own updater (a newer version). |
 | `to` | string |  | The commit it'll restart onto, when its updater asked. |
 | `paused` | boolean | yes | A head is showing what it waits for: it won't restart till that head's let go. |
-| `blockers` | array of RestartBlocker | yes | What it waits for, oldest session first. |
+| `blockers` | array of RestartBlocker | yes | What it waits for, oldest session first. One of a chat or terminal the access rules of the host don't let the one told see has its kind only, its name empty (as restart_status says it). |
 
 #### Running
 
@@ -4240,7 +4269,7 @@ A command a session's agent is running, as quit's busy and info's update list th
 
 | Field | Type | Required | What it is |
 |---|---|---|---|
-| `session` | string | yes | The session's id. |
+| `session` | string | yes | The session's id. Empty in info's update where the access rules of the host don't let the one told see that chat, what it runs left out too. |
 | `what` | string |  | What it runs. |
 
 #### Sender
@@ -4288,6 +4317,7 @@ A session as a host lists it.
 | `subagents` | number |  | The mtime of its subagents' newest file (0 for none: what a client's copy is checked against). |
 | `commands` | array of Command |  | What its agent is running; none once its agent's gone. |
 | `running_tasks` | array of string |  | The task_ids of background tasks and subagents its agent is running now; none once its agent's gone. |
+| `running_subagents` | array of Subagent |  | The subagents its agent is running now; none once its agent's gone. |
 | `cut` | number/null |  | When the host process stopped its agent at a turn or asking (shutting down, a quit, a restart), so a head can offer to carry it on; null once a user message is sent to it. |
 | `bot` | BotListing? |  | A Bot's; null for a chat. |
 | `rotated` | number/null |  | A Bot's: when it was last rotated (its conversation archived as a past thread, a new one begun), epoch seconds; null if it never has. A head's copy of its transcript is let go of as it changes. |
@@ -4361,6 +4391,19 @@ Who a message to a session is from, as its host's sender store keeps it (by the 
 | `run` | string |  | A task's run's: the id of the run, on its Bot's Tasks page (its Bot: bot, else its session). |
 | `over` | `finished` \| `stopped` \| `failed` |  | A chat a task's run started, or one this chat started or messaged without waiting: how the turn it reports ended (finished; stopped: interrupted or stopped; failed: an error, or its agent ended before its turn did). |
 | `shown` | string |  | What heads show of the message in place of its text: set by the host only (a held answer sent: its shown, its agent having been told more). |
+
+#### Subagent
+
+A subagent its agent is running (one a subagent of its started too), from its Agent call till it ends.
+
+| Field | Type | Required | What it is |
+|---|---|---|---|
+| `id` | string | yes | Its Agent call's tool_use_id: what a head knows a subagent by. |
+| `task` | string |  | Its task_id, once its agent's said it: its transcript is `agent-<task>.jsonl`. |
+| `what` | string |  | What it was started for, 80 characters at most. |
+| `kind` | string |  | The kind of subagent, where its call names one. |
+| `since` | number |  | When it started, epoch seconds. |
+| `parent` | string |  | The Agent call of the subagent that started it, if one did. |
 
 #### SubagentFile
 

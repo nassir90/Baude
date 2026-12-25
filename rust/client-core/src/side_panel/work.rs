@@ -828,6 +828,12 @@ pub struct Subagents {
     shown: Option<Shown>,
 }
 
+/// What a subagent's own file says of it: what it was started for, and whether it's over.
+pub struct Told {
+    pub description: Option<String>,
+    pub finished: bool,
+}
+
 /// The subagent whose page is open: its transcript as it's drawn (not its bytes).
 struct Shown {
     tool_use_id: String,
@@ -1042,6 +1048,20 @@ impl Subagents {
             self.version += 1;
             self.metas.extend(got.metas);
         }
+    }
+
+    /// What's asked for may not have come (its host lost on the way): asked for again.
+    pub fn unasked(&mut self) {
+        self.stamp = None;
+        if let Some(shown) = &mut self.shown {
+            shown.stamp = None;
+        }
+    }
+
+    /// What a subagent's meta.json says of it, once it's come.
+    pub fn told(&self, tool_use_id: &str) -> Option<Told> {
+        let meta = self.metas.values().find(|m| m.tool_use_id.as_deref() == Some(tool_use_id))?;
+        Some(Told { description: meta.description.clone(), finished: meta.finished == Some(true) })
     }
 
     /// The transcript's file of the subagent whose Agent call is tool_use_id (its meta.json names it; else by its

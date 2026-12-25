@@ -1,5 +1,11 @@
 //! GPUI adapters for the shared Baude desktop models.
 
+#[cfg(all(feature = "gpui", target_os = "macos"))]
+pub mod large_blocks;
+#[cfg(all(feature = "gpui", target_os = "macos"))]
+#[global_allocator]
+static ALLOCATOR: large_blocks::LargeBlocks = large_blocks::LargeBlocks;
+
 #[cfg(feature = "gpui")]
 pub mod assets;
 #[cfg(feature = "gpui")]
@@ -70,10 +76,16 @@ pub mod fixes_ui;
 /// The @ list over a box, and the row every list of names draws: Baude's chat box and Record's pages.
 #[cfg(feature = "gpui")]
 pub mod ref_list;
+/// Where a chat's being read, kept as its width changes: Record's reader.
+#[cfg(feature = "gpui")]
+pub mod reading_place;
 #[cfg(feature = "gpui")]
 pub mod menu_ui;
 #[cfg(feature = "gpui")]
+pub mod missing;
+#[cfg(feature = "gpui")]
 pub mod app_dialogs_ui;
+pub mod update_dialog;
 #[cfg(feature = "gpui")]
 pub mod browser_pane;
 /// Signal in a chat's window: names linked in replies, their popovers, the Signal page (Baude's chat, Record's reader).
@@ -90,8 +102,20 @@ pub mod model_palette;
 pub mod pick_list;
 /// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
 pub mod host_pages;
+/// Find in a conversation (⌘F), Baude's and Record's.
+pub mod chat_find;
+/// A message of yours with its ⟳.
+pub mod own_turn;
 
 pub mod meta_forms;
+/// Notifications on the desktop, Baude's and Record's.
+#[cfg(feature = "gpui")]
+pub mod notices;
+/// The prompt a chat was started with and where it was compacted, in Baude's chats, Meta's and Record's.
+#[cfg(feature = "gpui")]
+pub mod chat_marks;
+pub mod composer_corner;
+pub mod message_box;
 /// ⌘K, Baude's and Record's.
 pub mod palette;
 /// What the apps' pictures from the web are fetched with.

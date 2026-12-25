@@ -25,7 +25,13 @@ sandbox=$(mktemp -d /tmp/baude-scenes.XXXXXX)
 pids=()
 cleanup() {
     for pid in ${pids[@]+"${pids[@]}"}; do kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true; done
-    sleep 1
+    # (a host stops its agents as it goes: given up to 15 s on a busy computer, as killed first it'd leave them running)
+    for _ in $(seq 75); do
+        local left=
+        for pid in ${pids[@]+"${pids[@]}"}; do kill -0 "$pid" 2>/dev/null && left=1; done
+        [ -z "$left" ] && break
+        sleep 0.2
+    done
     for pid in ${pids[@]+"${pids[@]}"}; do kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true; done
     rm -rf "$sandbox"
 }
@@ -67,7 +73,11 @@ if [ "$(uname)" = Linux ]; then
     run=(dbus-run-session --)
 fi
 # (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)
+# (SCENES=subagent-panes: its subagents at work till the shots are taken)
+[ "${SCENES:-}" = subagent-panes ] && export FAKE_AGENTS_S=600
 [ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S="${FAKE_STEP_S:-40}"
+# (SCENES=missing: the host as if it had no Docker, kubectl or git)
+[ "${SCENES:-}" = missing ] && export BAUDE_HIDE_DEPS=docker,kubectl,git
 "$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)
@@ -94,6 +104,17 @@ if [ -n "${PICTURES:-}" ]; then "$seed" --pictures "$BAUDE_RUNTIME_DIR/host.sock
 proj=$HOME/projects/sessions-proj
 size=${SIZE:-1250x760}
 
+# limit PID NAME: an app drawing NAME waited for, and stopped if it takes too long
+limit() {
+    # (90 s at most, or SHOT_S: no timeout(1) on macOS)
+    for _ in $(seq $((${SHOT_S:-90} * 2))); do kill -0 "$1" 2>/dev/null || break; sleep 0.5; done
+    if kill -0 "$1" 2>/dev/null; then
+        # (Linux: the app's under dbus-run-session, so its children too)
+        pkill -KILL -P "$1" 2>/dev/null || true
+        kill -KILL "$1" 2>/dev/null || true
+        echo "$2: took longer than ${SHOT_S:-90} s"
+    fi
+}
 shot() {  # scene theme mode [args for the app]
     local scene=$1 theme=$2 mode=$3 base
     shift 3
@@ -105,14 +126,7 @@ shot() {  # scene theme mode [args for the app]
     [ "$theme" != default ] && args+=(--theme "$package")
     ${run[@]+"${run[@]}"} "$bin" "${args[@]}" >"$base-gpui.log" 2>&1 </dev/null &
     local app=$!
-    # (90 s at most: no timeout(1) on macOS)
-    for _ in $(seq 180); do kill -0 "$app" 2>/dev/null || break; sleep 0.5; done
-    if kill -0 "$app" 2>/dev/null; then
-        # (Linux: the app's under dbus-run-session, so its children too)
-        pkill -KILL -P "$app" 2>/dev/null || true
-        kill -KILL "$app" 2>/dev/null || true
-        echo "$scene $theme $mode: took longer than 90 s"
-    fi
+    limit "$app" "$scene $theme $mode"
     wait "$app" 2>/dev/null || { echo "$scene $theme $mode failed:"; grep -m3 -A3 panicked "$base-gpui.log" || true; }
     echo "drew $scene $theme $mode"
 }
@@ -167,6 +181,63 @@ if [ "${SCENES:-}" = settings ]; then
                     --session "$(id login)" --open "$scene"
             done
         done
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = missing ]; then
+    # (what Databases, Docker, Kubernetes and the Git page show without the program each needs)
+    for mode in ${MODES:-light dark}; do
+        for view in ${ONLY:-databases docker kube git}; do
+            opened=(--open "$view"); [ "$view" = git ] && opened=(--page git)
+            shot "missing-$view" default "$mode" --session "$(id login)" "${opened[@]}" &
+            drawing+=($!)
+        done
+        wait "${drawing[@]}"
+        drawing=()
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = restart-paused ]; then
+    # (a restart held by a chat at work (SENDNOW=1), its dialog open and See Thread pressed: the chat, its restart still
+    # paused; POINTER_BAUDE: what's pressed after, as the health light, beside the sidebar button)
+    size=1250x760
+    for mode in ${MODES:-light dark}; do
+        BAUDE_POINTER="left@${SEE:?SENDNOW=1 SEE=X:Y, where See Thread is} up wait=1500 ${POINTER_BAUDE:-}" shot restart-paused default "$mode" \
+            --session "$(id login)" --open waiting-for:restart --scene wait:6000
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = restart-toast ]; then
+    # (Restart Daemon asked with a terminal open, which holds it: its toast, in Baude (☰ → Restart Daemon pressed) and
+    # in Record. POINTER_BAUDE, POINTER_RECORD: something in it pressed after, as BAUDE_POINTER)
+    size=1250x760
+    asked="left@1229:23 up wait=300 left@1006:701 up wait=1000"
+    mkdir -p "$sandbox/record"
+    printf '{"records": [{"id": "scene0000001", "name": "Kitchen", "pages": {"Home": "Recipes and shopping."}}], "open": "scene0000001"}' >"$sandbox/record/records.json"
+    for mode in ${MODES:-light dark}; do
+        BAUDE_POINTER="$asked ${POINTER_BAUDE:-}" shot restart-toast default "$mode" --session "$(id login)" --scene split-main:terminal:right
+        look=(--scene light); [ "$mode" = dark ] && look=(--dark)
+        RECORD_ACT=restart-daemon BAUDE_POINTER=${POINTER_RECORD:-} RECORD_DATA="$sandbox/record" ${run[@]+"${run[@]}"} "${BAUDE_RECORD_BIN:-$target/record-gpui}" "${look[@]}" --notebook Kitchen \
+            --scene terminal --snapshot "$out/record-restart-toast-$mode-gpui.png" --size "$size" \
+            >"$out/record-restart-toast-$mode-gpui.log" 2>&1 </dev/null &
+        app=$!
+        limit "$app" "record-restart-toast $mode"
+        wait "$app" 2>/dev/null && echo "drew record-restart-toast $mode" || echo "record-restart-toast $mode failed"
+    done
+    exit 0
+fi
+if [ "${SCENES:-}" = subagent-panes ]; then
+    # (four subagents running in another chat, "Tidy the login code", the third over at once: those running in a grid
+    # beside the open chat, as Meta lays them out; then the chat's own Subagents page, one open, its button in the header)
+    printf '%s' '{"folders": {"proj": "projects/sessions-proj"}, "chats": [{"key": "tidy", "folder": "proj", "title": "Tidy the login code", "prompts": ["Look into it with SUBAGENTS"]}], "answers": {}}' >"$sandbox/tidy.json"
+    tidy=$("$seed" "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/tidy.json" | sed -E 's/.*"tidy":"([^"]+)".*/\1/')
+    pane() { printf '{"kind": "subagent", "subagent": "agent1_%s"%s}' "$1" "${2:-}"; }
+    over=', "chat": "Tidy the login code"'
+    grid='{"layout": {"column": [{"row": [{"pane": "chat"}, '$(pane 0)']}, {"row": ['$(pane 3)', '$(pane 2 "$over")']}]}}'
+    for mode in ${MODES:-light dark}; do
+        shot subagent-panes default "$mode" --session "$(id login)" --scene 'meta-tool:app_index:{"section": "subagents"}' \
+            --scene "meta-tool:set_layout:$grid" --scene "wait:${WAIT:-6000}"
+        shot subagent-page default "$mode" --session "$tidy" --page agents --scene open:agent1_0
     done
     exit 0
 fi

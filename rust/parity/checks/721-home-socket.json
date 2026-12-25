@@ -1,0 +1,7 @@
+{
+ "id": "721-home-socket",
+ "rows": [],
+ "feature": "Two Baudes on one data folder: a Bot's browser is still shown in Baude",
+ "check": "Given Baude running, when a second Baude is started on the same data folder, then the first still answers on the home socket (where a host asks to show a Bot's browser). When the second is closed, the first still answers. When it's the first that goes, closed or killed, the second answers within a few seconds, without being restarted. Meanwhile the second still shows a Bot's browser itself when its own Browser page is opened, unless the first is showing it. Given an older Baude that puts its own socket over the first's, when it goes, then the first answers again within a few seconds.",
+ "gpui": "client-core emission::profiles's tests, with real processes; two Baudes on macOS (the only system that shows a Bot's browser in Baude)"
+}

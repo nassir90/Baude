@@ -57,6 +57,9 @@ pub fn default_home() -> std::io::Result<PathBuf> {
     Ok(strategy.data_dir().join("baude/network"))
 }
 
+/// A host something waits on is tried again this often.
+const WANTED_AGAIN: Duration = Duration::from_secs(1);
+
 /// A host's subscription, and what has it tried again at once.
 struct Running {
     news: Arc<Notify>,
@@ -80,6 +83,8 @@ struct Shared {
     file: Option<PathBuf>,
     readonly: bool,
     identity: Identity,
+    /// Where its connections run: hosts are added, removed and turned off from a window's own thread.
+    home: rt::Home,
     /// What hosts relay of the app's own tools (app_tools: Meta's), with the host's key: the app's to answer.
     app_tools: tokio::sync::broadcast::Sender<(String, crate::state::AppToolEvent)>,
     /// The chats picked in this machine's host's menu bar item: a window's to show.
@@ -153,6 +158,7 @@ impl Network {
             file,
             readonly: options.readonly,
             identity: options.identity,
+            home: rt::Home::here(),
             app_tools: tokio::sync::broadcast::channel(256).0,
             shown_chats: tokio::sync::broadcast::channel(16).0,
             me: me.clone(),
@@ -188,6 +194,7 @@ impl Network {
         if !valid_where(&address) {
             return None;
         }
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         let key = inner.state.hosts.add(address, by_hand);
         self.shared.reconcile(&mut inner);
@@ -209,6 +216,7 @@ impl Network {
 
     /// A host removed here: not reached, listed or kept from now on, until it is added again by hand.
     pub fn remove(&self, key: &str) {
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         let unlink = inner.state.hosts.remove(key);
         if let Some(unlink) = unlink {
@@ -219,9 +227,15 @@ impl Network {
         self.shared.changed(&mut inner);
     }
 
+    /// Whether a host was removed here (by remove, or in the other app): what was meant for it is dropped, not kept.
+    pub fn removed(&self, host: &str) -> bool {
+        self.read(|app| !app.hosts.remotes.contains_key(host) && app.hosts.is_removed(host, None))
+    }
+
     /// A host deactivated (off) or activated again. Deactivated, it isn't reached by this window or this
     /// machine's host process, which lets go of its links; its chats stay listed as they were last seen.
     pub fn deactivate(&self, key: &str, off: bool) {
+        let _inside = self.shared.home.enter();
         let mut inner = self.shared.lock();
         inner.state.hosts.deactivate(key, off);
         self.shared.reconcile(&mut inner);
@@ -252,13 +266,28 @@ impl Network {
 
     /// The connection to a host, for requests.
     pub fn client(&self, key: &str) -> Option<Client> {
-        self.read(|state| state.hosts.remotes.get(key)?.client.clone())
+        self.read(|state| state.hosts.known(key)?.client.clone())
+    }
+
+    /// The connection to a host for what waits on it: one that's out of reach is tried now, not at its next retry (nor
+    /// again for WANTED_AGAIN), and this machine's host process hurries its links to it as it's asked.
+    pub fn wanted(&self, key: &str) -> Option<Client> {
+        let mut inner = self.shared.lock();
+        let Inner { state, running, .. } = &mut *inner;
+        let remote = state.hosts.remotes.get_mut(key)?;
+        if remote.client.is_none() && !remote.deactivated && remote.tried.is_none_or(|at| at.elapsed() >= WANTED_AGAIN) {
+            remote.tried = Some(Instant::now());
+            if let Some(running) = running.get(&remote.slot) {
+                running.news.notify_one();
+            }
+        }
+        remote.client.clone()
     }
 
     /// A host's client, and which connection it's of (Remote's connection).
     pub fn connected(&self, key: &str) -> Option<(u64, Client)> {
         self.read(|state| {
-            let remote = state.hosts.remotes.get(key)?;
+            let remote = state.hosts.known(key)?;
             Some((remote.connection, remote.client.clone()?))
         })
     }
@@ -285,6 +314,52 @@ impl Network {
         }
     }
 
+    /// What the restart of the host in slot waits for shown by one more of this app's views, or one fewer
+    /// (restart_status::Shown): the last gone, its pause is let go of.
+    pub(crate) fn restart_shown(&self, slot: u64, shown: bool) {
+        let mut inner = self.shared.lock();
+        let Some(key) = inner.state.hosts.remotes.values().find(|r| r.slot == slot).map(|r| r.key.clone()) else { return };
+        let older = crate::restart_status::pending(&inner.state, &key);
+        let Some(remote) = inner.state.hosts.remotes.get_mut(&key) else { return };
+        if shown {
+            remote.restart.shown += 1;
+            return;
+        }
+        remote.restart.shown = remote.restart.shown.saturating_sub(1);
+        if remote.restart.shown > 0 {
+            return;
+        }
+        // (a pause goes with the connection it was asked on)
+        let client = remote.restart.paused_on.take().filter(|on| *on == remote.connection).and(remote.client.clone());
+        drop(inner);
+        if let Some(client) = client {
+            let _home = self.shared.home.enter();
+            rt::detach(async move { crate::restart_status::let_go(client, older).await });
+        }
+    }
+
+    /// Whether the restart of the host in slot is to be paused on this connection now: taken as being so, till
+    /// restart_paused says how it went.
+    pub(crate) fn restart_pausing(&self, slot: u64, connection: u64) -> bool {
+        let mut inner = self.shared.lock();
+        let Some(key) = inner.state.hosts.remotes.values().find(|r| r.slot == slot).map(|r| r.key.clone()) else { return false };
+        let to = crate::restart_status::to_pause(&inner.state, &key);
+        let Some(remote) = inner.state.hosts.remotes.get_mut(&key).filter(|r| to && r.connection == connection) else { return false };
+        remote.restart.paused_on = Some(connection);
+        true
+    }
+
+    /// The pause asked on this connection answered: taken or not. Whether it's to be let go of: nothing shows it now.
+    pub(crate) fn restart_paused(&self, slot: u64, connection: u64, taken: bool) -> bool {
+        let mut inner = self.shared.lock();
+        let Some(remote) = inner.state.hosts.remotes.values_mut().find(|r| r.slot == slot) else { return false };
+        let gone = remote.restart.shown == 0;
+        if (gone || !taken) && remote.restart.paused_on == Some(connection) {
+            remote.restart.paused_on = None;
+        }
+        taken && gone
+    }
+
     /// A session started on the host at key (named: its name, for one not known now), as the mesh's start_session
     /// starts one (baude_wire::starting): a host away or restarting is waited for a while, and one whose answer was
     /// lost is found, not started twice. Failed, why in words.
@@ -301,7 +376,7 @@ impl Network {
         let mut asked = None;
         loop {
             let at = self.read(|state| {
-                let remote = state.hosts.remotes.get(key);
+                let remote = state.hosts.known(key);
                 if let Some(remote) = remote && let Some(client) = remote.client.clone() {
                     if let Some(session) = starting.started(&remote.chats).filter(|_| remote.chats_listed) {
                         return At::Started(Box::new(session.clone()));
@@ -390,6 +465,13 @@ impl Network {
         true
     }
 
+    /// The chat at item is being read at its newest page (Transcript::at_newest).
+    pub(crate) fn at_newest(&self, item: &crate::state::HostItem, passed: u64) {
+        if let Some(remote) = self.shared.lock().state.hosts.remotes.get_mut(&item.host) {
+            remote.transcripts.entry(item.id.clone()).or_default().at_newest = Some(passed);
+        }
+    }
+
     /// The chat at item left, no window showing it any more: its end kept for its next opening (mirror), and its
     /// transcript held on to only while the chats left most lately hold little enough between them (left::MOST).
     #[cfg(not(target_arch = "wasm32"))]
@@ -409,20 +491,24 @@ impl Network {
     }
 
     /// A message this window sent a chat, shown at once (as the host tells its other windows, `_said`) till the
-    /// chat's transcript has it.
-    pub fn said(&self, host: &str, session: &str, uuid: &str, text: &str) {
-        self.said_with(host, session, uuid, text, &[]);
-    }
-
-    /// said, with the pictures (and documents) that went with it: shown with it at once, as its transcript's copy
-    /// (left out as it comes, being the same message) would show them.
-    pub fn said_with(&self, host: &str, session: &str, uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment]) {
+    /// chat's transcript has it; with the pictures (and documents) that went with it, as its transcript's copy (left
+    /// out as it comes, being the same message) would show them. after: how long the transcript was as it was first
+    /// given to its host (length), which may be long before its host says so.
+    pub fn said_with(&self, host: &str, session: &str, uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment], after: u64) {
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
-            let entry = remote.transcripts.entry(session.to_owned()).or_default();
-            entry.push_live(said_frame(uuid, text, attachments));
+            remote.transcripts.entry(session.to_owned()).or_default().push_sent(said_frame(uuid, text, attachments), after);
             self.shared.changed(&mut inner);
         }
+    }
+
+    /// How long a chat's transcript is, as far as is known here: a message sent now comes after that.
+    pub fn length(&self, host: &str, session: &str) -> u64 {
+        self.read(|app| {
+            let remote = app.hosts.remotes.get(host)?;
+            Some(remote.listed_size(session).max(remote.transcripts.get(session).map_or(0, |t| t.size)))
+        })
+        .unwrap_or_default()
     }
 
     /// A quiet line in a chat, at its end (state::note_frame).
@@ -478,10 +564,11 @@ impl Network {
         }
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            let listed = remote.listed_size(session);
             let entry = remote.transcripts.entry(session.to_owned()).or_default();
             for (uuid, text) in runs {
                 let frame = serde_json::json!({"type": "_said", "uuid": uuid, "message": {"role": "user", "content": text}});
-                entry.push_live(frame);
+                entry.push_said(frame, listed);
             }
             self.shared.changed(&mut inner);
         }
@@ -1004,6 +1091,8 @@ mod save_tests {
     static AT_ONCE: AtomicUsize = AtomicUsize::new(0);
     static MOST: AtomicUsize = AtomicUsize::new(0);
     static THREADS: Mutex<Vec<std::thread::ThreadId>> = Mutex::new(Vec::new());
+    /// (what's counted is every network's: one test at a time)
+    static SAVES: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// (a save's thread begun: how many at once, and on which thread)
     pub(super) fn began() {
@@ -1016,8 +1105,37 @@ mod save_tests {
         AT_ONCE.fetch_sub(1, Ordering::SeqCst);
     }
 
+    /// A window's thread isn't in the runtime: Baude and Record both went down as a host was removed (BaudeInternal#762).
+    #[test]
+    fn a_host_is_added_turned_off_and_removed_from_a_windows_own_thread_and_nothing_waits_for_it() {
+        let _alone = SAVES.blocking_lock();
+        let home = tempfile::tempdir().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let network = {
+            let _inside = runtime.enter();
+            Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap()
+        };
+        let path = Some(home.path().join("gone.sock").to_string_lossy().into_owned());
+        let host = network.add(Where { via: WhereVia::Unix, path, ..Where::default() }, true).expect("added");
+        network.deactivate(&host, true);
+        network.deactivate(&host, false);
+        let (net, to) = (network.clone(), host.clone());
+        let waiting = runtime.spawn(async move {
+            let sent = crate::resend::Sent { host: &to, id: "m1", again: true, needs_once: false };
+            net.answered(sent, |_, _| async { Ok(()) }).await
+        });
+        let unanswered = || network.read(|app| app.unanswered.contains("m1"));
+        for _ in 0..200 { if unanswered() { break; } std::thread::sleep(Duration::from_millis(10)); }
+        assert!(unanswered() && !network.removed(&host), "it waits for its host while that's only away");
+        network.remove(&host);
+        let ended = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("still waiting") }).unwrap();
+        assert!(ended.is_err() && network.removed(&host) && !unanswered());
+        while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn servers_json_is_saved_off_the_callers_thread_one_save_at_a_time() {
+        let _alone = SAVES.lock().await;
         let home = tempfile::tempdir().unwrap();
         let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
         let caller = std::thread::current().id();

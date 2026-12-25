@@ -477,6 +477,11 @@ impl Session {
         write_json_indented(&session_file(dir, self.session_id()), &self.meta)
     }
 
+    /// Whether its agent has been given anything: not a new chat, nor one whose first message still waits in its queue.
+    pub(crate) fn begun(&self, dir: &Path) -> bool {
+        !self.meta.draft && (self.busy || self.transcript(dir).is_some())
+    }
+
     pub fn transcript(&self, dir: &Path) -> Option<PathBuf> {
         self.transcript_finder(dir).find()
     }
@@ -645,6 +650,7 @@ impl Session {
             state,
             commands: self.running_commands(),
             running_tasks: self.track.running_tasks(),
+            running_subagents: self.track.running_subagents(),
             peeks,
             doing,
             acting: self.acting && working,
@@ -667,6 +673,7 @@ pub(crate) struct ListingSnapshot {
     state: wire::SessionState,
     commands: Vec<wire::Command>,
     running_tasks: Vec<String>,
+    running_subagents: Vec<wire::Subagent>,
     peeks: Vec<wire::SessionPeeksItem>,
     doing: Vec<wire::SessionDoingItem>,
     acting: bool,
@@ -713,11 +720,8 @@ impl ListingSnapshot {
                 Some(said) => said.max(meta.said.unwrap_or(0.0)),
                 None => meta.created,
             }))),
-            updated: Some(Some(number(
-                info.signature
-                    .map_or(meta.created, |(_, _, _, time)| time as f64 / 1e9),
-            ))),
-            size: Some(info.signature.map_or(0, |(_, _, size, _)| size as i64).into()),
+            updated: Some(Some(number(info.stat().map_or(meta.created, |(_, time)| time as f64 / 1e9)))),
+            size: Some(info.stat().map_or(0, |(size, _)| size as i64).into()),
             state: Some(self.state),
             prompts: Some((info.prompts as i64).into()),
             cli_id: Some(meta.cli_id.clone()),
@@ -728,6 +732,7 @@ impl ListingSnapshot {
             subagents: Some(number(info.subagents_mtime as f64)),
             commands: Some(self.commands),
             running_tasks: Some(self.running_tasks),
+            running_subagents: Some(self.running_subagents),
             cut: Some(meta.cut.map(number)),
             bot: Some(bot_name.map(|name| wire::BotListing {
                 name: name.to_owned(),
@@ -884,6 +889,13 @@ pub(crate) fn load_sessions(dir: &Path) -> BTreeMap<String, Session> {
                     .map(|st| mtime(&st));
             }
             let mut session = Session { meta: meta.into(), scan, ..Session::default() };
+            // (where it was when last read: looked for anywhere else by its scan)
+            session.scan.unread = match session.transcript_finder(dir) {
+                TranscriptFinder::Kept(path) => Some(path),
+                TranscriptFinder::Agent { path, .. } => path,
+            }
+            .and_then(|path| fs::metadata(path).ok())
+            .map(|st| (st.len(), mtime_ns(&st)));
             // Only the old on-disk format lacks attribution. Stamp it once
             // before startup can resume a turn, leaving newer writers intact.
             let mut migrated = false;
@@ -1017,6 +1029,9 @@ impl ToScan {
 #[derive(Clone, Default)]
 pub(crate) struct TranscriptInfo {
     signature: Option<(u64, u64, u64, i128)>,
+    /// Its size and mtime as its host started, listed till it's first been read. (Listed as empty till then, a chat
+    /// opened meanwhile was read whole, and an app's own copy of it let go of as another's.)
+    unread: Option<(u64, i128)>,
     offset: u64,
     /// What its records name it: a custom title (a rename), an agent name, a terminal claude's summary.
     title: Option<String>,
@@ -1035,6 +1050,11 @@ pub(crate) struct TranscriptInfo {
 }
 
 impl TranscriptInfo {
+    /// Its transcript's size and mtime, as last read, or as it was found.
+    fn stat(&self) -> Option<(u64, i128)> {
+        self.signature.map(|(_, _, size, time)| (size, time)).or(self.unread)
+    }
+
     /// Its title: a rename, else an agent name, else a summary, else
     /// its first (or last) prompt's words.
     pub(crate) fn title(&self) -> Option<String> {
@@ -1210,6 +1230,24 @@ fn clean_prompt(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[test]
+fn a_page_from_part_way_through_a_line_says_where_the_line_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.jsonl");
+    // (a short line, a picture's far longer than a look back, a short one)
+    let picture = 700_000;
+    fs::write(&path, format!("one\n{}\nlast\n", "p".repeat(picture))).unwrap();
+    let line = |offset: i64| read_lines(Some(&path), Some(offset), Some(1000), false).line.and_then(|n| n.as_i64());
+    let last = 4 + picture as i64 + 1;
+    assert_eq!([0, 2, 4, 5, last - 1, last, last + 2].map(line), [None, Some(0), None, Some(4), Some(4), None, Some(last)]);
+    let page = read_lines(Some(&path), Some(last - 10), Some(1000), false);
+    assert_eq!((page.offset, page.next), (Some((last - 10).into()), page.size));
+    // (a piece of the picture, no more than it's asked)
+    let piece = read_lines(Some(&path), Some(100), Some(50), true);
+    assert_eq!((piece.next, piece.data), (Some(150.into()), Some(STANDARD.encode("p".repeat(50)))));
+}
+
+#[cfg(test)]
 mod title_tests {
     use super::*;
 
@@ -1294,7 +1332,25 @@ fn chunk_limit(limit: Option<i64>) -> u64 {
         .clamp(4096, 16 << 20) as u64
 }
 
-pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option<i64>) -> wire::TranscriptReply {
+/// Where the line at offset starts: offset itself, if it's a line's start.
+fn line_start(file: &mut File, offset: u64) -> io::Result<u64> {
+    let mut end = offset;
+    let mut block = Vec::new();
+    while end > 0 {
+        // (a short look first: most lines are)
+        let start = end.saturating_sub(if end == offset { 4 << 10 } else { 256 << 10 });
+        file.seek(SeekFrom::Start(start))?;
+        block.clear();
+        file.take(end - start).read_to_end(&mut block)?;
+        if let Some(at) = block.iter().rposition(|b| *b == b'\n') {
+            return Ok(start + at as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
+pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option<i64>, exact: bool) -> wire::TranscriptReply {
     let read = || -> io::Result<wire::TranscriptReply> {
         let mut file = File::open(path.ok_or_else(|| io::Error::other("no transcript"))?)?;
         let size = file.metadata()?.len();
@@ -1302,21 +1358,26 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
             Some(n) if n < 0 => return Err(io::Error::other("negative offset")),
             given => given.map(|n| n as u64).filter(|at| *at <= size).unwrap_or(0),
         };
+        let line = line_start(&mut file, offset)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut data = Vec::new();
-        let chunk = chunk_limit(limit);
+        // (exact: a piece of a line, as short as it's asked)
+        let chunk = if exact { limit.map_or(1 << 20, |n| n.clamp(1, 16 << 20) as u64) } else { chunk_limit(limit) };
         loop {
             let start = data.len();
             (&mut file).take(chunk).read_to_end(&mut data)?;
-            if data.len() == start || data[start..].contains(&b'\n') || data.len() >= (64 << 20) {
+            if exact || data.len() == start || data[start..].contains(&b'\n') || data.len() >= (64 << 20) {
                 break;
             }
         }
-        data.truncate(data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
+        if !exact {
+            data.truncate(data.iter().rposition(|b| *b == b'\n').map_or(0, |n| n + 1));
+        }
         Ok(wire::TranscriptReply {
             offset: Some((offset as i64).into()),
             next: Some(((offset + data.len() as u64) as i64).into()),
             size: Some((size as i64).into()),
+            line: (line < offset).then(|| (line as i64).into()),
             data: Some(STANDARD.encode(data)),
             ..Default::default()
         })
@@ -1380,6 +1441,7 @@ pub(crate) fn read_subagents(
                 Some(&file),
                 Some(if offset < size { offset as i64 } else { 0 }),
                 Some(room),
+                false,
             );
             let got_offset = got.offset.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
             let got_next = got.next.as_ref().and_then(|v| v.as_i64()).unwrap_or(0);
@@ -1593,3 +1655,34 @@ mod subagent_files {
     }
 }
 
+
+#[cfg(test)]
+mod listed_size {
+    use super::*;
+
+    #[test]
+    fn a_chat_is_listed_at_its_size_before_its_transcripts_read() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = home.path();
+        let transcript = dir.join("long.jsonl");
+        fs::write(&transcript, "{\"type\":\"summary\",\"summary\":\"Long\"}\n").unwrap();
+        fs::create_dir(dir.join("sessions")).unwrap();
+        for (id, path) in [("long", Some(&transcript)), ("new", None)] {
+            let meta = serde_json::json!({"id": id, "cwd": "/", "cli_id": id, "created": 1.0, "path": path});
+            fs::write(session_file(dir, id), meta.to_string()).unwrap();
+        }
+        let mut sessions = load_sessions(dir);
+        let stat = |session: &Session| session.scan.stat().map(|(size, _)| size);
+        let size = fs::metadata(&transcript).unwrap().len();
+        assert_eq!((stat(&sessions["long"]), stat(&sessions["new"])), (Some(size), None));
+        // (grown, then read: as it is now)
+        fs::write(&transcript, "{\"type\":\"summary\",\"summary\":\"Longer than it was\"}\n").unwrap();
+        let long = sessions.get_mut("long").unwrap();
+        long.rescan(dir).unwrap();
+        assert_eq!(stat(long), Some(fs::metadata(&transcript).unwrap().len()));
+        // (its transcript gone: nothing)
+        fs::remove_file(&transcript).unwrap();
+        long.rescan(dir).unwrap();
+        assert_eq!(stat(long), None);
+    }
+}

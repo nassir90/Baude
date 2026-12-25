@@ -72,6 +72,9 @@ pub fn open(path: &str, editor: Option<String>, window: &mut Window, cx: &mut Ap
 /// path in the person's editor (its command: Settings' editor), at line if one's given; with none, or one that
 /// won't start, in its own app.
 pub fn open_in_editor(editor: Option<&str>, path: &str, line: Option<u32>, cx: &mut App) {
+    if let Some(why) = client_core::links::kept_in() {
+        return eprintln!("{why}: {path}");
+    }
     match client_core::links::editor_command(editor, path, line) {
         Some(cmd) if !cmd.is_empty() => {
             // (on its own, as GTK's: no window of ours its output, reaped when it goes)
@@ -82,9 +85,7 @@ pub fn open_in_editor(editor: Option<&str>, path: &str, line: Option<u32>, cx: &
                 .stderr(std::process::Stdio::null())
                 .spawn();
             match started {
-                Ok(mut child) => {
-                    std::thread::spawn(move || child.wait());
-                }
+                Ok(child) => baude_children::leave(child),
                 Err(error) => {
                     eprintln!("baude: the editor ({}) didn't start: {error}", cmd[0]);
                     cx.open_with_system(std::path::Path::new(path));

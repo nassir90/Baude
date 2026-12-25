@@ -322,6 +322,7 @@ impl Connection {
             pending,
             sequence: Arc::new(AtomicI64::new(1)),
             trace_from: trace_from(&server, identity),
+            lists_changes: server.lists_changes == Some(true),
             wait: REQUEST_TIMEOUT,
         };
         Ok(Self {
@@ -794,6 +795,8 @@ pub struct Client {
     sequence: Arc<AtomicI64>,
     /// Who its requests are from, put in each one's trace (None: its host takes no traces).
     trace_from: Option<serde_json::Value>,
+    /// Its host can say only what's changed in its list of chats (Info's lists_changes).
+    lists_changes: bool,
     /// How long a call's answer is waited for.
     wait: Duration,
 }
@@ -830,6 +833,12 @@ impl Client {
     /// This client, its calls' answers waited for this long.
     pub(crate) fn answered_within(self, wait: Duration) -> Self {
         Self { wait, ..self }
+    }
+
+    /// One to a host that never answers.
+    #[cfg(test)]
+    pub(crate) fn to_nobody() -> Self {
+        Self { outgoing: mpsc::channel(1).0, pending: Pending::default(), sequence: Arc::default(), trace_from: None, lists_changes: false, wait: Duration::ZERO }
     }
 
     pub(crate) fn waits(&self) -> Duration {
@@ -913,13 +922,16 @@ impl Client {
     }
 
     /// Begin the desktop listing and request its Inbox snapshot on the same connection.
+    /// Only what's changed of the listing, from a host that can say it: whole, it's a megabyte for a thousand chats,
+    /// said again each second an agent's at work in any of them, and on a slow way a chat's page waited behind it
+    /// (BaudeInternal#767).
     pub async fn subscribe_desktop(&self) -> Result<FrameReplies, Error> {
         self.send(&Subscribe {
             op: SubscribeOp::Value,
             req: None,
             trace: None,
             archived: Some(true),
-            changes: None,
+            changes: self.lists_changes.then_some(true),
             shows_chats: Some(true),
         })
         .await?;

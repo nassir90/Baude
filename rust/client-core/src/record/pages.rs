@@ -11,17 +11,18 @@ use unicode_normalization::UnicodeNormalization;
 
 use super::{HOME, base_name};
 
-/// [[Page]] and [[Page|label]].
-pub static LINK_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]").unwrap());
+/// [[Page]] and [[Page|label]]: in a table [[Page\|label]], a bar there being a column's end without its \.
+pub const LINK: &str = r"\[\[([^\]|\n]+?)(?:\\?\|([^\]\n]*))?\]\]";
+pub static LINK_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(LINK).unwrap());
 /// A heading line: its #s and its words.
 pub static HEADING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?m)^(#{1,6})\s+(.+?)\s*$").unwrap());
 /// [label](address), not an image.
 pub static MD_LINK_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\[([^\]\n]+)\]\(([^)\s]+)\)").unwrap());
+/// An address as it's written in a line: not the full stop, or the * of what's bold, after it.
 pub static URL_RE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)]"#).unwrap());
+    LazyLock::new(|| Regex::new(r#"\bhttps?://[^\s<>"]+[^\s<>".,;:!?)*_~]"#).unwrap());
 /// + and what's typed after it, at the caret: +'s list of pages.
 pub static LINKING_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?:^|\s)\+([\w.\-:]*)$").unwrap());
@@ -109,7 +110,8 @@ pub fn relinked_pages(
                     new.clone()
                 };
                 match m.get(2) {
-                    Some(label) => format!("[[{written}|{}]]", label.as_str()),
+                    // (its bar as it was written: a table's keeps its \)
+                    Some(_) => format!("[[{written}{}", &m[0][m.get(1).unwrap().end() - m.get(0).unwrap().start()..]),
                     None => format!("[[{written}]]"),
                 }
             });
@@ -671,8 +673,9 @@ pub fn notes_items(books: &[&super::store::Notebook], current: Option<&str>) -> 
         tip: None,
         at: None,
         faint: false,
+        label: None,
         host: String::new(),
-        target: RefTarget::Name { kind: kind.to_owned() },
+        target: RefTarget::Name { kind: kind.to_owned(), found: None },
     };
     let mine = |b: &&&super::store::Notebook| current.is_some_and(|c| b.id == c);
     let mut out = Vec::new();
@@ -700,7 +703,7 @@ pub enum NoteRef {
 
 /// Which notebook or page a notes_items item is (its notebook's id), or None if it's not one (or not there now).
 pub fn note_of(item: &crate::ref_search::RefItem, books: &[&super::store::Notebook], current: Option<&str>) -> Option<NoteRef> {
-    let crate::ref_search::RefTarget::Name { kind } = &item.target else { return None };
+    let crate::ref_search::RefTarget::Name { kind, .. } = &item.target else { return None };
     match kind.as_str() {
         "notebook" => books.iter().find(|b| b.full_name() == item.surface).map(|b| NoteRef::Notebook(b.id.clone())),
         "page" => {
@@ -835,7 +838,7 @@ mod tests {
         let pages: BTreeMap<String, String> = [
             (
                 "Home".to_string(),
-                "see [[Ideas]] and [[Ideas:Later|soon]]".to_string(),
+                "see [[Ideas]] and [[Ideas:Later|soon]]\n| [[Ideas\\|a plan]] |".to_string(),
             ),
             ("Ideas".to_string(), "[[+Later]]".to_string()),
             ("Ideas:Later".to_string(), String::new()),
@@ -847,7 +850,7 @@ mod tests {
         ]
         .into();
         let out = relinked_pages(&pages, &moved);
-        assert_eq!(out["Home"], "see [[Plans]] and [[Plans:Later|soon]]");
+        assert_eq!(out["Home"], "see [[Plans]] and [[Plans:Later|soon]]\n| [[Plans\\|a plan]] |");
         assert_eq!(out["Plans"], "[[+Later]]");
         assert!(out.contains_key("Plans:Later"));
     }

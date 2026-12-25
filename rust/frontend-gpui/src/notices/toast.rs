@@ -6,10 +6,10 @@ use std::{collections::HashMap, rc::Rc};
 use client_core::copy::say;
 use gpui::{App, BorrowAppContext, Global, SharedString, SystemNotification, SystemNotificationAction};
 
-/// What Windows knows Baude by (its AppUserModelID), named so in its notifications and its settings: said as the app
+/// What Windows knows the app by (its AppUserModelID), named so in its notifications and its settings: said as the app
 /// starts, before any window. With none said, no notification is shown.
-pub(super) fn identify(cx: &App) {
-    cx.set_app_identity(client_core::app_list::BAUDE_DESKTOP_ID, "Baude");
+pub fn identify(by: &super::Sender, cx: &App) {
+    cx.set_app_identity(by.id, by.name);
 }
 
 /// What a click on each notification does, by its tag: the whole app's, as gpui has one handler for all its windows.
@@ -49,7 +49,7 @@ mod tests {
 
     #[gpui::test]
     fn each_chat_has_one_and_a_click_opens_it_in_its_own_window(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| identify(cx));
+        cx.update(|cx| identify(&super::super::BAUDE, cx));
         let opened = Rc::new(RefCell::new(Vec::new()));
         for (window, id, body) in [(1, "a", "**done**: `cargo check`"), (2, "b", "[the PR](https://example.com)"), (1, "a", "2 * 3 in __init__.py")] {
             let opened = opened.clone();

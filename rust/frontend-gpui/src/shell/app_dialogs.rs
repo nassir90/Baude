@@ -53,8 +53,8 @@ impl Shell {
                 Overlay::TranscriptSearch => self.transcript_search_view(look, cx),
                 Overlay::Changelog { .. } => self.changelog_view(i, look, cx),
                 Overlay::Mesh => self.mesh_view(look, cx),
-                Overlay::Restart(key) => {
-                    let key = key.clone();
+                Overlay::Restart(shown) => {
+                    let key = shown.key().to_owned();
                     frontend_gpui::app_dialogs_ui::restart_dialog(self, &key, look, cx)
                 }
                 Overlay::Feedback => frontend_gpui::feedback_ui::dialog(self, look, cx),
@@ -85,28 +85,37 @@ impl Shell {
         }
         // (a dialog opened with nothing focused: focus put in it, so its keys reach it; one that only asks, whatever
         // had it: what's typed isn't the chat's behind it, nor its Enter a message sent)
-        let asks = matches!(self.area.overlays.last(), Some(Overlay::Alert { .. }))
-            && !self.overlay_focus.contains_focused(window, cx);
+        // (not from a dialog of gpui-kit's, drawn over it)
+        let updates = matches!(self.area.overlays.last(), Some(Overlay::Update(..)));
+        let asks = (updates || matches!(self.area.overlays.last(), Some(Overlay::Alert { .. })))
+            && !self.overlay_focus.contains_focused(window, cx)
+            && !self.dialog_up(window, cx);
         if asks || !self.area.overlays.is_empty() && window.focused(cx).is_none() {
+            // (an update's gives them back to what had them: view.rs)
+            if updates && self.area.overlays.len() == 1 && self.dialog_took.is_none() {
+                self.dialog_took = window.focused(cx);
+            }
             window.focus(&self.overlay_focus, cx);
         }
         if !self.area.toasts.is_empty() {
             let mut col = kit::column().gap(px(8.)).items_center();
-            let toasts: Vec<(String, Option<(String, ToastAction)>)> = self
-                .area
-                .toasts
-                .iter()
-                .map(|t| (t.text.clone(), t.button.clone()))
-                .collect();
-            for (i, (text, button)) in toasts.into_iter().enumerate() {
+            let toasts: Vec<_> = self.area.toasts.iter().map(|t| (t.text.clone(), t.button.clone(), t.at)).collect();
+            for (i, (text, button, at)) in toasts.into_iter().enumerate() {
                 let b = button.map(|(label, action)| {
                     kit::text_button(SharedString::from(format!("toast-{i}")), label)
                         .on_click(cx.listener(move |this, _, window, cx| {
-                            this.toast_action(action.clone(), window, cx)
+                            this.toast_action(action.clone(), window, cx);
+                            // (its button pressed, it's done with)
+                            this.area.toasts.retain(|t| t.at != at);
+                            cx.notify();
                         }))
                         .into_any_element()
                 });
-                col = col.child(kit::toast(text, b));
+                let close = kit::toast_close(SharedString::from(format!("toast-close-{i}"))).on_click(cx.listener(move |this, _, _, cx| {
+                    this.area.toasts.retain(|t| t.at != at);
+                    cx.notify();
+                }));
+                col = col.child(kit::toast(text, b, close));
             }
             out.push(
                 div()
@@ -131,33 +140,23 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let step = |window: &mut Window, cx: &mut Context<Self>| {
-            if forward {
-                window.focus_next(cx)
-            } else {
-                window.focus_prev(cx)
-            }
-        };
-        if self.area.overlays.is_empty() {
-            step(window, cx);
-            return;
+        if !self.area.overlays.is_empty() {
+            return kit::tab_in_dialog(&self.overlay_focus, forward, window, cx);
         }
-        // (the window's stops walked till one inside the dialog: its own come in its tab_index order)
-        for _ in 0..512 {
-            step(window, cx);
-            if self.overlay_focus.contains_focused(window, cx)
-                && !self.overlay_focus.is_focused(window)
-            {
-                cx.notify();
-                return;
-            }
+        if forward {
+            window.focus_next(cx)
+        } else {
+            window.focus_prev(cx)
         }
-        window.focus(&self.overlay_focus, cx);
     }
 
-    pub(super) fn toast_action(&mut self, action: ToastAction, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn toast_action(&mut self, action: ToastAction, window: &mut Window, cx: &mut Context<Self>) {
         match action {
             ToastAction::OpenUrl(url) => cx.open_url(&url),
+            ToastAction::OpenDependencies => {
+                self.area.toasts.retain(|t| !matches!(t.button, Some((_, ToastAction::OpenDependencies))));
+                self.open_voice_dependencies(window, cx);
+            }
             ToastAction::OpenFolder(path) => cx.open_url(&format!("file://{}", path.display())),
             ToastAction::RestoreGroups(before, picked, used) => {
                 if used.replace(true) {
@@ -182,6 +181,34 @@ impl Shell {
                 frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, host, cx);
             }
         }
+    }
+
+    /// The hosts whose restarts are kept paused (area.paused) asked where they stand, as a dialog's is: the pause is
+    /// sent again after a reconnect, and one no longer pending isn't the health light's.
+    fn keep_paused(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.area.keeping, true) {
+            return;
+        }
+        cx.spawn(async move |weak, cx| {
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(client_core::mesh_versions::LOOK_S)).await;
+                let kept = weak.update(cx, |this, cx| {
+                    this.area.paused.retain(|p| p.pausing());
+                    let keys: Vec<String> = this.area.paused.iter().map(|p| p.key().to_owned()).collect();
+                    for key in &keys {
+                        let (network, key) = (this.network.clone(), key.clone());
+                        this.runtime.spawn(async move { client_core::restart_status::look(&network, &key).await });
+                    }
+                    cx.notify();
+                    this.area.keeping = !keys.is_empty();
+                    this.area.keeping
+                });
+                if !kept.unwrap_or(false) {
+                    return;
+                }
+            }
+        })
+        .detach();
     }
 
     // ---- Changelog
@@ -419,8 +446,9 @@ impl Shell {
     fn restart_part(&self, kept: Kept, drafts: &mut restart::RestartDrafts, cx: &gpui::App) -> restart::WindowState {
         let typed = self.draft_put.clone().unwrap_or_else(|| self.composer.read(cx).value().to_string());
         self.keep_unsent(drafts);
+        drafts.attached.extend(self.attachments.iter().flat_map(|(chat, held)| held.iter().map(|h| (chat.clone(), h.attached().into()))));
         drafts.window(
-            self.view.selected_chat.clone(), typed, self.pending_restart(),
+            self.view.selected_chat.clone(), typed.clone(), self.pending_restart(),
             self.drafts.iter().map(|(chat, text)| (chat.clone(), text.to_string())),
         );
         let window = restart::WindowState {
@@ -435,46 +463,82 @@ impl Shell {
             wells: Vec::new(),
             active: super::wells::MAIN,
             inbox: self.inbox_state(),
+            dictation: None,
+            new_session: (self.view.selected_chat.is_none() && self.active_well() == super::wells::MAIN && !typed.trim().is_empty())
+                .then_some(typed),
         };
         window
     }
 
+    /// What's written in the Memory and Shared pages saved now, or kept for the next run: the app's quitting, or
+    /// becoming another program, which no quit handler hears of.
+    pub(super) fn stop_pages(&mut self, cx: &mut Context<Self>) {
+        for pane in self.shared.iter().chain(&self.side.memory.pane).cloned().collect::<Vec<_>>() {
+            pane.update(cx, |p, cx| p.stop(cx));
+        }
+    }
+
     /// Restarted, onto program if given (an update's, app_update.rs), else this one: every window put back (this one
     /// first, from the arguments; the rest as the app starts: restart::others), each with its chat, size and panel,
-    /// and every draft, as ☰ → Restart Baude does.
+    /// every draft, and a dictation going, as ☰ → Restart Baude does.
     pub(super) fn restart_onto(&mut self, program: Option<std::path::PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
         let mut drafts = restart::RestartDrafts::default();
-        let mut windows = vec![self.restart_part(kept(window), &mut drafts, cx)];
+        // (first: its last words are the draft's)
+        let mut dictations = vec![self.hold_dictation(window, cx)];
+        let mut windows = vec![restart::WindowState { dictation: dictations[0].kept.clone(), ..self.restart_part(kept(window), &mut drafts, cx) }];
         self.leave_draft(cx);
+        self.stop_pages(cx);
         let me = cx.entity_id();
-        for other in super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me) {
+        let others: Vec<_> = super::meta_page::windows().into_iter().filter_map(|w| w.upgrade()).filter(|s| s.entity_id() != me).collect();
+        for other in &others {
             let handle = other.read(cx).window;
-            let place = handle.update(cx, |_, w, _| kept(w)).ok().flatten();
-            windows.push(other.read(cx).restart_part(place, &mut drafts, cx));
-            other.update(cx, |s, cx| s.leave_draft(cx));
+            let (place, held) = handle
+                .update(cx, |_, w, cx| (kept(w), other.update(cx, |s, cx| s.hold_dictation(w, cx))))
+                .unwrap_or_default();
+            windows.push(restart::WindowState { dictation: held.kept.clone(), ..other.read(cx).restart_part(place, &mut drafts, cx) });
+            dictations.push(held);
+            other.update(cx, |s, cx| {
+                s.leave_draft(cx);
+                s.stop_pages(cx);
+            });
         }
-        let window = windows[0].clone();
-        let state = drafts.finish(windows);
-        if let Err(e) = restart::keep(&state) {
-            self.toast(e.to_string(), cx);
-            return;
-        }
-        let args = restart::window_args(&window);
-        let error = match &program {
-            Some(program) => restart::exec_at(program, &args),
-            None => restart::exec_self(&args),
+        let mut state = drafts.finish(windows);
+        state.held_update = super::app_update::held();
+        let error = match restart::keep(&state) {
+            Ok(()) => {
+                let args = restart::window_args(&state.windows[0]);
+                let error = match &program {
+                    Some(program) => restart::exec_at(program, &args),
+                    None => restart::exec_self(&args),
+                };
+                restart::forget();
+                error
+            }
+            Err(error) => error,
         };
-        restart::forget();
+        // (still here: what was being dictated goes on)
+        let mut dictations = dictations.into_iter();
+        self.dictation_stays(dictations.next().unwrap_or_default(), window, cx);
+        for (other, held) in others.iter().zip(dictations) {
+            let handle = other.read(cx).window;
+            let _ = handle.update(cx, |_, w, cx| other.update(cx, |s, cx| s.dictation_stays(held, w, cx)));
+        }
         self.toast(error.to_string(), cx);
     }
 
-    /// A restart's drafts put back.
-    pub(super) fn restored_drafts(&mut self) {
+    /// A restart's drafts put back, and what was attached with them.
+    pub(super) fn restored_drafts(&mut self, new_session: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let session = self.view.selected_chat.as_ref().map(|chat| chat.id.as_str());
-        RESTORED.with_borrow(|state| {
+        if let Some(text) = new_session {
+            self.composer.update(cx, |input, cx| input.set_value(text, window, cx));
+        }
+        RESTORED.with_borrow_mut(|state| {
             if let Some(state) = state {
                 for (chat, text) in restart::window_drafts(state, session) {
                     self.drafts.insert(chat.clone(), text.to_owned().into());
+                }
+                for (chat, file) in state.take_attached(session) {
+                    self.attachments.entry(chat).or_default().extend(file.attached().map(super::attachments::Held::of));
                 }
             }
         });
@@ -768,7 +832,7 @@ impl Shell {
         });
         let typed = bot_settings::name_of(&name.read(cx).value());
         let face: AnyElement = match shown.clone() {
-            Some(png) => img(frontend_gpui::picture::source_in(&Arc::from(png), px(64.)))
+            Some(png) => img(frontend_gpui::picture::source_in(&std::sync::Arc::new(png.into()), px(64.)))
             .size(px(64.))
             .rounded_full()
             .into_any_element(),
@@ -1054,12 +1118,12 @@ impl Shell {
 
     /// ⌘↩ (Ctrl+↩ elsewhere): the dialog on top's main button pressed, as GTK's (#1064): an account form's
     /// submit, Send Feedback's Save, an alert's suggested answer.
-    pub(super) fn press_main(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn press_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(i) = self.area.overlays.len().checked_sub(1) else {
             return;
         };
         match &self.area.overlays[i] {
-            Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_press_main(self, cx),
+            Overlay::SubDialog => frontend_gpui::host_pages::HostPagesOps::sub_press_main(self, window, cx),
             Overlay::Feedback => self.save_feedback(cx),
             Overlay::RowRename { name, .. } | Overlay::NewGroup { name, .. } | Overlay::RenameGroup { name, .. } | Overlay::AddHost { name } => {
                 let typed = name.read(cx).value().to_string();
@@ -1091,7 +1155,7 @@ impl Shell {
         }
     }
 
-    fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
+    pub(super) fn alert_answered(&mut self, i: usize, answer: &str, cx: &mut Context<Self>) {
         if i >= self.area.overlays.len() {
             return;
         }
@@ -1220,12 +1284,7 @@ impl Shell {
                 self.ask_update(ready, cx)
             }
             "find" => {
-                self.on_open_find(&super::main_menu::OpenFind, window, cx);
-                if let Some(input) = self.find_input() {
-                    let words = arg.clone().unwrap_or_default();
-                    input.update(cx, |s, cx| s.set_value(words.clone(), window, cx));
-                    self.find_look(&words, cx);
-                }
+                self.find_words(arg.as_deref().unwrap_or_default(), window, cx);
             }
             "inbox" => {
                 self.inbox_inputs.scene_host_away = arg.as_deref() == Some("away");
@@ -1286,7 +1345,15 @@ impl Shell {
                 self.show_aside(super::Aside::Meta, cx)
             }
             "changelog" => self.open_changelog(None, cx),
-            "mesh" => self.open_mesh(cx),
+            "mesh" => {
+                self.open_mesh(cx);
+                // (mesh:waits, a scene's: Update All pressed, every host's restart said to wait)
+                if arg.as_deref() == Some("waits") {
+                    for key in self.network.read(client_core::restart_status::askable) {
+                        frontend_gpui::app_dialogs_ui::update_waits(self, key, &frontend_gpui::app_dialogs_ui::RestartsShown::All, cx);
+                    }
+                }
+            }
             "feedback" => self.open_feedback(window, cx),
             // (☰ → Databases on this machine's host; databases:select, :rows, :find:TEXT once its cards are in)
             "databases" => {
@@ -1460,6 +1527,8 @@ impl Shell {
                     .unwrap_or_default();
                 self.open_chat_access(&host, &id, &title, window, cx);
             }
+            // (toast:WORDS, a scene's: a toast that says them)
+            "toast" => self.toast_with(arg.unwrap_or_default(), None, 30, cx),
             "waiting-for" => {
                 // (waiting-for:restart, a scene's: this machine's host asked to restart once nothing runs, as ☰ →
                 // Restart Daemon does, then held (paused, as the dialog holds it), so the list is what it's waiting
@@ -1470,7 +1539,7 @@ impl Shell {
                     let client = self.network.client(&key);
                     self.runtime.spawn(async move {
                         let _ = restart::send_restart(client.clone(), &restart::restart_msg(false)).await;
-                        let _ = restart::send_restart(client, &restart::pause_msg()).await;
+                        let _ = restart::send_restart(client, &client_core::restart_status::pause_msg()).await;
                     });
                 }
                 // (waiting-for:NAME, a scene's: another host's)
@@ -1479,11 +1548,35 @@ impl Shell {
                 });
                 frontend_gpui::app_dialogs_ui::AppDialogsHost::ad_restart_host(self, other.unwrap_or(host), cx);
             }
-            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given)
+            // (Settings → Subscriptions → Add Subscription's account form, its provider's: claude unless given;
+            // codex-elsewhere: Codex's, its sign-in going on on another machine, at its page)
             "add-account" => {
+                // (over Settings, as it's opened: an answer once Settings is closed is dropped)
+                self.open_settings(Some("subscriptions"), window, cx);
                 let picked = self.picked_host();
                 let provider = arg.unwrap_or_else(|| "claude".into());
+                let elsewhere = provider.strip_suffix("-elsewhere").map(str::to_owned);
+                let provider = elsewhere.clone().unwrap_or(provider);
                 frontend_gpui::host_pages::HostPagesOps::account_form(self, &picked, frontend_gpui::host_pages::FormKind::Add, &provider, None, window, cx);
+                if elsewhere.is_some()
+                    && let Some(frontend_gpui::host_pages::SubDialog::Account(f)) = self.area.pages.sub_dialog.as_mut()
+                {
+                    use client_core::wire::types::{ChatLogin, ChatLoginMethod, ChatLoginState};
+                    let mut card = client_core::subscriptions::SignInCard::codex(false, false);
+                    card.login(&ChatLogin {
+                        state: ChatLoginState::SigningIn,
+                        method: Some(ChatLoginMethod::Browser),
+                        url: Some("https://example.org/sign-in".into()),
+                        code: None,
+                        port: None,
+                        opened: None,
+                        expired: None,
+                        reason: None,
+                        who: None,
+                        turn: None,
+                    });
+                    f.card = Some(card);
+                }
                 cx.notify();
             }
             "quit" => self.quit_all(false, cx),
@@ -1518,9 +1611,10 @@ pub(super) fn launch_record<T: 'static>(
                         if let Some(said) = client_core::record_launch::died(&mut child) {
                             let _ = weak.update(cx, |this, cx| toast(this, said, cx));
                         }
-                        break;
+                        return;
                     }
                 }
+                baude_children::leave(child);
             })
             .detach();
         }
@@ -1554,6 +1648,7 @@ pub(super) fn take_restored() -> (Option<restart::WindowState>, Vec<restart::Win
     let state = restart::take();
     let first = state.as_ref().and_then(|s| s.windows.first().cloned());
     let others = state.as_ref().map(|s| restart::others(s).to_vec()).unwrap_or_default();
+    super::app_update::hold(state.as_ref().and_then(|s| s.held_update));
     RESTORED.with_borrow_mut(|r| *r = state);
     (first, others)
 }
@@ -1675,8 +1770,12 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         self.open_changelog(commit, cx);
     }
     fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let alias = self.network.read(|app| app.hosts.remotes.get(&key).and_then(|r| r.alias.clone())).unwrap_or_default();
-        let entry = self.rename_entry("", &alias, window, cx);
+        let (alias, own) = self.network.read(|app| {
+            let r = app.hosts.remotes.get(&key);
+            (r.and_then(|r| r.alias.clone()).unwrap_or_default(), r.and_then(|r| r.info.as_ref()?.name.clone()).unwrap_or_default())
+        });
+        // (left empty, its own name again)
+        let entry = self.rename_entry(&own, &alias, window, cx);
         self.area.overlays.push(Overlay::MeshRename { key, entry });
         cx.notify();
     }
@@ -1694,7 +1793,10 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         cx.notify();
     }
     fn ad_restart_host(&mut self, key: String, cx: &mut Context<Self>) {
-        self.area.overlays.push(Overlay::Restart(key));
+        // (the pause kept after See Thread is the dialog's now)
+        let shown = client_core::restart_status::Shown::new(&self.network, &key);
+        self.ad_unpause(&key);
+        self.area.overlays.push(Overlay::Restart(shown));
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
         cx.notify();
     }
@@ -1702,24 +1804,38 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         self.close_overlay(cx);
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
     }
-    fn ad_restarts_watch(&mut self) -> &mut u64 {
-        &mut self.area.restarts_watch
+    fn ad_restarts(&mut self) -> &mut frontend_gpui::app_dialogs_ui::Restarts {
+        &mut self.area.restarts
     }
     fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
         use frontend_gpui::app_dialogs_ui::RestartsShown;
         // (the topmost of them: a restart dialog over Mesh is the one looked at)
         let shown = self.area.overlays.iter().rev().find_map(|o| match o {
             Overlay::Mesh => Some(RestartsShown::All),
-            Overlay::Restart(key) => Some(RestartsShown::Of(key.clone())),
+            Overlay::Restart(shown) => Some(RestartsShown::Of(shown.key().to_owned())),
             _ => None,
         });
         shown.unwrap_or(RestartsShown::None)
     }
+    fn ad_unpause(&mut self, key: &str) {
+        self.area.paused.retain(|p| p.key() != key);
+    }
     fn ad_sees_chats(&self) -> bool {
         true
     }
+    fn ad_bot_picture(&self, bot: &client_core::state::HostItem, stamp: &str) -> Option<Arc<gpui::RenderImage>> {
+        self.bot_pictures.get(&(bot.host.clone(), bot.id.clone(), stamp.to_owned())).cloned()
+    }
     fn ad_see_chat(&mut self, chat: client_core::state::HostItem, window: &mut Window, cx: &mut Context<Self>) {
-        self.area.overlays.clear();
+        // (the restart paused still while the chat's looked at, as the health light says)
+        let shown = self.area.overlays.drain(..).filter_map(|o| match o {
+            Overlay::Restart(shown) => Some(shown),
+            _ => None,
+        });
+        if let Some(shown) = shown.last().filter(|s| s.pausing()) {
+            self.area.paused.push(shown);
+            self.keep_paused(cx);
+        }
         self.open_chat(chat, window, cx);
     }
 }

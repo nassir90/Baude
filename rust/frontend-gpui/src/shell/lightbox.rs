@@ -21,7 +21,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
-use frontend_gpui::{media::{self, pdf::PdfView, play::{self, Playing}}, picture::is_svg};
+use frontend_gpui::{media::{self, Media, pdf::PdfView, play::{self, Playing}}, picture::is_svg};
 use super::{
     Shell,
     linked_media::{self, File},
@@ -32,7 +32,7 @@ use super::{
 /// file's bytes can be left empty (a folder's pictures, Files): read as it's shown (Lightbox::read_shown).
 #[derive(Clone, Default)]
 pub struct Shown {
-    pub data: Arc<[u8]>,
+    pub data: Arc<client_core::encoded::Encoded>,
     pub name: String,
     pub path: Option<String>,
     /// The host path is on, with the chat there that read it: None, this machine.
@@ -78,7 +78,7 @@ impl Shown {
 }
 
 /// What a linked file is in the view.
-enum Stage {
+pub(super) enum Stage {
     /// Being brought here (how much of it has come) and read.
     Coming(Arc<AtomicU64>, Task<()>),
     /// A picture: drawn as any other.
@@ -99,8 +99,11 @@ const ABOVE: f32 = 8.;
 const BELOW: f32 = 40.;
 const BAR: f32 = 50.;
 
-/// How long a flight takes (BAUDE_LIGHTBOX_FLY_MS, as GTK's; 0: none).
-fn fly() -> Duration {
+/// How long a flight takes (BAUDE_LIGHTBOX_FLY_MS; 0: none, as with the system set to reduce motion).
+fn fly(cx: &App) -> Duration {
+    if cx.reduce_motion() {
+        return Duration::ZERO;
+    }
     Duration::from_millis(
         std::env::var("BAUDE_LIGHTBOX_FLY_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(240),
     )
@@ -169,10 +172,10 @@ pub struct Lightbox {
     press: Option<(Point<Pixels>, Point<f32>, bool)>,
     focus: FocusHandle,
     /// The linked file shown, as far as it's opened; None: a picture that isn't one.
-    stage: Option<Stage>,
+    pub(super) stage: Option<Stage>,
     /// The file the picture shown was read from, where that's a better copy of it than the chat has (Shell::original):
     /// drawn in its place, copied for it.
-    full: Option<Arc<[u8]>>,
+    full: Option<Arc<client_core::encoded::Encoded>>,
 }
 
 #[cfg(feature = "snapshot")]
@@ -190,7 +193,7 @@ pub(super) fn files(paths: &[String]) -> Vec<Shown> {
         .map(|p| {
             let other = Kind::of(p).filter(|k| *k != Kind::Image).and_then(|_| File::here(p.as_ref()));
             other.map_or_else(
-                || Shown { data: Arc::from(Vec::new()), name: client_core::side_panel::files::base(p), path: Some(p.clone()), ..Shown::default() },
+                || Shown { data: Arc::default(), name: client_core::side_panel::files::base(p), path: Some(p.clone()), ..Shown::default() },
                 |file| file.shown(),
             )
         })
@@ -211,7 +214,7 @@ fn lerp(a: Bounds<Pixels>, b: Bounds<Pixels>, t: f32) -> Bounds<Pixels> {
 }
 
 /// Its size in pixels, read from its bytes' header.
-pub(super) fn dims(data: &Arc<[u8]>) -> (f32, f32) {
+pub(super) fn dims(data: &Arc<client_core::encoded::Encoded>) -> (f32, f32) {
     // (an SVG's from its own size: it has no raster header)
     if is_svg(data) {
         return resvg::usvg::Tree::from_data(data, &resvg::usvg::Options::default())
@@ -437,7 +440,7 @@ impl Shell {
                 let _ = weak.update(cx, |this, cx| match got {
                     Ok(data) => {
                         let name = url.rsplit('/').next().filter(|n| !n.is_empty()).map(|n| n.split(['?', '#']).next().unwrap_or(n).to_owned()).unwrap_or_else(|| say("images.untitled", &[]));
-                        let shown = Shown { data: Arc::from(data), name, url: Some(url.clone()), ..Shown::default() };
+                        let shown = Shown { data: Arc::new(data.into()), name, url: Some(url.clone()), ..Shown::default() };
                         this.open_picture_among(&shown, None, None, window, cx);
                     }
                     Err(why) => {
@@ -525,7 +528,7 @@ impl Shell {
 
     /// The file a picture was read from, where that's a better copy of it (client_core::pictures::original: a tool's is
     /// made smaller for the model); a host's brought here for it, if it's small enough to be fetched unasked.
-    fn original(&self, shown: &Shown, cx: &mut Context<Self>) -> Task<Option<Arc<[u8]>>> {
+    fn original(&self, shown: &Shown, cx: &mut Context<Self>) -> Task<Option<Arc<client_core::encoded::Encoded>>> {
         let Some(path) = shown.path.clone().filter(|_| shown.media.is_none() && shown.url.is_none() && !shown.data.is_empty()) else {
             return Task::ready(None);
         };
@@ -534,7 +537,7 @@ impl Shell {
             None => Task::ready(Some(PathBuf::from(path))),
             Some(from) => self.light_file(from.clone(), path.into(), cx),
         };
-        cx.background_spawn(async move { client_core::pictures::original(&own, &file.await?).map(Arc::from) })
+        cx.background_spawn(async move { client_core::pictures::original(&own, &file.await?).map(|full| Arc::new(full.into())) })
     }
 
     /// The picture shown drawn from its original once that's read, if there's a better one: the same picture, so where it
@@ -602,7 +605,7 @@ impl Shell {
                         cx.notify();
                         return;
                     };
-                    l.items[at].data = Arc::from(bytes);
+                    l.items[at].data = Arc::new(bytes.into());
                     l.sizes[at] = dims(&l.items[at].data);
                     cx.notify();
                 });
@@ -612,13 +615,13 @@ impl Shell {
         };
         let (generation, at) = (l.generation, l.at);
         let got = Arc::new(AtomicU64::new(0));
-        let brought = self.bring(&file, Arc::clone(&got), cx);
+        let brought = self.media(&file, Arc::clone(&got), cx);
         let kind = file.kind;
         let task = cx.spawn(async move |weak, cx| {
-            let read = |path: PathBuf| async move { std::fs::read(path).map(Arc::<[u8]>::from).map_err(|e| e.to_string()) };
+            let read = |path: PathBuf| async move { std::fs::read(path).map(|data| Arc::new(client_core::encoded::Encoded::from(data))).map_err(|e| e.to_string()) };
             let ready = match brought.await {
-                Ok(path) if kind == Kind::Image => cx.background_spawn(read(path.clone())).await.map(|data| (path, Some(data))),
-                Ok(path) => Ok((path, None)),
+                Ok(Media::Here(path)) if kind == Kind::Image => cx.background_spawn(read(path.clone())).await.map(|data| (Media::Here(path), Some(data))),
+                Ok(media) => Ok((media, None)),
                 Err(why) => Err(why),
             };
             let _ = weak.update(cx, |this, cx| {
@@ -631,10 +634,10 @@ impl Shell {
                         l.items[at].data = data;
                         Stage::Picture
                     }
-                    Ok((path, None)) if kind == Kind::Pdf => Stage::Pages(cx.new(|cx| PdfView::new(&path, cx))),
-                    Ok(_) => {
+                    Ok((Media::Here(path), None)) if kind == Kind::Pdf => Stage::Pages(cx.new(|cx| PdfView::new(&path, cx))),
+                    Ok((media, None)) => {
                         // (a sound's the same one its card plays: it goes on from there)
-                        let playing = if kind == Kind::Audio { linked_media::sound(&file, &shell, cx) } else { linked_media::playing(&file, &shell, cx) };
+                        let playing = if kind == Kind::Audio { linked_media::sound(&file, &shell, cx) } else { linked_media::playing(&file, Some(media), &shell, cx) };
                         playing.update(cx, |p, cx| p.play(cx));
                         cx.observe(&playing, |_, _, cx| cx.notify()).detach();
                         Stage::Playing(playing)
@@ -753,8 +756,8 @@ impl Shell {
             window.focus(&before, cx);
         }
         // (from where it's got to, if it's still on its way in: as long back as it's come)
-        let gone = l.opened.elapsed().min(fly());
-        l.closing = Some(Instant::now() - (fly() - gone));
+        let gone = l.opened.elapsed().min(fly(cx));
+        l.closing = Some(Instant::now() - (fly(cx) - gone));
         let generation = l.generation;
         cx.spawn(async move |weak, cx| {
             cx.background_executor().timer(gone).await;
@@ -830,14 +833,14 @@ impl Shell {
         let n = l.items.len();
         // (how far it's flown: 0 in the picture clicked, 1 open)
         let t = match l.closing {
-            Some(at) => 1. - (at.elapsed().as_secs_f32() / fly().as_secs_f32().max(0.001)).min(1.),
-            None => (l.opened.elapsed().as_secs_f32() / fly().as_secs_f32().max(0.001)).min(1.),
+            Some(at) => 1. - (at.elapsed().as_secs_f32() / fly(cx).as_secs_f32().max(0.001)).min(1.),
+            None => (l.opened.elapsed().as_secs_f32() / fly(cx).as_secs_f32().max(0.001)).min(1.),
         };
-        let flying = if fly().is_zero() { false } else { t < 1. || l.closing.is_some() };
+        let flying = if fly(cx).is_zero() { false } else { t < 1. || l.closing.is_some() };
         if flying {
             window.request_animation_frame();
         }
-        let e = if fly().is_zero() { if l.closing.is_some() { 0. } else { 1. } } else { ease(t) };
+        let e = if fly(cx).is_zero() { if l.closing.is_some() { 0. } else { 1. } } else { ease(t) };
         let source = l.source.clone().filter(|_| l.at == l.first);
         FLYING.with_borrow_mut(|f| *f = source.clone().filter(|_| flying));
         let stage_box = stage(window);
@@ -1200,8 +1203,14 @@ impl Shell {
                 let total = shown.media.as_ref().map_or(0, |f| f.size as usize);
                 let done = got.load(Ordering::Relaxed) as usize;
                 let mut els = vec![poster(to, 1.)];
-                if slow && total > 0 && shown.media.as_ref().is_some_and(|f| f.from.is_some()) {
-                    els.push(note(say("linked_media.fetching", &[
+                let video = shown.kind() == Kind::Video;
+                if slow && video && done == 0 {
+                    if shown.data.is_empty() {
+                        els.clear();
+                    }
+                    els.push(waiting(at(to)));
+                } else if slow && total > 0 && shown.media.as_ref().is_some_and(|f| f.from.is_some()) {
+                    els.push(note(say(if video { "linked_media.fetching_whole" } else { "linked_media.fetching" }, &[
                         ("name", name.into()),
                         ("done", size_said(done).as_str().into()),
                         ("total", size_said(total).as_str().into()),
@@ -1216,14 +1225,24 @@ impl Shell {
                 Some((at(pages_box(window)).child(pages.clone()).into_any_element(), None))
             }
             Stage::Playing(playing) => {
-                if playing.read(cx).failed() {
+                let why = playing.read(cx).why().map(|why| say("linked_media.stopped", &[("name", name.into()), ("why", why.into())]));
+                if playing.read(cx).failed() && why.is_none() {
                     return Some((layer(vec![poster(to, 0.35), note(say("linked_media.not_played", &[("name", name.into())]))]), None));
                 }
                 let peaks = linked_media::peaks(shown.media.as_ref()?);
+                let waits = playing.read(cx).waits();
                 let body = match playing.read(cx).drawn() {
-                    Some(frame) => at(to).child(frame),
-                    None => poster(to, 1.),
+                    // (no icon under the spinner)
+                    None if waits && shown.data.is_empty() => at(to),
+                    Some(frame) => at(to).child(frame).when(why.is_some(), |el| el.child(div().absolute().inset_0().bg(gpui::black().opacity(0.65)))),
+                    None => poster(to, if why.is_some() { 0.35 } else { 1. }),
                 };
+                let mut els = vec![body];
+                if waits {
+                    els.push(waiting(at(to)));
+                }
+                // (stopped, its bar still under it: ▶ goes on from where it was)
+                els.extend(why.map(note));
                 let wide = (f32::from(window.viewport_size().width) - 32.).min(if peaks.is_empty() { 820. } else { 560. });
                 let accent = gpui_kit::ActiveTheme::theme(&**cx).primary;
                 let bar = div()
@@ -1234,10 +1253,24 @@ impl Shell {
                     .flex()
                     .justify_center()
                     .child(div().w(px(wide)).child(play::bar(playing, name, &peaks, gpui::white(), accent, cx)));
-                Some((layer(vec![body]), Some(bar.into_any_element())))
+                Some((layer(els), Some(bar.into_any_element())))
             }
         }
     }
+}
+
+/// Over a video that waits for more of it to come: a spinner in its middle.
+fn waiting(over: gpui::Div) -> gpui::Div {
+    use gpui_kit::Sizable as _;
+    over.flex().items_center().justify_center().child(
+        div()
+            .id("video-waits")
+            .p(px(10.))
+            .rounded_full()
+            .bg(gpui::black().opacity(0.45))
+            .child(gpui_kit::spinner::Spinner::new().with_size(px(26.)).color(gpui::white()))
+            .tooltip(|window, cx| gpui_kit::tooltip::Tooltip::new(say("linked_media.buffering", &[])).build(window, cx)),
+    )
 }
 
 /// A picture the person sent, as it's shown (it came with no file's name).
@@ -1314,7 +1347,7 @@ mod tests {
             id: "a".into(), name: "Read".into(), input, description: String::new(), body: String::new(), output: None,
             images: Vec::new(), failed: false, ended: true, interrupted: false, background: None,
         };
-        let image = ToolImage { media_type: "image/png".into(), data: Arc::from(vec![1u8]) };
+        let image = ToolImage { media_type: "image/png".into(), data: Arc::new(vec![1u8].into()) };
         let read = tool(serde_json::json!({"file_path": "/tmp/shot.png"}));
         let there = Base::Remote { host: "other".into(), session: "s".into(), folder: None, home: None };
         let from = |tool: &ToolCall, base: Option<&Base>| {

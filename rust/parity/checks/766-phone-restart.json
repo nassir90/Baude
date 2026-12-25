@@ -1,0 +1,8 @@
+{
+ "id": "766-phone-restart",
+ "rows": [],
+ "feature": "The phone's Mesh page and restart dialog read each host's restart from that host, as the desktop's do (BaudeInternal#766)",
+ "check": "Given two hosts, one with an update waiting for a running command, two chats at work and a terminal nobody has open, when the phone's ⋮ → Mesh is open, then under that host's rows, dim, are the version waiting, what it waits for and the first three by name, and under the other nothing. When Restart… is picked from the host's ⋮, or Details on the restart's snackbar, then the dialog is headed \"Restart <host>\" and says the version, that Force Restart stops what's listed, the terminals nobody has open that any restart ends, and how many turns it cuts short, over the same rows the desktop lists. A row this phone may not see has no name; a host that doesn't let it restart it says so and offers neither button; one on older code says it can't say, not that nothing's running; one with no restart pending can be restarted from here too, and only looking at it asks for nothing.",
+ "gtk": "",
+ "gpui": "android RestartStatusTest (the words, against the desktop's same cases); RestartMockups (rendered, light and dark): fix-shots 766-phone-restart/"
+}

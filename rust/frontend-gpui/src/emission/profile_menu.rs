@@ -105,11 +105,7 @@ fn open_profile(name: &str) {
         .or_else(|| client_core::app_list::companion("emission"))
         .unwrap_or_else(|| client_core::app_list::command("emission"));
     match std::process::Command::new(exe).args(["--frontend", "gpui", "--profile", name]).spawn() {
-        Ok(mut child) => {
-            std::thread::spawn(move || {
-                let _ = child.wait();
-            });
-        }
+        Ok(child) => baude_children::leave(child),
         Err(error) => eprintln!("emission: opening profile: {error}"),
     }
 }
@@ -432,9 +428,7 @@ fn add_cookies(pid: &str, bot_id: &str, cookies: Vec<Cookie>) -> Result<usize, S
             break;
         }
     }
-    std::thread::spawn(move || {
-        let _ = child.wait(); // (reaped when it ends)
-    });
+    baude_children::leave(child);
     got
 }
 

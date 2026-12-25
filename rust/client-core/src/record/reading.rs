@@ -1,5 +1,5 @@
 //! The last chat read supplies Record's project, including while a note is visible.
-use super::{meta::Passages, store::OpenChat};
+use super::store::OpenChat;
 use crate::{
     ref_search::{self, RefItem},
     side_panel::signal::{glossary, resolve},
@@ -16,7 +16,6 @@ pub struct Reading {
     pub loading: bool,
     pub pending: Option<String>,
     chat: Option<OpenChat>,
-    waiting: Option<(String, Passages)>,
 }
 
 pub struct Load {
@@ -46,15 +45,11 @@ impl Load {
         }
         (self.generation, result)
     }
-}
 
-/// The host refresh follows the first (local) results. Slow host calls must
-/// not delay opening saved names or sending a passage.
-pub fn live_names(folder: &str, place: glossary::Place, host: &str, connection: crate::side_panel::signal::live::Host) -> Vec<RefItem> {
-    let signal = crate::side_panel::signal::Signal::for_place(folder, place.clone(), true);
-    signal.set_host(Some(connection));
-    signal.catalogue();
-    ref_search::palette_names_at(place, host)
+    /// Only the names, for a message quoting this chat.
+    pub fn names(self, host: &str) -> Vec<RefItem> {
+        self.run(host).1.names
+    }
 }
 
 impl Reading {
@@ -117,32 +112,23 @@ impl Reading {
         true
     }
 
-    /// Never auto-send a changed draft, or one from a different reading chat.
-    pub fn defer(&mut self, text: &str, passages: &Passages) -> bool {
-        self.waiting = None;
-        if self.loading && passages.page.is_none() && !passages.picks.is_empty() {
-            self.waiting = Some((text.to_owned(), passages.clone()));
-            return true;
+    /// The names a message quoting `chat` is sent with: the ones here if it's the chat being read and they're in, else
+    /// a load of the message's own, which another chat being picked meanwhile neither stops nor changes.
+    pub fn names_of(&self, chat: &OpenChat) -> Result<Vec<RefItem>, Load> {
+        if !self.loading && self.chat.as_ref().is_some_and(|c| c.path == chat.path) {
+            return Ok(self.names.clone());
         }
-        false
-    }
-
-    pub fn waiting(&self) -> bool {
-        !self.loading && self.waiting.is_some()
-    }
-
-    pub fn resume(&mut self, text: &str, passages: &Passages) -> bool {
-        !self.loading
-            && self
-                .waiting
-                .take()
-                .is_some_and(|(q, p)| q == text && p == *passages)
+        Err(Load {
+            generation: self.generation,
+            chat: chat.clone(),
+        })
     }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::record::meta::Passages;
     fn chat(path: &std::path::Path) -> OpenChat {
         OpenChat {
             cwd: path.to_string_lossy().into_owned(),
@@ -162,7 +148,7 @@ mod tests {
         .unwrap();
     }
     #[test]
-    fn opening_again_refreshes_names_and_waiting_passage() {
+    fn opening_again_refreshes_names() {
         let dir = tempfile::tempdir().unwrap();
         let mut r = Reading::default();
         r.select(Some(&chat(dir.path())), &mut None);
@@ -175,28 +161,50 @@ mod tests {
         for _ in "Light".chars() {
             assert!(r.at_open(at, at).is_none());
         }
-        let mut p = Passages::default();
-        p.pick("Review Lamp", false);
-        assert!(r.defer("why", &p));
-        assert!(!r.resume("why", &p));
         assert!(r.names.is_empty());
         let (g, result) = reload.run("");
         assert!(r.loaded(g, result));
         let (shown, count) = ref_search::search(&r.names, "Lam", 10, "");
         assert_eq!(count, 1);
         assert_eq!(shown[0].surface, "Lamp");
-        assert!(r.resume("why", &p));
-        assert!(
-            p.message("why", "", false, &r.names)
-                .contains("[project names in it]")
-        );
-        assert!(!r.resume("why", &p));
-        let load = r.open().unwrap();
+        let _load = r.open().unwrap();
         assert_eq!(r.names[0].surface, "Lamp");
-        assert!(r.defer("why", &p));
-        let (g, result) = load.run("");
-        r.loaded(g, result);
-        assert!(!r.resume("changed", &p));
+    }
+    #[test]
+    fn a_message_has_the_names_of_the_chat_it_quotes() {
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path());
+        let mut quoted = chat(dir.path());
+        quoted.path = "quoted".into();
+        let mut other = chat(&dir.path().join("missing"));
+        other.path = "other".into();
+        let mut p = Passages::default();
+        p.pick("Review Lamp", false);
+        let says = |names: &[RefItem]| {
+            p.message("why", "", false, names)
+                .contains("[project names in it]\n- Lamp:")
+        };
+        let (mut r, mut last) = (Reading::default(), None);
+        r.select(Some(&quoted), &mut last);
+        let reading = r.open().unwrap();
+        // (sent before the names are in, and another chat picked before they are)
+        let sent = r.names_of(&quoted).err().expect("still loading");
+        r.select(Some(&other), &mut last);
+        let elsewhere = r.open().unwrap();
+        assert!(says(&sent.names("")));
+        // (it took nothing of the chat now read, whose own load goes on)
+        let (g, result) = reading.run("");
+        assert!(!r.loaded(g, result));
+        let (g, result) = elsewhere.run("");
+        assert!(r.loaded(g, result));
+        // (sent with the other chat read, and in: the quoted chat's names still)
+        assert!(r.names.is_empty());
+        assert!(says(&r.names_of(&quoted).err().expect("another chat's").names("")));
+        // (back on it with its names in: at once)
+        r.select(Some(&quoted), &mut last);
+        let (g, result) = r.open().unwrap().run("");
+        assert!(r.loaded(g, result));
+        assert!(says(&r.names_of(&quoted).ok().expect("here already")));
     }
     #[test]
     fn existing_chat_then_note_rejects_late_project_and_older_open() {

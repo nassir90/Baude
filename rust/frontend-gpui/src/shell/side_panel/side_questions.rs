@@ -8,6 +8,8 @@ use std::rc::Rc;
 
 use client_core::{
     copy::say,
+    history::ChatBlock,
+    revert,
     side_panel::{
         Page,
         side_questions::{self as core, SideQuestion},
@@ -19,6 +21,7 @@ use gpui::{
     SharedString, StatefulInteractiveElement, Styled, Window, div, prelude::FluentBuilder, px,
     relative,
 };
+use frontend_gpui::message_box;
 use gpui_kit::{
     ActiveTheme, Disableable, Sizable,
     button::{Button, ButtonVariants},
@@ -38,15 +41,7 @@ use super::{
 pub struct State {}
 
 fn send_tip() -> String {
-    let key = say(
-        if cfg!(target_os = "macos") {
-            "composer.send_key_mac"
-        } else {
-            "composer.send_key"
-        },
-        &[],
-    );
-    say("side_questions.ask_tip", &[("key", key.into())])
+    say("side_questions.ask_tip", &[("key", message_box::send_key().into())])
 }
 
 /// What a side question's session has sent this connection so far (raw agent stream-json frames from `Transcript.live`).
@@ -64,6 +59,11 @@ fn live_of(shell: &Shell, q: &SideQuestion) -> Vec<LiveMessage> {
     })
 }
 
+/// Whether a side question of any chat's is being typed or answered (ChatQuestions::unfinished).
+pub fn unfinished(shell: &Shell) -> bool {
+    shell.side.lists.chats.values().any(|chat| chat.questions.unfinished(|q| live_of(shell, q)))
+}
+
 fn question<'a>(shell: &'a mut Shell, item: &HostItem, key: u64) -> Option<&'a mut SideQuestion> {
     shell.side.lists.chats.get_mut(item)?.questions.get(key)
 }
@@ -73,12 +73,12 @@ fn ask_box(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> E
     if let Some(input) = &shell.side.lists.ask {
         return input.clone();
     }
-    let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
+    let input = cx.new(|cx| message_box::dress(InputState::new(window, cx), 10));
+    message_box::follow_bullets(&input, window, cx);
     cx.subscribe_in(
         &input,
         window,
-        |this, input, event, window, cx| match event {
-            InputEvent::PressEnter { secondary: true } => ask_typed(this, window, cx),
+        |this, input, event, _, cx| match event {
             InputEvent::Change => {
                 let text = input.read(cx).value().to_string();
                 lists::with(this, cx, |chat, _, _| chat.questions.draft = text);
@@ -109,13 +109,13 @@ fn own_box(
     {
         return input.clone();
     }
-    let input = cx.new(|cx| InputState::new(window, cx).auto_grow(1, 10).styled(frontend_gpui::markdown_style::styler()));
+    let input = cx.new(|cx| message_box::dress(InputState::new(window, cx), 10));
+    message_box::follow_bullets(&input, window, cx);
     let it = item.clone();
     cx.subscribe_in(
         &input,
         window,
-        move |this, input, event, window, cx| match event {
-            InputEvent::PressEnter { secondary: true } => follow_up(this, &it, key, window, cx),
+        move |this, input, event, _, cx| match event {
             InputEvent::Change => {
                 let text = input.read(cx).value().to_string();
                 if let Some(q) = question(this, &it, key) {
@@ -146,7 +146,7 @@ pub fn ask(shell: &mut Shell, question: &str, cx: &mut Context<Shell>) {
 /// The question typed over the list asked: a row at the top, open under its line; the box emptied (ask_typed).
 fn ask_typed(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) {
     let Some(Some((item, text, key))) = lists::with(shell, cx, |chat, _, item| {
-        let text = chat.questions.draft.trim().to_owned();
+        let text = client_core::markdown_box::to_markdown(&chat.questions.draft).trim().to_owned();
         if text.is_empty() {
             return None;
         }
@@ -177,6 +177,7 @@ fn start(
     };
     let chat = shell.current().cloned();
     let model = chat.as_ref().and_then(|c| c.model.clone().flatten());
+    let rewinds = client_core::models::runs_on(model.as_deref().unwrap_or_default()) != "codex";
     let cwd = chat.as_ref().and_then(|c| c.cwd.clone().flatten());
     let id = item.id.clone();
     let task = shell.runtime.spawn(async move {
@@ -193,6 +194,7 @@ fn start(
                             id: session,
                         });
                         q.refused = None;
+                        q.rewinds = rewinds;
                     }
                     send(this, &item, key, text, true);
                 }
@@ -217,11 +219,11 @@ fn refused(
         if from_box {
             chat.questions.drop(key);
             if chat.questions.draft.is_empty() {
-                chat.questions.draft = text;
+                chat.questions.draft = client_core::markdown_box::with_bullets(&text);
             }
         } else if let Some(q) = chat.questions.get(key) {
             q.refused = Some(why.clone());
-            q.draft = text;
+            q.draft = client_core::markdown_box::with_bullets(&text);
         }
     }
     shell.failure = Some(core::not_asked(&why));
@@ -236,8 +238,10 @@ fn send(shell: &mut Shell, item: &HostItem, key: u64, text: String, first: bool)
         return;
     };
     let at = live_of(shell, &q).len();
+    let asked = core::Asked::new(text.clone(), at);
+    let uuid = asked.uuid.clone();
     if let Some(q) = question(shell, item, key) {
-        q.asks.push((text.clone(), at));
+        q.asks.push(asked);
         q.stopped = false;
     }
     let Some(client) = shell.network.client(&session.host) else {
@@ -245,35 +249,25 @@ fn send(shell: &mut Shell, item: &HostItem, key: u64, text: String, first: bool)
     };
     shell
         .runtime
-        .spawn(async move { core::ask(&client, &session.id, &text, first).await });
+        .spawn(async move { core::ask(&client, &session.id, &uuid, &text, first).await });
 }
 
-fn follow_up(
-    shell: &mut Shell,
-    item: &HostItem,
-    key: u64,
-    window: &mut Window,
-    cx: &mut Context<Shell>,
-) {
+/// What's in its box asked (nothing while it answers, or its box is empty): a follow-up being reverted taken back
+/// first.
+fn follow_up(shell: &mut Shell, item: &HostItem, key: u64, cx: &mut Context<Shell>) {
     let Some(q) = question(shell, item, key).cloned() else {
         return;
     };
-    let text = q.draft.trim().to_owned();
-    if text.is_empty() || q.said(&live_of(shell, &q)).busy {
+    let text = client_core::markdown_box::to_markdown(&q.draft).trim().to_owned();
+    if text.is_empty() || revert::asked(&q.reverting) || q.said(&live_of(shell, &q)).busy {
         return;
     }
+    if let (Some(rev), Some(session)) = (&q.reverting, &q.session) {
+        return commit_revert(shell, item, key, session.clone(), rev.uuid.clone(), cx);
+    }
+    // (its box emptied as it's next drawn: it holds the question's draft)
     if let Some(q) = question(shell, item, key) {
         q.draft.clear();
-    }
-    if let Some(input) = shell
-        .side
-        .lists
-        .chats
-        .get(item)
-        .and_then(|c| c.inputs.get(&key))
-        .cloned()
-    {
-        input.update(cx, |input, cx| input.set_value("", window, cx));
     }
     if q.session.is_none() {
         start(shell, item.clone(), key, text, false, cx);
@@ -281,6 +275,60 @@ fn follow_up(
         send(shell, item, key, text, false);
     }
     cx.notify();
+}
+
+/// Its agent asked to take a follow-up and what came after it back; then what's in its box is asked. If it won't, that's
+/// said, the revert still waiting: Esc puts it back, sending asks again.
+fn commit_revert(shell: &mut Shell, item: &HostItem, key: u64, session: HostItem, uuid: String, cx: &mut Context<Shell>) {
+    if let Some(rev) = question(shell, item, key).and_then(|q| q.reverting.as_mut()) {
+        rev.asked = true;
+    }
+    let network = shell.network.clone();
+    let task = shell.runtime.spawn(async move { revert::rewind(&network, &session, &uuid).await });
+    let item = item.clone();
+    cx.spawn(async move |weak, cx| {
+        let done = task.await.unwrap_or_else(|e| Err(e.to_string()));
+        let _ = weak.update(cx, |this, cx| {
+            let Some(q) = question(this, &item, key) else { return };
+            match done {
+                Ok(()) => {
+                    q.reverted();
+                    follow_up(this, &item, key, cx);
+                }
+                Err(why) => {
+                    if let Some(rev) = q.reverting.as_mut() {
+                        rev.asked = false;
+                    }
+                    this.failure = Some(say("chat_turns.couldnt_revert", &[("why", why.into())]));
+                }
+            }
+            cx.notify();
+        });
+    })
+    .detach();
+    cx.notify();
+}
+
+/// ⟳ on a follow-up: it and what came after it hidden, what it said in its box, given the keys.
+fn start_revert(shell: &mut Shell, item: &HostItem, key: u64, uuid: &str, window: &mut Window, cx: &mut Context<Shell>) {
+    let Some(q) = question(shell, item, key).cloned() else { return };
+    let busy = q.said(&live_of(shell, &q)).busy;
+    if question(shell, item, key).is_some_and(|q| q.can_revert(busy) && q.revert(uuid)) {
+        own_box(shell, item, key, window, cx).update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+}
+
+/// Esc in its thread or its box: its answer stopped, else a follow-up being reverted put back. false: neither.
+pub fn escape(shell: &mut Shell, item: &HostItem, key: u64, cx: &mut Context<Shell>) -> bool {
+    let Some(q) = question(shell, item, key).cloned() else { return false };
+    if q.said(&live_of(shell, &q)).busy {
+        stop(shell, item, key);
+    } else if !question(shell, item, key).is_some_and(|q| q.cancel_revert()) {
+        return false;
+    }
+    cx.notify();
+    true
 }
 
 fn stop(shell: &mut Shell, item: &HostItem, key: u64) {
@@ -345,6 +393,8 @@ fn composer(
     cx: &mut Context<Shell>,
 ) -> gpui::Div {
     let theme = cx.theme().clone();
+    let on_send = Rc::new(on_send);
+    let on_keys = Rc::clone(&on_send);
     let button = Button::new(id)
         .small()
         .when(!busy, |b| b.outline().tooltip(send_tip()))
@@ -368,10 +418,8 @@ fn composer(
         .items_end()
         .gap(px(6.))
         .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .pb(px(2.))
+            // (the send keys, never its stop)
+            message_box::keys(div().flex_1().min_w_0().pb(px(2.)), input, move |this, window, cx| if !busy { on_keys(this, window, cx) }, cx)
                 .child(Input::new(input).appearance(false)),
         )
         .child(button);
@@ -465,8 +513,16 @@ pub fn render(
                 follow = Some(q.key);
             }
         });
+        // (revert:N: the N-th question's last follow-up being reverted)
+        if let Some(n) = lists::scene_values(&scene, "revert:").first().and_then(|n| n.parse::<usize>().ok())
+            && let Some((q, said)) = questions.get(n).zip(saids.get(n))
+            && let Some((uuid, _)) = said.follow_ups.last()
+            && lists::with(shell, cx, |chat, _, _| chat.scened.insert("revert".into())) == Some(true)
+        {
+            start_revert(shell, &item, q.key, uuid, window, cx);
+        }
         if let Some(key) = follow {
-            follow_up(shell, &item, key, window, cx);
+            follow_up(shell, &item, key, cx);
         }
         if changed || follow.is_some() {
             cx.notify();
@@ -483,7 +539,7 @@ pub fn render(
     if saids.iter().any(|s| s.busy) {
         window.request_animation_frame();
     }
-    let moving = shell.side.lists.progress(Page::SideQuestions);
+    let moving = shell.side.lists.progress(Page::SideQuestions, cx.reduce_motion());
     if moving.is_some() {
         window.request_animation_frame();
     }
@@ -500,29 +556,54 @@ pub fn render(
             // margins too)
             let width =
                 shell.panel_width_now() - 16. - 6. - 2. - if full { 0. } else { 20. + 2. + 6. };
-            let blocks = lists::transcript(
+            let whose = lists::Whose::Question(q.key);
+            let mut talk = lists::thread(shell, &item, &whose, cx);
+            if let Some((_, words)) = lists::scene_values(&scene, "find:").first().and_then(|v| v.split_once(':')).filter(|(k, _)| *k == n.to_string())
+                && all_answered
+                && lists::with(shell, cx, |chat, _, _| chat.scened.insert("find".into())) == Some(true)
+            {
+                let find = lists::find_in(shell, &item, &whose, &talk, window, cx);
+                find.update(cx, |find, cx| find.look_for(words, window, cx));
+                talk.find = Some(find);
+            }
+            let blocks = lists::blocks_of(&said.thread);
+            let own = {
+                let yours = blocks.iter().enumerate().filter(|(_, b)| matches!(b.as_ref(), ChatBlock::User(_)));
+                yours.zip(&said.follow_ups).map(|((i, _), (uuid, _))| (i, uuid.clone())).collect()
+            };
+            let revert_in = item.clone();
+            let key = q.key;
+            let reverts = q.can_revert(said.busy).then(|| lists::Reverts {
+                own,
+                revert: Rc::new(move |shell, uuid, window, cx| start_revert(shell, &revert_in, key, uuid, window, cx)),
+            });
+            // (a thread open under its line scrolls with the list)
+            let scroll = if full { talk.scroll.clone() } else { shell.side.lists.page.clone() };
+            let blocks = lists::transcript_blocks(
                 shell,
-                &said.thread,
+                &blocks,
                 2_000_000 + q.key as usize * 10_000,
                 width,
                 metrics,
+                talk.find.as_ref().map(|find| (find, &scroll)),
+                reverts,
                 window,
                 cx,
             );
-            let (it, key) = (item.clone(), q.key);
+            let it = item.clone();
             let busy = said.busy;
             let send = composer(
                 SharedString::from(format!("sq-send:{key}")),
                 &input,
                 busy,
-                q.draft.trim().is_empty(),
+                q.draft.trim().is_empty() || revert::asked(&q.reverting),
                 false,
                 metrics,
-                move |this, window, cx| {
+                move |this, _, cx| {
                     if busy {
                         stop(this, &it, key)
                     } else {
-                        follow_up(this, &it, key, window, cx)
+                        follow_up(this, &it, key, cx)
                     }
                 },
                 cx,
@@ -567,12 +648,14 @@ pub fn render(
                 );
             lists::inside(skin, &theme)
                 .when(!full, |el| el.ml(px(6.)))
-                .when(full, |el| el.flex_1().mr(px(6.)).mb(px(6.)))
+                .when(full, |el| el.flex_1().min_h_0().mr(px(6.)).mb(px(6.)))
+                .track_focus(&talk.focus)
+                .children(talk.find)
                 .when(!blocks.is_empty() || full, |el| {
                     el.child(
                         div()
                             .id(SharedString::from(format!("sq-thread:{key}")))
-                            .when(full, |el| el.flex_1().overflow_y_scroll())
+                            .when(full, |el| el.flex_1().min_h_0().overflow_y_scroll().track_scroll(&talk.scroll))
                             .pt(px(12.))
                             .children(blocks),
                     )
@@ -741,6 +824,7 @@ pub fn render(
         .id("sq-list")
         .size_full()
         .overflow_y_scroll()
+        .track_scroll(&shell.side.lists.page)
         .child(page)
         .into_any_element()
 }

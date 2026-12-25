@@ -126,6 +126,9 @@ button.circular { border-radius: 9999px; }
 .message.user { display: flex; justify-content: flex-end; }
 .sent-pictures { flex-wrap: wrap; gap: 6px; }
 .sent-pictures img { max-width: min(320px, 100%); max-height: 240px; border-radius: 9px; }
+/* (with the prompt a chat was started with: small, over it) */
+.start-prompt .sent-pictures { display: flex; }
+.start-prompt .sent-pictures img { max-width: 96px; max-height: 96px; }
 .user-bubble { background: color-mix(in srgb, var(--libadwaita-accent_bg_color) 15%, transparent);
     border-radius: var(--radius-bubble); padding: var(--gap-bubble-v) var(--gap-bubble-h); max-width: 80%; }
 .markdown > :first-child { margin-top: 0; }
@@ -364,6 +367,8 @@ mark.find-match { background: var(--find-match); color: #1e1e1e; border-radius: 
 .attachment-tray { display: flex; flex-wrap: wrap; gap: 6px; margin: 0 12px 6px; }
 .attachment-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 240px; padding: 2px 4px 2px 8px;
     border-radius: 8px; background: var(--baude-raised); }
+.attachment-chip.going { position: relative; overflow: hidden; max-width: 86%; margin-top: 4px; padding: 4px 10px 6px 8px; }
+.going-part { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--libadwaita-accent_bg_color); }
 .attachment-chip .image-button { min-width: 22px; min-height: 22px; padding: 3px; }
 .composer .attach { min-width: 34px; min-height: 34px; }
 .ask-from { display: flex; align-items: center; gap: 6px; }

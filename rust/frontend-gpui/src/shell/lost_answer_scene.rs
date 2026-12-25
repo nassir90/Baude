@@ -56,6 +56,51 @@ impl Shell {
                 assert_eq!(last.unwrap(), (String::new(), 1, 1, None));
                 return eprintln!("lost-answer again passed");
             }
+            if case == "removed" {
+                use client_core::{resend::{SentTo, Unanswered}, state::HostItem};
+                let files = || {
+                    let folder = std::path::PathBuf::from(std::env::var_os("XDG_STATE_HOME").expect("scenes.sh's")).join("baude/unsent");
+                    std::fs::read_dir(folder).into_iter().flatten().count()
+                };
+                let away = |s: &mut Shell, name: &str, cx: &mut Context<Shell>| {
+                    let path = Some(format!("/tmp/baude-scene-no-{name}.sock"));
+                    let nowhere = client_core::wire::types::Where { via: client_core::wire::types::WhereVia::Unix, path, ..Default::default() };
+                    let _inside = s.runtime.enter();
+                    let host = s.network.add(nowhere, true).expect("listed");
+                    let to = |chat: &str| SentTo::Chat(HostItem { host: host.clone(), id: chat.into() });
+                    let kept = |id: &str, text: &str, cancelled| Unanswered { id: id.into(), to: to("chat"), text: text.into(), queued: cancelled, chat: None, files: Vec::new(), named: "den".into(), cancelled, after: None };
+                    s.resume_unanswered(vec![kept("m1", WORDS, false), kept("m2", BEHIND, false), kept("m3", "", true)], cx);
+                    host
+                };
+                // (a window closed on them first, the app going on: BaudeInternal#762's review)
+                let closed = owner.update(cx, |s, cx| { let host = away(s, "closed", cx); s.send_unsent(); host }).unwrap();
+                wait(cx, 500).await;
+                let kept = files();
+                let _ = owner.update(cx, |s, _| s.network.remove(&closed));
+                wait(cx, 500).await;
+                eprintln!("lost-answer removed: a window closed first: {kept} files, and {} once its host's removed", files());
+                assert_eq!((kept, files()), (3, 0));
+                let host = owner.update(cx, |s, cx| away(s, "host", cx)).unwrap();
+                wait(cx, 500).await;
+                let look = |s: &mut Shell, _: &mut Context<Shell>| (s.outbox.iter().count(), s.network.read(|app| app.unanswered.len()));
+                let before = owner.update(cx, look).unwrap();
+                eprintln!("lost-answer removed: {} on their way, {} unconfirmed, {} files", before.0, before.1, files());
+                assert_eq!((before, files()), ((2, 2), 1));
+                let _ = owner.update(cx, |s, cx| {
+                    s.area.overlays.push(super::area::Overlay::Alert { id: "mesh-remove", heading: String::new(), body: None, choices: vec![], action: super::area::AlertAction::RemoveHost { key: host } });
+                    let at = s.area.overlays.len() - 1;
+                    s.alert_answered(at, "remove", cx);
+                });
+                wait(cx, 1000).await;
+                let after = owner.update(cx, look).unwrap();
+                let left = files();
+                // (as the app quits)
+                let _ = owner.update(cx, |s, _| s.send_unsent());
+                wait(cx, 500).await;
+                eprintln!("lost-answer removed: its host removed: {} on their way, {} unconfirmed, {left} files, and {} once it's quit", after.0, after.1, files());
+                assert_eq!((after, left, files()), ((0, 0), 0, 0));
+                return eprintln!("lost-answer removed passed");
+            }
             let busy = matches!(case.as_str(), "queued" | "joined" | "deleted" | "cancel-queued" | "cancel-quit");
             let mut calm = 0;
             while calm < 5 {
@@ -71,7 +116,7 @@ impl Shell {
                 let _ = owner.update(cx, |s, cx| {
                     let chat = s.view.selected_chat.clone().unwrap();
                     let to = client_core::restart::SentTo::Ask(client_core::state::HostItem { host: chat.host.clone(), id: "gone".into() });
-                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new(), named: String::new(), cancelled: false };
+                    let kept = client_core::restart::Unanswered { id: "aaaaaaaa-0000-4000-8000-000000000009".into(), to, text: WORDS.into(), queued: false, chat: Some(chat), files: Vec::new(), named: String::new(), cancelled: false, after: None };
                     s.resume_unanswered(vec![kept], cx);
                 });
                 wait(cx, 3000).await;
@@ -133,7 +178,7 @@ impl Shell {
                         let going = s.unanswered_replies(ask);
                         let kept = s.network.read(|app| app.hosts.remotes.get(&ask.host).into_iter().flat_map(|r| &r.inbox)
                             .filter(|a| a.id == ask.id).flat_map(|a| a.comments.iter().flatten()).filter(|c| c.text == WORDS).count());
-                        (boxed, going.len() + kept, going.first().map(|(_, said)| said.why.clone()))
+                        (boxed, going.len() + kept, going.first().map(|(_, _, said)| said.why.clone()))
                     }
                     None if meta => {
                         let said = s.meta.blocks.iter().chain(&s.outgoing_meta_blocks()).filter(|b| matches!(b.as_ref(), ChatBlock::User(t) if *t == WORDS)).count();

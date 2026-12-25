@@ -2,24 +2,25 @@
 //! paragraph that links them (or beside it: Place), its sounds each a card to play there; and those a folded run of
 //! tool calls read, small at the end of its line (ToolGroup.element.json). Which files is client_core::linked_media's;
 //! they're looked for, read and drawn small off the window's thread, a host's brought here first
-//! (client_core::host_files); opened large by lightbox.rs.
+//! (client_core::host_files), but for a video, of which only its start and its index are read (Stream::peek); opened large by lightbox.rs.
 
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     ops::Range,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{Arc, atomic::AtomicU64},
+    sync::{Arc, Mutex, PoisonError, Weak, atomic::AtomicU64},
     time::{Duration, Instant},
 };
 
 use client_core::{
     copy::say,
     host_files,
+    host_stream::{OnHost, Stream, Trouble},
     linked_media::{self as core, Kind, Place, clock, token},
 };
-use frontend_gpui::media::{self, Preview, play::{self, Playing}};
+use frontend_gpui::media::{self, Media, Preview, play::{self, Playing}};
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement as _, Styled,
     Task, WeakEntity, div, linear_color_stop, linear_gradient, prelude::FluentBuilder, px, relative,
@@ -69,6 +70,11 @@ impl File {
         format!("{host}\0{}\0{}\0{}", self.path.display(), self.stamp, self.tall())
     }
 
+    /// Which preview of it is kept on disk: this writing's, this tall.
+    fn kept_as(&self) -> String {
+        format!("{}\0{}", self.stamp, self.tall())
+    }
+
     /// How tall its preview's kept: the tallest it's shown, on a dense screen.
     fn tall(&self) -> u32 {
         if self.embedded.is_some() { EMBEDDED as u32 * 2 } else { TALL }
@@ -82,6 +88,11 @@ impl File {
         }
     }
 
+    /// A video that's on its host only: read there, a part at a time.
+    fn film_there(&self) -> bool {
+        self.kind == Kind::Video && self.local().is_none()
+    }
+
     /// Small enough to be fetched for its preview before it's asked for.
     fn light(&self) -> bool {
         self.from.is_none() || self.size as f32 <= token("fetch-most") * 1024. * 1024.
@@ -91,7 +102,7 @@ impl File {
     pub fn shown(&self) -> Shown {
         let preview = known(self);
         Shown {
-            data: preview.and_then(|p| p.picture.clone()).unwrap_or_else(|| Arc::from(Vec::new())),
+            data: preview.and_then(|p| p.picture.clone()).unwrap_or_else(|| Arc::default()),
             name: self.name(),
             path: self.from.is_none().then(|| self.path.to_string_lossy().into_owned()),
             media: Some(self.clone()),
@@ -154,6 +165,66 @@ const EMBEDDED: f32 = 480.;
 const LINE_GAP: f32 = 4.;
 /// Previews made at a time.
 const MAKING: usize = 3;
+/// Videos looked into there at a time, whatever asks (a chat's cards, Files).
+static LOOKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(MAKING);
+/// One look at a time at each video (File::key).
+fn turn(key: String) -> Arc<tokio::sync::Mutex<()>> {
+    static TURNS: Mutex<BTreeMap<String, Weak<tokio::sync::Mutex<()>>>> = Mutex::new(BTreeMap::new());
+    let mut turns = TURNS.lock().unwrap_or_else(PoisonError::into_inner);
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    if let Some(turn) = turns.get(&key).and_then(Weak::upgrade) {
+        return turn;
+    }
+    let turn = Arc::default();
+    turns.insert(key, Arc::downgrade(&turn));
+    turn
+}
+
+/// A preview its host was away for is made again this long after, or as it's back.
+const ANEW: Duration = Duration::from_secs(10);
+
+/// A video's first part's waited for this long.
+const OPENS: Duration = Duration::from_secs(15);
+
+/// A video's preview made of what little of it (stream) that takes, and kept. None: its host's gone (there), or it's
+/// out of sight.
+async fn film(stream: Stream, file: File, visit: Visit, there: impl Fn() -> bool) -> Option<Result<Preview, String>> {
+    let read = Media::There(stream.clone());
+    let mut made = tokio::task::spawn_blocking(move || {
+        let made = media::film(&read, file.tall())?;
+        keep(&file, &made);
+        Ok(made)
+    });
+    let mut dropped = false;
+    loop {
+        tokio::select! {
+            made = &mut made => {
+                let made = made.unwrap_or_else(|e| Err(e.to_string()));
+                // (the system gives up on one that's stopped coming by itself, sooner than this does)
+                return (made.is_ok() || !dropped && !stream.was_away()).then_some(made);
+            }
+            () = tokio::time::sleep(Duration::from_millis(250)) => if !dropped && (!visit.current() || !there() || stream.lost().is_some()) {
+                dropped = true;
+                stream.close();
+            }
+        }
+    }
+}
+
+/// The preview kept of a video there from when it was last made.
+fn kept(file: &File) -> Option<Preview> {
+    let (host, _) = file.from.as_ref()?;
+    let (picture, length) = host_files::preview(host, &file.path, &file.kept_as())?;
+    let size = client_core::pictures::size(&picture)?;
+    Some(Preview { picture: Some(Arc::new(picture.into())), size, length: Duration::from_millis(length), ..Preview::default() })
+}
+
+fn keep(file: &File, made: &Preview) {
+    let (Some((host, _)), Some(picture)) = (&file.from, &made.picture) else { return };
+    if let Err(why) = host_files::keep_preview(host, &file.path, &file.kept_as(), picture, made.length.as_millis() as u64) {
+        eprintln!("{}: its preview isn't kept: {why}", file.path.display());
+    }
+}
 
 /// What's drawn next is a chat whose reply at writing is still being written, its files where place says.
 pub(super) fn enter(writing: Option<usize>, place: Place) {
@@ -164,7 +235,7 @@ pub(super) fn enter(writing: Option<usize>, place: Place) {
 }
 
 /// The least lately asked for let go of, past most.
-fn trim<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: usize, asked: impl Fn(&V) -> u64) {
+pub(super) fn trim<K: Clone + Eq + std::hash::Hash, V>(map: &mut HashMap<K, V>, most: usize, asked: impl Fn(&V) -> u64) {
     if map.len() <= most {
         return;
     }
@@ -334,7 +405,7 @@ pub(super) fn sound(file: &File, shell: &WeakEntity<Shell>, cx: &mut App) -> Ent
     }) {
         return found;
     }
-    let made = playing(file, shell, cx);
+    let made = playing(file, None, shell, cx);
     HELD.with_borrow_mut(|h| {
         h.sounds.insert(key, (made.clone(), asked));
         // (one playing isn't the least lately asked for while it's drawn; let go of, it stops)
@@ -349,15 +420,19 @@ pub(super) fn sounds() -> Vec<Entity<Playing>> {
     HELD.with_borrow(|h| h.sounds.values().map(|(p, _)| p.clone()).collect())
 }
 
-/// A video or a sound to be played: a host's brought here as it's first told to.
-pub(super) fn playing(file: &File, shell: &WeakEntity<Shell>, cx: &mut App) -> Entity<Playing> {
+/// A video or a sound to be played: had (Shell::media) as it's first told to; opened, it's had already.
+pub(super) fn playing(file: &File, opened: Option<Media>, shell: &WeakEntity<Shell>, cx: &mut App) -> Entity<Playing> {
     let (file, shell) = (file.clone(), shell.clone());
     let (kind, told) = (file.kind, known(&file).map_or(Duration::ZERO, |p| p.length));
+    let opened = std::cell::Cell::new(opened);
     cx.new(|_| {
         Playing::new(kind, told, move |cx: &mut App| {
+            if let Some(opened) = opened.take() {
+                return Task::ready(Ok(opened));
+            }
             // (asked for a moment later: it's told to play from within the window's own update, as the large view opens)
             let (file, shell) = (file.clone(), shell.clone());
-            cx.spawn(async move |cx| match shell.update(cx, |this, cx| this.bring(&file, Arc::default(), cx)) {
+            cx.spawn(async move |cx| match shell.update(cx, |this, cx| this.media(&file, Arc::default(), cx)) {
                 Ok(brought) => brought.await,
                 Err(e) => Err(e.to_string()),
             })
@@ -375,6 +450,36 @@ impl Shell {
         }
     }
 
+    /// A host's file read there as it comes; peek: only a look at a little of it, its host not hurried to if it's away.
+    fn stream(&self, file: &File, peek: bool) -> Option<impl Future<Output = Result<Stream, Trouble>> + Send + use<>> {
+        let (host, session) = file.from.clone()?;
+        let (name, network, path) = (self.host_label(&host), self.network.clone(), file.path.clone());
+        let client = move || if peek { network.client(&host) } else { network.wanted(&host) };
+        let source = OnHost { client, session, path: path.clone() };
+        Some(async move { if peek { Stream::peek(source, &path, &name).await } else { Stream::open(source, &path, &name).await } })
+    }
+
+    /// A file to be played: itself, a host's video as it comes, any other of a host's fetched (got: how much of it has
+    /// come), as a video is whose host can't send part of one.
+    pub(super) fn media(&self, file: &File, got: Arc<AtomicU64>, cx: &mut Context<Self>) -> Task<Result<Media, String>> {
+        if !file.film_there() {
+            let brought = self.bring(file, got, cx);
+            return cx.background_spawn(async move { brought.await.map(Media::Here) });
+        }
+        let Some(opened) = self.stream(file, false) else { return Task::ready(Err(say("linked_media.host_gone", &[]))) };
+        let opened = self.runtime.spawn(opened);
+        let file = file.clone();
+        cx.spawn(async move |weak, cx| match opened.await.map_err(|e| e.to_string())? {
+            Ok(stream) => Ok(Media::There(stream)),
+            Err(Trouble::Refused(why)) => Err(why),
+            Err(Trouble::Away) => Err(say("linked_media.host_gone", &[])),
+            Err(Trouble::Whole) => {
+                let brought = weak.update(cx, |this, cx| this.bring(&file, got, cx)).map_err(|e| e.to_string())?;
+                brought.await.map(Media::Here)
+            }
+        })
+    }
+
     /// Any file on a host (its chat) fetched: where it is here.
     fn bring_from(&self, from: &(String, String), path: &Path, stamp: &str, got: Arc<AtomicU64>, cx: &mut Context<Self>) -> Task<Result<PathBuf, String>> {
         let (host, session) = from.clone();
@@ -389,6 +494,11 @@ impl Shell {
     /// A path on a host opened: a folder in Files; what the large view shows there (among beside, Files' folder of it);
     /// any other file brought here, then read as this machine's is. All over the window it was asked for in.
     pub(super) fn open_there(&mut self, from: (String, String), path: PathBuf, beside: Vec<File>, over: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
+        self.open_there_at(from, path, None, beside, over, cx);
+    }
+
+    /// open_there, a file read as code or text at a line of it.
+    pub(super) fn open_there_at(&mut self, from: (String, String), path: PathBuf, line: Option<i64>, beside: Vec<File>, over: gpui::AnyWindowHandle, cx: &mut Context<Self>) {
         let name = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
         if self.network.client(&from.0).is_none() {
             self.failure = Some(not_fetched(&name, &say("linked_media.host_gone", &[])));
@@ -432,10 +542,10 @@ impl Shell {
                     };
                     let editor = this.area.settings.editor.clone();
                     if frontend_gpui::markdown_file::open(&here, editor.clone(), window, cx) {
-                    } else if this.want_code(&here, None, cx) {
+                    } else if this.want_code(&here, line.and_then(|n| n.try_into().ok()), cx) {
                         this.main_in_front(Some(over), cx);
                     } else {
-                        frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &here, None, cx);
+                        frontend_gpui::markdown_file::open_in_editor(editor.as_deref(), &here, line.and_then(|n| n.try_into().ok()), cx);
                     }
                 });
             });
@@ -462,7 +572,7 @@ impl Shell {
 
     /// A tool's picture (held: the chat's copy) opened in the app the system opens it with: the file it was read from, on
     /// a host (its chat), brought here if it's a picture or a PDF; what's held if it's anything else, or can't be had.
-    pub(super) fn open_picture_outside(&mut self, from: (String, String), path: PathBuf, held: Arc<[u8]>, cx: &mut Context<Self>) {
+    pub(super) fn open_picture_outside(&mut self, from: (String, String), path: PathBuf, held: Arc<client_core::encoded::Encoded>, cx: &mut Context<Self>) {
         if !matches!(Kind::of(&path), Some(Kind::Image | Kind::Pdf)) {
             if let Some(kept) = frontend_gpui::picture::kept(&held) {
                 cx.open_with_system(&kept);
@@ -518,13 +628,15 @@ impl Shell {
                         forget(&file, &visit);
                         continue;
                     }
-                    let room = HELD.with_borrow_mut(|h| {
+                    // (a video there waits its turn at LOOKS instead, maybe behind Files' ones: it holds up nothing here)
+                    let counted = !file.film_there();
+                    let room = !counted || HELD.with_borrow_mut(|h| {
                         let room = h.making < MAKING;
                         h.making += usize::from(room);
                         room
                     });
                     if room {
-                        self.make_preview(file, visit, cx)
+                        self.make_preview(file, visit, counted, cx)
                     } else {
                         later.push(Want::Preview(file, visit))
                     }
@@ -588,40 +700,133 @@ impl Shell {
         .detach();
     }
 
-    fn make_preview(&mut self, file: File, visit: Visit, cx: &mut Context<Self>) {
-        let here = if file.light() || file.local().is_some() {
-            Some(self.bring(&file, Arc::default(), cx))
-        } else {
-            None
-        };
+    /// file's preview made and kept (counted: as one of MAKING).
+    fn make_preview(&mut self, file: File, visit: Visit, counted: bool, cx: &mut Context<Self>) {
         cx.spawn(async move |weak, cx| {
-            let made = match here {
-                Some(here) => match here.await {
-                    Ok(_) if !visit.current() => Ok(Preview::default()),
-                    Ok(path) => {
-                        let (kind, tall) = (file.kind, file.tall());
-                        cx.background_spawn(async move { media::preview(&path, kind, tall) }).await
-                    }
-                    Err(why) => Err(why),
-                },
-                None => Ok(Preview::default()),
-            };
+            let made = Self::made_preview(&weak, &file, &visit, cx).await;
+            let away = made.is_none();
             // (one that can't be read is shown by its name: opened, it says why)
-            let made = made.unwrap_or_else(|why| {
+            let made = made.unwrap_or_else(|| Ok(Preview::default())).unwrap_or_else(|why| {
                 eprintln!("{}: no preview of it: {why}", file.path.display());
                 Preview::default()
             });
+            let key = file.key();
             HELD.with_borrow_mut(|h| {
-                h.making -= 1;
-                let key = file.key();
-                h.complete(key, &visit, made);
+                h.making -= usize::from(counted);
+                h.complete(key.clone(), &visit, made);
             });
-            let _ = weak.update(cx, |this, cx| {
+            let drawn = weak.update(cx, |this, cx| {
                 this.linked_work(cx);
                 cx.notify();
             });
+            if !away || drawn.is_err() {
+                return;
+            }
+            if Self::anew(&weak, &file, &visit, cx).await.is_err() {
+                return;
+            }
+            // (what's shown of it stays till it's made; unless it's being made already)
+            let again = HELD.with_borrow_mut(|h| {
+                if h.pending.contains_key(&key) {
+                    return false;
+                }
+                if !visit.current() || !h.previews.contains_key(&key) {
+                    h.previews.remove(&key);
+                    return false;
+                }
+                h.pending.insert(key, visit.clone());
+                h.wanted.push(Want::Preview(file, visit));
+                true
+            });
+            if again {
+                let _ = weak.update(cx, |this, cx| this.linked_work(cx));
+            }
         })
         .detach();
+    }
+
+    /// Waits till a preview file's host was away for is to be made again: ANEW later, as it's back, or as it's
+    /// been made for something else that shows it (or it's not shown).
+    async fn anew(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> anyhow::Result<()> {
+        let (since, mut gone) = (Instant::now(), false);
+        while visit.current() && since.elapsed() < ANEW || gone {
+            cx.background_executor().timer(Duration::from_secs(1)).await;
+            let there = weak.update(cx, |this, _| this.host_there(file))?;
+            let known = file.clone();
+            if !visit.current() || gone && there || cx.background_spawn(async move { kept(&known).is_some() }).await {
+                break;
+            }
+            gone = !there;
+        }
+        Ok(())
+    }
+
+    fn host_there(&self, file: &File) -> bool {
+        file.from.as_ref().is_none_or(|(host, _)| self.network.client(host).is_some())
+    }
+
+    /// file's preview: a video there looked into, anything else brought here if it's small (nothing, if it isn't). None:
+    /// its host's away.
+    async fn made_preview(weak: &WeakEntity<Self>, file: &File, visit: &Visit, cx: &mut gpui::AsyncApp) -> Option<Result<Preview, String>> {
+        let tall = file.tall();
+        // (one fetched whole keeps its turn till it's here)
+        let mut _held = None;
+        if file.film_there() {
+            let (of, seen) = (file.clone(), visit.clone());
+            let made = weak.update(cx, |this, _| {
+                let opened = this.stream(file, true)?;
+                let (network, (host, _)) = (this.network.clone(), file.from.clone()?);
+                Some(this.runtime.spawn(async move {
+                    let hidden = async {
+                        while seen.current() {
+                            tokio::time::sleep(Duration::from_millis(250)).await;
+                        }
+                    };
+                    let turn = turn(of.key());
+                    let known = of.clone();
+                    let opened = async {
+                        // (its card and Files both want it: one looks, the other has what's kept)
+                        let turn = turn.lock_owned().await;
+                        if let Ok(Some(kept)) = tokio::task::spawn_blocking(move || kept(&known)).await {
+                            return Err(kept);
+                        }
+                        let look = LOOKS.acquire().await;
+                        Ok((tokio::time::timeout(OPENS, opened).await.unwrap_or(Err(Trouble::Away)), look, turn))
+                    };
+                    let (opened, look, turn) = tokio::select! {
+                        opened = opened => match opened {
+                            Ok(opened) => opened,
+                            Err(kept) => return Ok(Some(Ok(kept))),
+                        },
+                        () = hidden => return Ok(None),
+                    };
+                    Ok(match opened {
+                        Ok(stream) => film(stream, of, seen, || network.client(&host).is_some()).await,
+                        Err(Trouble::Away) => None,
+                        // (a host that can't send part of one: by the rule for any other file, below)
+                        Err(Trouble::Whole) => return Err((look, turn)),
+                        Err(Trouble::Refused(why)) => Some(Err(why)),
+                    })
+                }))
+            });
+            match made.ok()??.await {
+                Ok(Ok(made)) => return made,
+                Ok(Err(held)) => _held = Some(held),
+                Err(e) => return Some(Err(e.to_string())),
+            }
+        }
+        if !file.light() && file.local().is_none() {
+            return Some(Ok(Preview::default()));
+        }
+        let here = match weak.update(cx, |this, cx| this.bring(file, Arc::default(), cx)).ok()?.await {
+            Ok(here) => here,
+            Err(why) => return weak.update(cx, |this, _| this.host_there(file)).ok()?.then_some(Err(why)),
+        };
+        if !visit.current() {
+            return Some(Ok(Preview::default()));
+        }
+        let kind = file.kind;
+        Some(cx.background_spawn(async move { media::preview(&here, kind, tall) }).await)
     }
 
     /// A file opened in the app the system opens it with, a host's brought here first.
@@ -644,7 +849,8 @@ impl Shell {
     pub(super) fn files_there(&self, chat: &client_core::state::HostItem, cx: &mut Context<Self>) -> frontend_gpui::side_pages::files::Elsewhere {
         let home = self.network.read(|app| app.hosts.remotes.get(&chat.host)?.info.as_ref()?.home.clone());
         let (host, from) = (chat.host.clone(), (chat.host.clone(), chat.id.clone()));
-        let (lists, fetches) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let (lists, fetches, films) = (cx.entity().downgrade(), cx.entity().downgrade(), cx.entity().downgrade());
+        let filmed = from.clone();
         frontend_gpui::side_pages::files::Elsewhere {
             host: host.clone(),
             home,
@@ -664,6 +870,20 @@ impl Shell {
                     None => Task::ready(Err(String::new())),
                 });
                 brought.unwrap_or_else(|e| Task::ready(Err(e.to_string())))
+            }),
+            film: Rc::new(move |path, item, visit, cx| {
+                let (file, shell) = (there(&filmed, path, item), films.clone());
+                cx.spawn(async move |cx| {
+                    let file = file?;
+                    let made = loop {
+                        match Self::made_preview(&shell, &file, &visit, cx).await {
+                            Some(made) => break made,
+                            None if !visit.current() => return None,
+                            None => Self::anew(&shell, &file, &visit, cx).await.ok()?,
+                        }
+                    };
+                    made.inspect_err(|why| eprintln!("{}: no preview of it: {why}", file.path.display())).ok()?.picture
+                })
             }),
         }
     }
@@ -1168,7 +1388,7 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
             ended: true,
             interrupted: false,
             background: None,
-            images: data.into_iter().map(|d| ToolImage { media_type: media_type.into(), data: Arc::from(d) }).collect(),
+            images: data.into_iter().map(|d| ToolImage { media_type: media_type.into(), data: Arc::new(d.into()) }).collect(),
         }))
     };
     if scene.iter().any(|s| s == "linked-run") {
@@ -1200,7 +1420,7 @@ pub(super) fn scene_blocks(scene: &[String]) -> Option<Vec<Arc<client_core::hist
         let sent = std::fs::read(folder.join("charts/stations-sent.png")).unwrap_or_default();
         let ChatBlock::Tool(mut read) = Arc::unwrap_or_clone(call("p0", "Read", &folder.join("charts/stations.png").to_string_lossy())) else { return None };
         read.description = client_core::history::summarize_tool(&read.name, &read.input);
-        read.images = vec![ToolImage { media_type: "image/png".into(), data: Arc::from(sent) }];
+        read.images = vec![ToolImage { media_type: "image/png".into(), data: Arc::new(sent.into()) }];
         return Some(vec![
             user("Which stations still need a gauge?"),
             Arc::new(ChatBlock::Tool(read)),
@@ -1280,6 +1500,15 @@ mod tests {
         let mut map: HashMap<u64, u64> = (0..9).map(|n| (n, n)).collect();
         trim(&mut map, 8, |n| *n);
         assert_eq!({ let mut left: Vec<u64> = map.into_keys().collect(); left.sort_unstable(); left }, [3, 4, 5, 6, 7, 8]);
+    }
+
+    #[test]
+    fn one_look_at_a_time_at_each_video() {
+        let first = turn("a".into());
+        let looking = first.try_lock().unwrap();
+        assert!(turn("a".into()).try_lock().is_err() && turn("b".into()).try_lock().is_ok());
+        drop(looking);
+        assert!(turn("a".into()).try_lock().is_ok());
     }
 
     #[test]

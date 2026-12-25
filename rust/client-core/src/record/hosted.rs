@@ -4,12 +4,13 @@
 //! change goes back through the same op, each page with its text as it was, so one made there meanwhile is merged
 //! rather than overwritten.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use baude_wire::types::{Notebook as WireNotebook, NotebookChange, Notes, NotesOp, NotesReply, Session};
 
 use super::store::Notebook;
 use crate::connection::Client;
+use crate::markdown_page::{self, Proposal, Tracked};
 
 /// A Bot's docs' notebook's id: then its session's.
 pub const BOT_BOOK: &str = "bot:";
@@ -94,6 +95,12 @@ impl<P> Default for Drawer<P> {
 }
 
 impl<P> Drawer<P> {
+    /// Whether a notebook has a row in the drawer, Bots or Notebooks shown (bots); here: this machine's own notebooks
+    /// are, not the host's.
+    pub fn lists(&self, id: &str, bots: bool, here: bool) -> bool {
+        if bots { self.rows.iter().any(|r| r.book == id) } else { id == SHARED_BOOK || !here && !is_bot_book(id) }
+    }
+
     pub fn switch_host(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.faces.clear();
@@ -271,18 +278,18 @@ fn advance_base(change: &mut NotebookChange, previous: &History, current: &BTree
             let Some(here) = current.get(page) else { continue };
             if page.is_empty() { continue; }
             let text = if revisions.contains(here) {
-                here
+                here.clone()
             } else {
                 let Some(old) = base.get(page) else { continue };
-                let Some(sent) = revisions.texts.iter().rev().find(|sent| {
-                    *sent != old && baude_notesync::clean_merge(old, here, sent).as_ref() == Some(here)
+                let Some(sent) = revisions.texts().find(|sent| {
+                    sent != old && baude_notesync::clean_merge(old, here, sent).as_ref() == Some(here)
                 }) else { continue };
                 sent
             };
             if let Some(Some(edit)) = change.pages.as_mut().and_then(Option::as_mut).and_then(|p| p.get_mut(page)) {
-                let Some(merged) = baude_notesync::clean_merge(text, here, edit) else { continue };
+                let Some(merged) = baude_notesync::clean_merge(&text, here, edit) else { continue };
                 *edit = merged;
-            } else if here != text {
+            } else if *here != text {
                 continue;
             }
             base.insert(page.clone(), here.clone());
@@ -364,12 +371,50 @@ fn acknowledged(id: &str, reply: &NotesReply) -> Result<(), String> {
 /// Keep one writer per notebook, but acknowledge each accepted page separately.
 pub type Receipt = (String, String, Option<(String, BTreeMap<String, String>)>, Result<(), Failure>, Vec<String>);
 
-// Keep enough full texts to rebase a lost reply even on very large pages.
-// Hashes outside the byte budget can still identify exact host copies.
+/// What's been sent of a page with no answer yet: the last whole, and each one before it as what differs from the one
+/// after it, so a large page's are remembered as a small one's are. A write whose reply was lost is found again among
+/// them. Past what's kept (PAGE_HISTORY, HISTORY), the oldest are only told by their hashes: an exact copy on the host
+/// is still known, one merged there isn't.
 #[derive(Debug, Clone, Default)]
 pub struct Revisions {
-    texts: Vec<String>,
+    latest: String,
+    /// Oldest first.
+    older: Vec<Edits>,
     hashes: Vec<[u8; 32]>,
+}
+
+/// What makes one text of another: (what's replaced of it, with what), from its start on.
+type Edits = Vec<(std::ops::Range<usize>, String)>;
+
+/// How much is kept of a page's earlier texts, and of all a host's pages' together, in bytes.
+const PAGE_HISTORY: usize = 256 * 1024;
+const HISTORY: usize = 4 * 1024 * 1024;
+
+/// What makes before of now again. Compared line by line only if few of them differ: that takes seconds on a long page
+/// rewritten whole, and this is done as it's sent.
+fn undoing(now: &str, before: &str) -> Edits {
+    let (range, put) = markdown_page::difference(now, before);
+    if range.len() + put.len() <= 4096 {
+        return vec![(range, put.to_owned())];
+    }
+    let mut lines = std::collections::HashMap::<&str, i64>::new();
+    now.lines().for_each(|l| *lines.entry(l).or_default() += 1);
+    before.lines().for_each(|l| *lines.entry(l).or_default() -= 1);
+    if lines.values().map(|n| n.unsigned_abs()).sum::<u64>() <= 1000 {
+        return markdown_page::edits(now, before);
+    }
+    vec![(range, put.to_owned())]
+}
+
+fn edited(text: &str, edits: &Edits) -> Option<String> {
+    let (mut out, mut at) = (String::with_capacity(text.len()), 0);
+    for (range, put) in edits {
+        out.push_str(text.get(at..range.start)?);
+        out.push_str(put);
+        at = range.end;
+    }
+    out.push_str(text.get(at..)?);
+    Some(out)
 }
 
 impl Revisions {
@@ -377,32 +422,42 @@ impl Revisions {
         use sha2::{Digest, Sha256};
         Sha256::digest(text.as_bytes()).into()
     }
-    fn contains(&self, text: &str) -> bool {
-        self.texts.iter().any(|t| t == text)
-            || (!self.hashes.is_empty() && self.hashes.contains(&Self::fingerprint(text)))
+
+    /// The newest first.
+    fn texts(&self) -> impl Iterator<Item = String> + '_ {
+        let mut older = self.older.iter().rev();
+        std::iter::successors(Some(self.latest.clone()), move |text| edited(text, older.next()?))
     }
+
+    fn contains(&self, text: &str) -> bool {
+        self.texts().any(|t| t == text) || (!self.hashes.is_empty() && self.hashes.contains(&Self::fingerprint(text)))
+    }
+
+    /// The bytes its earlier texts take.
+    fn size(&self) -> usize {
+        self.older.iter().map(|edits| 32 + edits.iter().map(|(_, put)| 32 + put.len()).sum::<usize>()).sum()
+    }
+
     fn push(&mut self, text: &str) {
-        if self.texts.last().is_some_and(|t| t == text) { return; }
-        self.texts.retain(|t| t != text);
-        if !self.hashes.is_empty() {
-            let key = Self::fingerprint(text);
-            self.hashes.retain(|d| *d != key);
+        if self.latest == text { return; }
+        let before = std::mem::replace(&mut self.latest, text.into());
+        self.older.push(undoing(text, &before));
+        while self.older.len() > 2 && (self.size() > PAGE_HISTORY || self.older.len() > 256) {
+            self.forget_oldest();
         }
-        self.texts.push(text.into());
-        let mut bytes = self.texts.iter().map(String::len).sum::<usize>();
-        while self.texts.len() > 3 && bytes > 256 * 1024 {
-            let old = self.texts.remove(0);
-            bytes -= old.len();
-            self.hashes.push(Self::fingerprint(&old));
-            if self.hashes.len() > 16 { self.hashes.remove(0); }
-        }
+    }
+
+    fn forget_oldest(&mut self) {
+        if let Some(oldest) = self.texts().last() { self.hashes.push(Self::fingerprint(&oldest)); }
+        self.older.remove(0);
+        if self.hashes.len() > 16 { self.hashes.remove(0); }
     }
 }
 
 pub type History = BTreeMap<String, Revisions>;
 
-// Main reads attempted as a list of texts, oldest first. Only the overflow
-// fingerprints need a new field, which older builds safely ignore.
+// attempted is a list of texts, oldest first, as older builds read and write it: now only the last. Those before it are
+// in fields of their own, which older builds ignore.
 mod history_file {
     use super::*;
     use serde::{Deserialize, Serialize};
@@ -411,13 +466,15 @@ mod history_file {
     pub fn serialize<S: serde::Serializer>(books: &BTreeMap<String, History>, serializer: S) -> Result<S::Ok, S::Error> {
         #[derive(Serialize)]
         struct File<'a> {
-            attempted: BTreeMap<&'a str, BTreeMap<&'a str, &'a Vec<String>>>,
+            attempted: BTreeMap<&'a str, BTreeMap<&'a str, [&'a str; 1]>>,
+            attempted_edits: BTreeMap<&'a str, BTreeMap<&'a str, &'a Vec<Edits>>>,
             attempted_hashes: BTreeMap<&'a str, BTreeMap<&'a str, &'a Vec<[u8; 32]>>>,
         }
-        let mut file = File { attempted: BTreeMap::new(), attempted_hashes: BTreeMap::new() };
+        let mut file = File { attempted: BTreeMap::new(), attempted_edits: BTreeMap::new(), attempted_hashes: BTreeMap::new() };
         for (id, pages) in books {
             for (p, r) in pages {
-                file.attempted.entry(id).or_default().insert(p, &r.texts);
+                file.attempted.entry(id).or_default().insert(p, [&r.latest]);
+                if !r.older.is_empty() { file.attempted_edits.entry(id).or_default().insert(p, &r.older); }
                 if !r.hashes.is_empty() { file.attempted_hashes.entry(id).or_default().insert(p, &r.hashes); }
             }
         }
@@ -433,20 +490,30 @@ mod history_file {
             #[serde(default)]
             attempted: Pages<Saved>,
             #[serde(default)]
+            attempted_edits: Pages<Vec<Edits>>,
+            #[serde(default)]
             attempted_hashes: Pages<Vec<[u8; 32]>>,
         }
         let mut file = File::deserialize(d)?;
         let mut books = BTreeMap::<String, History>::new();
         for (id, pages) in file.attempted {
             for (p, saved) in pages {
-                let mut r = Revisions::default();
-                r.hashes = file.attempted_hashes.get_mut(&id).and_then(|m| m.remove(&p)).unwrap_or_default();
-                match saved {
-                    Saved::One(t) => r.push(&t),
-                    Saved::Many(texts) => for t in texts { r.push(&t); },
-                    Saved::Preview { latest, older } => { r.hashes = older; r.push(&latest); }
+                let alone = matches!(saved, Saved::Many(_));
+                let (mut texts, older) = match saved {
+                    Saved::One(text) => (vec![text], None),
+                    Saved::Many(texts) => (texts, None),
+                    Saved::Preview { latest, older } => (vec![latest], Some(older)),
+                };
+                if texts.is_empty() { continue; }
+                let mut r = Revisions { latest: texts.remove(0), ..Default::default() };
+                // (made from the one text beside them: another build's list hasn't them)
+                if texts.is_empty() && alone {
+                    r.older = file.attempted_edits.get_mut(&id).and_then(|m| m.remove(&p)).unwrap_or_default();
                 }
-                if !r.texts.is_empty() { books.entry(id.clone()).or_default().insert(p, r); }
+                let hashes = file.attempted_hashes.get_mut(&id).and_then(|m| m.remove(&p));
+                r.hashes = older.or(hashes).unwrap_or_default();
+                for text in texts { r.push(&text); }
+                books.entry(id.clone()).or_default().insert(p, r);
             }
         }
         Ok(books)
@@ -495,6 +562,10 @@ struct Refusal {
     #[serde(default)]
     observed: bool,
     remote: Option<String>,
+    /// The page with the host's lines where both changed the same ones, once it's been read: what differs from the
+    /// page here is still to be decided (conflict), and till it is the page isn't sent. Its base is remote then.
+    #[serde(default)]
+    theirs: Option<String>,
 }
 
 /// One host's notebooks as Record holds them while it shows them (and after, till what was written in them is sent):
@@ -517,6 +588,10 @@ pub struct Books {
     #[serde(skip)]
     sending: BTreeSet<String>,
     dropping: BTreeSet<String>,
+    /// Those deleted here that their host kept, by name: listed again, marked till that row's picked (looked_at) or they're
+    /// deleted again.
+    #[serde(default)]
+    undeleted: BTreeMap<String, String>,
     #[serde(skip)]
     writes: u64,
 }
@@ -558,8 +633,18 @@ impl Books {
     fn dispatched(&mut self, id: &str, changes: &BTreeMap<String, Option<String>>) {
         for (page, value) in changes {
             let Some(text) = value else { continue };
-            self.attempted.entry(id.into()).or_default().entry(page.clone())
-                .or_default().push(text);
+            match self.attempted.entry(id.into()).or_default().entry(page.clone()) {
+                Entry::Occupied(mut sent) => sent.get_mut().push(text),
+                Entry::Vacant(first) => { first.insert(Revisions { latest: text.clone(), ..Default::default() }); }
+            }
+        }
+        // (the page with the most of them gives up its oldest first)
+        let mut kept: usize = self.attempted.values().flat_map(BTreeMap::values).map(Revisions::size).sum();
+        while kept > HISTORY {
+            let Some(most) = self.attempted.values_mut().flat_map(BTreeMap::values_mut).max_by_key(|r| r.size()) else { break };
+            kept -= most.size();
+            most.forget_oldest();
+            kept += most.size();
         }
     }
 
@@ -570,11 +655,21 @@ impl Books {
                 None => { self.attempted.remove(id); }
             }
         }
+        if matches!(failure, Failure::Refused(..)) && sent.is_none() && self.dropping.remove(id) {
+            let name = self.was.get(id).map(|(name, _)| name.clone()).unwrap_or_default();
+            self.undeleted.insert(id.into(), name);
+            // (it's back as its host has it: nothing sent of it before is still to be, or a page of the same name made
+            // there since would be taken for one deleted here)
+            self.attempted.remove(id);
+            self.refused.remove(id);
+            self.retry.remove(id);
+            return;
+        }
         if let (Failure::Refused(why, pages), Some(sent)) = (failure, sent) {
             for page in pages {
                 let text = if page.is_empty() { self.find(id).map(|n| n.name.clone()) } else { sent.get(page).cloned() };
                 self.refused.entry(id.into()).or_default().insert(page.clone(), Refusal {
-                    text, reason: why.clone(), observed: false, remote: None,
+                    text, reason: why.clone(), observed: false, remote: None, theirs: None,
                 });
             }
         }
@@ -590,7 +685,7 @@ impl Books {
 
     pub fn refusal(&self, id: &str, page: &str) -> Option<&str> {
         let r = self.refused.get(id)?.get(page)?;
-        (self.review_text(id, page) == r.text.as_ref()).then_some(&r.reason)
+        (r.theirs.is_some() || self.review_text(id, page) == r.text.as_ref()).then_some(&r.reason)
     }
 
     /// Deletions and renames have no page row. Closed books also need a mark.
@@ -599,6 +694,132 @@ impl Books {
             if !page.is_empty() && self.review_text(id,page).is_some() && visible_pages.contains(page) { return None; }
             self.refusal(id,page)
         })
+    }
+
+    /// A notebook that was deleted here and its host kept, said; host: what the window calls it.
+    pub fn undeleted(&self, id: &str, host: &str) -> Option<String> {
+        let name = self.undeleted.get(id).filter(|name| !name.is_empty())?;
+        Some(crate::copy::say("hosts.not_deleted", &[("host", host.into()), ("name", name.as_str().into())]))
+    }
+
+    /// The notebook's row is picked: that it's still there is known.
+    pub fn looked_at(&mut self, id: &str) {
+        self.undeleted.remove(id);
+    }
+
+    /// What a notebook's row is marked with, called label there, if anything of it was refused that isn't marked on one
+    /// of the pages listed.
+    pub fn mark(&self, id: &str, label: &str, host: &str, visible_pages: &[String]) -> Option<String> {
+        self.undeleted(id, host).or_else(|| self.book_refusal(id, visible_pages).map(|why| unsent_mark(label, why)))
+    }
+
+    /// What's said as the app starts with changes here its host hasn't taken: what was refused and isn't marked on a row
+    /// (marked: whether a notebook's is), or else that the rest is still to be sent; None if marks say it all.
+    pub fn launch_notice(&self, host: &str, marked: impl Fn(&str) -> bool) -> Option<String> {
+        let hidden = self.pending_ids().filter(|id| !marked(id)).find_map(|id| {
+            let refused = |why: &str| crate::copy::say("hosts.pending_refused", &[("host", host.into()), ("why", why.into())]);
+            self.undeleted(id, host).or_else(|| self.book_refusal(id, &[]).map(refused))
+        });
+        let waits = |id: &String| {
+            let pages = self.review_pages(id);
+            self.dropping.contains(id) || self.dirty(id) && (pages.is_empty() || pages.iter().any(|p| self.refusal(id, p).is_none()))
+        };
+        hidden.or_else(|| self.pending_ids().any(waits).then(|| crate::copy::say("hosts.pending_notes", &[("host", host.into())])))
+    }
+
+    /// A page typed in: text now, made from given. If the page has become another meanwhile (the host's was taken in) and
+    /// its box hadn't got that yet, what was typed goes into that, and where it's about the same lines, those are to be
+    /// decided (conflict).
+    pub fn typed(&mut self, id: &str, page: &str, given: &str, text: String) {
+        let Some(here) = self.books.iter_mut().find(|n| n.id == id).map(|n| n.pages.entry(page.to_owned()).or_default())
+        else { return };
+        if here == given {
+            *here = text;
+            return self.follow(id);
+        }
+        let refused = self.refused.entry(id.to_owned()).or_default();
+        let r = refused.remove(page);
+        let theirs = markdown_page::merge_over(given, r.as_ref().and_then(|r| r.theirs.as_ref()).unwrap_or(here), &text);
+        *here = markdown_page::merge_over(given, &text, here);
+        refused.insert(page.to_owned(), Refusal {
+            text: Some(here.clone()),
+            reason: r.map_or_else(|| crate::copy::say("hosts.page_conflict", &[("page", page.into())]), |r| r.reason),
+            observed: true,
+            remote: self.was.get(id).and_then(|(_, base)| base.get(page)).cloned(),
+            theirs: Some(theirs),
+        });
+        self.follow(id);
+    }
+
+    /// The host's changes to a page to be decided: what was written there and here on the same lines, each as what it'd
+    /// make of the page here.
+    pub fn conflict(&self, id: &str, page: &str) -> Vec<Proposal> {
+        let theirs = self.refused.get(id).and_then(|r| r.get(page)?.theirs.as_ref());
+        let ours = self.find(id).and_then(|n| n.pages.get(page));
+        ours.zip(theirs).map(|(ours, theirs)| markdown_page::changes(ours, theirs)).unwrap_or_default()
+    }
+
+    /// A notebook's pages with changes to decide.
+    pub fn conflicts(&self, id: &str) -> Vec<String> {
+        let pages = self.refused.get(id).into_iter().flatten().filter(|(_, r)| r.theirs.is_some());
+        pages.map(|(page, _)| page.clone()).collect()
+    }
+
+    /// One of a page's changes (conflict's) rejected: what's written here stays. (One accepted is put in the page.)
+    pub fn keep_ours(&mut self, id: &str, page: &str, change: &Proposal) {
+        self.follow(id);
+        let mut proposals = self.conflict(id, page);
+        proposals.retain(|p| (p.start, &p.old, &p.new) != (change.start, &change.old, &change.new));
+        let Some(kept) = self.find(id).and_then(|n| n.pages.get(page)).cloned() else { return };
+        if let Some(r) = self.refused.get_mut(id).and_then(|r| r.get_mut(page)).filter(|r| r.theirs.is_some()) {
+            r.theirs = Some(Tracked { kept, proposals }.written());
+        }
+        self.follow(id);
+    }
+
+    /// The pages refused as listed now: where both changed other lines, both's; the same lines, ours, with the host's to
+    /// be decided. Its text there is what ours is made from from here on.
+    fn compare(&mut self, listed: &Notebook) {
+        let id = &listed.id;
+        if self.sending.contains(id) { return; }
+        self.follow(id);
+        let Some(refused) = self.refused.get_mut(id) else { return };
+        let Some(ours) = self.books.iter_mut().find(|n| n.id == *id) else { return };
+        let Some((_, base)) = self.was.get_mut(id) else { return };
+        for (page, r) in refused.iter_mut().filter(|(page, _)| !page.is_empty()) {
+            let (Some(there), Some(here)) = (listed.pages.get(page), ours.pages.get_mut(page)) else { continue };
+            let from = base.get(page).cloned().unwrap_or_default();
+            if *there == from { continue; }
+            let theirs = markdown_page::merge_over(&from, there, r.theirs.as_ref().unwrap_or(here));
+            *here = markdown_page::merge_over(&from, here, there);
+            base.insert(page.clone(), there.clone());
+            if let Some(sent) = self.attempted.get_mut(id) { sent.remove(page); }
+            *r = Refusal { text: Some(here.clone()), reason: std::mem::take(&mut r.reason), observed: true, remote: Some(there.clone()), theirs: Some(theirs) };
+        }
+        self.follow(id);
+    }
+
+    /// What's written in a page with changes to decide is written in the host's side of it too, so only those are left
+    /// to decide; once none is, the page is sent.
+    fn follow(&mut self, id: &str) {
+        let Some(refused) = self.refused.get_mut(id) else { return };
+        let ours = self.books.iter().find(|n| n.id == id);
+        let mut base = self.was.get_mut(id).map(|(_, base)| base);
+        let undecided = refused.len();
+        refused.retain(|page, r| {
+            let Some(theirs) = &mut r.theirs else { return true };
+            let Some(here) = ours.and_then(|n| n.pages.get(page)) else {
+                // (deleted here, or named another, undecided: from the page as it was here, so its host, whose page
+                // that never was, doesn't delete its own)
+                if let (Some(base), Some(text)) = (&mut base, r.text.take()) { base.insert(page.clone(), text); }
+                return false;
+            };
+            if let Some(before) = r.text.replace(here.clone()).filter(|before| before != here) {
+                *theirs = markdown_page::merge_over(&before, theirs, here);
+            }
+            here != theirs && base.as_ref().and_then(|base| base.get(page)) != Some(here)
+        });
+        if refused.len() != undecided { self.retry.remove(id); }
     }
 
     pub fn review_pages(&self, id: &str) -> Vec<String> {
@@ -653,7 +874,8 @@ impl Books {
     }
 
     pub fn pending_ids(&self) -> impl Iterator<Item = &String> {
-        self.dropping.iter().chain(self.books.iter().filter(|n| self.dirty(&n.id)).map(|n| &n.id))
+        let kept = self.undeleted.keys().filter(|id| !(self.has(id) && self.dirty(id)));
+        self.dropping.iter().chain(kept).chain(self.books.iter().filter(|n| self.dirty(&n.id)).map(|n| &n.id))
     }
 
     pub fn sending(&self) -> bool {
@@ -671,6 +893,11 @@ impl Books {
         for host in hosts.filter(|h| h.unsent()) {
             let mut save = Self::new(&host.key);
             save.dropping = host.dropping.clone();
+            save.undeleted = host.undeleted.clone();
+            // (by name, should the host keep it)
+            for (id, (name, _)) in host.was.iter().filter(|(id, _)| host.dropping.contains(*id)) {
+                save.was.insert(id.clone(), (name.clone(), BTreeMap::new()));
+            }
             save.attempted = host.attempted.clone();
             save.refused = host.refused.clone();
             for book in host.books.iter().filter(|n| host.dirty(&n.id)) {
@@ -744,7 +971,7 @@ impl Books {
 
     /// Whether anything here is still to reach the host.
     pub fn unsent(&self) -> bool {
-        !self.dropping.is_empty() || !self.sending.is_empty() || self.books.iter().any(|n| self.dirty(&n.id))
+        !self.dropping.is_empty() || !self.undeleted.is_empty() || !self.sending.is_empty() || self.books.iter().any(|n| self.dirty(&n.id))
     }
 
     /// The host's listing taken in, unless a write came back since it was asked for (stamp: then false, and it's
@@ -754,11 +981,20 @@ impl Books {
         if stamp != self.writes {
             return false;
         }
+        self.undeleted.retain(|id, _| listed.iter().any(|b| b.id == *id));
         let mut books = Vec::new();
-        for b in listed.into_iter().filter(|b| !self.dropping.contains(&b.id)) {
+        for b in listed {
+            if let Some(name) = self.undeleted.get_mut(&b.id) { name.clone_from(&b.name); }
+            if self.dropping.contains(&b.id) {
+                // (its name, should the host keep it: a pending file of an older build hasn't it)
+                self.was.entry(b.id).or_insert_with(|| (b.name, BTreeMap::new()));
+                continue;
+            }
+            self.compare(&b);
             if let Some(refused) = self.refused.get_mut(&b.id) {
                 let old = refused.len();
                 refused.retain(|page, r| {
+                    if r.theirs.is_some() { return true; }
                     let remote = if page.is_empty() { Some(&b.name) } else { b.pages.get(page) };
                     if !r.observed {
                         r.observed = true;
@@ -815,6 +1051,7 @@ impl Books {
     /// The changes to send now, each marked on its way: a notebook deleted, made (once named), renamed, its pages
     /// written, added and deleted, each page with its text as the host had it.
     pub fn outgoing(&mut self) -> Vec<Outgoing> {
+        for id in self.refused.keys().cloned().collect::<Vec<_>>() { self.follow(&id); }
         let mut out = Vec::new();
         for id in self.dropping.clone() {
             if self.sending.insert(id.clone()) {
@@ -842,14 +1079,23 @@ impl Books {
                 }
             }
             if let Some(refused) = self.refused.get_mut(&n.id) {
-                refused.retain(|page, r| (if page.is_empty() { Some(&n.name) } else { n.pages.get(page) }) == r.text.as_ref());
+                refused.retain(|page, r| r.theirs.is_some() || (if page.is_empty() { Some(&n.name) } else { n.pages.get(page) }) == r.text.as_ref());
                 pages.retain(|page, _| !refused.contains_key(page));
             }
             if had.is_none() && self.refused.get(&n.id).is_some_and(|r| !r.is_empty()) { continue; }
             let rename = (was_name != n.name || self.attempted.get(&n.id).is_some_and(|m| m.contains_key(""))) && !self.refused.get(&n.id).is_some_and(|r| r.contains_key(""));
             if pages.is_empty() && !rename { continue; }
+            // (those held back stay as the host has them)
+            let mut now = (n.name.clone(), n.pages.clone());
+            for page in self.refused.get(&n.id).into_iter().flat_map(|r| r.keys()) {
+                match was.get(page) {
+                    _ if page.is_empty() => now.0.clone_from(&was_name),
+                    Some(text) => { now.1.insert(page.clone(), text.clone()); }
+                    None => { now.1.remove(page); }
+                }
+            }
             if let Some((_, until, sent)) = self.retry.get(&n.id) {
-                if sent.as_ref() != Some(&n.pages) { self.retry.remove(&n.id); }
+                if sent.as_ref() != Some(&now.1) { self.retry.remove(&n.id); }
                 else if std::time::Instant::now() < *until { continue; }
             }
             let before: BTreeMap<String, String> =
@@ -861,7 +1107,7 @@ impl Books {
             if had.is_none() {
                 change.new = Some(Some(true));
             }
-            out.push(Outgoing { id: n.id.clone(), change, previous: self.attempted.get(&n.id).cloned(), now: Some((n.name.clone(), n.pages.clone())) });
+            out.push(Outgoing { id: n.id.clone(), change, previous: self.attempted.get(&n.id).cloned(), now: Some(now) });
         }
         for o in &out {
             self.sending.insert(o.id.clone());
@@ -891,19 +1137,11 @@ impl Books {
             return;
         }
         self.retry.remove(id);
-        if let Some(refused) = self.refused.get(id).filter(|p| !p.is_empty())
-            && let Some((name, sent)) = &now && let Some((old_name, base)) = self.was.get_mut(id) {
-            if !refused.contains_key("") { *old_name = name.clone(); }
-            base.retain(|page, _| refused.contains_key(page) || sent.contains_key(page));
-            for (p, t) in sent {
-                if !refused.contains_key(p) { base.insert(p.clone(), t.clone()); }
-            }
-            if let Some(attempted) = self.attempted.get_mut(id) {
-                attempted.retain(|page, _| refused.contains_key(page));
-            }
-            return;
+        // (those held back are still to be sent)
+        if let Some(attempted) = self.attempted.get_mut(id) {
+            attempted.retain(|page, _| self.refused.get(id).is_some_and(|r| r.contains_key(page)));
+            if attempted.is_empty() { self.attempted.remove(id); }
         }
-        self.attempted.remove(id);
         match now {
             Some(now) => {
                 self.was.insert(id.to_owned(), now);
@@ -919,6 +1157,7 @@ impl Books {
     /// sends nothing; one whose first write is on its way is deleted once that's come back).
     pub fn delete(&mut self, id: &str) {
         self.books.retain(|n| n.id != id);
+        self.undeleted.remove(id);
         if self.was.contains_key(id) || self.sending.contains(id) {
             self.dropping.insert(id.to_owned());
         }
@@ -929,6 +1168,11 @@ impl Books {
         let was = &self.was;
         self.books.retain(|n| was.contains_key(&n.id) || !Self::unnamed(n) || except == Some(n.id.as_str()));
     }
+}
+
+/// A row's mark's tip, and what a screen reader says of it: what's called label has changes its host refused.
+pub fn unsent_mark(label: &str, why: &str) -> String {
+    crate::copy::say("hosts.unsent_mark", &[("name", label.into()), ("why", why.into())])
 }
 
 /// What's said over the notebooks while the host whose they are can't be read: deactivated,
@@ -1110,7 +1354,7 @@ mod tests {
                     b.failure(id,Some(&offline.now.as_ref().unwrap().1),&Failure::Connection("offline".into()));
                     b.wrote(id,offline.now,false);
                     assert!(b.outgoing().is_empty());
-                    assert_eq!(b.attempted[id]["Home"].texts.len(), attempts);
+                    assert_eq!(b.attempted[id]["Home"].texts().count(), attempts);
                     b.books[0].pages.insert("Home".into(),last.into());
                     assert!(!b.outgoing().is_empty());
                     assert!(Books::keep(&path,[&b].into_iter()).unwrap());
@@ -1202,18 +1446,64 @@ mod tests {
         let bytes = std::fs::read(&path).unwrap();
         let mut main = serde_json::from_slice::<Vec<MainBooks>>(&bytes).unwrap();
         assert_eq!(main[0].books[0].pages["Home"], "draft");
-        assert_eq!(main[0].attempted["a"]["Home"], vec![text(3),text(4),text(5)]);
+        assert_eq!(main[0].attempted["a"]["Home"], vec![text(5)]);
         let restored = Books::restore(&path).unwrap().0.pop().unwrap();
         let r = &restored.attempted["a"]["Home"];
-        assert!(r.contains(&text(0)));
-        assert_eq!(r.hashes.len(),3);
+        assert_eq!(r.texts().collect::<Vec<_>>(), (0..6).rev().map(text).collect::<Vec<_>>());
+        assert!(r.hashes.is_empty() && r.size() < 1000);
         main[0].attempted.get_mut("a").unwrap().insert("Home".into(),vec!["first".into(),"last".into()]);
         std::fs::write(&path,serde_json::to_vec(&main).unwrap()).unwrap();
         let restored = Books::restore(&path).unwrap().0.pop().unwrap();
-        assert_eq!(restored.attempted["a"]["Home"].texts.last().unwrap(),"last");
+        assert_eq!(restored.attempted["a"]["Home"].texts().collect::<Vec<_>>(),["last","first"]);
         let mut data = serde_json::to_value(&restored).unwrap();
         data["attempted"]["a"]["Home"] = "first".into();
-        assert_eq!(serde_json::from_value::<Books>(data).unwrap().attempted["a"]["Home"].texts,vec!["first"]);
+        assert_eq!(serde_json::from_value::<Books>(data).unwrap().attempted["a"]["Home"].texts().collect::<Vec<_>>(),["first"]);
+    }
+
+    /// A long page's write merged on its host, the reply lost, and more sent after it that never got there: taken back
+    /// here, it's taken back there, and what the host has beside it stays.
+    #[test]
+    fn a_long_pages_merged_write_is_known_however_many_were_sent_since() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending");
+        let page = |head: &str, meet: &str| format!("{head}\n{}{meet}\n", "a line of the page\n".repeat(6000));
+        for last in ["Meet", "Meet 9pm"] {
+            let mut b = Books::new("remote");
+            b.took(vec![nb("a",&[("Home",&page("plan","Meet"))])],0,None);
+            for hour in 3..9 {
+                b.books[0].pages.insert("Home".into(),page("plan",&format!("Meet {hour}pm")));
+                let out = b.outgoing().pop().unwrap();
+                b.attempting(&out);
+                b.wrote("a",out.now,false);
+            }
+            b.books[0].pages.insert("Home".into(),page("plan",last));
+            Books::keep(&path,[&b].into_iter()).unwrap();
+            let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+            let mut out = b.outgoing().pop().unwrap();
+            let host = BTreeMap::from([("Home".into(),page("revised","Meet 3pm"))]);
+            advance_base(&mut out.change,&out.previous.unwrap(),&host);
+            assert!(out.change.was.flatten().unwrap() == host);
+            assert!(out.change.pages.flatten().unwrap()["Home"] == Some(page("revised",last)));
+        }
+    }
+
+    /// Many long pages rewritten whole at each of many sends that fail: what's kept of the earlier ones stays within its
+    /// bounds, and the last sent and the drafts are all there.
+    #[test]
+    fn whats_kept_of_failed_sends_is_bounded() {
+        let mut b = Books::new("remote");
+        let text = |page: usize, n: usize| format!("{page} {n} ").repeat(12_000);
+        for n in 0..6 {
+            let pages = (0..40).map(|page| (page.to_string(), Some(text(page,n)))).collect();
+            b.dispatched("a",&pages);
+        }
+        let kept = b.attempted["a"].values().map(Revisions::size).sum::<usize>();
+        assert!(kept <= HISTORY, "{kept}");
+        for (page, r) in &b.attempted["a"] {
+            let page = page.parse().unwrap();
+            assert_eq!(r.latest, text(page,5));
+            assert!((0..6).all(|n| r.contains(&text(page,n))));
+        }
     }
 
     #[test]
@@ -1273,6 +1563,124 @@ mod tests {
         b.wrote("a",o.now,true);
         assert!(b.refusal("a","Plan").is_none());
         assert!(b.book_refusal("a",&[]).is_none());
+    }
+
+    /// A notebook deleted here that its host keeps: listed again, marked, over a restart too; not deleted again by
+    /// itself, and as it was once it's opened or deleted again.
+    #[test]
+    fn a_notebook_its_host_wont_delete_is_back_with_a_mark() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pending");
+        let listed = || vec![nb("a",&[("Plan","old")]), nb("b",&[("Plan","old")])];
+        for then in ["opened", "again", "gone"] {
+            let mut b = Books::new("remote");
+            b.took(listed(),0,None);
+            b.delete("a");
+            Books::keep(&path,[&b].into_iter()).unwrap();
+            let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+            let out = b.outgoing().pop().unwrap();
+            assert_eq!(out.change.drop, Some(Some(true)));
+            b.failure("a",None,&Failure::Refused("no".into(),vec![]));
+            b.received("a",out.now,false,&[]);
+            assert_eq!(b.undeleted("a","Studio").as_deref(),Some("Studio didn’t delete a."));
+            assert!(b.outgoing().is_empty() && b.unsent());
+            Books::keep(&path,[&b].into_iter()).unwrap();
+            let mut b = Books::restore(&path).unwrap().0.pop().unwrap();
+            let said = Some("Studio didn’t delete a.".to_owned());
+            assert_eq!(b.launch_notice("Studio",|_| false),said);
+            assert_eq!(b.launch_notice("Studio",|id| id == "a"),None);
+            b.took(listed(),b.stamp(),None);
+            assert!(b.has("a"));
+            assert_eq!((b.mark("a","a","Studio",&[]),b.mark("b","b","Studio",&[])),(said,None));
+            match then {
+                "opened" => b.looked_at("a"),
+                "again" => { b.delete("a"); assert!(b.outgoing().pop().unwrap().change.drop.is_some()); continue; }
+                _ => { b.took(vec![nb("b",&[("Plan","old")])],b.stamp(),None); assert!(!b.has("a")); }
+            }
+            assert!(!b.unsent() && b.mark("a","a","Studio",&[]).is_none() && b.outgoing().is_empty());
+        }
+    }
+
+    /// A page sent before the deletion, its answer lost, is forgotten with it: one of that name made on the host since is
+    /// its own, never deleted from here.
+    #[test]
+    fn a_page_made_on_a_host_that_kept_a_notebook_stays() {
+        let mut b = Books::new("remote");
+        b.took(vec![nb("a",&[("Plan","old")])],0,None);
+        b.find_mut("a").unwrap().pages.insert("Trip".into(),"mine".into());
+        let out = b.outgoing().pop().unwrap();
+        b.attempting(&out);
+        b.failure("a",out.now.as_ref().map(|(_,p)| p),&Failure::Connection("offline".into()));
+        b.wrote("a",out.now,false);
+        b.delete("a");
+        let out = b.outgoing().pop().unwrap();
+        b.failure("a",None,&Failure::Refused("no".into(),vec![]));
+        b.received("a",out.now,false,&[]);
+        assert_eq!(b.launch_notice("Studio",|_| false).as_deref(),Some("Studio didn’t delete a."));
+        b.took(vec![nb("a",&[("Plan","old")])],b.stamp(),None);
+        assert!(b.outgoing().is_empty());
+        b.took(vec![nb("a",&[("Plan","old"),("Trip","theirs")])],b.stamp(),None);
+        assert_eq!(b.find("a").unwrap().pages["Trip"],"theirs");
+        assert!(b.outgoing().is_empty());
+    }
+
+    /// A deletion left waiting by an older build, whose file hasn't the notebook's name: it's had from the listing.
+    #[test]
+    fn a_deletion_an_older_build_left_is_said_by_name() {
+        for listed in [true,false] {
+            let mut b = Books::new("remote");
+            b.dropping.insert("a".into());
+            if listed { b.took(vec![nb("a",&[("Plan","old")])],0,None); }
+            b.outgoing();
+            b.failure("a",None,&Failure::Refused("no".into(),vec![]));
+            b.received("a",None,false,&[]);
+            assert_eq!(b.undeleted("a","Studio").as_deref(),listed.then_some("Studio didn’t delete a."));
+            b.took(vec![nb("a",&[("Plan","old")])],b.stamp(),None);
+            assert_eq!(b.undeleted("a","Studio").as_deref(),Some("Studio didn’t delete a."));
+        }
+    }
+
+    /// As the app starts: what's refused and has no mark is said, or else that the rest waits; nothing if marks say it all.
+    #[test]
+    fn the_launch_notice_says_what_no_mark_does() {
+        let mut b = Books::new("remote");
+        b.took(vec![nb("a",&[("Plan","old"),("Trip","old")]),nb("b",&[("Plan","old")])],0,None);
+        assert_eq!(b.launch_notice("Studio",|_| true),None);
+        let refuse = |b: &mut Books, id: &str, page: &str| {
+            b.find_mut(id).unwrap().pages.insert(page.into(),"mine".into());
+            let sent = b.find(id).unwrap().pages.clone();
+            b.failure(id,Some(&sent),&Failure::Refused("Someone else changed it.".into(),vec![page.into()]));
+        };
+        refuse(&mut b,"a","Plan");
+        let refused = crate::copy::say("hosts.pending_refused",&[("host","Studio".into()),("why","Someone else changed it.".into())]);
+        let waiting = crate::copy::say("hosts.pending_notes",&[("host","Studio".into())]);
+        assert_eq!(b.launch_notice("Studio",|_| true),None);
+        assert_eq!(b.launch_notice("Studio",|_| false).as_ref(),Some(&refused));
+        // (one marked, another only waiting: another notebook, another page of it, a deletion)
+        for wait in [
+            (|b: &mut Books| { b.find_mut("b").unwrap().pages.insert("Plan".into(),"mine".into()); }) as fn(&mut Books),
+            |b| { b.find_mut("b").unwrap().pages.insert("Plan".into(),"old".into()); b.find_mut("a").unwrap().pages.insert("Trip".into(),"mine".into()); },
+            |b| { b.find_mut("a").unwrap().pages.insert("Trip".into(),"old".into()); b.delete("b"); },
+        ] {
+            wait(&mut b);
+            assert_eq!(b.launch_notice("Studio",|_| true).as_ref(),Some(&waiting));
+            assert_eq!(b.launch_notice("Studio",|_| false).as_ref(),Some(&refused));
+        }
+        // (two refused, one marked)
+        b.took(vec![nb("a",&[("Plan","old"),("Trip","old")]),nb("c",&[("Plan","old")])],b.stamp(),None);
+        refuse(&mut b,"c","Plan");
+        assert_eq!(b.launch_notice("Studio",|id| id == "a").as_ref(),Some(&refused));
+    }
+
+    #[test]
+    fn a_mark_shows_only_where_the_notebook_has_a_row() {
+        let mut drawer = Drawer::<()>::default();
+        drawer.rows = tree(&[],&[BotSession { id: "rain".into(), name: "Rain".into(), picture: None, parent: None }]);
+        let lists = |id: &str| [(false,false),(false,true),(true,false)].map(|(bots,here)| drawer.lists(id,bots,here));
+        assert_eq!(lists("trip"),[true,false,false]);
+        assert_eq!(lists(SHARED_BOOK),[true,true,false]);
+        assert_eq!(lists("bot:rain"),[false,false,true]);
+        assert_eq!(lists("bot:gone"),[false,false,false]);
     }
 
     #[test]
@@ -1434,6 +1842,178 @@ mod tests {
         b.books[0].pages.insert("Home".into(),"newer".into());
         assert!(!b.discard_page("a","Home"));
         assert!(!b.outgoing().is_empty());
+    }
+
+    /// The host takes what's sent, as another machine's Record or its Bots' docs do.
+    fn sent_to(host: &mut Notebook, b: &mut Books, strict: bool) -> bool {
+        b.retry.clear();
+        for o in b.outgoing() {
+            let was = o.change.was.clone().flatten().unwrap_or_default();
+            for (page, text) in o.change.pages.clone().flatten().unwrap() {
+                let (base, here, text) = (was[&page].clone(), host.pages[&page].clone(), text.unwrap());
+                if strict && baude_notesync::clean_merge(&base, &here, &text).is_none() {
+                    let sent = o.now.as_ref().map(|(_, p)| p.clone());
+                    b.failure(&o.id, sent.as_ref(), &Failure::Refused("changed".into(), vec![page]));
+                    b.received(&o.id, o.now, false, &[]);
+                    return false;
+                }
+                host.pages.insert(page, baude_notesync::merge3(&base, &here, &text));
+            }
+            b.received(&o.id, o.now, true, &[]);
+        }
+        true
+    }
+
+    fn listed(host: &Notebook, b: &mut Books) {
+        assert!(b.took(vec![host.clone()], b.stamp(), None));
+    }
+
+    const PAGE: &str = "a map\n\nTuesday\n\neight";
+
+    #[test]
+    fn whats_typed_before_the_hosts_page_is_shown_goes_into_it() {
+        let mut host = nb("a", &[("Plan", PAGE)]);
+        let mut b = Books::new("remote");
+        listed(&host, &mut b);
+        host.pages.insert("Plan".into(), PAGE.replace("eight", "nine"));
+        listed(&host, &mut b);
+        b.typed("a", "Plan", PAGE, PAGE.replace("Tuesday", "Tuesday!"));
+        assert_eq!(b.was["a"].1, host.pages, "the base is what the host has");
+        assert_eq!(b.books[0].pages["Plan"], PAGE.replace("Tuesday", "Tuesday!").replace("eight", "nine"));
+        // (another change there, and more typed, before it's sent)
+        host.pages.insert("Plan".into(), host.pages["Plan"].replace("a map", "a map, a torch"));
+        listed(&host, &mut b);
+        b.typed("a", "Plan", &PAGE.replace("Tuesday", "Tuesday!"), PAGE.replace("Tuesday", "Tuesday!?"));
+        assert!(sent_to(&mut host, &mut b, true));
+        assert_eq!(host.pages["Plan"], "a map, a torch\n\nTuesday!?\n\nnine");
+        listed(&host, &mut b);
+        assert_eq!(b.books[0].pages, host.pages);
+        assert!(!b.unsent());
+        // (the same line: neither's is lost)
+        let shown = host.pages["Plan"].clone();
+        host.pages.insert("Plan".into(), shown.replace("nine", "ten"));
+        listed(&host, &mut b);
+        b.typed("a", "Plan", &shown, shown.replace("nine", "nine!"));
+        assert!(b.books[0].pages["Plan"].ends_with("nine!"));
+        assert_eq!(b.conflict("a", "Plan").iter().map(|c| &*c.new).collect::<Vec<_>>(), ["ten"]);
+        assert!(b.outgoing().is_empty());
+    }
+
+    /// Typed in a page put together with its host's, before its box shows that.
+    #[test]
+    fn whats_typed_as_a_page_is_put_together_loses_nothing() {
+        let mut host = nb("bot:a", &[("Plan", "a map\n\nTuesday\n\neight\n\nfoot")]);
+        let mut b = Books::new("remote");
+        listed(&host, &mut b);
+        let shown = "two maps\n\nThursday\n\neight\n\nfoot".to_owned();
+        b.typed("bot:a", "Plan", &host.pages["Plan"].clone(), shown.clone());
+        host.pages.insert("Plan".into(), "a map\n\nWednesday\n\nnine\n\nfoot".into());
+        assert!(!sent_to(&mut host, &mut b, true));
+        listed(&host, &mut b);
+        b.typed("bot:a", "Plan", &shown, shown.replace("foot", "foot!"));
+        for _ in 0..2 {
+            assert_eq!(b.books[0].pages["Plan"], "two maps\n\nThursday\n\nnine\n\nfoot!");
+            let change = b.conflict("bot:a", "Plan");
+            assert_eq!(change.iter().map(|c| (&*c.old, &*c.new)).collect::<Vec<_>>(), [("Thursday\n", "Wednesday\n")]);
+            listed(&host, &mut b);
+        }
+        let change = b.conflict("bot:a", "Plan").pop().unwrap();
+        b.keep_ours("bot:a", "Plan", &change);
+        assert!(sent_to(&mut host, &mut b, true));
+        assert_eq!(host.pages["Plan"], "two maps\n\nThursday\n\nnine\n\nfoot!");
+    }
+
+    /// Decided while another page is on its way: still sent after it.
+    #[test]
+    fn a_page_decided_during_a_write_is_sent_next() {
+        let (mut host, mut b) = clash();
+        host.pages.insert("Trip".into(), "one".into());
+        listed(&host, &mut b);
+        b.typed("bot:a", "Trip", "one", "two".into());
+        b.retry.clear();
+        let out = b.outgoing().pop().unwrap();
+        assert_eq!(out.change.pages.clone().flatten().unwrap().into_keys().collect::<Vec<_>>(), ["Trip"]);
+        let change = b.conflict("bot:a", "Plan").pop().unwrap();
+        b.keep_ours("bot:a", "Plan", &change);
+        host.pages.insert("Trip".into(), "two".into());
+        b.received("bot:a", out.now, true, &[]);
+        assert!(b.dirty("bot:a"));
+        listed(&host, &mut b);
+        assert!(sent_to(&mut host, &mut b, true));
+        assert!(host.pages["Plan"].contains("Thursday") && !b.unsent());
+    }
+
+    /// Tuesday changed on both, and other lines on each.
+    fn clash() -> (Notebook, Books) {
+        let mut host = nb("bot:a", &[("Plan", PAGE)]);
+        let mut b = Books::new("remote");
+        listed(&host, &mut b);
+        host.pages.insert("Plan".into(), PAGE.replace("Tuesday", "Wednesday").replace("eight", "nine"));
+        b.typed("bot:a", "Plan", PAGE, PAGE.replace("Tuesday", "Thursday").replace("a map", "two maps"));
+        assert!(!sent_to(&mut host, &mut b, true));
+        listed(&host, &mut b);
+        assert_eq!(b.books[0].pages["Plan"], "two maps\n\nThursday\n\nnine");
+        assert_eq!(b.conflicts("bot:a"), ["Plan"]);
+        (host, b)
+    }
+
+    #[test]
+    fn a_page_changed_on_the_same_line_waits_till_its_decided() {
+        for accept in [true, false] {
+            let (mut host, mut b) = clash();
+            let there = host.pages.clone();
+            let changes = b.conflict("bot:a", "Plan");
+            assert_eq!(changes.iter().map(|c| (&*c.old, &*c.new)).collect::<Vec<_>>(), [("Thursday\n", "Wednesday\n")]);
+            assert!(b.refusal("bot:a", "Plan").is_some());
+            // (written on elsewhere in the page, kept through a restart, listed again: nothing's sent meanwhile)
+            let now = b.books[0].pages["Plan"].clone();
+            b.typed("bot:a", "Plan", &now, now.replace("nine", "nine sharp"));
+            let mut b: Books = serde_json::from_slice(&serde_json::to_vec(&Books::pending([&b].into_iter())[0]).unwrap()).unwrap();
+            listed(&host, &mut b);
+            assert!(sent_to(&mut host, &mut b, true) && host.pages == there);
+            let change = b.conflict("bot:a", "Plan").pop().unwrap();
+            assert_eq!(change.old, "Thursday\n");
+            if accept {
+                let now = b.books[0].pages["Plan"].replace("Thursday", "Wednesday");
+                b.books[0].pages.insert("Plan".into(), now);
+            } else {
+                b.keep_ours("bot:a", "Plan", &change);
+            }
+            assert!(sent_to(&mut host, &mut b, true));
+            let day = if accept { "Wednesday" } else { "Thursday" };
+            assert_eq!(host.pages["Plan"], format!("two maps\n\n{day}\n\nnine sharp"));
+            assert!(b.conflicts("bot:a").is_empty() && b.refusal("bot:a", "Plan").is_none() && !b.unsent());
+        }
+    }
+
+    #[test]
+    fn a_page_waiting_to_be_decided_follows_its_host() {
+        let (mut host, mut b) = clash();
+        host.pages.insert("Plan".into(), "a map\n\nFriday\n\nnine\n\nten".into());
+        listed(&host, &mut b);
+        assert_eq!(b.books[0].pages["Plan"], "two maps\n\nThursday\n\nnine\n\nten");
+        let changes = b.conflict("bot:a", "Plan");
+        assert_eq!((changes.len(), &*changes[0].new), (1, "Friday\n"));
+        // (written the same here: nothing's left to decide)
+        let now = b.books[0].pages["Plan"].clone();
+        b.typed("bot:a", "Plan", &now, now.replace("Thursday", "Friday"));
+        assert!(b.conflicts("bot:a").is_empty());
+        assert!(sent_to(&mut host, &mut b, true));
+        assert_eq!(host.pages["Plan"], "two maps\n\nFriday\n\nnine\n\nten");
+        // (discarded: the host's page is what's left)
+        let (host, mut b) = clash();
+        assert!(b.discard_page("bot:a", "Plan"));
+        assert_eq!(b.books[0].pages, host.pages);
+        assert!(!b.unsent());
+        // (the page renamed here, undecided: its host isn't told to delete what it wrote there)
+        let (host, mut b) = clash();
+        let text = b.books[0].pages.remove("Plan").unwrap();
+        b.books[0].pages.insert("Trip".into(), text);
+        b.retry.clear();
+        let change = b.outgoing().pop().unwrap().change;
+        assert_eq!(change.pages.flatten().unwrap()["Plan"], None);
+        assert_ne!(change.was.flatten().unwrap()["Plan"], host.pages["Plan"], "so it's refused");
+        assert!(b.conflicts("bot:a").is_empty());
     }
 
     #[test]

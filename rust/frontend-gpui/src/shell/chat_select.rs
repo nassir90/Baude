@@ -10,6 +10,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use client_core::history::ChatBlock;
+use gpui_kit::inner_scroll::Aside;
 use gpui::{
     ClipboardItem, Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, point, px,
 };
@@ -39,6 +40,20 @@ type Block = (usize, u64);
 /// Whether any of a block is in the chat's view (one below it keeps the bounds it was last measured at).
 fn in_sight(block: &gpui::Bounds<Pixels>, view: &gpui::Bounds<Pixels>) -> bool {
     block.bottom() > view.top() && block.top() < view.bottom()
+}
+
+/// An end of a selection: its block, its place in that, and what it's moved by since in a box of code scrolled sideways.
+#[derive(Clone)]
+struct End {
+    block: Block,
+    place: Point<Pixels>,
+    aside: Aside,
+}
+
+impl End {
+    fn place(&self) -> Point<Pixels> {
+        point(self.place.x + self.aside.moved(), self.place.y)
+    }
 }
 
 /// What a block says, as a number.
@@ -98,8 +113,8 @@ pub(super) struct ChatSel {
     pane: SelPane,
     /// The chat it's in (another opened: it's gone).
     chat: Option<client_core::state::HostItem>,
-    anchor: (Block, Point<Pixels>),
-    head: (Block, Point<Pixels>),
+    anchor: End,
+    head: End,
     pressed: bool,
     moved: bool,
     all: bool,
@@ -119,18 +134,18 @@ impl ChatSel {
 
 impl Shell {
     /// The conversation shown now: Meta's while its page is in the chat's place, else the chat's.
-    fn pane(&self) -> SelPane {
+    pub(super) fn pane(&self) -> SelPane {
         if self.aside == Some(super::Aside::Meta) { SelPane::Meta } else { SelPane::Chat }
     }
 
-    fn pane_list(&self) -> &gpui::ListState {
+    pub(super) fn pane_list(&self) -> &gpui::ListState {
         match self.pane() {
             SelPane::Meta => self.meta.list(),
             SelPane::Chat => &self.list,
         }
     }
 
-    fn pane_blocks(&self) -> &[std::sync::Arc<ChatBlock>] {
+    pub(super) fn pane_blocks(&self) -> &[std::sync::Arc<ChatBlock>] {
         match self.pane() {
             SelPane::Meta => &self.meta.blocks,
             SelPane::Chat => &self.shown,
@@ -164,7 +179,7 @@ impl Shell {
     }
 
     /// The window the selection's drawn in: the Baude window (Meta's page is always its), or the one the active chat's in.
-    fn sel_window(&self) -> gpui::WindowId {
+    pub(super) fn sel_window(&self) -> gpui::WindowId {
         let frame = self.active_frame.filter(|_| self.pane() == SelPane::Chat);
         frame.map_or(self.window.window_id(), gpui::WindowId::from)
     }
@@ -226,6 +241,11 @@ impl Shell {
         self.pane_blocks().iter().enumerate().filter(|(_, b)| key(b) == said).map(|(i, _)| i).min_by_key(|i| i.abs_diff(was))
     }
 
+    /// The end of a selection at pos, which is at place in block ix.
+    fn sel_end(&self, ix: usize, place: Point<Pixels>, pos: Point<Pixels>) -> End {
+        End { block: self.block_ptr(ix), place, aside: Aside::at(self.sel_window(), pos) }
+    }
+
     fn block_ptr(&self, ix: usize) -> Block {
         (ix, self.pane_blocks().get(ix).map_or(0, |b| key(b)))
     }
@@ -255,7 +275,7 @@ impl Shell {
             let last = self.pane_blocks().len().checked_sub(1)?;
             return Some(((0, point(px(0.), px(0.))), (last, point(px(FAR), px(FAR)))));
         }
-        Some(((self.index_of(&sel.anchor.0)?, sel.anchor.1), (self.index_of(&sel.head.0)?, sel.head.1)))
+        Some(((self.index_of(&sel.anchor.block)?, sel.anchor.place()), (self.index_of(&sel.head.block)?, sel.head.place())))
     }
 
     pub(super) fn chat_sel_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -270,7 +290,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        let at = (self.block_ptr(ix), place);
+        let at = self.sel_end(ix, place, ev.position);
         let (pane, chat) = (self.pane(), self.pane_chat());
         match self.chat_sel.as_mut().filter(|s| ev.modifiers.shift && s.moved && !s.all && s.pane == pane && s.chat == chat) {
             Some(sel) => {
@@ -312,7 +332,7 @@ impl Shell {
         else {
             return;
         };
-        let at = (self.block_ptr(ix), place);
+        let at = self.sel_end(ix, place, ev.position);
         if let Some(sel) = self.chat_sel.as_mut() {
             sel.head = at;
             let d = ev.position - sel.down_at;
@@ -377,7 +397,7 @@ impl Shell {
                             let view = this.pane_list().viewport_bounds();
                             let y = pointer.y.clamp(view.top(), view.bottom() - px(1.));
                             if let Some((ix, place)) = this.block_at(point(pointer.x, y)) {
-                                let head = (this.block_ptr(ix), place);
+                                let head = this.sel_end(ix, place, point(pointer.x, y));
                                 if let Some(sel) = this.chat_sel.as_mut() {
                                     sel.head = head;
                                 }
@@ -412,8 +432,8 @@ impl Shell {
         self.chat_sel = Some(ChatSel {
             pane: self.pane(),
             chat: self.pane_chat(),
-            anchor: (self.block_ptr(a), pa),
-            head: (self.block_ptr(b), pb),
+            anchor: self.sel_end(a, pa, from),
+            head: self.sel_end(b, pb, to),
             pressed: false,
             moved: true,
             all: false,
@@ -430,7 +450,7 @@ impl Shell {
         if self.pane_blocks().is_empty() {
             return;
         }
-        let none = ((0, 0), point(px(0.), px(0.)));
+        let none = End { block: (0, 0), place: point(px(0.), px(0.)), aside: Aside::default() };
         self.chat_sel =
             Some(ChatSel { pane: self.pane(), chat: self.pane_chat(), anchor: none.clone(), head: none, pressed: false, moved: true, all: true, down_at: point(px(0.), px(0.)), ticking: false, kept: Rc::default() });
         cx.notify();
@@ -446,7 +466,7 @@ impl Shell {
 
     /// What's selected, in reading order, a blank line between paragraphs: as the views drawn shaded it, and, of the
     /// blocks scrolled out of sight, their text (copied_text.rs), at its ends what was last seen selected.
-    pub(super) fn chat_sel_text(&self) -> Option<String> {
+    pub(super) fn chat_sel_text(&self, cx: &gpui::App) -> Option<String> {
         let (a, b) = self.sel_span()?;
         let sel = self.chat_sel.as_ref()?;
         let (from, to) = if a.0 <= b.0 { (a.0, b.0) } else { (b.0, a.0) };
@@ -454,8 +474,9 @@ impl Shell {
         parts.retain(|(ix, ..)| (from..=to).contains(ix));
         let asks = std::cell::LazyCell::new(|| match self.pane() {
             SelPane::Chat => self.chat_asks(),
-            SelPane::Meta => super::tool_cards::Asks::default(),
+            SelPane::Meta => self.meta_asks(),
         });
+        let place = self.pull_place();
         // (nothing drawn of it that's selected: out of sight, or an end that takes none of its text)
         let (kept, taken) = (sel.kept.borrow(), parts_taken(a, b));
         for ix in from..=to {
@@ -466,7 +487,7 @@ impl Shell {
             // (an end's block: the part of it that was selected, while it says what it did then)
             let end = [a.0, b.0].iter().position(|end| *end == ix).filter(|_| !sel.all);
             let part = end.and_then(|n| kept[n].as_ref().filter(|k| k.part == taken[n] && k.block == *block));
-            let pieces = part.map_or_else(|| super::copied_text::of(block, &self.disclosed, &asks), |k| k.pieces.clone());
+            let pieces = part.map_or_else(|| super::copied_text::of(block, &self.disclosed, &asks, &place, cx), |k| k.pieces.clone());
             parts.extend(pieces.into_iter().map(|(text, line)| (ix, text, line)));
         }
         // (stable: pieces of one block kept in the order they were drawn)
@@ -484,9 +505,17 @@ impl Shell {
         (!text.trim().is_empty()).then_some(text)
     }
 
+    /// Whether any text's selected: what's out of sight is read only if there's none in view.
+    pub(super) fn chat_sel_any(&self, cx: &gpui::App) -> bool {
+        let Some((a, b)) = self.sel_span() else { return false };
+        let span = a.0.min(b.0)..=a.0.max(b.0);
+        gpui_kit::text::shared_block_pieces(self.sel_window()).iter().any(|(ix, text, _)| span.contains(ix) && !text.trim().is_empty())
+            || self.chat_sel_text(cx).is_some()
+    }
+
     /// ⌘C / Ctrl+C with the chat's selection: it copied (true), else left to whatever has the focus.
     pub(super) fn chat_sel_copy(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(text) = self.chat_sel_text() else { return false };
+        let Some(text) = self.chat_sel_text(cx) else { return false };
         cx.write_to_clipboard(ClipboardItem::new_string(text));
         true
     }

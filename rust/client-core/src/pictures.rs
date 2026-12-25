@@ -21,7 +21,7 @@ pub fn visit_chat_images<'a>(
         match block.as_ref() {
             ChatBlock::Tool(tool) => tool_images(tool),
             ChatBlock::Tools(run) => run.calls().for_each(tool_images),
-            ChatBlock::Pictures(images) => {
+            ChatBlock::Pictures(images) | ChatBlock::StartPrompt { images, .. } => {
                 for image in images {
                     visit(None, image);
                 }
@@ -148,7 +148,7 @@ mod tests {
         use crate::history::{ChatBlock, ToolCall, ToolImage, ToolRun};
         use std::sync::Arc;
 
-        let image = || ToolImage { media_type: "image/png".into(), data: Arc::from(png(2, 2)) };
+        let image = || ToolImage { media_type: "image/png".into(), data: Arc::new(png(2, 2).into()) };
         let tool = |id: &str, images| Arc::new(ChatBlock::Tool(ToolCall {
             id: id.into(), name: "Read".into(), input: serde_json::json!({}),
             description: String::new(), body: String::new(), output: None,

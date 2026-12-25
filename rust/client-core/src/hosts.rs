@@ -559,6 +559,27 @@ impl File {
 }
 
 impl HostBook {
+    /// The Bot a chat (item, its listing chat) is: itself, or the one whose chat it is (bot_of), on that Bot's host
+    /// (another host of the network's, by its id; none named: the chat's own) (P687); None for a chat of no Bot's, or
+    /// one whose Bot's host isn't known here.
+    pub fn bot_behind(&self, item: &crate::state::HostItem, chat: &crate::wire::types::Session) -> Option<crate::state::HostItem> {
+        if matches!(chat.bot, Some(Some(_))) {
+            return Some(item.clone());
+        }
+        let of = chat.bot_of.as_ref()?.as_ref().filter(|of| !of.id.is_empty())?;
+        let host = match of.host.as_ref().and_then(Option::as_deref) {
+            None => item.host.clone(),
+            Some(id) => {
+                let is = |r: &&Remote| r.key == id || r.id() == Some(id);
+                match self.remotes.get(&item.host).filter(is) {
+                    Some(_) => item.host.clone(),
+                    None => self.remotes.values().find(is)?.key.clone(),
+                }
+            }
+        };
+        Some(crate::state::HostItem { host, id: of.id.clone() })
+    }
+
     /// The hosts servers.json kept, and those given as ssh destinations.
     pub fn load(file: &File, destinations: &[String], now: f64) -> Self {
         let mut book = Self {
@@ -751,6 +772,17 @@ impl HostBook {
             let alias: String = alias.trim().chars().take(120).collect();
             remote.alias = (!alias.is_empty()).then_some(alias);
         }
+    }
+
+    /// The host known by key, or that was: one whose data was made again comes back with another id, at the same place.
+    pub fn known(&self, key: &str) -> Option<&Remote> {
+        self.remotes.get(key).or_else(|| self.remotes.values().find(|remote| remote.was.contains(key)))
+    }
+
+    /// What the host at key is called, there now or not: its name, else where it is; None for one only its id's
+    /// known of, which says nothing to anyone.
+    pub fn name_of<'a>(&'a self, key: &'a str) -> Option<&'a str> {
+        self.known(key).and_then(Remote::label).or_else(|| Some(key).filter(|key| !is_id(key)))
     }
 
     /// A host removed here: it is not reached, listed or kept from now on, even while the mesh reaches it through
@@ -959,6 +991,7 @@ impl HostBook {
                     traces: None,
                     lists_changes: None,
                     takes_once: None,
+                    takes_files: None,
                     models: None,
                     host: member.host.clone(),
                     home: None,
@@ -1018,20 +1051,13 @@ impl HostBook {
     /// Hosts removed as servers.json is edited (by Baude or Record) are let go of here too.
     pub fn take_removed(&mut self, on_disk: &BTreeSet<String>) -> bool {
         self.sync_removed(on_disk);
-        let new: BTreeSet<_> = on_disk
-            .difference(&self.unremoved)
-            .filter(|key| !self.removed.contains(*key))
-            .cloned()
-            .collect();
         self.removed
             .extend(on_disk.difference(&self.unremoved).cloned());
         let gone: Vec<_> = self
             .remotes
             .values()
-            .filter(|remote| {
-                !remote.mine()
-                    && (new.contains(&remote.key) || remote.id().is_some_and(|id| new.contains(id)))
-            })
+            // (known as removed already, once a save here has read the file, and listed still)
+            .filter(|remote| !remote.mine() && self.is_removed(&remote.key, remote.id()))
             .map(|remote| remote.key.clone())
             .collect();
         for key in &gone {
@@ -1159,6 +1185,23 @@ mod stopping_tests {
     use super::*;
 
     #[test]
+    fn a_host_back_with_a_new_id_is_known_by_the_old_one_too() {
+        let (old, new) = ("0d9a6f2e-1b7c-4d6e-9f10-2a3b4c5d6e7f", "7f6e5d4c-3b2a-4f10-8e6d-7c1b2e6f9a0d");
+        let mut book = HostBook::default();
+        book.add(ssh_where("den").unwrap(), true);
+        let slot = book.remotes["ssh:den"].slot;
+        assert!(book.rekey(slot, old));
+        assert_eq!(book.name_of(old), Some("den"));
+        assert!(book.rekey(slot, new));
+        assert_eq!((book.known(old).unwrap().key.as_str(), book.name_of(old)), (new, Some("den")));
+        // (another host there by that id: it, not the one that had it)
+        book.remotes.insert(old.into(), Remote::new(99, old.into(), ssh_where("attic").unwrap(), FoundBy::Hand));
+        assert_eq!(book.name_of(old), Some("attic"));
+        // (an id nothing's known of is no name; where a host is, is)
+        assert_eq!((book.name_of("11111111-2222-4333-8444-555555555555"), book.name_of("ssh:loft")), (None, Some("ssh:loft")));
+    }
+
+    #[test]
     fn a_host_stopping_says_how_far_along_it_is() {
         assert_eq!(stopping_line("Daemon", false, Some(2), Some(5)), "Daemon stopping — 2 of 5 processes to stop");
         assert_eq!(stopping_line("lab", true, Some(1), Some(1)), "lab restarting — 1 of 1 process to stop");
@@ -1255,5 +1298,27 @@ mod mesh_tests {
         assert!(down(link("dropped", true)));
         assert!(!down(link("linked", true)) && !down(link("inactive", false)));
         assert!(!down(serde_json::json!([])), "unlinked there");
+    }
+}
+
+#[cfg(test)]
+mod removed_tests {
+    use super::*;
+
+    /// Record's removal, met first by a save here (which reads the file, and keeps what it says is removed), then by the
+    /// look for hosts removed: the host stayed listed, and connected, till the app restarted (BaudeInternal#762).
+    #[test]
+    fn a_host_the_other_app_removed_is_let_go_of_though_a_save_here_read_so_first() {
+        let mut book = HostBook::default();
+        let at = |name: &str| Where { via: WhereVia::Unix, path: Some(format!("/tmp/{name}.sock")), ..Where::default() };
+        let (gone, stays) = (book.add(at("gone"), true), book.add(at("stays"), true));
+        let on_disk = File { removed: BTreeSet::from([gone.clone()]), ..File::default() };
+        book.to_file(&on_disk);
+        assert!(book.take_removed(&on_disk.removed));
+        assert!(!book.remotes.contains_key(&gone) && book.remotes.contains_key(&stays));
+        assert!(!book.take_removed(&on_disk.removed));
+        // (added again by hand: kept, though the file's yet to be told)
+        book.add(at("gone"), true);
+        assert!(!book.take_removed(&on_disk.removed) && book.remotes.contains_key(&gone));
     }
 }

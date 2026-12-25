@@ -64,8 +64,11 @@ pub fn parse_remote_href(href: &str) -> Option<(String, String, PathBuf)> {
 /// A web page in the person's own browser (the desktop's default for it).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_in_browser(url: &str) {
+    if let Some(why) = crate::links::kept_in() {
+        return eprintln!("{why}: {url}");
+    }
     let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
-    let _ = std::process::Command::new(opener).arg(url).spawn();
+    let _ = std::process::Command::new(opener).arg(url).spawn().map(baude_children::leave);
 }
 
 /// A web page in Emission, Baude's own browser (on its Default profile): the one that has it open, else Emission
@@ -77,6 +80,9 @@ pub fn open_in_emission(url: &str) -> Result<(), String> {
         profiles::{DEFAULT, call, hand_over, profile_id},
         protocol::{OkReply, OpenRequest},
     };
+    if let Some(why) = crate::links::kept_in() {
+        return Err(why.into());
+    }
     if let Some(pid) = profile_id(DEFAULT)
         && hand_over(&pid, &[url.to_owned()])
     {
@@ -91,7 +97,7 @@ pub fn open_in_emission(url: &str) -> Result<(), String> {
             return Err(crate::copy::say("html_links.no_emission_looked", &[("looked", crate::app_list::looked_said(&looked).into())]));
         }
     };
-    std::process::Command::new(&exe).arg(url).spawn().map(drop).map_err(|e| format!("{e} ({})", exe.display()))
+    std::process::Command::new(&exe).arg(url).spawn().map(baude_children::leave).map_err(|e| format!("{e} ({})", exe.display()))
 }
 
 /// A path asked for under a served folder (a request's, %-escaped), as a path under it: None if it'd leave it (..),

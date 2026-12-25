@@ -16,6 +16,7 @@ use serde_json::Value;
 
 use crate::{
     given::{Kind, Scalar},
+    hostdb,
     lookupgit::{self, DbPlace, Item, ItemEntry, git},
     lookupkube::{self as kube, Chart, Release},
     patterns::re,
@@ -23,7 +24,8 @@ use crate::{
 };
 
 const CATALOGUE_TTL: f64 = 120.0;
-const CATALOGUE_WAIT_S: f64 = 30.0;
+/// (under a client's own 30 s, so its answer's in before it's given up on)
+const CATALOGUE_WAIT_S: f64 = 25.0;
 const CATALOGUE_LIMIT: usize = 20_000;
 const NON_GIT_FILE_LIMIT: usize = 10_000;
 const BLOB_LIMIT: usize = 4 * 1024 * 1024;
@@ -608,7 +610,7 @@ impl Catalogue {
             );
         }
         let e = self.entries.get_mut(name).unwrap();
-        if let Some(db) = db {
+        if let Some(db) = db.filter(|_| e.db.len() < 8) {
             e.db.push(db);
         }
         if let Some(at) = at
@@ -626,6 +628,23 @@ impl Catalogue {
         let source = (what.to_owned(), where_.to_owned());
         if !e.sources.contains(&source) && e.sources.len() < 8 {
             e.sources.push(source);
+        }
+    }
+
+    /// The running databases' tables and collections, and the databases themselves.
+    fn add_databases(&mut self, places: &[hostdb::Place]) {
+        for p in places {
+            let (what, where_) = match p.table {
+                true => ("Database table", format!("{} ({})", p.database, p.container)),
+                false => ("Database", p.container.clone()),
+            };
+            let info = DbPlace {
+                table: p.table.then(|| p.name.clone()),
+                database: p.database.clone(),
+                container: p.container.clone(),
+                engine: p.engine.to_owned(),
+            };
+            self.add(&p.name, "symbol", what, &where_, None, Some(info), None);
         }
     }
 
@@ -1395,32 +1414,6 @@ impl Names {
                 None,
             );
         }
-        let names = kube::db_names();
-        if !names.is_empty() {
-            let engines = kube::engines();
-            for (name, places) in names {
-                for (container, db, table) in places.into_iter().take(8) {
-                    let what = if table.is_some() {
-                        "Database table"
-                    } else {
-                        "Database"
-                    };
-                    let where_ = if table.is_some() {
-                        format!("{db} ({container})")
-                    } else {
-                        container.clone()
-                    };
-                    let engine = engines.get(&container).copied().unwrap_or("Postgres");
-                    let info = DbPlace {
-                        table: table.clone(),
-                        database: db.clone(),
-                        container: container.clone(),
-                        engine: engine.to_owned(),
-                    };
-                    cat.add(&name, "symbol", what, &where_, None, Some(info), None);
-                }
-            }
-        }
         cat
     }
 
@@ -1465,6 +1458,8 @@ struct Made {
 }
 
 struct Folder {
+    /// (apart from names, which are held while they're looked up)
+    root: String,
     names: Mutex<Names>,
     made: Mutex<Made>,
 }
@@ -1477,8 +1472,10 @@ fn folder_for(real: &str) -> Arc<Folder> {
         .unwrap()
         .entry(real.to_owned())
         .or_insert_with(|| {
+            let names = Names::new(real);
             Arc::new(Folder {
-                names: Mutex::new(Names::new(real)),
+                root: names.root.clone(),
+                names: Mutex::new(names),
                 made: Mutex::new(Made::default()),
             })
         })
@@ -1486,10 +1483,6 @@ fn folder_for(real: &str) -> Arc<Folder> {
 }
 
 impl Folder {
-    fn root(&self) -> String {
-        self.names.lock().unwrap().root.clone()
-    }
-
     fn soon(self: &Arc<Self>) {
         let mut made = self.made.lock().unwrap();
         if !made.busy && crate::state::now() - made.at > CATALOGUE_TTL {
@@ -1514,8 +1507,8 @@ impl Folder {
 
     /// What ⌘K (and @) lists of it.
     fn items(&self) -> Vec<Item> {
-        let root = self.root();
-        let github = lookupgit::github().listed(&root).unwrap_or_default();
+        let root = &self.root;
+        let github = lookupgit::github().listed(root).unwrap_or_default();
         let on_github: HashSet<String> = github.iter().map(|it| it.surface.clone()).collect();
         let made = self.made.lock().unwrap();
         let mut out = Vec::new();
@@ -1537,7 +1530,7 @@ impl Folder {
                 what: ref_kind(&r.kind).unwrap_or_else(|| r.kind.clone()),
                 summary: r.line(),
                 kind: r.kind.clone(),
-                path: at.map(|l| join(&root, l.path.as_deref().unwrap_or(""))),
+                path: at.map(|l| join(root, l.path.as_deref().unwrap_or(""))),
                 line: at.and_then(|l| match l.line {
                     Scalar::Int(n) => Some(n),
                     _ => None,
@@ -1546,11 +1539,14 @@ impl Folder {
                 label: None,
             });
         }
-        for name in &made.catalogue.order {
+        // (the databases' as they're known now: a folder's own names don't wait for them)
+        let mut catalogue = made.catalogue.clone();
+        catalogue.add_databases(&hostdb::names().0);
+        for name in &catalogue.order {
             if listed.contains(name.as_str()) {
                 continue;
             }
-            let e = &made.catalogue.entries[name];
+            let e = &catalogue.entries[name];
             let sources = if e.sources.is_empty() {
                 vec![(say("common.name", &[]), String::new())]
             } else {
@@ -1588,7 +1584,7 @@ impl Folder {
                 summary,
                 kind: e.kind.clone(),
                 line: None,
-                path: path.then(|| join(&root, where_)),
+                path: path.then(|| join(root, where_)),
                 entry: Some(Catalogue::entry_json(e)),
                 label: None,
             });
@@ -1647,21 +1643,28 @@ pub(crate) fn answer(
     let real = real.display().to_string();
     let folder = folder_for(&real);
     folder.soon();
-    let root = folder.root();
+    let root = folder.root.clone();
     let first = first_asked(&root);
     lookupgit::github().look(std::slice::from_ref(&root));
+    let making = || folder.made.lock().unwrap().busy;
     let busy = || {
         let github = lookupgit::gh_path().is_some()
-            && lookupgit::github().listed(&root).is_none()
-            && first.elapsed().as_secs_f64() < CATALOGUE_WAIT_S;
-        folder.made.lock().unwrap().busy || github
+            && first.elapsed().as_secs_f64() < CATALOGUE_WAIT_S
+            && lookupgit::github().coming(&root);
+        making() || github
     };
+    // (with nothing made yet, its own names waited for, never GitHub: what's known is said, and that more's to come)
     let nothing = folder.made.lock().unwrap().catalogue.order.is_empty();
-    if wait || nothing {
-        let until = Instant::now() + Duration::from_secs_f64(CATALOGUE_WAIT_S);
-        while busy() && Instant::now() < until {
-            std::thread::sleep(Duration::from_millis(100));
-        }
+    let (began, had) = (Instant::now(), hostdb::names().0);
+    let until = began + Duration::from_secs_f64(CATALOGUE_WAIT_S);
+    // (the databases' for a moment: it's asked again for the rest, which one that doesn't answer has no end to)
+    let naming = || {
+        let (names, coming) = hostdb::names();
+        let most = if Arc::ptr_eq(&names, &had) { 3.0 } else { 1.0 };
+        dbs_ok && coming && began.elapsed().as_secs_f64() < most
+    };
+    while ((wait && (busy() || naming())) || (nothing && making())) && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(100));
     }
     let (mut items, mut files) = (Vec::new(), 0);
     for mut it in folder.items() {
@@ -1687,7 +1690,7 @@ pub(crate) fn answer(
     wire::CatalogueReply {
         cwd: Some(cwd_opt),
         items: Some(items),
-        busy: Some(busy()),
+        busy: Some(busy() || (dbs_ok && hostdb::names().1)),
         ..Default::default()
     }
 }

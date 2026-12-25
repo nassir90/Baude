@@ -21,11 +21,16 @@
   "parts": [
     {
       "name": "light",
-      "shows": "A flat button in the header's own colour (no amber, no badge): dialog-warning-symbolic while this machine's host lists something in its health (Info's health.items), document-open-recent-symbolic else. Tooltip \"Host health: N things to look at\", else \"Host health and recent notices\". Looked at again every 5 s."
+      "shows": "A flat button in the header's own colour (no amber, no badge): dialog-warning-symbolic while this machine's host lists something in its health (Info's health.items), a host is lost or restarting, another's lists something in its health, a subscription is out, or a daemon's restart is paused after See Thread (desktop), document-open-recent-symbolic else. Tooltip \"Host health: N things to look at\", else \"Host health and recent notices\". Looked at again every 5 s."
     },
     {
       "name": "health",
       "shows": "Clicked, a popover: a heading \"<host>'s host\" (its name) over a boxed list of what's wrong, each a row with a sign: \"Memory pressure\" (macOS's pressure level warning or critical, or Linux's PSI some avg10 at 10% or more), \"Disk pressure\" (under 1 GB free where the host keeps its state; its subtitle the space free), \"OOM Killed HH:MM\" (its last run killed for memory: its heartbeat left and macOS's Jetsam report or Linux's OOM killer naming it; there till a head shows it, then health_seen takes it away). Under it, dim: \"Host 1.3 GB · agents 3.6 GB of 16.0 GB\". None of it while nothing's wrong."
+    },
+    {
+      "name": "paused restart",
+      "copy": ["hosts.restart_paused", "hosts.restart_on", "hosts.restart_details"],
+      "shows": "Desktop, first in the popover, after the restart dialog's See Thread: \"Daemon restart paused\" with a pause sign, a row for each host whose restart this window keeps paused (its name before it with more than one host), and Details. Details opens the restart dialog again, the restart still paused; closing that lets go of it. The row goes, and the light with it, once the restart isn't pending. No toast."
     },
     {
       "name": "recent",
@@ -44,6 +49,17 @@
   ],
   "removed": [],
   "decisions": [
+    {
+      "said": "Status and health problems stay muted: a small icon, details on click. Never banners or toasts.",
+      "rule": "Every desktop app says a daemon restart kept paused after See Thread by its health light, with Details in its list, not by a toast that stays over the chat",
+      "decided": "2026-12-25",
+      "source": [
+        {
+          "relayed_by": "Baude",
+          "about": "the owner's standing interface rules, applied to the \"Daemon restart paused\" toast"
+        }
+      ]
+    },
     {
       "said": "(BaudeInternal#521, paraphrased) the daemon should be aware of being killed for memory pressure; shown as something muted, a warning light or engine light at the top left you can click, not orange; its items Memory pressure (as telemetry says it), OOM Killed with its time, Disk pressure; and most toasts should have an event log, to go back to (where an issue was filed, say)",
       "rule": "Every desktop app shows a host's health as a quiet light at its window's top left, in the header's colour, its list on a click (Memory pressure, Disk pressure, OOM Killed HH:MM, the memory taken), and keeps the notices it shows in Recent under it, each with its button.",

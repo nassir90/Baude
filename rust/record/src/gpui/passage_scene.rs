@@ -3,7 +3,7 @@
 use super::*;
 use gpui::{MouseButton as B, PlatformInput as E};
 
-async fn frame(cx: &mut gpui::AsyncWindowContext) {
+pub(super) async fn frame(cx: &mut gpui::AsyncWindowContext) {
     // A hidden snapshot window has no display link to deliver on_next_frame.
     // Drive its draw just like snapshot::once_settled, yielding for async layout.
     cx.background_executor().timer(Duration::from_millis(16)).await;
@@ -39,10 +39,12 @@ impl Record {
                 ("code", 30) => "```rust\nlet draft = outline;\n```".into(),
                 _ => format!("Day {i}   Review the outline and send a draft to the team. Check the revised milestones before publication."),
             };
-            records.items.push(Said::Start { text, id: Some(format!("day-{i}")) });
+            let id = Some(format!("day-{i}"));
+            // (prompt: one in the box of the message a chat was started with, under its heading)
+            records.items.push(if mode == "prompt" && i == 30 { Said::Start { text, id } } else { Said::Assistant { text, id } });
         }
         let chat = OpenChat { path: "studio-session.jsonl".into(), title: "Project journal".into(), cwd: String::new() };
-        self.tabs.push(Tab::Chat(Chat { chat, records, unexplained: Default::default() }));
+        self.tabs.push(Tab::Chat(Chat { chat, records, summaries: Default::default(), unexplained: Default::default() }));
         self.selected = self.tabs.len() - 1;
         let scroll = self.chat_scroll.clone();
         cx.notify();
@@ -75,6 +77,7 @@ impl Record {
                 "list" => [(30, 26., 14., 118.), (30, 26., 38., 118.)],
                 "line" => [(30, 24., 12., 96.), (30, 170., 12., 99.)],
                 "table" => [(30, 33., 43., 109.), (32, 24., 10., 125.)],
+                "prompt" => [(30, 24., 40., 214.), (32, 24., 10., 214.)],
                 "code" => [(30, 34., 21., 109.), (32, 24., 10., 125.)],
                 _ => [(30, 24., 10., 214.), (32, 24., 10., 214.)],
             }.to_vec();
@@ -358,6 +361,11 @@ impl Record {
                     let p=table.origin+gpui::point(px(*x as f32),px(first));
                     cx.update(|_,c| input.read(c).page_hit(p).is_some_and(|i|raw[i..].starts_with("Maps"))).unwrap()
                 }).expect("mixed-format Maps link");
+                // (each letter of a link's label before it, past its escaped bar)
+                assert!((8..240).any(|x| {
+                    let p=table.origin+gpui::point(px(x as f32),px(first));
+                    cx.update(|_,c| input.read(c).page_hit(p).is_some_and(|i|raw[i..].starts_with("本"))).unwrap()
+                }));
                 let home=raw.find("Maps").unwrap();
                 let name=hit(second, cx);
                 eprintln!("cell offsets {home} {name}");

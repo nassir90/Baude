@@ -114,11 +114,18 @@ pub fn none_open_said(host: &str, notebooks: &[&Notebook]) -> (String, String) {
 pub struct Passages {
     pub picks: Vec<String>,
     pub page: Option<String>,
+    /// The chat they were picked in: its project's names go with them.
+    pub chat: Option<super::store::OpenChat>,
     pub limited: bool,
     truncated: Option<usize>,
 }
 
 impl Passages {
+    /// None picked yet, in this chat.
+    pub fn of_chat(chat: &super::store::OpenChat) -> Self {
+        Self { chat: Some(chat.clone()), ..Self::default() }
+    }
+
     /// Shortening a live selection can retire its own quote, never another draft.
     pub fn update_note(&mut self, page: &str, body: &str, range: std::ops::Range<usize>, previous: Option<&Self>) -> bool {
         if let Some(next) = Self::note(page, body, range) {
@@ -1025,6 +1032,11 @@ impl EditCards {
             }
         }
         cards
+    }
+
+    /// The edits proposed in the blocks it was made for (for_blocks).
+    pub fn proposed(&self) -> impl Iterator<Item = &str> {
+        self.latest.keys().map(String::as_str)
     }
 
     fn result_id(call: &crate::history::ToolCall) -> Option<&str> {

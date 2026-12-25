@@ -6,7 +6,7 @@
   "parts": [
     {
       "name": "Header bar",
-      "shows": "Title \"Mesh\", nothing else."
+      "shows": "Title \"Mesh\", and Update All (mesh_versions.update_all) while a host can be updated. The hosts whose restart then waits for something each have their restart dialog, one at a time: the next opens as the last is closed."
     },
     {
       "name": "Host group",
@@ -40,9 +40,24 @@
         },
         {
           "name": "Restart…",
-          "shows": "In the group's heading, a flat button, on each host that's reached and has a host process.",
+          "shows": "In the group's heading, a flat button, on each host that's reached and has a host process. On the phone, first in the host's ⋮.",
           "copy": ["mesh_versions.restart"],
           "actions": [{"by": "click", "does": "opens the restart dialog for that host over this one (Sidebar.region.json's Daemon restart toast, its Details), which says what a restart waits for and what Force Restart would stop before either is pressed"}]
+        },
+        {
+          "name": "⋮",
+          "shows": "Last in the group's heading, a flat ⋮, on every host known here but this machine's (not one heard of only through another).",
+          "copy": ["chat_header.menu", "common.rename", "common.remove"],
+          "actions": [
+            {
+              "by": "click Rename",
+              "does": "asks for the name this machine calls it by (left empty: its own again)"
+            },
+            {
+              "by": "click Remove",
+              "does": "asks first, then removes it here"
+            }
+          ]
         }
       ]
     }

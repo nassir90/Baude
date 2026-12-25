@@ -1197,6 +1197,30 @@ mod save_tests {
         assert!(now.0 != was.0 && now.1 != was.1 && now.2 != was.2);
         tell(DesktopUpdate::DraftChanged(read(json!({"op": "draft_changed", "session": "c1", "draft": {"text": "typed", "rev": 1}}))));
         assert!(shown().0 != now.0, "a new chat typed in is listed");
+        // (and each thing picked in the window)
+        let item = crate::state::HostItem { host: host.clone(), id: "c1".into() };
+        let of = |view: &ViewState, meta: Option<&crate::state::HostItem>, metas: &[String]| network.read(|app| {
+            let mut by = ListedBy::of(app, view, None, meta, metas);
+            by.minute = 0;
+            by
+        });
+        let plain = of(&view, None, &[]);
+        assert!(plain == of(&view, None, &[]));
+        let picks: [fn(&mut ViewState); 7] = [
+            |v| v.selected_chat = Some(crate::state::HostItem { host: "h".into(), id: "c1".into() }),
+            |v| { v.sidebar_groups.insert("Work".into()); },
+            |v| { v.chat_groups.insert("c1".into(), "Work".into()); },
+            |v| { v.hidden_chats.insert("c1".into()); },
+            |v| { v.sidebar_hosts.insert("h".into()); },
+            |v| v.sidebar_grouping = crate::state::SidebarGrouping::Created,
+            |v| v.sidebar_query = "one".into(),
+        ];
+        for (n, pick) in picks.into_iter().enumerate() {
+            let mut view = ViewState::default();
+            pick(&mut view);
+            assert!(of(&view, None, &[]) != plain, "pick {n}");
+        }
+        assert!(of(&view, Some(&item), &[]) != plain && of(&view, None, &["c1".into()]) != plain, "Meta's chats are left out");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

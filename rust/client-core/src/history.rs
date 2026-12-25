@@ -194,7 +194,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
         .collect();
     let mut out = Vec::with_capacity(blocks.len());
     let mut run: Vec<std::sync::Arc<ChatBlock>> = Vec::new();
-    let mut flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
+    let flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
         if run.len() >= 2 {
             let made = ToolRun(std::mem::take(run));
             let kept = made.0.first().and_then(|f| earlier.get(&std::sync::Arc::as_ptr(f))).filter(
@@ -1088,6 +1088,24 @@ impl ChatHistory {
             }
         }
         ids
+    }
+
+    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
+    /// again since).
+    pub fn cut_tasks(&self, chat: &crate::wire::types::Session) -> BTreeSet<String> {
+        use crate::wire::types::SessionState;
+        // (at a turn, one that turn started may not be listed yet: only those before it)
+        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
+        let before = if turn {
+            self.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
+        } else {
+            self.blocks.len()
+        };
+        self.blocks.iter().take(before).filter_map(|block| {
+            let ChatBlock::Tool(tool) = block else { return None };
+            let task = tool.background.as_ref().filter(|b| !b.over)?;
+            (!crate::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
+        }).collect()
     }
 
     pub fn read(transcript: &Transcript) -> Self {

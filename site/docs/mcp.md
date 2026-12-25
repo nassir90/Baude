@@ -484,6 +484,7 @@ List a Bot's docs tree, or read or write a UTF-8 document under docs/ on its hos
 | `seen` | string |  | The accepted text after reviewing a document. |
 | `revision` | string |  | The document revision being reviewed. |
 | `decision` | boolean |  | Accept (true) or reject (false) a page addition, removal or move. |
+| `copy` | boolean |  | Shared docs (list, read): where another host keeps them, answer from this host's last copy (the reply's copy_of says whose). |
 
 #### `bot_picture` (BotPicture)
 
@@ -1208,6 +1209,7 @@ A Bot's memory (the file its agent keeps it in, on the host), after writing text
 | `text` | string |  | What to write. |
 | `seen` | string |  | What the user's accepted of it. |
 | `base_mtime` | number/null |  | The mtime the text was written against, as memory gave it. |
+| `copy` | boolean |  | Shared docs, read: where another host keeps them, answer from this host's last copy (the reply's copy_of says whose). |
 
 #### `multiplex` (Multiplex)
 
@@ -1949,6 +1951,7 @@ A Bot's docs tree or one document.
 | `revision` | string |  | The document revision to use when reviewing it. |
 | `change` | `added` \| `removed` \| `moved` \| `edited` \| `None` |  |  |
 | `from` | string/null |  | The old path of a moved document. |
+| `copy_of` | string |  | This is the answering host's last copy of the Shared docs, to read only: the name of the host that keeps them. |
 
 #### `bot_picture` (BotPictureReply)
 
@@ -2530,6 +2533,7 @@ A Bot's memory.
 | `seen` | string/null |  | What the user's accepted of it. |
 | `mtime` | number/null |  | Its mtime (ns; a phone's, seconds). |
 | `path` | string |  | Where it is, on the host. |
+| `copy_of` | string |  | This is the answering host's last copy of the Shared docs, to read only: the name of the host that keeps them. |
 
 #### `multiplex` (MultiplexReply)
 

@@ -119,6 +119,31 @@ class DocsHostTest {
         assertEquals(listOf("Home"), state().pages.ifEmpty { listOf("Home") })
     }
 
+    /** Another host's last copy of the Shared docs (BaudeInternal#829): asked for, and said to be one till it isn't. */
+    @Test fun theSharedDocsAskForACopyAndSayWhose() {
+        var copyOf: String? = "Attic"
+        val asked = ArrayList<JSONObject>()
+        val d = DocsState("copies", SHARED_SESSION) { msg, answered ->
+            asked.add(msg)
+            val r = JSONObject().put("op", "bot_docs").put("text", "Sow in March")
+                .put("entries", JSONArray(listOf(JSONObject().put("path", "Plans.md").put("directory", false))))
+            copyOf?.let { r.put("copy_of", it) }
+            answered(r)
+        }
+        d.list()
+        d.open("Plans") {}
+        assertEquals("Attic", d.copyOf)
+        assertEquals("Sow in March", d.current?.text)
+        assertEquals(true, asked.all { it.optBoolean("copy") })
+        copyOf = null
+        d.refresh {}
+        assertNull(d.copyOf)
+        val found = mapOf("a" to SharedAt.COPY, "c" to SharedAt.KEPT)
+        assertEquals("c", sharedKeeper(listOf("a", "b", "c"), found))
+        assertEquals("a", sharedKeeper(listOf("b", "a"), found))
+        assertEquals("b", sharedKeeper(listOf("b", "d"), found))
+    }
+
     @Test fun aPageThatConflictsWaitsAndTheOthersAreSent() {
         both("A.md", "a"); both("B.md", "b")
         val d = state()

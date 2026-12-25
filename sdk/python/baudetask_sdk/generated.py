@@ -2565,6 +2565,8 @@ class BotDocsReply(Obj):
         revision (string): The document revision to use when reviewing it.
         change ('added' | 'removed' | 'moved' | 'edited' | None):
         from (string or None): The old path of a moved document.
+        copy_of (string): This is the answering host's last copy of the Shared docs, to read only: the name of the host
+            that keeps them.
     """
 
 
@@ -3166,6 +3168,8 @@ class MemoryReply(Obj):
         seen (string or None): What the user's accepted of it.
         mtime (number or None): Its mtime (ns; a phone's, seconds).
         path (string): Where it is, on the host.
+        copy_of (string): This is the answering host's last copy of the Shared docs, to read only: the name of the host
+            that keeps them.
     """
 
 
@@ -4545,7 +4549,7 @@ class Ops(Area):
         return self._call("bot", {"session": session, "bot": bot}, host, Obj)
 
     def bot_docs(self, *, session=None, action=None, path=None, text=None, was=None, review=None, seen=None,
-                 revision=None, decision=None, host=None):
+                 revision=None, decision=None, copy=None, host=None):
         """bot_docs (BotDocs): List a Bot's docs tree, or read or write a UTF-8 document under docs/ on its host.
 
             session (string): The Bot's session id.
@@ -4558,10 +4562,12 @@ class Ops(Area):
             seen (string): The accepted text after reviewing a document.
             revision (string): The document revision being reviewed.
             decision (boolean): Accept (true) or reject (false) a page addition, removal or move.
+            copy (boolean): Shared docs (list, read): where another host keeps them, answer from this host's last copy
+                (the reply's copy_of says whose).
         """
         return self._call("bot_docs", {"session": session, "action": action, "path": path, "text": text, "was": was,
                                        "review": review, "seen": seen, "revision": revision,
-                                       "decision": decision}, host, BotDocsReply)
+                                       "decision": decision, "copy": copy}, host, BotDocsReply)
 
     def bot_picture(self, *, session=None, host=None):
         """bot_picture (BotPicture): A Bot's picture.
@@ -5311,7 +5317,7 @@ class Ops(Area):
         """
         return self._call("mcp_relay", {"run": run, "name": name, "token": token}, host, Obj)
 
-    def memory(self, *, session=None, text=None, seen=None, base_mtime=None, host=None):
+    def memory(self, *, session=None, text=None, seen=None, base_mtime=None, copy=None, host=None):
         """memory (Memory): A Bot's memory (the file its agent keeps it in, on the host), after writing text if it's
         given: refused (error, with the memory as the Bot left it) if the Bot's written it since base_mtime.
 
@@ -5319,9 +5325,11 @@ class Ops(Area):
             text (string): What to write.
             seen (string): What the user's accepted of it.
             base_mtime (number or None): The mtime the text was written against, as memory gave it.
+            copy (boolean): Shared docs, read: where another host keeps them, answer from this host's last copy (the
+                reply's copy_of says whose).
         """
         return self._call("memory", {"session": session, "text": text, "seen": seen,
-                                     "base_mtime": base_mtime}, host, MemoryReply)
+                                     "base_mtime": base_mtime, "copy": copy}, host, MemoryReply)
 
     def multiplex(self, *, bot=None, call=None, host=None):
         """multiplex (Multiplex): A Bot's terminal tool's request to the terminals here:

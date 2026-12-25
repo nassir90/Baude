@@ -144,7 +144,7 @@ fn a_chat_that_starts_or_messages_one_is_told_at_once_that_it_waits() {
     // (its answer sent the chat that asked, as a message from it)
     lab.soon("the answer", || {
         let heard = fs::read_to_string(lab.home.join("heard")).unwrap_or_default();
-        heard.lines().any(|line| line.contains("chat “Hinges”") && line.contains("ok"))
+        heard.split_once("from subagent “Hinges”").is_some_and(|(_, said)| said.contains("ok"))
     });
 }
 

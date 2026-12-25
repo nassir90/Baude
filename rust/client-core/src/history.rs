@@ -793,6 +793,26 @@ struct RowAttachment {
     source_uuid: Option<String>,
 }
 
+impl RowAttachment {
+    /// A message sent while a turn ran, taken into it: not one of Claude Code's own, a command's, or a task's ending.
+    fn sent(&self) -> bool {
+        self.kind == "queued_command"
+            && self.is_meta != Some(true)
+            && self.command_mode.as_deref().is_none_or(|m| m == "prompt")
+            && self.origin.as_ref().and_then(|o| o.kind.as_deref()) != Some("task-notification")
+    }
+}
+
+/// The id a transcript's line has a message sent by, if it's one: what its echo here (`_said`) was shown by.
+pub(crate) fn sent_id(line: &str) -> Option<String> {
+    let row = serde_json::from_str::<TranscriptRow>(line).ok()?;
+    match row.kind.as_str() {
+        "user" => row.uuid,
+        "attachment" => row.attachment.filter(RowAttachment::sent)?.source_uuid,
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 struct AttachmentOrigin {
     #[serde(default)]
@@ -1177,7 +1197,9 @@ impl ChatHistory {
             self.partial = rest;
             self.pages.insert(chunk.offset, chunk.next);
         }
-        for raw in transcript.live.iter().skip(self.live - start) {
+        // (said here before where what's been read starts: the transcript's copy is in the pages before that)
+        let from = transcript.held_from();
+        for raw in transcript.live.iter().skip(self.live - start).filter(|raw| !raw.before(from)) {
             if let Some(row) = raw.read::<TranscriptRow>() {
                 self.replaying = row.local == Some(true)
                     && (cold || row.uuid.as_ref().is_some_and(|id| previously_seen.contains(id)));
@@ -1376,10 +1398,7 @@ impl ChatHistory {
     /// as it was sent, is it); not one of Claude Code's own, a command's, or a task's ending.
     fn queued(&mut self, row: &TranscriptRow) {
         let Some(a) = row.attachment.as_ref().filter(|a| a.kind == "queued_command") else { return };
-        if a.is_meta == Some(true)
-            || a.command_mode.as_deref().is_some_and(|m| m != "prompt")
-            || a.origin.as_ref().and_then(|o| o.kind.as_deref()) == Some("task-notification")
-        {
+        if !a.sent() {
             // (a task that ended mid-turn: its call says so)
             if let Some(RowContent::Text(text)) = &a.prompt
                 && let Some(told) = task_notification(text)
@@ -3136,6 +3155,39 @@ mod turn_tests {
         history.update(&transcript);
         assert_eq!(users(&history), 2, "{:?}", history.blocks);
         assert!(matches!(history.blocks.last(), Some(ChatBlock::User(t)) if t == "one\n\ntwo"));
+    }
+
+    /// BaudeInternal#782: the messages sent from this window, drawn again at a chat's end once its transcript had been
+    /// let go of and read from its end.
+    #[test]
+    fn a_message_said_here_is_not_drawn_again_at_the_end_of_a_chat_opened_again_from_its_end() {
+        let row = |kind: &str, id: &str, text: &str| format!("{}\n", serde_json::json!({"type": kind, "uuid": id, "message": {"id": id, "role": kind, "content": text}}));
+        let (mut file, mut transcript) = (String::new(), Transcript::default());
+        let mut history = ChatHistory::default();
+        for n in 1..=4 {
+            let (id, text) = (format!("u{n}"), format!("question {n}"));
+            transcript.push_live(crate::network::said_frame(&id, &text, &[]));
+            let from = file.len() as u64;
+            file += &row("user", &id, &text);
+            file += &row("assistant", &format!("a{n}"), &format!("answer {n}"));
+            transcript.seed_bytes(from, file.len() as u64, file[from as usize..].as_bytes().to_vec());
+            history.update(&transcript);
+        }
+        let said = |h: &ChatHistory| h.blocks.iter().filter_map(|b| match b { ChatBlock::User(t) => Some(t.clone()), _ => None }).collect::<Vec<_>>();
+        assert_eq!(said(&history), ["question 1", "question 2", "question 3", "question 4"]);
+        transcript.let_go();
+        let from = file.rfind("\n{\"type\":\"user\"").unwrap();
+        transcript.seed_bytes(from as u64, file.len() as u64, file[from..].as_bytes().to_vec());
+        assert_eq!(said(&ChatHistory::read(&transcript)), ["question 4"]);
+        // (left at once, before its pages had come: known by where it was said)
+        let mut unread = Transcript::default();
+        unread.push_said(crate::network::said_frame("u1", "question 1", &[]), 0);
+        unread.push_said(crate::network::said_frame("next", "one more", &[]), file.len() as u64);
+        unread.seed_bytes(from as u64, file.len() as u64, file[from..].as_bytes().to_vec());
+        assert_eq!(said(&ChatHistory::read(&unread)), ["question 4", "one more"]);
+        // (scrolled up: each where it was sent, and the one not taken in yet still at the end)
+        unread.seed_bytes(0, file.len() as u64, file[..from].as_bytes().to_vec());
+        assert_eq!(said(&ChatHistory::read(&unread)), ["question 1", "question 2", "question 3", "question 4", "one more"]);
     }
 
     #[test]

@@ -841,7 +841,7 @@ impl Client {
     /// One to a host that never answers.
     #[cfg(test)]
     pub(crate) fn to_nobody() -> Self {
-        Self { outgoing: mpsc::channel(1).0, pending: Pending::default(), sequence: Arc::default(), trace_from: None, lists_changes: false, wait: Duration::ZERO }
+        Self { outgoing: mpsc::channel(1).0, pending: Pending::default(), sequence: Arc::default(), trace_from: None, lists_changes: false, far: false, wait: Duration::ZERO }
     }
 
     pub(crate) fn waits(&self) -> Duration {

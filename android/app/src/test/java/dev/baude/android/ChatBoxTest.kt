@@ -53,8 +53,8 @@ class ChatBoxTest {
         Settings.load(activity)
         Queue.loadDrafts(activity.filesDir)
         FixtureConnection.up(activity, Host(id = "h1", name = "studio", user = "dev", address = "studio.example"))
-        Mesh.sessions["h1"] = listOf(Msg.Session(id = "a", title = "Beds", cwd = "/garden", state = "idle"))
-        chat = Chat("h1", "a")
+        Mesh.sessions["h1"] = listOf(Msg.Session(id = "beds", title = "Beds", cwd = "/garden", state = "idle"))
+        chat = Chat("h1", "beds") // (no other test's: its place is kept)
     }
 
     @After fun down() {

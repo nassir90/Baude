@@ -231,6 +231,7 @@ def keys(app, out, check):
 def tabs(app, out, check):
     app.click(60, 140)
     app.hand("text !")
+    time.sleep(0.3)
     check("typed in one tab", app.js("b.value"), "!")
     app.click(40, 308)
     time.sleep(3)

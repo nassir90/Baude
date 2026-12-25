@@ -110,10 +110,11 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) -> Vec<Valu
     }
     walk.shot("file-attached").await;
     let started = Instant::now();
-    let _ = chrome.eval(&send("The takings, whole")).await;
+    let words = format!("The takings, whole, {}", walk.name);
+    let _ = chrome.eval(&send(&words)).await;
     let _ = chrome.wait_for("!!document.querySelector('.attachment-chip.going')", "the file on its way").await;
     walk.shot("file-going").await;
-    let gone = chrome.wait_longer(&format!("!document.querySelector('.attachment-chip') && {} == 1", said("The takings, whole")), "the file sent", 4800).await;
+    let gone = chrome.wait_longer(&format!("!document.querySelector('.attachment-chip') && {} == 1", said(&words)), "the file sent", 4800).await;
     let took = started.elapsed();
     if walk.step("file sent", gone).await {
         let want = digest(&given);

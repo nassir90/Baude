@@ -64,6 +64,7 @@ pub fn App() -> impl IntoView {
 pub struct Shell {
     pub network: Network,
     pub revision: ReadSignal<u64>,
+    set_revision: WriteSignal<u64>,
     pub view: RwSignal<ViewState>,
 }
 
@@ -72,6 +73,11 @@ impl Shell {
     pub fn read<R>(&self, read: impl FnOnce(&AppState) -> R) -> R {
         self.revision.track();
         self.network.read(read)
+    }
+
+    /// What the network has now drawn with what's changed on the page in the same go, not at the next frame.
+    pub fn catch_up(&self) {
+        self.set_revision.set(*self.network.changes().borrow());
     }
 }
 
@@ -98,6 +104,7 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl I
     let shell = Shell {
         network,
         revision,
+        set_revision,
         view: RwSignal::new(saved_view()),
     };
     let view = shell.view;
@@ -119,6 +126,7 @@ fn Window(account: String, on_signed_out: impl Fn() + Clone + 'static) -> impl I
         }
     };
     provide_context(crate::outgoing::Outgoing::new(account, &shell));
+    crate::sidebar::attach_open(&shell);
     provide_context(shell);
     let chat_open = move || view.with(|v| v.selected_chat.is_some() || v.inbox_open);
     view! {

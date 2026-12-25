@@ -183,15 +183,30 @@ fn StatusDot(dot: Dot) -> impl IntoView {
     })
 }
 
-/// Opens a chat in the window and attaches to it, so its transcript comes and this window answers what it asks.
+/// Opens a chat in the window: the window attaches to it (attach_open).
 pub fn open_chat(item: HostItem) {
-    let shell = shell();
-    shell.view.update(|v| v.open_chat(item.clone()));
-    if let Some(client) = shell.network.client(&item.host) {
+    shell().view.update(|v| v.open_chat(item));
+}
+
+/// Keeps the window attached to its open chat, so its transcript comes and this window answers what it asks: as it's
+/// opened, or put back by a reload, and again whenever its host is reached anew (an attach was the old connection's).
+pub fn attach_open(shell: &crate::app::Shell) {
+    let shell = shell.clone();
+    let open = {
+        let shell = shell.clone();
+        Memo::new(move |_| {
+            let chat = shell.view.with(|v| v.selected_chat.clone())?;
+            let connection = shell.read(|app| app.hosts.remotes.get(&chat.host).filter(|r| r.client.is_some()).map(|r| r.connection))?;
+            Some((chat, connection))
+        })
+    };
+    Effect::new(move |_| {
+        let Some((chat, _)) = open.get() else { return };
+        let Some(client) = shell.network.client(&chat.host) else { return };
         spawn_local(async move {
-            let _ = client.attach_chat(&item.id, true).await;
+            let _ = client.attach_chat(&chat.id, true).await;
         });
-    }
+    });
 }
 
 /// The Inbox's row over Search sessions: its icon, its name, and how many things wait on you.

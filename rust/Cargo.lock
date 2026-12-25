@@ -1062,6 +1062,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "baude-children"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "baude-clears"
 version = "0.1.0"
 
@@ -1069,6 +1076,7 @@ version = "0.1.0"
 name = "baude-daemon"
 version = "0.1.0"
 dependencies = [
+ "baude-children",
  "baude-git",
  "baude-kube",
  "baude-mcp",
@@ -1956,6 +1964,7 @@ dependencies = [
  "backon",
  "base64 0.22.1",
  "baude-bundled-themes",
+ "baude-children",
  "baude-clears",
  "baude-mcp",
  "baude-notesync",
@@ -2740,6 +2749,7 @@ dependencies = [
  "base64 0.22.1",
  "baude-accounts",
  "baude-bundled-themes",
+ "baude-children",
  "baude-clears",
  "baude-glossary",
  "baude-mcp",
@@ -3085,6 +3095,7 @@ checksum = "1e0e367e4e7da84520dedcac1901e4da967309406d1e51017ae1abfb97adbd38"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
 ]
 
@@ -3869,6 +3880,7 @@ dependencies = [
  "allsorts",
  "anyhow",
  "baude-bundled-themes",
+ "baude-children",
  "baude-scene",
  "baude-theme",
  "baude-voice",
@@ -3876,6 +3888,7 @@ dependencies = [
  "client-core",
  "core-foundation",
  "core-foundation-sys",
+ "dispatch2",
  "env_logger",
  "fontdb 0.23.0",
  "futures",
@@ -10652,6 +10665,7 @@ dependencies = [
 name = "record"
 version = "0.1.0"
 dependencies = [
+ "baude-children",
  "baude-nouns",
  "baude-scene",
  "baude-theme",

@@ -42,6 +42,7 @@ struct TextViewElement {
     table_click: Option<TableClick>,
     red_words: Option<super::hooks::WordFinder>,
     links_from: Option<super::hooks::LinkFinder>,
+    names: Option<super::Names>,
     picture_lines: bool,
     list_state: Option<ListState>,
     state: Entity<TextViewState>,
@@ -56,6 +57,7 @@ impl RenderOnce for TextViewElement {
                     Some(Ok(content)) => {
                         content.node_cx.red_words = self.red_words.clone();
                         content.node_cx.links_from = self.links_from.clone().map(super::node::LinksFrom);
+                        content.node_cx.names = self.names.clone();
                         content.node_cx.picture_lines = self.picture_lines;
                         this.child(content.root_node.render_root(
                             self.list_state.clone(),
@@ -112,6 +114,7 @@ pub struct TextView {
     passages: Option<super::PassageMarks>,
     red_words: Option<super::hooks::WordFinder>,
     links_from: Option<super::hooks::LinkFinder>,
+    names: Option<super::Names>,
     picture_lines: bool,
     scrollable: bool,
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
@@ -473,6 +476,7 @@ impl TextView {
             passages: None,
             red_words: None,
             links_from: None,
+            names: None,
             picture_lines: false,
             table_click: None,
             scrollable: false,
@@ -512,6 +516,7 @@ impl TextView {
             passages: None,
             red_words: None,
             links_from: None,
+            names: None,
             picture_lines: false,
             table_click: None,
             scrollable: false,
@@ -569,6 +574,13 @@ impl TextView {
     /// Links found in its plain text by find, in place of the app's own finder (hooks::set_link_finder).
     pub fn links_from(mut self, find: impl Fn(&str) -> Vec<(std::ops::Range<usize>, String)> + Send + Sync + 'static) -> Self {
         self.links_from = Some(std::sync::Arc::new(find));
+        self
+    }
+
+    /// Names the app knows in its Markdown, by where they are in it, each drawn as a link of its own look; none are links
+    /// already.
+    pub fn names(mut self, names: Option<super::Names>) -> Self {
+        self.names = names;
         self
     }
 
@@ -754,6 +766,7 @@ impl Element for TextView {
                 table_click: self.table_click.clone(),
                 red_words: self.red_words.clone(),
                 links_from: self.links_from.clone(),
+                names: self.names.clone(),
                 picture_lines: self.picture_lines,
                 list_state: if self.scrollable {
                     Some(list_state.clone())
@@ -830,6 +843,8 @@ impl Element for TextView {
         GlobalState::global_mut(cx).text_view_state_stack.pop();
 
         if is_selectable {
+            // (what's in sight of it: a press over lines a box has scrolled past isn't on them)
+            let seen = bounds.intersect(&window.content_mask().bounds);
             let is_selecting = self.state.read(cx).is_selecting;
             let has_selection = self.state.read(cx).has_selection();
 
@@ -837,7 +852,7 @@ impl Element for TextView {
                 let state = self.state.clone();
                 move |event: &MouseDownEvent, phase, _, cx| {
                     // (another button's leaves what's selected: a menu may copy it)
-                    if event.button != gpui::MouseButton::Left || !bounds.contains(&event.position) || !phase.bubble() {
+                    if event.button != gpui::MouseButton::Left || !seen.contains(&event.position) || !phase.bubble() {
                         return;
                     }
 
@@ -885,7 +900,7 @@ impl Element for TextView {
                 window.on_mouse_event({
                     let state = self.state.clone();
                     move |event: &MouseDownEvent, _, _, cx| {
-                        if event.button != gpui::MouseButton::Left || bounds.contains(&event.position) {
+                        if event.button != gpui::MouseButton::Left || seen.contains(&event.position) {
                             return;
                         }
 

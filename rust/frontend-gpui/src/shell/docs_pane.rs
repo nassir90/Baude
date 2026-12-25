@@ -132,6 +132,9 @@ pub struct DocsPane {
     focus: FocusHandle,
 }
 
+/// How often pages an app before left unsaved are looked for as a pane's made, a second apart.
+const LEFT_TRIES: u32 = 5;
+
 /// Panes whose window's closed, with something in them their host hasn't taken yet.
 #[derive(Default)]
 struct Closed(Vec<gpui::Entity<DocsPane>>);
@@ -173,12 +176,7 @@ impl DocsPane {
         cx: &mut Context<Self>,
     ) -> Self {
         let mut pane = Self::of(DocsView::new(), client_core::docs::fresh(), network, runtime, cx);
-        // (what an app before quit with unsaved)
-        let pages = client_core::unsaved_pages::take(pane.keeper);
-        if !pages.is_empty() {
-            pane.core.resume(pages, Instant::now());
-            pane.arm(cx);
-        }
+        pane.take_left(LEFT_TRIES, cx);
         // (its window closed, the app still running: what isn't saved yet is till it is)
         cx.on_release(|pane, cx| {
             let core = std::mem::take(&mut pane.core);
@@ -195,6 +193,23 @@ impl DocsPane {
         })
         .detach();
         pane
+    }
+
+    /// What an app before left unsaved, saved here. Asked for again a few times while there's any, as one that's only
+    /// just over can look as if it still runs (unsaved_pages::lock).
+    fn take_left(&mut self, tries: u32, cx: &mut Context<Self>) {
+        let pages = client_core::unsaved_pages::take(self.keeper);
+        if !pages.is_empty() {
+            self.core.resume(pages, Instant::now());
+            self.arm(cx);
+        }
+        if tries > 1 && client_core::unsaved_pages::any() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let _ = this.update(cx, |pane, cx| pane.take_left(tries - 1, cx));
+            })
+            .detach();
+        }
     }
 
     fn of(
@@ -1264,6 +1279,8 @@ mod tests {
     /// the next run meanwhile; one with nothing is just gone.
     #[gpui::test]
     fn whats_unsaved_outlasts_its_window(cx: &mut gpui::TestAppContext) {
+        // (hosts' answers wake the pane from the network's threads)
+        cx.executor().allow_parking();
         let home = tempfile::tempdir().unwrap();
         // (the file the unsaved are kept in: here, never the person's)
         unsafe { std::env::set_var("XDG_STATE_HOME", home.path()) };
@@ -1288,11 +1305,16 @@ mod tests {
             });
             cx.update(|_| drop(pane));
             cx.run_until_parked();
-            cx.update(|cx| {
-                let closed = cx.default_global::<Closed>().0.clone();
-                assert_eq!(closed.len(), stays);
-                assert!(closed.iter().all(|pane| pane.read(cx).save_task.is_some()), "tried again");
-            });
+            let closed = cx.update(|cx| cx.default_global::<Closed>().0.clone());
+            assert_eq!(closed.len(), stays);
+            // (the host's answer, that it isn't there, is on its way from a thread of its own)
+            let over = Instant::now() + Duration::from_secs(20);
+            while !cx.update(|cx| closed.iter().all(|pane| pane.read(cx).save_task.is_some())) {
+                assert!(Instant::now() < over, "tried again");
+                std::thread::sleep(Duration::from_millis(5));
+                cx.run_until_parked();
+            }
+            drop(closed);
             assert_eq!(kept().contains("a typed"), stays == 1);
             // (saved: let go of, and out of the file)
             if let Some(pane) = cx.update(|cx| cx.default_global::<Closed>().0.first().cloned()) {

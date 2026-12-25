@@ -1,0 +1,7 @@
+{
+ "id": "770-html-looks",
+ "rows": [],
+ "feature": "HTML's bold, italic, struck, code and link tags look as Markdown's own do in a reply",
+ "check": "Have a reply say, on one line: a <b><i>both</i></b>, <b>bold with <code>code</code></b>, <s>struck</s> and <a href=\"https://example.org\">a <b>bold</b> link</a>. Then the same inside <p>…</p>. Each word has every look its tags give it, no tag is seen, and the link opens. A <b> that's never closed changes nothing. With Signal on, and a name it knows in the reply, it reads the same.",
+ "gpui": "tests gpui_kit::text::format::markdown looks_inside_looks"
+}

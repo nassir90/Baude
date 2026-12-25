@@ -32,10 +32,12 @@ pub enum Said {
         failed: bool,
         id: Option<String>,
     },
-    /// Where it was compacted, and the summary written, once read.
+    /// Where it was compacted (what its line says; empty: only its summary's here), and the summary written, once read,
+    /// without the list of the tools used before it (tools).
     Compact {
         text: String,
         summary: Option<String>,
+        tools: Vec<String>,
         id: Option<String>,
     },
 }
@@ -48,6 +50,14 @@ impl Said {
             | Said::Start { text, .. }
             | Said::Note { text, .. }
             | Said::Compact { text, .. } => text,
+        }
+    }
+
+    /// The words a passage selected in it is from: a compaction's are its summary's, not its line's.
+    pub fn passages(&self) -> &str {
+        match self {
+            Said::Compact { summary: Some(summary), .. } => summary,
+            said => said.text(),
         }
     }
 
@@ -193,6 +203,15 @@ fn text_of(content: Option<&MessageContent>) -> String {
             .filter(|t| !t.trim().is_empty() && !baude_wire::is_image_scale_note(t))
             .collect::<Vec<_>>()
             .join("\n\n"),
+        _ => String::new(),
+    }
+}
+
+/// What's written, whole (a summary's: its reminders read by history::summary_tools).
+fn raw_text(content: Option<&MessageContent>) -> String {
+    match content {
+        Some(MessageContent::Text(s)) => s.clone(),
+        Some(MessageContent::Blocks(blocks)) => blocks.iter().filter(|b| b.kind == "text").filter_map(|b| b.text.as_deref()).collect::<Vec<_>>().join("\n\n"),
         _ => String::new(),
     }
 }
@@ -388,20 +407,19 @@ impl Reader {
                 self.items.push(Said::Compact {
                     text: compact_text(&meta),
                     summary: None,
+                    tools: Vec::new(),
                     id: uuid,
                 });
                 continue;
             }
             let msg = d.message;
-            if d.is_compact_summary == Some(true) {
-                if let Some(Said::Compact { summary, .. }) = self
-                    .items
-                    .iter_mut()
-                    .rev()
-                    .find(|i| matches!(i, Said::Compact { .. }))
-                    && summary.is_none()
-                {
-                    *summary = Some(text_of(msg.as_ref().and_then(|m| m.content.as_ref())));
+            if d.is_compact_summary == Some(true) && d.is_sidechain != Some(true) {
+                let (said, used) = crate::history::summary_tools(&raw_text(msg.as_ref().and_then(|m| m.content.as_ref())));
+                let mark = self.items.iter_mut().rev().find(|i| matches!(i, Said::Compact { .. }));
+                match mark {
+                    Some(Said::Compact { summary: summary @ None, tools, .. }) => (*summary, *tools) = (Some(said), used),
+                    // (where it happened isn't in it: alone)
+                    _ => self.items.push(Said::Compact { text: String::new(), summary: Some(said), tools: used, id: uuid }),
                 }
                 continue;
             }
@@ -476,6 +494,7 @@ pub fn chat_text(path: &Path, title: &str, cwd: &str) -> String {
             Said::Assistant { text, .. } => format!("**Claude:**\n\n{text}"),
             Said::Note { .. } => continue,
             Said::Compact { text, summary, .. } => match summary {
+                Some(s) if text.is_empty() => format!("**Summary of the earlier conversation:**\n\n{s}"),
                 Some(s) if !s.is_empty() => {
                     format!("*{text}*\n\n**Summary of the earlier conversation:**\n\n{s}")
                 }
@@ -985,6 +1004,39 @@ mod tests {
         );
         r.take([r#"{"type":"last-prompt","rewound":true,"leafUuid":"a3"}"#].into_iter());
         assert_eq!(r.items.len(), 2);
+    }
+
+    #[test]
+    fn a_compactions_summary_is_kept_under_its_mark_and_alone_without_one() {
+        let summary = |uuid: &str, words: &str| {
+            format!(r#"{{"type":"user","uuid":"{uuid}","isCompactSummary":true,"message":{{"content":"{words}"}}}}"#)
+        };
+        let mark = r#"{"type":"system","subtype":"compact_boundary","uuid":"c1","compactMetadata":{"trigger":"auto","preTokens":167000,"postTokens":18000}}"#;
+        let (first, second) = (summary("s1", "We painted the shed."), summary("s2", "We planted the beans."));
+        let mut r = Reader::default();
+        // (a subagent's own, in the same file: not this chat's)
+        let aside = summary("s0", "Counted the pots.").replacen('{', r#"{"isSidechain":true,"#, 1);
+        r.take([aside.as_str(), mark, first.as_str(), second.as_str()].into_iter());
+        assert_eq!(r.items.len(), 2);
+        let Said::Compact { text, summary: Some(said), id, .. } = &r.items[0] else { panic!("expected a compaction") };
+        assert!(text.contains("167k") && !text.contains("shed"), "{text}");
+        assert_eq!((said.as_str(), id.as_deref()), ("We painted the shed.", Some("c1")));
+        assert_eq!(r.items[0].passages(), "We painted the shed.");
+        // (a second summary with no mark of its own: never in place of the first's)
+        assert!(matches!(&r.items[1], Said::Compact { text, summary: Some(said), .. } if text.is_empty() && said == "We planted the beans."));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_lone_summary_is_copied_as_one_without_its_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("chat.jsonl");
+        let lines = [
+            r#"{"type":"user","uuid":"s1","isCompactSummary":true,"message":{"content":"We painted the shed.\n<system-reminder><tools-used-before-summary>Bash, Read</tools-used-before-summary></system-reminder>"}}"#,
+            r#"{"type":"user","uuid":"u1","message":{"content":"And the fence?"}}"#,
+        ];
+        std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+        assert_eq!(chat_text(&path, "Garden", "/sample"), "# Garden\n\n/sample\n\n**Summary of the earlier conversation:**\n\nWe painted the shed.\n\n**You:**\n\nAnd the fence?");
     }
 
     #[cfg(not(target_arch = "wasm32"))]

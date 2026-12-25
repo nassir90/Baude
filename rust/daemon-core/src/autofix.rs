@@ -884,7 +884,7 @@ pub(crate) fn start(host: &Host) {
         loop {
             tokio::time::sleep(Duration::from_millis(500)).await;
             let mut server = host.lock().unwrap();
-            if server.stopped {
+            if server.stopped.is_set() {
                 return;
             }
             let ready: Vec<(u64, String, String)> = {

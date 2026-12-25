@@ -629,7 +629,7 @@ pub(crate) fn handle(server: &mut Server, conn: u64, request: &Request) -> Outgo
             Ok(change) => {
                 crate::policy::hold(server);
                 server.dirty = true;
-                server.info_dirty = true;
+                server.info_dirty.set();
                 Some(change)
             }
             Err(Refused::Needs(level)) => return denied(server, req, level).into(),

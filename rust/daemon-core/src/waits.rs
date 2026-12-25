@@ -224,7 +224,7 @@ fn answer_wait(sid: &str, mut w: WaitOn, mut resumed: bool, mut watch: Arc<Subsc
         let Some(host) = HOST.lock().unwrap().as_ref().and_then(Weak::upgrade) else { return done() };
         let mut server = host.lock().unwrap();
         // (the host stopping (which ended the turn it followed: kept for its next start), or the chat gone, archived, or going)
-        if server.stopped
+        if server.stopped.is_set()
             || server
                 .sessions
                 .get(sid)

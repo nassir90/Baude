@@ -811,7 +811,7 @@ fn given_id(s: &Option<String>) -> Option<&str> {
 
 /// (not under the lock) A remote Bot's Home.md fetched before a chat's agent is started for msg, for its child (or
 /// its sub-Bot) to be told it: an input or a held message sent, or a chat started with
-/// a prompt under a Bot elsewhere (start's prefetched_memory: kept for conn's start, Server.prefetched).
+/// a prompt under a Bot elsewhere (start's prefetched_memory: kept for conn's start, Server.ahead).
 pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, request: &Request) {
     if let Request::Start(start) = request {
         if start.ephemeral == Some(true) || start.prompt.as_deref().is_none_or(|p| p.trim().is_empty()) {
@@ -836,7 +836,7 @@ pub(crate) async fn prefetch(host: &crate::server::Host, conn: u64, request: &Re
         };
         let text = remote_memory(&socket, &bot).await;
         if !text.is_empty() {
-            host.lock().unwrap().prefetched = Some((conn, text));
+            host.fixed.ahead.remember(conn, text);
         }
         return;
     }

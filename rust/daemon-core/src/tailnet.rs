@@ -136,7 +136,7 @@ pub(crate) async fn listen(host: Weak<ServerLock>, member: String) {
             task = listener.map(|l| tokio::spawn(accept(Arc::downgrade(&host), l)));
         }
         tokio::time::sleep(LOOK).await;
-        if host.upgrade().is_none_or(|h| h.lock().unwrap().stopped) {
+        if host.upgrade().is_none_or(|h| h.fixed.stopped.is_set()) {
             if let Some(task) = task.take() {
                 task.abort();
             }
@@ -289,7 +289,7 @@ fn invited(server: &mut Server, meet: &Meet, invite: &Invited) -> Result<String,
     server.operators.invited(&invite.id, &said, &invite.proof).ok_or_else(no)?;
     let known = server.mesh.pinned(&meet.meet).is_none_or(|had| had == key);
     let card = invite.host.operator.as_ref().is_some_and(|card| crate::operators::checks(card, &meet.meet, &key));
-    (known && card && !server.mesh.isolated && !server.stopped).then_some(key).ok_or_else(no)
+    (known && card && !server.mesh.isolated && !server.stopped.is_set()).then_some(key).ok_or_else(no)
 }
 
 /// The one who used an invitation has proved the key's theirs: known here from now on, with the level it gives.
@@ -302,7 +302,7 @@ fn admitted(server: &mut Server, invite: &Invited) -> Result<(), String> {
         server.access.invited(&operator, level, by)?;
     }
     server.dirty = true;
-    server.info_dirty = true;
+    server.info_dirty.set();
     Ok(())
 }
 
@@ -372,10 +372,7 @@ async fn dial_with(
     let (read, mut write) = stream.into_split();
     let mut read = BufReader::new(read);
     let nonce = new_id();
-    let (own, hello) = {
-        let server = host.lock().unwrap();
-        (server.id().to_owned(), server.hello())
-    };
+    let (own, hello) = (host.fixed.id.clone(), host.lock().unwrap().hello());
     let invite = code.and_then(|code| {
         let said = invite_said(member, &own, hello.key.as_deref()?, &nonce);
         Some(Invited { id: code.invite.clone(), proof: crate::operators::invite_proof(&code.secret, &said)?, host: hello })

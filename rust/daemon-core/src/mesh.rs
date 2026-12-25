@@ -606,7 +606,7 @@ impl Mesh {
             return Err(format!("unlinked on {}", server.name()));
         }
         self.pinned(member)
-            .filter(|_| !self.isolated && !server.stopped)
+            .filter(|_| !self.isolated && !server.stopped.is_set())
             .map(str::to_owned)
             .ok_or_else(|| format!("not known on {} yet", server.name()))
     }
@@ -631,7 +631,7 @@ impl Mesh {
                 return;
             };
             let mut server = host.lock().unwrap();
-            if server.stopped {
+            if server.stopped.is_set() {
                 return;
             }
             let Some(change) = change else {
@@ -750,7 +750,7 @@ impl Mesh {
             }
         }
         if old || server.mesh.records.len() != known {
-            server.info_dirty = true;
+            server.info_dirty.set();
             Self::changed(server);
         }
     }
@@ -790,7 +790,7 @@ impl Mesh {
 
     pub fn discover(host: &Host) {
         let mut server = host.lock().unwrap();
-        if server.stopped || server.mesh.isolated {
+        if server.stopped.is_set() || server.mesh.isolated {
             return;
         }
         let local = server.id().to_owned();
@@ -835,7 +835,7 @@ impl Mesh {
             out.direct = true;
             out.state = "waiting";
             server.mesh.configured.insert(token, out);
-            server.info_dirty = true;
+            server.info_dirty.set();
             Self::changed(&mut server);
             let host = host.clone();
             let delay = if member > local { 5 } else { 0 };
@@ -1342,7 +1342,7 @@ impl Mesh {
         let Some(card) = &hello.operator else { return };
         let Some(key) = server.mesh.pinned(&hello.id).map(str::to_owned) else { return };
         if server.operators.take(&hello.id, &key, card) {
-            server.info_dirty = true;
+            server.info_dirty.set();
             server.dirty = true;
         }
     }
@@ -1493,7 +1493,7 @@ impl Mesh {
             link.out.first(line.clone());
         }
         mesh.expire(&local);
-        server.info_dirty = true;
+        server.info_dirty.set();
     }
 
     /// link, unlink, activate and deactivate: what they change, answered.
@@ -1545,7 +1545,7 @@ impl Mesh {
                     return crate::server::failed(req, issue.to_string()).into();
                 }
                 tokio::spawn(Self::dial(host.clone(), token));
-                server.info_dirty = true;
+                server.info_dirty.set();
                 Self::changed(&mut server);
             }
             return wire::Linking { req, r#where: given_where, ..Default::default() }.into();
@@ -1721,7 +1721,7 @@ impl Mesh {
         'tries: loop {
             let (places, direct, active, wake, anew, member) = {
                 let mut server = host.lock().unwrap();
-                if server.stopped {
+                if server.stopped.is_set() {
                     return;
                 }
                 let mesh = &mut server.mesh;
@@ -1734,7 +1734,7 @@ impl Mesh {
                 let out = &mesh.configured[&token];
                 if direct && out.id.as_deref().filter(|m| crate::state::is_id(m)).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
                     mesh.configured.remove(&token);
-                    server.info_dirty = true;
+                    server.info_dirty.set();
                     Self::changed(&mut server);
                     return;
                 }
@@ -1872,7 +1872,7 @@ impl Mesh {
                 eprintln!("mesh: no link straight to {name}: {refusal}");
                 server.mesh.refused.insert(member.to_owned());
                 server.mesh.configured.remove(&token);
-                server.info_dirty = true;
+                server.info_dirty.set();
                 Self::changed(&mut server);
                 return;
             }
@@ -1934,7 +1934,7 @@ impl Mesh {
                     out.backoff.failed(net, steps, BTreeMap::new())
                 };
                 if news {
-                    server.info_dirty = true;
+                    server.info_dirty.set();
                     Self::changed(&mut server);
                 }
                 wait
@@ -2114,7 +2114,7 @@ impl Mesh {
         let token = {
             let mut server = host.lock().unwrap();
             let id = peer.id.as_str();
-            if server.stopped || server.mesh.inactive.contains(id) {
+            if server.stopped.is_set() || server.mesh.inactive.contains(id) {
                 return;
             }
             let token = server.token();
@@ -2351,7 +2351,7 @@ impl Mesh {
                 }
             }
             server.mesh.expire(&local);
-            server.info_dirty = true;
+            server.info_dirty.set();
             Self::changed(server);
         }
     }
@@ -2458,7 +2458,7 @@ impl Mesh {
                 if let (Some(card), Some(key)) = (card, mesh.pinned(&origin.member).map(str::to_owned))
                     && server.operators.take(&origin.member, &key, &card)
                 {
-                    server.info_dirty = true;
+                    server.info_dirty.set();
                     server.dirty = true;
                 }
                 origin.operator = server.operators.of_member(&origin.member).map(str::to_owned);

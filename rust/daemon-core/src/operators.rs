@@ -440,7 +440,7 @@ fn take_own(server: &mut Server, card: wire::OperatorCard) -> Result<(), String>
 pub(crate) fn changed(server: &mut Server) {
     server.access.owner = server.operators.own().map(str::to_owned);
     crate::policy::hold(server);
-    server.info_dirty = true;
+    server.info_dirty.set();
     server.dirty = true;
     crate::mesh::Mesh::publish(server);
 }

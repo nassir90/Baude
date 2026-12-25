@@ -1,0 +1,7 @@
+{
+  "id": "618-terminals-without-the-lock",
+  "rows": [],
+  "feature": "A terminal doesn't wait for the host's other work",
+  "check": "Given a host with many chats and agents at work, when an app on the same machine opens a terminal and types in it, then what's typed and what its program writes come at once, whatever the chats are doing. And given the terminal open in two places, then both show the same, one of them closed leaves it running in the other, and a closed terminal is gone from the list.",
+  "gpui": ""
+}

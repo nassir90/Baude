@@ -40,6 +40,7 @@ mod endpoints;
 mod filelines;
 mod fileuri;
 pub mod fixes;
+mod flag;
 mod forms;
 mod given;
 mod gitread;

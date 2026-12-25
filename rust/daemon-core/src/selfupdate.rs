@@ -300,7 +300,7 @@ pub(crate) fn restart_when_free(
         server.setup.restart_to = to;
     }
     server.request_restart();
-    server.info_dirty = true;
+    server.info_dirty.set();
     restart_state(server)
 }
 
@@ -319,7 +319,7 @@ pub(crate) fn drop_restart(server: &mut Server, by: &'static str) {
     } else if by == "update" {
         server.setup.restart_to = None;
     }
-    server.info_dirty = true;
+    server.info_dirty.set();
 }
 
 /// info's restart: the restart kept, or None. by: a head's while one's asked for it, else its updater's.
@@ -506,7 +506,7 @@ pub(crate) fn updater(host: &Host, asked: bool, follow: bool) {
             let Some(host) = weak.upgrade() else { return };
             let (started, root) = {
                 let server = host.lock().unwrap();
-                if server.stopped {
+                if server.stopped.is_set() {
                     return;
                 }
                 (started(&server), root(&server))
@@ -616,7 +616,7 @@ fn running(server: &Server) -> Vec<wire::Running> {
 fn set_update(server: &mut Server, update: Option<wire::Update>) {
     if server.setup.update != update {
         server.setup.update = update;
-        server.info_dirty = true;
+        server.info_dirty.set();
     }
 }
 

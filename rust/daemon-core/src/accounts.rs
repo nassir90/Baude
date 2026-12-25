@@ -2185,7 +2185,7 @@ pub(crate) fn claude_message(
         (Some("_agy_models"), _) => {
             // (a chat's agy said its account's models: antigravity.rs's catalog)
             if crate::antigravity::model_update(said.choices.clone(), said.profile.as_deref().unwrap_or_default()) {
-                server.info_dirty = true;
+                server.info_dirty.set();
             }
             return true;
         }

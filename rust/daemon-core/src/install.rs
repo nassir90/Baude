@@ -245,6 +245,13 @@ pub(crate) fn put(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(&tmp, to)
 }
 
+/// A file that's been tried moved into place: the same file, so macOS has it checked already (baude_children::checked),
+/// where a copy would be looked through again as the daemon restarts onto it.
+pub(crate) fn place(from: &Path, to: &Path) -> io::Result<()> {
+    crate::platform::set_mode(from, 0o755)?;
+    fs::rename(from, to).or_else(|_| put(from, to))
+}
+
 /// `baude-daemon install [--follow checkout|site] [--version-code N] [--checkout DIR] [--force]`: what it did, said
 /// line by line. --version-code: the site's version code of this binary (what the feed that listed it said), for
 /// updates to compare with; without it, following the site, the one install.json had for it, else 0 (the feed's

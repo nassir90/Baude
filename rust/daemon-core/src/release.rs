@@ -131,10 +131,10 @@ fn fetch(found: &Found, folder: &Path) -> Fetched {
         }
     }
     let bin = format!("baude-daemon{}", std::env::consts::EXE_SUFFIX);
-    match baude_sitefeed::find(&dir, &bin) {
-        Some(exe) if runs(&exe) && serves(&exe) => Fetched::Ready(exe),
-        _ => Fetched::Broken,
-    }
+    let Some(exe) = baude_sitefeed::find(&dir, &bin) else { return Fetched::Broken };
+    // (first: on a busy Mac this can take longer than it's given to run, and a good version was taken for a broken one)
+    baude_children::checked(&exe);
+    if runs(&exe) && serves(&exe) { Fetched::Ready(exe) } else { Fetched::Broken }
 }
 
 /// Does it serve: `serve` in a sandbox (its own HOME, XDG folders, state and socket/pipe, no ssh) listening
@@ -441,7 +441,7 @@ fn look() -> (Option<String>, Option<&'static str>) {
         baude_sitefeed::note(false);
         return (None, None);
     }
-    if install::put(&exe, &to).is_err() {
+    if install::place(&exe, &to).is_err() {
         baude_sitefeed::note(false);
         return (None, None);
     }

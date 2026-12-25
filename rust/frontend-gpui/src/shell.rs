@@ -4868,6 +4868,7 @@ impl Shell {
         REBUILT.with(|_| ());
         let me = cx.entity_id();
         cx.spawn_in(window, async move |weak, cx| {
+            let mut checked = None;
             loop {
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 if WATCHER.with(|w| {
@@ -4881,7 +4882,21 @@ impl Shell {
                     continue;
                 }
                 let now = cx.background_executor().spawn(async { client_core::restart::program_stamp() }).await;
-                let settled = REBUILT.with_borrow_mut(|r| r.seen(now));
+                let mut settled = REBUILT.with_borrow_mut(|r| r.seen(now));
+                // (checked by the system while the app's still up, whether it restarts by itself or is asked to; a build
+                // since is looked at anew)
+                if settled && checked != now {
+                    checked = now;
+                    settled = cx
+                        .background_executor()
+                        .spawn(async move {
+                            if let Some(program) = client_core::restart::program_path() {
+                                baude_children::checked(&program);
+                            }
+                            client_core::restart::program_stamp() == now
+                        })
+                        .await;
+                }
                 // (asked outside any window's update, as it looks into each; not now: again on the next tick)
                 let clear = settled && gpui::AsyncApp::update(cx, app_update::may_restart);
                 let Ok(failed) = weak.update_in(cx, |this, window, cx| {

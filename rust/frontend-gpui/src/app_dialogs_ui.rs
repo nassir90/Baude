@@ -30,6 +30,8 @@ pub trait AppDialogsHost: ResourcesHost {
     fn ad_restart_close(&mut self, cx: &mut Context<Self>);
     /// What's shown of hosts' restarts now, which are asked where they stand while it is (watch_restarts).
     fn ad_restarts_shown(&self) -> RestartsShown;
+    /// The restart of the host at key asked for: a pause this window keeps with no dialog open (a See Thread's) goes.
+    fn ad_unpause(&mut self, _key: &str) {}
     /// The watch_restarts going on now: one at a time, each opened taking the last's place.
     fn ad_restarts_watch(&mut self) -> &mut u64;
     /// Whether the window opens chats: See Thread on the dialog's rows.
@@ -378,14 +380,27 @@ fn blocker_row<H: AppDialogsHost>(i: usize, b: restart_status::Blocker, key: &st
         .into_any_element()
 }
 
+/// The name of the host at key, said where there's more than one.
+fn named<H: AppDialogsHost>(this: &H, key: &str) -> Option<String> {
+    this.res_network().read(|app| {
+        let remotes = &app.hosts.remotes;
+        (remotes.len() > 1).then(|| remotes.get(key).and_then(|r| r.label()).unwrap_or(key).to_owned())
+    })
+}
+
+/// What's said of the host at key, after its name where there's more than one.
+pub fn on_host<H: AppDialogsHost>(this: &H, key: &str, said: String) -> String {
+    match named(this, key) {
+        Some(host) => say("hosts.restart_on", &[("host", host.into()), ("said", said.into())]),
+        None => said,
+    }
+}
+
 /// The host at key asked to restart, now or once nothing's running: what it does said in a toast (what it waits for,
 /// with its Details), or why it won't. A busy one on older code, which keeps no restart, is asked again till it's idle.
 pub fn restart_host<H: AppDialogsHost>(this: &mut H, key: &str, now: bool, cx: &mut Context<H>) {
-    // (named where there's more than one)
-    let host = this.res_network().read(|app| {
-        let remotes = &app.hosts.remotes;
-        (remotes.len() > 1).then(|| remotes.get(key).and_then(|r| r.label()).unwrap_or(key).to_owned())
-    });
+    this.ad_unpause(key);
+    let host = named(this, key);
     let key = key.to_owned();
     cx.spawn(async move |weak, cx| {
         let mut said = false;
@@ -405,11 +420,7 @@ pub fn restart_host<H: AppDialogsHost>(this: &mut H, key: &str, now: bool, cx: &
                         Ok(took) => (took.said(host.as_deref()), matches!(took, restart::Took::Kept(_)).then(|| key.clone())),
                         Err(why) => {
                             let failed = say("hosts.restart_failed", &[("why", why.as_str().into())]);
-                            let failed = match &host {
-                                Some(host) => say("hosts.restart_on", &[("host", host.as_str().into()), ("said", failed.into())]),
-                                None => failed,
-                            };
-                            (failed, None)
+                            (on_host(this, &key, failed), None)
                         }
                     };
                     this.ad_toast(text, waits, 10, cx);

@@ -89,7 +89,7 @@ fn most(all: &[Held], of: impl Fn(&Held) -> Duration) -> (f64, f64, f64) {
 impl Shell {
     pub(super) fn switch_chats(rounds: usize, scene: &[String], window: AnyWindowHandle, cx: &mut Context<Self>) {
         let after = super::cycle_probe::after(scene);
-        super::cycle_probe::stay_awake();
+        frontend_gpui::snapshot::stay_awake();
         cx.spawn(async move |weak, cx| {
             // (the hosts' listings in)
             let mut watch = Watch { since: Instant::now(), held: Vec::new() };

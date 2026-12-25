@@ -591,7 +591,7 @@ impl Record {
             Ran::Made(made, said) => {
                 self.meta.actions += 1;
                 self.meta.undone = false;
-                let label = format!("Made {}", made.full_name());
+                let label = say("record.made", &[("name", made.full_name().into())]);
                 let id = made.id.clone();
                 if here {
                     self.store.notebooks.insert(0, made);

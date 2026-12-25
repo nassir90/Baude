@@ -99,6 +99,26 @@ impl Model {
         !self.hidden.get() && !self.unseen.get() && !self.covered.get()
     }
 
+    /// Covered or not as things now are, the page and its picture put so if that's changed.
+    fn cover(&self) {
+        let on = self.over.get() || self.menu.get();
+        if self.covered.replace(on) == on {
+            return;
+        }
+        if on {
+            self.freeze();
+            return;
+        }
+        // (its own dialog's picture, if one's up, is its own to let go of)
+        if self.dialog.borrow().is_none() {
+            self.frozen.borrow_mut().take();
+        }
+        if let Some(view) = self.current().and_then(|t| t.web.view()) {
+            let _ = view.set_visible(self.shows());
+        }
+        self.refresh();
+    }
+
     /// Covered: the tab in front's picture taken (asked for while it's still in sight), then the page put out of
     /// sight, the picture shown in its place once it's in; a picture come back for a tab no longer in front, or once
     /// uncovered, let go of.
@@ -158,6 +178,9 @@ pub struct Model {
     /// a native page is above everything the window draws, so it's put out of sight and a picture of it shown in its
     /// place till nothing's over it.
     covered: Cell<bool>,
+    /// What covers it: something of its window's (EmissionView::covered), or a menu of its bar's.
+    over: Cell<bool>,
+    menu: Cell<bool>,
     clicked: Rc<Cell<bool>>,
     listener: RefCell<Option<gpui::Task<()>>>,
     controller: RefCell<std::rc::Weak<Control<Model>>>,
@@ -616,6 +639,8 @@ impl Model {
             hosted,
             hidden: Cell::new(false),
             covered: Cell::new(false),
+            over: Cell::new(false),
+            menu: Cell::new(false),
             unseen: Cell::new(false),
             clicked: Rc::default(),
             listener: RefCell::default(),
@@ -885,7 +910,17 @@ impl Model {
                     }
                     wry::NewWindowResponse::Deny
                 });
-            let completed = move |url: String, path: Option<std::path::PathBuf>, ok: bool| {
+            // (where each download under way was put, by its address: WebKit doesn't say once it's done, so on a Mac
+            // nothing was ever said of one)
+            let going: Rc<RefCell<Vec<(String, PathBuf)>>> = Rc::default();
+            #[cfg(not(target_os = "linux"))]
+            let put = Rc::clone(&going);
+            let completed = move |url: String, path: Option<PathBuf>, ok: bool| {
+                let kept = {
+                    let mut going = going.borrow_mut();
+                    going.iter().position(|(u, _)| *u == url).map(|at| going.remove(at).1)
+                };
+                let path = path.or(kept);
                 // (failed with nowhere to show for it: said, by the name its address gives)
                 if let (Some(m), None, false) = (me2.upgrade(), &path, ok) {
                     let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("download").to_string();
@@ -918,6 +953,7 @@ impl Model {
                         url.rsplit('/').next().unwrap_or("download").to_string()
                     });
                     *path = download_path(&name);
+                    put.borrow_mut().push((url, path.clone()));
                     true
                 })
                 .with_download_completed_handler(completed);
@@ -1657,8 +1693,9 @@ impl Render for EmissionView {
         let pick = cx.entity().downgrade();
         let visible = owner.clone();
         let show_menu = move |open: bool| {
-            if let Some(m) = visible.upgrade() && let Some(view) = m.current().and_then(|t| t.web.view()) {
-                let _ = view.set_visible(!open && m.shows());
+            if let Some(m) = visible.upgrade() {
+                m.menu.set(open);
+                m.cover();
             }
         };
         let show_nodes = show_menu.clone();
@@ -2204,22 +2241,8 @@ impl EmissionView {
     /// Baude's Browser page left the native page drawn over them, and a sliver of it over the note). Covered: a
     /// picture of the page in its place, the page out of sight; uncovered: the page itself again.
     pub fn covered(&self, on: bool) {
-        let model = &self.model;
-        if model.covered.replace(on) == on {
-            return;
-        }
-        if on {
-            model.freeze();
-            return;
-        }
-        // (its own dialog's picture, if one's up, is its own to let go of)
-        if model.dialog.borrow().is_none() {
-            model.frozen.borrow_mut().take();
-        }
-        if let Some(view) = model.current().and_then(|t| t.web.view()) {
-            let _ = view.set_visible(model.shows());
-        }
-        model.refresh();
+        self.model.over.set(on);
+        self.model.cover();
     }
 
     /// Keep a window closing distinct from an idle timeout in the Bot's next reply.

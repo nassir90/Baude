@@ -65,7 +65,7 @@ abstract class RestartMockups(private val theme: String) {
         val c = FixtureConnection.up(activity, Host(id = "h1", name = "lab-mac", user = "dev", address = "lab-mac")) {
             sent.add(it.toString())
             if (it.optString("op") == "restart_status") status(paused) else null }
-        c.info = Msg.Info(id = "h1", name = "lab-mac", home = "/home/dev", restart = Msg.RestartState(by = "head",
+        c.info = Msg.Info(id = "h1", name = "lab-mac", commit = "0a1b2c3d4", home = "/home/dev", restart = Msg.RestartState(by = "head",
             paused = paused, blockers = listOf(
                 Msg.RestartBlocker(kind = "chat", session = "s1", name = "Refactor settings", what = "npm test -- --watch=false"),
                 Msg.RestartBlocker(kind = "task", session = "s2", task = "t1", run = "r1", name = "Nightly deploy", what = "a task's run"),

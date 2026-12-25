@@ -215,13 +215,6 @@ fun MeshScreen(back: () -> Unit, open: ((String, String) -> Unit)? = null, tool:
             dismissButton = { Button(Wording.Common.cancel) { removing = null } })
     }
     blockers.firstOrNull()?.let { host ->
-        RestartBlockers(host, done = { blockers.remove(host) }, see = if (open == null || tool == null) null else { b ->
-            when (b.kind) {
-                "terminal" -> { Terms.wanted[host] = b.terminal.orEmpty(); tool("terminal", host) }
-                "task" -> { TaskLinks.pending = listOf(host, b.session.orEmpty(), b.task.orEmpty(), b.run.orEmpty());
-                    open(host, b.session.orEmpty()) }
-                else -> open(b.host?.ifBlank { null } ?: host, b.session.orEmpty())
-            }
-        })
+        RestartBlockers(host, done = { blockers.remove(host) }, see = if (open == null || tool == null) null else { b -> seeBlocker(host, b, open, tool) })
     }
 }

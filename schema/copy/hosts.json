@@ -16,7 +16,6 @@
     "restart_on": "{$host}: {$said}",
     "restart_paused": "Daemon restart paused",
     "restart_details": "Details",
-    "restart_blockers": "Waiting For",
     "restart_nothing": "Nothing running",
     "force_restart": "Force Restart",
     "restart_heading": "Restart {$host}",

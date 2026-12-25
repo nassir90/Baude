@@ -565,7 +565,6 @@
         "hosts.restart_paused",
         "hosts.restart_details",
         "hosts.restart_on",
-        "hosts.restart_blockers",
         "hosts.restart_nothing",
         "hosts.restart_heading",
         "hosts.force_stops",

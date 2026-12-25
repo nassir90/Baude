@@ -110,9 +110,25 @@ internal fun restartSaid(known: RestartKnown?, info: Msg.RestartState?, host: St
         if (known == RestartKnown.Older) Wording.Hosts.restartOlderLists(host = host) else null), blockers + left, can)
 }
 
+/** The connection the chat of what holds hostId's restart is on: an agent run's is on the host it says, by its own id
+ * (null: that isn't one reached from here). */
+internal fun blockerConn(hostId: String, b: Msg.RestartBlocker): String? = b.host?.ifBlank { null }.let { if (it == null) hostId else Mesh.connOfHost(it) }
+
+/** See Thread, of what holds hostId's restart: its chat, run page or terminal opened, the restart held while it's
+ * looked at (home's snackbar says so, till it's dismissed). */
+internal fun seeBlocker(hostId: String, b: Msg.RestartBlocker, open: (String, String) -> Unit, tool: (String, String) -> Unit) {
+    if (hostId !in RestartSnack.held) RestartSnack.held.add(hostId)
+    RestartSnack.showing = hostId
+    when (b.kind) {
+        "terminal" -> { Terms.wanted[hostId] = b.terminal.orEmpty(); tool("terminal", hostId) }
+        "task" -> { TaskLinks.pending = listOf(hostId, b.session.orEmpty(), b.task.orEmpty(), b.run.orEmpty()); open(hostId, b.session.orEmpty()) }
+        else -> open(blockerConn(hostId, b) ?: return, b.session.orEmpty())
+    }
+}
+
 /** What holds a restart, by name: a Bot's chat by the Bot's; one this phone may not see, that it is. */
 internal fun blockerTitle(hostId: String, b: Msg.RestartBlocker): String {
-    val s = b.session?.let { Mesh.session(b.host?.ifBlank { null } ?: hostId, it) }
+    val s = b.session?.let { id -> blockerConn(hostId, b)?.let { Mesh.session(it, id) } }
     return (if (s?.bot != null && b.kind == "chat") chatName(s) else null) ?: b.name?.ifBlank { null }
         ?: b.what?.ifBlank { null } ?: Wording.Hosts.restartHidden
 }

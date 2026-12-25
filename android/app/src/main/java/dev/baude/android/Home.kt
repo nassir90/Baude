@@ -630,15 +630,7 @@ private fun RestartSnackbar(restarts: List<Pair<String, Msg.RestartState>>, modi
         }
     }
     blockers?.let { h ->
-        RestartBlockers(h, done = { blockers = null }) { b -> // (See Thread: the restart held while it's looked at)
-            if (h !in s.held) s.held.add(h)
-            s.showing = h
-            when (b.kind) {
-                "terminal" -> { Terms.wanted[h] = b.terminal.orEmpty(); tool("terminal", h) }
-                "task" -> { TaskLinks.pending = listOf(h, b.session.orEmpty(), b.task.orEmpty(), b.run.orEmpty()); open(h, b.session.orEmpty()) }
-                else -> open(b.host?.ifBlank { null } ?: h, b.session.orEmpty())
-            }
-        }
+        RestartBlockers(h, done = { blockers = null }) { seeBlocker(h, it, open, tool) }
     }
 }
 
@@ -658,17 +650,24 @@ fun RestartBlockers(hostId: String, done: () -> Unit,
     Mesh.tick.value
     val conn = Mesh.conn(hostId)
     val up = conn?.state == "up"
-    var held by remember { mutableStateOf(true) } // (false once it's answered, or left to look at a row)
+    var held by remember(hostId) { mutableStateOf(true) } // (false once it's answered, or left to look at a row)
     val pending = conn?.info?.restart != null
     LaunchedEffect(hostId, up, pending) { if (up && pending) conn?.request(Msg.Restart(`do` = "pause").json()) {} }
     androidx.compose.runtime.DisposableEffect(hostId) {
-        onDispose { if (held && conn?.info?.restart != null) conn.request(Msg.Restart(`do` = "free").json()) {} }
+        // (its connection gone, its pause is too: "free" kept till it's back would restart it once more)
+        onDispose {
+            Mesh.conn(hostId)?.let { if (held && it.state == "up" && it.info?.restart != null) it.request(Msg.Restart(`do` = "free").json()) {} }
+        }
     }
     val host = Mesh.label(hostId)
     val said = restartSaid(restartOf(hostId), conn?.info?.restart, host, up)
     fun answer(now: Boolean) {
         held = false
-        conn?.request(Msg.Restart(`do` = if (now) "now" else "free").json()) {}
+        Mesh.ask(hostId, Msg.Restart(`do` = if (now) "now" else "free").json()) { r ->
+            // (now: it stops at once, so its connection may go before its answer's through)
+            val e = if (r.optString("op") == Op.ERROR) Msg.Error.from(r) else null
+            if (e != null && !(now && e.error == Connection.WENT)) toast(Wording.Hosts.restartFailed(why = e.said.orEmpty()))
+        }
         done()
     }
     AlertDialog(onDismissRequest = { done() }, // (gone from the screen: let go of, above)
@@ -679,9 +678,10 @@ fun RestartBlockers(hostId: String, done: () -> Unit,
                 if (said.rows?.isEmpty() == true) Text(Wording.Hosts.restartNothing, style = Type.body, color = c.dim)
                 for (b in said.rows.orEmpty()) Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    val source = b.host?.ifBlank { null } ?: hostId
-                    val s = b.session?.let { Mesh.session(source, it) }
+                    val source = blockerConn(hostId, b)
+                    val s = b.session?.let { id -> source?.let { Mesh.session(it, id) } }
                     val bot = when {
+                        source == null -> null
                         s?.bot != null -> Contact(source, s)
                         s?.botOf?.id != null -> {
                             val h = s.botOf.host?.ifBlank { null } ?: source
@@ -702,14 +702,14 @@ fun RestartBlockers(hostId: String, done: () -> Unit,
                     }, null, tint = if (b.waiting == true) c.warning else c.fg, modifier = Modifier.size(16.dp.icon))
                     Text(blockerTitle(hostId, b), style = Type.body, color = c.fg, maxLines = 1,
                         overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    if (see != null && (!b.session.isNullOrEmpty() || !b.terminal.isNullOrEmpty()))
+                    if (see != null && source != null && (!b.session.isNullOrEmpty() || !b.terminal.isNullOrEmpty()))
                         Button(Wording.Hosts.seeThread) { held = false; done(); see(b) }
                 }
             }
         },
         confirmButton = {
             if (said.can) Button(Wording.SharedSettings.restart, suggested = true) { answer(false) }
-            else Button(Wording.Common.cancel) { done() }
+            else Button(Wording.Common.close) { done() }
         },
         dismissButton = { if (said.can) Button(Wording.Hosts.forceRestart, destructive = true) { answer(true) } }, containerColor = c.dialog)
 }

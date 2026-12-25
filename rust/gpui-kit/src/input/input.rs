@@ -411,8 +411,8 @@ impl RenderOnce for Input {
                     el.pb(size.height + px(4.))
                 } else if state.text_wrapper.len() > 1 {
                     // Keep the entire preceding line above the buttons.
-                    let size = self.style.text.font_size.map_or(window.text_style().font_size, Into::into).to_pixels(window.rem_size());
-                    let line_height = self.style.text.line_height.map_or(window.rem_size() * LINE_HEIGHT.0, |line| line.to_pixels(size.into(), window.rem_size()));
+                    let font = self.style.text.font_size.map_or(window.text_style().font_size, Into::into).to_pixels(window.rem_size());
+                    let line_height = self.style.text.line_height.map_or(window.rem_size() * LINE_HEIGHT.0, |line| line.to_pixels(font.into(), window.rem_size()));
                     el.pb((size.height - line_height).max(px(0.)))
                 } else {
                     el

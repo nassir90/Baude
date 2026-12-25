@@ -130,7 +130,7 @@ private fun Figures(usage: Usage, now: Long, period: Usage.Period, pick: (Usage.
     val c = LocalBaude.current
     val today = LocalDate.now()
     @Composable fun of(whose: String?) = whose?.let { People.of(it) }
-    @Composable fun color(whose: String?) = of(whose)?.color ?: c.dim
+    @Composable fun color(whose: String?) = of(whose)?.let { People.markOf(it.color, c.dark) } ?: c.dim
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         val minutes = usage.minutes(now)
         var held by remember { mutableStateOf<Int?>(null) } // (the minute under your finger)

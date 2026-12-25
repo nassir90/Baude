@@ -268,8 +268,15 @@ class OperatorsTest {
     }
 
     @Test fun givenAnOperatorWithNoColourWhenDrawnThenItsTheOneEveryAppPicks() {
-        // (client-core's color_of, FNV-1a: "a" is 0xe40c292c, the fifth of eight)
-        assertEquals(hexColor(People.COLORS[(0xe40c292cL % 8).toInt()]), People.colorOf("a", null))
+        // (client-core's test of color_of says the same of the same id)
+        assertEquals(hexColor("#EE7FAC"), People.colorOf("sam", null))
+    }
+
+    @Test fun givenAnOperatorsColourWhenItsAChartsMarkOnADarkGroundThenOnlyOneOfOursTakesItsStep() {
+        val (ours, own) = hexColor("#257DE0")!! to hexColor("#102030")!!
+        assertEquals(hexColor("#338CED"), People.markOf(ours, dark = true))
+        assertEquals(ours, People.markOf(ours, dark = false))
+        assertEquals(own, People.markOf(own, dark = true))
     }
 
     @Test fun givenTwoHostsUsageWhenAddedUpThenCacheReadsArentCountedAndWhatsNotRecordedIsLast() {

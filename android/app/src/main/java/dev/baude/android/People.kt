@@ -31,7 +31,13 @@ class Person(val id: String?, val name: String, val color: Color, val operator: 
 object People {
     /** The colours an operator with none picked has one of, by their id, the same in every app (client-core's
      * operators::COLORS). */
-    val COLORS = listOf("#3B82D6", "#D9782D", "#8B5CD6", "#1F9E8F", "#C94F8C", "#8A7A2E", "#4C6EF0", "#A65A3A")
+    val COLORS = listOf("#257DE0", "#F47230", "#00B894", "#F2A600", "#EE7FAC", "#008A17", "#6A4CE2", "#EC4647")
+
+    /** COLORS as a chart on a dark ground draws them. */
+    private val ON_DARK = listOf("#338CED", "#E76624", "#00A888", "#D28E05", "#E24D8B", "#0AAC23", "#9887EF", "#EB6263")
+
+    /** An operator's colour as a chart's mark: one of COLORS takes its step for a dark ground (client-core's mark_color). */
+    fun markOf(color: Color, dark: Boolean): Color = COLORS.indexOfFirst { dark && hexColor(it) == color }.let { if (it < 0) color else hexColor(ON_DARK[it])!! }
 
     /** An operator's colour: their own, else one by their id (FNV-1a over it). */
     fun colorOf(id: String, own: String?): Color {

@@ -784,9 +784,9 @@ abstract class Screens(private val theme: String) {
             "c".repeat(64) to Pictures.portrait(0xFFC9EADF.toInt(), 0xFFE2B48F.toInt(), 0xFF1F7F6C.toInt(), 0xFF2B2140.toInt()))
         for ((hash, p) in pictures) dev.baude.android.Operators.putPicture(hash, p)
         val people = listOf(
-            Msg.Operator(id = ada, name = "Ada", color = "#3B82D6", picture = "a".repeat(64), machines = listOf("h1")),
-            Msg.Operator(id = sam, name = "Sam", color = "#D9782D", picture = "b".repeat(64), machines = listOf("m2")),
-            Msg.Operator(id = mina, name = "Mina", color = "#1F9E8F", picture = "c".repeat(64), machines = listOf("m3")))
+            Msg.Operator(id = ada, name = "Ada", color = "#257DE0", picture = "a".repeat(64), machines = listOf("h1")),
+            Msg.Operator(id = sam, name = "Sam", color = "#F47230", picture = "b".repeat(64), machines = listOf("m2")),
+            Msg.Operator(id = mina, name = "Mina", color = "#00B894", picture = "c".repeat(64), machines = listOf("m3")))
         val c = FixtureConnection.up(activity, Mesh.hosts.first(), answer = answer)
         val had = c.info!!
         c.info = Msg.Info(id = had.id, name = had.name, home = had.home, init = had.init, operator = ada, mesh = Msg.MeshView(operators = people))

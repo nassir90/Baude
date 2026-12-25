@@ -251,6 +251,7 @@ pub(crate) mod tests {
     #[test]
     fn given_an_operator_with_no_colour_when_drawn_twice_then_its_the_same_one() {
         assert_eq!(color_of("sam", None), color_of("sam", None));
+        assert_eq!(color_of("sam", None), "#EE7FAC", "the phone's test says the same of the same id");
         assert_eq!(color_of("sam", Some("#102030")), "#102030");
         assert_eq!(color_of("sam", Some("red")), color_of("sam", None), "not a colour: one by id");
     }

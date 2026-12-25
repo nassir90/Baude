@@ -77,6 +77,11 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) -> Vec<Valu
         walk.failures.push(format!("sent once {}: drawn {}", walk.name, json!(drawn)));
     }
     walk.shot("sent-once").await;
+    // (that turn over before anything's sent after it: what's sent while it goes on joins it or waits behind it, and
+    // the next walk is in this chat too)
+    let over = format!("(t => t.slice(t.lastIndexOf({})).includes('All 300 steps done'))(document.querySelector('.chat-column').textContent)", json!(words));
+    let over = chrome.wait_longer(&over, "the turn's end", 1800).await;
+    walk.step("steps over", over).await;
     report.push(json!({"walk": walk.name, "a_sent_message_drawn": drawn}));
     if mobile {
         return report;
@@ -130,6 +135,13 @@ pub async fn walk(walk: &mut Walk<'_>, rig: &rig::Rig, mobile: bool) -> Vec<Valu
         }
         walk.shot("file-sent").await;
         let _ = std::fs::remove_file(aside);
+        // (and what its turn asks answered)
+        let asking = chrome.wait_for("!!document.querySelector('.tool-card.asking .suggested-action')", "the permission it asks").await;
+        if walk.step("file's permission", asking).await {
+            let _ = chrome.eval("document.querySelector('.tool-card.asking .suggested-action').click()").await;
+            let gone = chrome.wait_for("!document.querySelector('.tool-card.asking') && !document.querySelector('.chat-column .spinner')", "its turn's end").await;
+            walk.step("file's turn", gone).await;
+        }
     }
     walk.problems("files");
     report

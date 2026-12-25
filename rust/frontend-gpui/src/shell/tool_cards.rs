@@ -177,13 +177,13 @@ fn disclosure_pill(word: String, out: bool, open: bool, tool: &ToolCall, c: &Ctx
 
 /// Keep the same action order in a call and in a standalone prompt, wrapping
 /// whole buttons first and shortening a label only when it cannot fit alone.
-fn ask_actions() -> gpui::Div {
+pub(super) fn ask_actions() -> gpui::Div {
     row().w_full().flex_wrap().gap(px(6.))
 }
 
 /// A permission ask's button: look Some(true) the one suggested, Some(false) the one that refuses, None a plain one;
 /// faint and still once the ask's answered.
-fn ask_button(
+pub(super) fn ask_button(
     id: String,
     word: String,
     look: Option<bool>,

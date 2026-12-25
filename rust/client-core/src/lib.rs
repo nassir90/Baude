@@ -121,6 +121,7 @@ pub mod meta;
 pub mod meta_access;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod meta_forms;
+pub mod meta_models;
 pub mod meta_settings;
 pub mod models;
 pub mod provider_picker;

@@ -112,6 +112,19 @@ pub trait Env {
     fn fill_form(&self, _id: &str, _values: &crate::meta_forms::Values) -> Result<(String, crate::meta_forms::Values), String> {
         Err("This frontend has no forms yet".into())
     }
+    /// A question put to the user under Meta's reply, before what can't be undone: whether they pressed button. Never
+    /// answered where the head can't ask, or once Meta's stopped: a no.
+    fn confirm<'a>(&'a self, _question: &str, _button: &str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + 'a>> {
+        Box::pin(std::future::ready(false))
+    }
+    /// The question taken away: it's been waited for long enough.
+    fn unasked(&self) {}
+    /// Whether the user stopped Meta since it was last asked something.
+    fn stopped(&self) -> bool {
+        false
+    }
+    /// Something going on in the background: Meta's told how it went (meta_models::over) with a later message.
+    fn watch(&self, _job: crate::meta_models::Job) {}
 }
 
 /// Meta's system prompt (start's system): who it is, how it works, and (commands on) the part about commands.
@@ -613,6 +626,15 @@ enum Change {
     Archive { chats: Vec<HostItem>, archived: bool },
     /// The main area's panes, each by its id and what it shows: opened again by that if it's been closed since.
     Layout { before: LayoutSpec, after: LayoutSpec },
+    /// A model named among MLX's, or a model server added.
+    Model(crate::meta_models::Added),
+}
+
+impl Change {
+    /// Kept and undone on its call's own card; the rest are the changes bar's.
+    fn on_card(&self) -> bool {
+        matches!(self, Change::Setting { .. } | Change::Model(_))
+    }
 }
 
 /// One of Meta's actions: its id (a1, a2…), what it says, the turn it was in, whether it's undone now.
@@ -707,11 +729,11 @@ impl Journal {
         self.actions.borrow().clone()
     }
 
-    /// Settings stay on their tool cards. Sidebar actions have a single
+    /// Settings and added models stay on their tool cards. Sidebar actions have a single
     /// control for the turn, independent of how many calls produced them.
     pub fn batch(&self, key: &str) -> Vec<Action> {
         self.actions.borrow().iter()
-            .filter(|a| matches!(a.change, Change::Setting { .. }) && a.call.as_deref() == Some(key))
+            .filter(|a| a.change.on_card() && a.call.as_deref() == Some(key))
             .cloned().collect()
     }
 
@@ -719,7 +741,7 @@ impl Journal {
     /// it reveals the previous turn without accepting or undoing it.
     pub fn pending_sidebar_turn(&self) -> Vec<Action> {
         let actions = self.actions.borrow();
-        let pending = |a: &&Action| !a.undone && !a.kept && !matches!(a.change, Change::Setting { .. });
+        let pending = |a: &&Action| !a.undone && !a.kept && !a.change.on_card();
         let Some(last) = actions.iter().rev().find(pending) else { return Vec::new() };
         actions.iter().filter(pending).filter(|a| a.turn == last.turn).cloned().collect()
     }
@@ -757,6 +779,11 @@ impl Journal {
         for a in self.actions.borrow_mut().iter_mut().filter(|a| ids.contains(&a.id)) {
             a.kept = true;
         }
+    }
+
+    /// A model or a server Meta added: its action's id.
+    pub(crate) fn added_model(&self, call: Option<String>, label: String, added: crate::meta_models::Added) -> String {
+        self.record(call, label, Change::Model(added))
     }
 
     fn record(&self, call: Option<String>, label: String, change: Change) -> String {
@@ -864,6 +891,12 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
     if tool=="frame" {return match env.frame(&args){Ok(s)=>text(s),Err(e)=>error(e)}}
     // (what it changes recorded as this call's, known by its tool and arguments: its card's Keep and Undo)
     let key = Some(call_key(tool, &args));
+    if crate::meta_models::TOOLS.contains(&tool) {
+        return match serde_json::from_value(args) {
+            Ok(a) => crate::meta_models::call(journal, env, network, key, tool, a).await,
+            Err(e) => error(e.to_string()),
+        };
+    }
     let a: Args = serde_json::from_value(args).unwrap_or_default();
     let chats_of = |names: &[String]| -> Result<Vec<HostItem>, String> {
         network.read(|app| names.iter().map(|n| find_chat(app, n)).collect())
@@ -1270,6 +1303,7 @@ async fn apply(env: &dyn Env, network: &Network, change: &Change, undo: bool) ->
         }),
         Change::Rename { chat, before, after } => rename(network, chat, if undo { before } else { after }).await,
         Change::Archive { chats, archived } => archive(network, chats, if undo { !archived } else { *archived }).await,
+        Change::Model(added) => crate::meta_models::put_back(network, added, undo).await,
         Change::Layout { before, after } => env.set_layout(if undo { before } else { after }).map(|_| ()),
     }
 }

@@ -438,5 +438,154 @@
     }
    }
   }
+ },
+ {
+  "name": "local_models",
+  "description": "What runs models on this machine besides Claude's: Ollama and its models, MLX's (and those downloaded but not named), Apple's adapter, model servers, copies going on, and the other hosts that have models.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
+ },
+ {
+  "name": "check_models",
+  "description": "Load Ollama's models (all, if none are named) for a one-token reply each: which are unhealthy, and why. Slow: one at a time.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {
+    "models": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "prune_models",
+  "description": "Remove Ollama models, by name. The user's asked first; it can't be undone.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "models"
+   ],
+   "properties": {
+    "models": {
+     "type": "array",
+     "items": {
+      "type": "string"
+     }
+    }
+   }
+  }
+ },
+ {
+  "name": "add_mlx_model",
+  "description": "Name a downloaded MLX model (its repo, or its folder's path: local_models) among MLX's: name, as it's listed; thinking, that it thinks.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "repo"
+   ],
+   "properties": {
+    "repo": {
+     "type": "string"
+    },
+    "name": {
+     "type": "string"
+    },
+    "thinking": {
+     "type": "boolean"
+    }
+   }
+  }
+ },
+ {
+  "name": "add_endpoint",
+  "description": "Add an OpenAI-compatible model server (LM Studio, llama.cpp, vLLM), once it answers. The user's asked first if it's elsewhere or needs a key.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "name",
+    "url"
+   ],
+   "properties": {
+    "name": {
+     "type": "string"
+    },
+    "url": {
+     "type": "string",
+     "description": "To its /v1"
+    },
+    "key_env": {
+     "type": "string",
+     "description": "The environment variable its key is in"
+    },
+    "window": {
+     "type": "integer"
+    }
+   }
+  }
+ },
+ {
+  "name": "model_files",
+  "description": "Where a model's files are, with their sizes: here, or on host (another in the mesh, by name).",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "model"
+   ],
+   "properties": {
+    "model": {
+     "type": "string",
+     "description": "Ollama's name (qwen3:4b), or a Hugging Face repo (org/name)"
+    },
+    "host": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "ollama",
+      "mlx"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "name": "fetch_model",
+  "description": "Copy a model another host in the mesh has to this machine, over the mesh: one of Ollama's library's, or an MLX one by its Hugging Face repo. The user's asked first; it copies in the background.",
+  "inputSchema": {
+   "type": "object",
+   "required": [
+    "model",
+    "host"
+   ],
+   "properties": {
+    "model": {
+     "type": "string"
+    },
+    "host": {
+     "type": "string"
+    },
+    "kind": {
+     "type": "string",
+     "enum": [
+      "ollama",
+      "mlx"
+     ]
+    }
+   }
+  }
+ },
+ {
+  "name": "build_apple_adapter",
+  "description": "Build apple-claude, which runs Apple's on-device model. The user's asked first; it builds in the background.",
+  "inputSchema": {
+   "type": "object",
+   "properties": {}
+  }
  }
 ]

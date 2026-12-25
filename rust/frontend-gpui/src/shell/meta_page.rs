@@ -53,7 +53,13 @@ pub(super) enum Shown {
     /// trash (asked first).
     Host(String),
     Trash(HostItem),
+    /// What Meta's to be told yes to before it goes on: the question, its button's word and who's waiting for it
+    /// (let go of with this: a no).
+    Ask { question: String, button: String, answer: Answer },
 }
+
+/// Who's waiting for an answer, taken as it's given.
+type Answer = Rc<RefCell<Option<futures::channel::oneshot::Sender<bool>>>>;
 
 pub(super) struct MetaPage {
     link: Rc<Link>,
@@ -242,6 +248,49 @@ impl meta::Env for GpuiEnv {
             .unwrap_or_else(|| Err(say("meta_prompt.host_away", &[("host", "Baude".into())])))
     }
 
+    fn confirm<'a>(&'a self, question: &str, button: &str) -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + 'a>> {
+        let (tx, rx) = futures::channel::oneshot::channel();
+        let ask = Shown::Ask { question: question.to_owned(), button: button.to_owned(), answer: Rc::new(RefCell::new(Some(tx))) };
+        self.cx.update(|cx| {
+            let _ = self.shell.update(cx, |this, cx| {
+                this.meta.shown = ask;
+                cx.notify();
+            });
+        });
+        Box::pin(async move { rx.await.unwrap_or(false) })
+    }
+
+    fn unasked(&self) {
+        self.cx.update(|cx| {
+            let _ = self.shell.update(cx, |this, cx| {
+                if matches!(this.meta.shown, Shown::Ask { .. }) {
+                    this.meta.shown = Shown::None;
+                    cx.notify();
+                }
+            });
+        });
+    }
+
+    fn stopped(&self) -> bool {
+        self.cx.update(|cx| self.shell.read_with(cx, |this, _| !this.meta_working())).unwrap_or(true)
+    }
+
+    fn watch(&self, job: client_core::meta_models::Job) {
+        self.cx.update(|cx| {
+            let _ = self.shell.update(cx, |this, cx| {
+                // (this conversation's: another may be open when it's over)
+                let (journal, network, runtime) = (Rc::clone(&this.meta.journal), this.network.clone(), this.runtime.clone());
+                cx.spawn(async move |_, _| {
+                    let told = runtime.spawn(async move { client_core::meta_models::over(&network, &job).await }).await;
+                    if let Ok(told) = told {
+                        journal.tell(told);
+                    }
+                })
+                .detach();
+            });
+        });
+    }
+
     fn show_access(&self, capability: &str, hosts: &[client_core::host_filter::HostChoice], now: Option<client_core::access_rules::State>) {
         self.cx.update(|cx| {
             let Some(window) = self.shell.upgrade().map(|s| s.read(cx).window) else { return };
@@ -315,6 +364,14 @@ impl Shell {
             }
         })
         .detach();
+    }
+
+    /// Whether Meta's at a turn (one with no conversation of its own, a scene's calls, counts as at one).
+    fn meta_working(&self) -> bool {
+        let Some(chat) = self.meta.chat() else { return true };
+        self.network.read(|app| {
+            app.session(&chat).is_some_and(|s| matches!(s.state, Some(SessionState::Working | SessionState::Waiting)))
+        })
     }
 
     /// Whether this window answers Meta's tools, and shows a chat picked in the menu bar: the first still open.
@@ -802,6 +859,33 @@ impl Shell {
                                 .label(format!("{}…", say("trash.move_title", &[("title", named.as_str().into())])))
                                 .on_click(cx.listener(move |this, _, _, cx| this.ask_trash(item.clone(), &named, cx))),
                         )
+                        .into_any_element(),
+                )
+            }
+            Shown::Ask { question, button, answer } => {
+                let red = frontend_gpui::theme::token("accent.red", cx).unwrap_or(theme.danger);
+                let shell = cx.entity().downgrade();
+                let word = |id: &str, word: String, yes: bool| {
+                    let (shell, answer) = (shell.clone(), Rc::clone(&answer));
+                    super::tool_cards::ask_button(format!("meta-ask-{id}"), word, Some(yes), false, red, &theme, move |cx| {
+                        if let Some(waiting) = answer.borrow_mut().take() {
+                            let _ = waiting.send(yes);
+                        }
+                        let _ = shell.update(cx, |this, cx| {
+                            this.meta.shown = Shown::None;
+                            cx.notify();
+                        });
+                    })
+                };
+                Some(
+                    column()
+                        .gap(px(8.))
+                        .p(px(12.))
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(question)
+                        .child(super::tool_cards::ask_actions().child(word("yes", button, true)).child(word("no", say("common.deny", &[]), false)))
                         .into_any_element(),
                 )
             }

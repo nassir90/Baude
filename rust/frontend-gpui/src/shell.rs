@@ -920,7 +920,7 @@ struct Shell {
     host_button_bounds: Rc<std::cell::Cell<Option<gpui::Bounds<gpui::Pixels>>>>,
     scene_host_hold: bool,
     /// A chat picture opened large (lightbox.rs).
-    lightbox: Option<lightbox::Lightbox<voice_viewer::ViewerCard>>,
+    lightbox: Option<lightbox::Lightbox<voice::ViewerCard>>,
     /// The `lightbox` scene: the conversation's newest picture opened large once it's drawn (0); `lightbox:ZOOM`: its
     /// oldest, zoomed so far.
     scene_lightbox: Option<f32>,

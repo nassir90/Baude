@@ -5,6 +5,7 @@
 
 #[allow(unused_imports)]
 use super::lightbox::{LargeView as _, LargeViewHost as _};
+use crate::shell::linked_media::InView as _;
 use gpui::{AsyncWindowContext, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, Point, WeakEntity};
 
 use std::time::Instant;

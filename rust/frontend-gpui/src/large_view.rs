@@ -644,18 +644,27 @@ pub trait LargeView: LargeViewHost {
             cx.spawn(async move |weak, cx| {
                 let result = cx.background_spawn(async move {
                     match (path, url) {
-                        (Some(path), _) => std::fs::read(path).ok(),
-                        (None, url) => client_core::links::fetch_web_image(&url?).ok().filter(|data| crate::picture::is_picture(data)),
+                        (Some(path), _) => std::fs::read(path).map_err(|e| e.to_string()),
+                        (None, url) => {
+                            let url = url.unwrap_or_default();
+                            client_core::links::fetch_web_image(&url).and_then(|data| {
+                                crate::picture::is_picture(&data).then_some(data).ok_or_else(|| say("images.not_a_picture", &[("url", url.as_str().into())]))
+                            })
+                        }
                     }
                 }).await;
                 let _ = weak.update(cx, |this, cx| {
                     let Some(l) = this.large_mut().as_mut().filter(|l| l.at == at && l.focus == focus) else {
                         return;
                     };
-                    let Some(bytes) = result.filter(|b| !b.is_empty()) else {
-                        l.stage = Some(Stage::Failed(format!("⊠ {}", l.items[at].name)));
-                        cx.notify();
-                        return;
+                    let bytes = match result {
+                        Ok(bytes) if !bytes.is_empty() => bytes,
+                        got => {
+                            let why = got.err().unwrap_or_else(|| client_core::size::said(Some(0.), client_core::size::Bytes::Image));
+                            l.stage = Some(Stage::Failed(media::not_fetched(&l.items[at].name, &why)));
+                            cx.notify();
+                            return;
+                        }
                     };
                     l.items[at].data = Arc::new(bytes.into());
                     l.sizes[at] = dims(&l.items[at].data);
@@ -904,7 +913,7 @@ pub trait LargeView: LargeViewHost {
             .pt(px(4.))
             .opacity(e)
             .child(div().flex_1().min_w_0().truncate().font_weight(gpui::FontWeight::BOLD).child(title))
-            .child(div().text_color(gpui::white().opacity(0.7)).child(info))
+            .when(bytes > 0, |bar| bar.child(div().text_color(gpui::white().opacity(0.7)).child(info)))
             .when(kind == Kind::Image && whole, |bar| bar.child(button("lightbox-copy", say("common.copy", &[]), say("images.copy_image", &[])).on_click(move |_, _, cx| copy(&s1, &to_copy, cx))))
             .when(here, |bar| {
                 bar.child(
@@ -1188,7 +1197,11 @@ pub trait LargeView: LargeViewHost {
         let name = shown.name.as_str();
         match l.stage.as_ref()? {
             Stage::Picture => None,
-            Stage::Failed(why) => Some((layer(vec![poster(to, 0.35), note(why.clone())]), None)),
+            // (a picture there's nothing of: why, alone)
+            Stage::Failed(why) => {
+                let behind = (!shown.data.is_empty() || shown.kind() != Kind::Image).then(|| poster(to, 0.35));
+                Some((layer(behind.into_iter().chain([note(why.clone())]).collect()), None))
+            }
             Stage::Coming(got, _) => {
                 // (said once it's taken a moment: one that's here opens at once)
                 let slow = l.opened.elapsed() > Duration::from_millis(600);

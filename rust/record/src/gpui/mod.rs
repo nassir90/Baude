@@ -5929,7 +5929,7 @@ impl frontend_gpui::large_view::LargeViewHost for Record {
 impl Record {
     /// A picture in a chat's Markdown opened large, among the chat's, out of where it was clicked (at; None: its menu's
     /// View). false: not one that can be.
-    fn open_large(&mut self, src: &str, at: Option<Point<Pixels>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn open_large(&mut self, src: &str, at: Option<gpui::Point<gpui::Pixels>>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         use frontend_gpui::large_view::{self, LargeView as _, LargeViewHost as _, Shown};
         let Some(me) = Shown::at(src) else { return false };
         let all = self.pictures();

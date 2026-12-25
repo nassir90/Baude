@@ -9,6 +9,7 @@
 
 #[allow(unused_imports)]
 use super::lightbox::{LargeView as _, LargeViewHost as _};
+use super::linked_media::InView as _;
 use std::{cell::RefCell, path::PathBuf};
 
 use client_core::copy::say;

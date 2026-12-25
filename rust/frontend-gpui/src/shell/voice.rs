@@ -2,6 +2,7 @@
 //! selection alone, or approve whatever happens to be the newest request.
 #[allow(unused_imports)]
 use super::lightbox::{LargeView as _, LargeViewHost as _};
+use super::linked_media::InView as _;
 use super::*;
 use frontend_gpui::composer_corner::Corner;
 use baude_voice::picker::{Account, Choice, Settings};

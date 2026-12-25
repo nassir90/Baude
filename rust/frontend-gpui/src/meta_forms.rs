@@ -260,10 +260,8 @@ pub trait MetaFormsOps: MetaFormsHost {
                     let button = Button::new(gpui::SharedString::from(format!("form-{id}-{}", field.name)))
                         .outline()
                         .label(label)
-                        .map(|b| match own {
-                            Some(own) => b.icon(own).dropdown_caret(true),
-                            None => b.icon(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg")),
-                        })
+                        .when_some(own, Button::icon)
+                        .child(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg"))
                         .map(|b| gpui_kit::Disableable::disabled(b, over));
                     let button = div().flex().child(if over {
                         button.into_any_element()

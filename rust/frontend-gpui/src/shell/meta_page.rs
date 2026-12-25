@@ -1225,7 +1225,11 @@ impl Shell {
                     .on_click(cx.listener(|this, _, _, cx| this.meta_rotate(cx))),
             )
             .child(frontend_gpui::ui::dots_row(dots, cx))
-            .child(div().flex_1().min_w_0().truncate().child(named))
+            .child(
+                row().flex_1().min_w_0().gap(px(4.))
+                    .children(super::prefs_kit::model_mark(&model, &named, 14., theme.muted_foreground))
+                    .child(div().min_w_0().truncate().child(named)),
+            )
             .child(
                 div()
                     .id("meta-cost")

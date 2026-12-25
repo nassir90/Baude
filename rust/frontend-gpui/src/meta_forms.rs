@@ -249,11 +249,21 @@ pub trait MetaFormsOps: MetaFormsHost {
                     let label = choices.iter().find(|(v, _)| *v == value).map(|(_, l)| l.clone()).unwrap_or_else(|| value.clone());
                     let (fid, fname, choices) = (id.to_owned(), field.name, choices.clone());
                     let entity = cx.entity().downgrade();
+                    // (a model with its icon, on the button and in the list)
+                    let models = field.name == "model";
+                    let mark = move |value: &str, label: &str| {
+                        let name = models.then(|| client_core::models::icon(value, label)).flatten()?;
+                        Some(gpui_kit::Icon::empty().path(crate::prefs_kit::icon_path(&name)))
+                    };
+                    let own = mark(&value, &label);
                     // (a drop-down: what's picked, its caret)
                     let button = Button::new(gpui::SharedString::from(format!("form-{id}-{}", field.name)))
                         .outline()
                         .label(label)
-                        .icon(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg"))
+                        .map(|b| match own {
+                            Some(own) => b.icon(own).dropdown_caret(true),
+                            None => b.icon(gpui_kit::Icon::empty().path("adwaita/pan-down-symbolic.svg")),
+                        })
                         .map(|b| gpui_kit::Disableable::disabled(b, over));
                     let button = div().flex().child(if over {
                         button.into_any_element()
@@ -261,9 +271,14 @@ pub trait MetaFormsOps: MetaFormsHost {
                         button
                             .dropdown_menu(move |mut menu, _, _| {
                                 for (v, l) in choices.iter() {
-                                    let (fid, v, entity) = (fid.clone(), v.clone(), entity.clone());
-                                    menu = menu.item(PopupMenuItem::new(l.clone()).on_click(move |_, window, cx| {
-                                        let _ = entity.update(cx, |this, cx| this.meta_form_pick(&fid, fname, v.clone(), window, cx));
+                                    let (fid, value, entity) = (fid.clone(), v.clone(), entity.clone());
+                                    let item = PopupMenuItem::new(l.clone());
+                                    let item = match mark(&value, l) {
+                                        Some(mark) => item.icon(mark),
+                                        None => item,
+                                    };
+                                    menu = menu.item(item.on_click(move |_, window, cx| {
+                                        let _ = entity.update(cx, |this, cx| this.meta_form_pick(&fid, fname, value.clone(), window, cx));
                                     }));
                                 }
                                 menu

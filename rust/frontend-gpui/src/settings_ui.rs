@@ -257,12 +257,8 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
     let mut rows = vec![];
     let face_icon = picked
         .as_ref()
-        .and_then(|m| client_core::models::icon(&m.value, &m.label))
-        .map(|i| {
-            kit::icon(kit::icon_path(&i), 16.)
-                .text_color(look.fg)
-                .into_any_element()
-        });
+        .and_then(|m| kit::model_mark(&m.value, &m.label, 16., look.fg))
+        .map(IntoElement::into_any_element);
     let open = host.settings_drop().as_deref() == Some("meta-model");
     let face = kit::drop_face(
         "drop-meta-model",

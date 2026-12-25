@@ -78,6 +78,12 @@ pub fn icon(path: impl Into<SharedString>, size: f32) -> gpui::Svg {
     svg().path(path).size(gpui_kit::icon_pixels(size)).flex_shrink_0()
 }
 
+/// The icon beside a model's name, wherever one's said: its family's (schema/icons/models), size across, the text's
+/// colour given. None for a model of no family known.
+pub fn model_mark(value: &str, label: &str, size: f32, ink: gpui::Hsla) -> Option<gpui::Svg> {
+    client_core::models::icon(value, label).map(|name| icon(icon_path(&name), size).text_color(ink))
+}
+
 /// An icon theme name as the asset it's drawn from: baude-app-… and baude-model-… in theirs, the rest Adwaita's.
 pub fn icon_path(name: &str) -> SharedString {
     if name.starts_with("baude-model-") {

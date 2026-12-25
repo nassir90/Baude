@@ -1163,16 +1163,20 @@ impl Shell {
         }
         if let Some((head, why)) = inboxask::proposal_said(ask) {
             let status = inboxask::proposal(ask).map(|p| p.status);
+            let mark = inboxask::proposal(ask).and_then(|p| super::prefs_kit::model_mark(&p.model, &p.name, 16., theme.foreground));
             let mut said = div().flex().items_center().gap(px(10.)).px(px(12.)).py(px(8.)).rounded(px(10.)).bg(theme.primary.opacity(0.1));
             if status == Some(InboxProposalStatus::Answering) {
                 said = said
                     .child(gpui_kit::Sizable::small(gpui_kit::spinner::Spinner::new()).color(theme.muted_foreground))
-                    .child(div().flex_1().child(head));
+                    .child(div().flex_1().flex().items_center().gap(px(6.)).children(mark).child(div().min_w_0().child(head)));
             } else {
                 let (host, id6) = (ask.host.clone(), id.clone());
                 said = said.items_start()
                     .child(div().flex_1().min_w_0().flex().flex_col().gap(px(2.))
-                        .child(div().when(status == Some(InboxProposalStatus::Ready), |d| d.font_weight(FontWeight::BOLD)).child(head))
+                        .child(div().flex().gap(px(6.))
+                            // (beside the first of its lines)
+                            .children(mark.map(|m| m.mt(px(2.))))
+                            .child(div().min_w_0().when(status == Some(InboxProposalStatus::Ready), |d| d.font_weight(FontWeight::BOLD)).child(head)))
                         .children(why))
                     // (put away: the ask sent to nobody, answered by the person as it was)
                     .child(div().id(gpui::SharedString::from(format!("proposal-off-{id}"))).flex_shrink_0().cursor_pointer()
@@ -1723,11 +1727,9 @@ impl Shell {
                 .child(div().flex_1().min_w_0().flex().items_center().child(super::fade_text::fade_text_found(client_core::desktop::chat_title(&row.chat), self.inbox_found(cx))))
                 .when(!row.tag.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(row.tag.clone())))
                 .when_some(row.model.as_ref(), |d, model| {
-                    let mark = client_core::models::icon(&model.value, &model.label);
+                    let mark = super::prefs_kit::model_mark(&model.value, &model.label, 14., theme.muted_foreground);
                     d.child(div().flex().items_center().gap(px(4.)).text_size(px(11.)).text_color(theme.muted_foreground)
-                        .when_some(mark, |line, name| line.child(frontend_gpui::prefs_kit::icon(
-                            frontend_gpui::prefs_kit::icon_path(&name), 14.,
-                        ).text_color(theme.muted_foreground)))
+                        .children(mark)
                         .child(model.label.clone()))
                 })
                 .when(!pending, |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground)

@@ -33,6 +33,7 @@ use gpui_kit::{
 use super::{
     super::{
         Shell,
+        prefs_kit::model_mark,
         skin::Skin,
         view::{Metrics, column, flat, icon, row},
     },
@@ -1751,9 +1752,14 @@ fn dialog(shell: &mut Shell, window: &mut Window, cx: &mut Context<Shell>) -> Op
                         .as_ref()
                         .is_some_and(|p| p.value == h.binding.value);
                     let h2 = h.clone();
+                    // (a model's, before its name)
+                    let mark = (form.var.kind == "model")
+                        .then(|| model_mark(&h.binding.value, &h.shown(), 16., theme.foreground))
+                        .flatten();
                     card = card.child(
                         list_row(SharedString::from(format!("choice:{i}")), true)
                             .cursor_pointer()
+                            .children(mark)
                             .child(div().flex_1().min_w_0().truncate().child(h.shown()))
                             .when(on, |el| {
                                 el.child(

@@ -23,41 +23,43 @@ fun toolReply(text: String): JSONObject? {
     return runCatching { JSONObject((0 until parts.length()).joinToString("") { parts.optJSONObject(it)?.optString("text").orEmpty() }) }.getOrNull()
 }
 
+/** What a tool's input or answer has by k, as text; null for none, a null or a blank. */
+private fun JSONObject.said(k: String) = (opt(k) as? String)?.ifBlank { null }
+
 /** What message_chat answered (the desktop's mesh_card::Reply), as much of it as its bubble reads. */
 class MessageReply(o: JSONObject) {
-    private val get = { k: String -> (o.opt(k) as? String)?.ifBlank { null } }
-    val session = get("session")
-    val hostName = get("host_name")
-    val answer = get("answer")
-    val soFar = get("said_so_far")
-    val why = get("error") // (what kept it from being sent, or its answer from being read)
+    val session = o.said("session")
+    val hostName = o.said("host_name")
+    val answer = o.said("answer")
+    val soFar = o.said("said_so_far")
+    val why = o.said("error") // (what kept it from being sent, or its answer from being read)
     val lost = o.opt("lost") == true
     val sent = o.opt("sent") == true
     val expired = o.opt("expired") == true
     val stillWorking = o.opt("still_working") == true
-    val interrupted = get("interrupted") != null
-    val waiting = get("waiting") != null // (its subscription's out: the message in its queue)
-    val exited = if (o.has("exited")) o.opt("exited").let { if (it is Number) it.toString() else "" } else null
+    val interrupted = o.said("interrupted") != null
+    val waiting = o.said("waiting") != null // (its subscription's out: the message in its queue)
+    val exited = (o.opt("exited") as? Number)?.toString() // (a null, its code not known: not said, as on the desktop)
 }
 
 /** A message to another chat as its bubble says it, by the desktop's rules (mesh_card::line): who it's to, on which
  * host, what became of it, why it couldn't be sent, and what that chat said back (whole: all of it, not what it had
- * said so far). at: that chat, as (its connection, its id), if it's listed here. */
+ * said so far). at: that chat, if it's listed here. */
 class MessageLine(val who: String, val bot: Boolean, val host: String?, val after: List<String>, val failure: String?,
-                  val answer: String?, val whole: Boolean, val at: Pair<String, String>?)
+                  val answer: String?, val whole: Boolean, val at: Contact?)
 
 fun messageLine(call: Call): MessageLine {
     val said = call.outputs.firstOrNull()?.text
     val reply = said?.takeIf { call.state != "error" }?.let { toolReply(it) }?.let { MessageReply(it) }
-    val given = call.input.optString("session")
+    val given = call.input.said("session").orEmpty()
     val sid = reply?.session ?: given // (messaged by a Bot's name: its id's in the answer)
-    val found = Mesh.sessions.entries.firstNotNullOfOrNull { (h, l) -> l.firstOrNull { it.id == sid }?.let { h to it } }
+    val found = Mesh.listed(sid)
     val listed = found?.second
     val lost = reply?.lost == true && !reply.sent
     // (a reply lost once it was delivered isn't a message that couldn't be sent)
     val failure = (if (call.state == "error") said.orEmpty() else reply?.why?.takeIf { !reply.lost })
         ?.trim()?.split(Regex("\\s+"))?.joinToString(" ")
-    val asleep = reply?.waiting == true && listed.let { it == null || it.accountExhausted == true || it.accountDisabled == true }
+    val asleep = reply?.waiting == true && listed.let { it == null || subscriptionExhausted(it) != null || it.accountDisabled == true }
     val after = when {
         call.state == "interrupted" || reply?.interrupted == true -> Wording.Meta.interrupted
         reply?.expired == true -> Wording.MeshCard.expired
@@ -70,9 +72,9 @@ fun messageLine(call: Call): MessageLine {
         else -> null
     }
     return MessageLine(
-        who = listed?.let { chatName(it) } ?: Wording.MeshCard.chat(id = given.take(8)).trim(),
+        who = listed?.let { chatName(it) ?: Wording.Sidebar.newSession } ?: Wording.MeshCard.chat(id = given.take(8)).trim(),
         bot = listed?.bot != null,
-        host = reply?.hostName ?: found?.first?.let { Mesh.label(it) } ?: call.input.optString("host").ifBlank { null },
+        host = reply?.hostName ?: found?.first?.let { Mesh.label(it) } ?: call.input.said("host"),
         after = listOfNotNull(after, when {
             failure != null -> Wording.Senders.notSent
             call.state == "running" -> if (call.input.optBoolean("wait", true)) Wording.Senders.waitingAnswer else Wording.Senders.sending
@@ -81,7 +83,7 @@ fun messageLine(call: Call): MessageLine {
         failure = failure?.ifBlank { Wording.Senders.notSent },
         answer = reply?.answer ?: reply?.soFar,
         whole = reply?.answer != null,
-        at = found?.let { (h, s) -> h to s.id.orEmpty() })
+        at = found?.let { (h, s) -> Contact(h, s) })
 }
 
 /** A message_chat call (a message to another chat, its agent's): the bubble that chat shows it in, at the left, "to"
@@ -94,10 +96,10 @@ fun MessageChatBubble(call: Call) {
     val line = messageLine(call)
     val to = Wording.Senders.toWho(who = line.who).let { if (line.host != null) Wording.Senders.on(who = it, where = line.host) else it }
     Column(Modifier.fillMaxWidth()) { // (the bubble and, waited for, what came back under it: one item's)
-        AgentBubble(true, line.at?.takeIf { line.bot }?.let { (h, sid) -> Mesh.contact(h, sid) }, line.who.takeIf { line.bot },
+        AgentBubble(true, line.at?.takeIf { line.bot }, line.who.takeIf { line.bot },
             head = {
                 Text((listOf(to) + line.after).joinToString(" · "), style = Type.caption, color = c.dim,
-                    modifier = Modifier.clickable { line.at?.let { (h, sid) -> Meta.opener(h, sid) } ?: toast(notListed(line.host)) })
+                    modifier = Modifier.clickable { line.at?.let { Meta.opener(it.hostId, it.id) } ?: toast(notListed(line.host)) })
             }) {
             SelectionContainer { Prose(call.input.optString("text")) }
         }

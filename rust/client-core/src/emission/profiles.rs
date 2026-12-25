@@ -14,9 +14,11 @@ use std::{
 use serde::Deserialize;
 use serde::{Serialize, de::DeserializeOwned};
 use sha1::{Digest, Sha1};
+use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
 pub use super::protocol::Profile;
+use crate::lines::{Asked, Server};
 // (a profile's socket's replies: Unix's only)
 #[cfg(unix)]
 use super::protocol::{ErrorReply, OkReply, OpenRequest};
@@ -202,49 +204,50 @@ pub fn lock_profile(pid: &str) -> bool {
     }
     let folder = data_home().join("profiles");
     let _ = fs::create_dir_all(&folder);
-    let Ok(file) = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(folder.join(format!("{pid}.lock")))
-    else {
-        return false;
-    };
-    #[cfg(unix)]
-    if rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).is_err() {
-        return false;
-    }
+    let Some(file) = locked(&folder.join(format!("{pid}.lock"))) else { return false };
     held.insert(pid.into(), file);
     true
 }
 
-/// The home socket's place (what a host asks to show a Bot's browser in Baude), held by one Baude of those on the same
-/// data folder, as a profile is by one Emission. Let go of when dropped, or as its process goes.
-pub struct Home(());
+/// The file, locked for as long as it's open; None: it's locked already, or can't be made.
+fn locked(path: &Path) -> Option<fs::File> {
+    let file = fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path).ok()?;
+    #[cfg(unix)]
+    rustix::fs::flock(&file, rustix::fs::FlockOperation::NonBlockingLockExclusive).ok()?;
+    Some(file)
+}
 
-impl Home {
-    /// None: another live Baude has it. (One from before it was held so has its socket answered to, and no lock.)
-    pub fn take(socket: &std::path::Path) -> Option<Self> {
-        if !lock_profile(HOME) {
-            return None;
-        }
-        let home = Self(());
+/// The home socket (what a host asks to show a Bot's browser in Baude), served by one live Baude of those it could be
+/// asked of: its place is held, by a lock beside it, till this is dropped or its process goes.
+pub struct AtHome {
+    // (let go of first: whoever has the place next finds no socket there)
+    socket: Server,
+    _place: fs::File,
+}
+
+impl AtHome {
+    /// Served at path, unless another live Baude has it (Ok(None)). One from before its place was held has no lock: its
+    /// socket's answered to.
+    fn take(path: &Path, asked: &UnboundedSender<Asked>) -> std::io::Result<Option<Self>> {
+        let Some(place) = locked(&path.with_extension("lock")) else { return Ok(None) };
         #[cfg(unix)]
-        if std::os::unix::net::UnixStream::connect(socket).is_ok() {
-            return None;
+        if std::os::unix::net::UnixStream::connect(path).is_ok() {
+            return Ok(None);
         }
-        Some(home)
+        let socket = Server::listen(path.to_owned(), "baude-home", asked.clone())?;
+        Ok(Some(Self { socket, _place: place }))
+    }
+
+    /// Served here from now on if it can be: called again every so often, as another Baude's may go, or one from before
+    /// its place was held may have put its own socket over this one.
+    pub fn keep(this: &mut Option<Self>, path: &Path, asked: &UnboundedSender<Asked>) -> std::io::Result<()> {
+        if this.as_ref().is_none_or(|home| !home.socket.in_place()) {
+            *this = None;
+            *this = Self::take(path, asked)?;
+        }
+        Ok(())
     }
 }
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        unlock_profile(HOME);
-    }
-}
-
-const HOME: &str = "home";
 
 pub fn unlock_profile(pid: &str) {
     if let Some(held) = HELD.lock().expect("locks").as_mut() {
@@ -289,8 +292,8 @@ pub fn keep_pages(pid: &str, urls: &[String], selected: usize, why: Option<&str>
     }
 }
 
-/// Shell windows in opening order. The first eligible window hosts each Bot. The listener and
-/// its tasks live until the last shell closes, independently of other app windows.
+/// Shell windows in opening order. The first eligible window hosts each Bot. What serves them lives until the last
+/// shell closes, independently of other app windows.
 pub struct HostWindows<W, S> {
     shells: Vec<W>,
     service: Option<S>,
@@ -302,25 +305,16 @@ impl<W, S> HostWindows<W, S> {
     }
 
     pub fn eligible(&self, accepts: impl Fn(&W) -> bool) -> Option<&W> {
-        self.service.as_ref()?;
         self.shells.iter().find(|w| accepts(w))
     }
 
-    pub fn register(&mut self, window: W, serve: impl FnOnce() -> Option<S>) {
-        if self.service.is_none() {
-            self.service = serve();
-        }
-        // A later successful bind serves all windows still open.
+    pub fn register(&mut self, window: W, serve: impl FnOnce() -> S) {
+        self.service.get_or_insert_with(serve);
         self.shells.push(window);
     }
 
-    /// Its windows open with no listener (another process has its place, or it couldn't be made): one tried for again.
-    /// False: there's nothing more to try for.
-    pub fn retry(&mut self, serve: impl FnOnce() -> Option<S>) -> bool {
-        if self.service.is_none() && !self.shells.is_empty() {
-            self.service = serve();
-        }
-        self.service.is_none() && !self.shells.is_empty()
+    pub fn service(&mut self) -> Option<&mut S> {
+        self.service.as_mut()
     }
 
     /// True when the native views must be released, including on a handoff.
@@ -454,36 +448,15 @@ pub fn profile_socket(pid: &str) -> std::io::Result<PathBuf> {
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
-    #[test]
-    fn failed_socket_bind_keeps_the_first_window_for_a_later_listener() {
-        let temp = tempfile::tempdir().unwrap();
-        let folder = temp.path().join("missing");
-        let path = folder.join("home");
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let bind = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).ok();
-        let mut hosts = HostWindows::new();
-        hosts.register(1, bind);
-        assert!(hosts.eligible(|_| true).is_none());
-        std::fs::create_dir(&folder).unwrap();
-        hosts.register(2, bind);
-        assert_eq!(hosts.eligible(|_| true), Some(&1));
-        assert!(hosts.close(|w| *w == 2));
-        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
-        assert!(hosts.close(|_| true));
-        assert!(!path.exists());
-    }
-
-    /// Run again as a second process by the test below: it takes the home socket if it can, says whether it has, and
-    /// has it till its input ends.
+    /// Run again as a second process by the test below: it serves the home socket if it can, says whether it does, and
+    /// does till its input ends.
     #[cfg(unix)]
     #[test]
     fn a_second_process_at_home() {
         let Some(at) = std::env::var_os("BAUDE_TEST_HOME") else { return };
-        let path = std::path::PathBuf::from(at).join("home");
         let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let served = Home::take(&path).map(|home| (crate::lines::Server::listen(path.clone(), "home", tx).unwrap(), home));
-        println!("\nhas it: {}", served.is_some());
+        let home = AtHome::take(&std::path::PathBuf::from(at).join("home.sock"), &tx).unwrap();
+        println!("\nhas it: {}", home.is_some());
         let _ = std::io::stdin().read_line(&mut String::new());
     }
 
@@ -492,10 +465,11 @@ mod tests {
     fn a_live_processs_home_socket_isnt_taken_and_is_once_its_gone() {
         use std::{io::{BufRead, BufReader}, process::{Child, Command, Stdio}};
         let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("home.sock");
         let start = || -> (Child, bool) {
             let mut child = Command::new(std::env::current_exe().unwrap())
                 .args(["a_second_process_at_home", "--nocapture"])
-                .env("BAUDE_TEST_HOME", temp.path()).env("XDG_DATA_HOME", temp.path()).env("HOME", temp.path())
+                .env("BAUDE_TEST_HOME", temp.path())
                 .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
             let said = BufReader::new(child.stdout.as_mut().unwrap()).lines().map_while(Result::ok).find_map(|l| l.strip_prefix("has it: ").map(|l| l == "true"));
             (child, said.unwrap())
@@ -504,52 +478,87 @@ mod tests {
             drop(child.stdin.take());
             child.wait().unwrap();
         };
-        let reached = || std::os::unix::net::UnixStream::connect(temp.path().join("home")).is_ok();
-        let (first, has) = start();
+        let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
+        let (mut first, has) = start();
         assert!(has && reached());
         let (second, has) = start();
         assert!(!has, "the first's alive");
         end(second);
         assert!(reached(), "the first is still where it's looked for");
-        let (mut third, _) = start();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut ours = None;
+        AtHome::keep(&mut ours, &path, &tx).unwrap();
+        assert!(ours.is_none());
         // (killed, not closed: its socket file stays, its place doesn't)
-        let mut first = first;
         first.kill().unwrap();
         first.wait().unwrap();
-        assert!(!reached());
+        assert!(!reached() && path.exists());
+        AtHome::keep(&mut ours, &path, &tx).unwrap();
+        assert!(ours.is_some() && reached(), "taken the next time it's looked");
+        let (third, has) = start();
+        assert!(!has);
+        end(third);
+        drop(ours);
+        assert!(!path.exists());
         let (fourth, has) = start();
         assert!(has && reached());
-        third.kill().unwrap();
-        third.wait().unwrap();
         end(fourth);
-        // (one from before the place was held: its socket is all that says it's there)
-        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
-        let older = crate::lines::Server::listen(temp.path().join("home"), "home", tx).unwrap();
-        let (second, has) = start();
-        assert!(!has && reached());
-        end(second);
-        drop(older);
     }
 
+    #[cfg(unix)]
     #[test]
-    fn a_window_without_the_home_socket_tries_for_it_until_it_has_it() {
+    fn a_baude_from_before_the_place_was_held_is_left_its_socket_and_followed() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("home.sock");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let older = || crate::lines::Server::listen(path.clone(), "home", tx.clone()).unwrap();
+        let reached = || std::os::unix::net::UnixStream::connect(&path).is_ok();
+        let (mut ours, mut keep) = (None, |ours: &mut Option<AtHome>| AtHome::keep(ours, &path, &tx).unwrap());
+        let first = older();
+        keep(&mut ours);
+        assert!(ours.is_none() && reached(), "it was there before");
+        drop(first);
+        keep(&mut ours);
+        assert!(ours.is_some());
+        // (it puts its own over ours, and takes that away as it goes)
+        let second = older();
+        keep(&mut ours);
+        assert!(ours.is_none() && reached());
+        drop(second);
+        assert!(!reached());
+        keep(&mut ours);
+        assert!(ours.is_some() && reached());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_window_shows_a_bots_browser_with_or_without_the_home_socket() {
+        let temp = tempfile::tempdir().unwrap();
+        let folder = temp.path().join("missing");
+        let path = folder.join("home.sock");
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let serve = || {
+            let mut home = None;
+            (AtHome::keep(&mut home, &path, &tx).is_ok(), home)
+        };
         let mut hosts = HostWindows::new();
-        assert!(!hosts.retry(|| Some(())), "no window, nothing to try for");
-        hosts.register(1, || None);
-        assert!(hosts.retry(|| None));
-        assert!(hosts.eligible(|_| true).is_none());
-        assert!(!hosts.retry(|| Some(())));
+        hosts.register(1, serve);
+        assert!(hosts.service().unwrap().1.is_none());
         assert_eq!(hosts.eligible(|_| true), Some(&1));
-        assert!(!hosts.retry(|| unreachable!()), "it has it");
+        std::fs::create_dir(&folder).unwrap();
+        AtHome::keep(&mut hosts.service().unwrap().1, &path, &tx).unwrap();
+        assert!(std::os::unix::net::UnixStream::connect(&path).is_ok());
+        assert!(hosts.close(|_| true));
+        assert!(!path.exists() && hosts.service().is_none(), "the last window closed");
     }
 
     #[test]
     fn native_host_hands_off_and_releases_the_last_listener() {
         let listener = std::rc::Rc::new(());
         let mut hosts = HostWindows::new();
-        hosts.register(1, || None);
         assert_eq!(hosts.eligible(|_| true), None);
-        hosts.register(2, || Some(listener.clone()));
+        hosts.register(1, || listener.clone());
+        hosts.register(2, || panic!("duplicate listener"));
         assert_eq!(hosts.eligible(|_| true), Some(&1));
         assert!(hosts.close(|w| *w == 1));
         assert_eq!(hosts.eligible(|_| true), Some(&2));
@@ -562,7 +571,7 @@ mod tests {
         assert_eq!(std::rc::Rc::strong_count(&listener), 2);
         assert!(hosts.close(|w| *w == 3));
         assert_eq!(std::rc::Rc::strong_count(&listener), 1);
-        hosts.register(5, || Some(listener.clone()));
+        hosts.register(5, || listener.clone());
         assert!(!hosts.close(|w| *w == 2));
         assert_eq!(hosts.eligible(|_| true), Some(&5));
     }

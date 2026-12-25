@@ -505,6 +505,7 @@ impl Record {
             let _ = me.update(cx, |this, cx| {
                 (this.right_open, this.right_page) = (true, 0);
                 (this.settings_open, this.app_dialog) = (false, None);
+                frontend_gpui::large_view::LargeView::lightbox_close(this, window, cx);
                 this.dialog_took = None;
                 // (its programs go on)
                 if let Some(terminal) = this.terminal.clone().filter(|t| t.read(cx).over_window()) {

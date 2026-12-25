@@ -4,6 +4,7 @@
 //! answered here as the host relays them (client_core::meta's Link and call), by one window: the first still open.
 
 #[allow(unused_imports)]
+use super::lightbox::{LargeView as _, LargeViewHost as _};
 use frontend_gpui::resources::{ResCore as _, databases::DatabasesOps as _, docker::DockerOps as _, kube::KubeOps as _, kube_home::KubeHomeOps as _};
 use std::{
     cell::RefCell,

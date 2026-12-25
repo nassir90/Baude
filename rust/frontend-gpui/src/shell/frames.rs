@@ -383,7 +383,7 @@ impl Render for Frame {
                     .child(view),
             );
         }
-        column()
+        super::app_update::counting_use(column())
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)

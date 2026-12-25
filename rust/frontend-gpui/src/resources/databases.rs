@@ -10,7 +10,7 @@ use std::{cell::Cell, collections::BTreeMap, rc::Rc, time::Instant};
 use client_core::{
     copy::say,
     db_view::{self, Rect, View},
-    wire::types::{DatabasesReply, DbLink, DbServer, DbTable},
+    wire::types::{DatabasesReply, DbLink, DbServer, DbTable, Dep},
 };
 use gpui::{
     AnyElement, AppContext, Bounds, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement, KeyDownEvent, MouseButton,
@@ -74,6 +74,8 @@ pub struct DbView {
     mark_column: Option<String>,
     summary: String,
     status: String,
+    /// What the host needs for them and hasn't (Docker), shown in the diagram's place.
+    missing: Option<Box<Dep>>,
     faded: bool,
     generation: u64,
     rows_generation: u64,
@@ -154,6 +156,7 @@ pub trait DatabasesOps: ResCore {
                 mark_column: None,
                 summary: String::new(),
                 status: String::new(),
+                missing: None,
                 faded: false,
                 generation,
                 rows_generation: generation,
@@ -205,6 +208,7 @@ pub trait DatabasesOps: ResCore {
         };
         if let Some(d) = self.views_mut().databases.as_mut() {
             d.status = say("databases.looking_for_servers", &[]);
+            d.missing = None;
         }
         let task = self.res_runtime().spawn(async move { client.call_or_error::<_, DatabasesReply>(&db_view::servers()).await });
         cx.spawn(async move |weak, cx| {
@@ -219,9 +223,11 @@ pub trait DatabasesOps: ResCore {
                     Ok(Err(e)) => return this.db_say(e.to_string(), cx),
                     Err(e) => return this.db_say(e.to_string(), cx),
                 };
-                if let Some(missing) = &r.missing {
-                    // (what's missing on the host, said as the host says it)
-                    return this.db_say(serde_json::to_value(missing).ok().and_then(|v| v.get("why").or(v.get("name")).and_then(|w| w.as_str().map(str::to_owned))).unwrap_or_else(|| say("databases.no_postgres", &[])), cx);
+                if r.missing.is_some() {
+                    if let Some(d) = this.views_mut().databases.as_mut() {
+                        d.missing = r.missing.map(Box::new);
+                    }
+                    return this.db_say(String::new(), cx);
                 }
                 if let Some(e) = r.error.clone().filter(|e| !e.is_empty()) {
                     return this.db_say(e, cx);
@@ -801,6 +807,15 @@ pub trait DatabasesOps: ResCore {
         let bar = if detached {
             crate::header::Header::new().start(bar).into_any_element()
         } else { bar.into_any_element() };
+        let missing = d.missing.as_deref().map(|dep| {
+            crate::missing::missing(
+                dep,
+                "window.database_schemas",
+                cx.listener(|this, _, _, cx| this.res_toast(say("deps.copied_try_again", &[]), cx)),
+                cx.listener(|this, _, _, cx| this.db_discover(cx)),
+                cx,
+            )
+        });
         let stage = div()
             .id("db-stage")
             .relative()
@@ -894,7 +909,10 @@ pub trait DatabasesOps: ResCore {
                         .rounded(px(8.))
                         .bg(theme.background)
                         .overflow_hidden()
-                        .child(stage)
+                        .map(|el| match missing {
+                            Some(missing) => el.child(div().flex_1().min_h_0().child(missing)),
+                            None => el.child(stage),
+                        })
                         .children(rows_pane),
                 )
                 .into_any_element(),

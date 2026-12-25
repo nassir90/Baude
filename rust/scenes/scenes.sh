@@ -68,6 +68,8 @@ if [ "$(uname)" = Linux ]; then
 fi
 # (SENDNOW=1: each fake command a long one, so one's still running as Send now's pressed)
 [ -n "${SENDNOW:-}" ] && export FAKE_STEPS=2 FAKE_STEP_S="${FAKE_STEP_S:-40}"
+# (SCENES=missing: the host as if it had no Docker, kubectl or git)
+[ "${SCENES:-}" = missing ] && export BAUDE_HIDE_DEPS=docker,kubectl,git
 "$daemon" serve --no-menu-bar --name studio --state "$sandbox/server" --socket "$BAUDE_RUNTIME_DIR/host.sock" \
     --exit-after-hours 0 >"$sandbox/host.log" 2>&1 </dev/null &
 pids+=($!)

@@ -2,8 +2,10 @@
 //! (BaudeInternal#533): its profile's SQLite file beside its pages to open again, read only. An address whose site
 //! begins with what's typed first, then by frecency (Firefox's: visits weighted by how recent the last was).
 
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
+#[cfg(not(target_arch = "wasm32"))]
 use etcetera::BaseStrategy;
 
 /// What the address bar offers at most.
@@ -12,6 +14,7 @@ const BUCKETS: [(f64, f64); 4] = [(4., 100.), (14., 70.), (31., 50.), (90., 30.)
 const OLDEST: f64 = 10.;
 
 /// Emission's data folder.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn data_home() -> Option<PathBuf> {
     let strategy = etcetera::choose_base_strategy().ok()?;
     Some(strategy.data_dir().join("baude/emission"))
@@ -79,6 +82,7 @@ pub fn rank(mut rows: Vec<(String, String, i64, f64)>, typed: &str, now: f64) ->
 }
 
 /// What profile pid's history offers for typed (nothing where it has none, or it can't be read now).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn suggest(pid: &str, typed: &str) -> Vec<Offer> {
     let typed = typed.trim().to_lowercase();
     let Some(path) =

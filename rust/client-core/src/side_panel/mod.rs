@@ -3,7 +3,6 @@
 //! module named for it; both frontends draw them.
 
 pub mod artifacts;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod browser;
 pub mod code;
 /// A diff as rows with line numbers and colours: the Git page's.

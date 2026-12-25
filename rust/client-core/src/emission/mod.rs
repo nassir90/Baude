@@ -3,11 +3,17 @@
 //! ([`control`]). gtk-rs draws its pages with WebKitGTK 6 (webkit6), GPUI with wry (WKWebView, WebView2, WebKitGTK).
 
 pub mod address;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod control;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod history;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod page;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod profiles;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod protocol;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod watch;
 
 pub const ICON: &str = "emission";
@@ -30,4 +36,5 @@ pub mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 mod import_crypto;
 
+#[cfg(not(target_arch = "wasm32"))]
 pub mod credentials;

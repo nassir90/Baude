@@ -9,6 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicUsize, Ordering},
     },
+    time::Duration,
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -23,16 +24,13 @@ use baude_wire::{
 use serde::Deserialize;
 // BrowserCall schema-open `call` and `result` JSON maps.
 use serde_json::Value;
-use tokio::{
-    runtime::Handle,
-    sync::{mpsc, oneshot},
-    time::{Duration, timeout},
-};
+use tokio::sync::{mpsc, oneshot};
 
 use super::input::PaneCall;
 use crate::{
     connection::{Client, Connection, Endpoint, Identity},
     copy::say,
+    rt::{Home, MaybeSend, Task, timeout},
 };
 
 /// Whose browser: a Bot's ({id, name}), or (default) Emission's own window there on its Default profile.
@@ -94,14 +92,14 @@ pub enum Said {
 pub struct Watch {
     says: mpsc::UnboundedSender<WatchSay>,
     pub size: (u32, u32),
-    _task: AbortOnDrop,
+    _task: Task,
 }
 
 impl Watch {
     /// A watch of whose on the host at endpoint, frames asked for at size; lazy: not started if it'd be a blank page.
     /// tag is sent back with each Said so a stale watch's words can be told apart.
-    pub fn start<T: Clone + Send + Sync + 'static>(
-        runtime: &Handle,
+    pub fn start<T: Clone + MaybeSend + Sync + 'static>(
+        runtime: &Home,
         endpoint: Endpoint,
         whose: Whose,
         size: (u32, u32),
@@ -117,7 +115,7 @@ impl Watch {
         Self {
             says,
             size,
-            _task: AbortOnDrop(task),
+            _task: task,
         }
     }
 
@@ -141,7 +139,7 @@ impl Watch {
     }
 }
 
-async fn run<T: Clone + Send + Sync>(
+async fn run<T: Clone + MaybeSend + Sync>(
     endpoint: Endpoint,
     whose: Whose,
     size: (u32, u32),
@@ -281,11 +279,11 @@ type Asked = (Client, Whose, PaneCall, oneshot::Sender<Result<CallResult, String
 pub struct Asks {
     queue: mpsc::UnboundedSender<Asked>,
     pending: Arc<AtomicUsize>,
-    _task: Arc<AbortOnDrop>,
+    _task: Arc<Task>,
 }
 
 impl Asks {
-    pub fn new(runtime: &Handle) -> Self {
+    pub fn new(runtime: &Home) -> Self {
         let (queue, mut rx) = mpsc::unbounded_channel::<Asked>();
         let pending = Arc::new(AtomicUsize::new(0));
         let count = Arc::clone(&pending);
@@ -299,7 +297,7 @@ impl Asks {
         Self {
             queue,
             pending,
-            _task: Arc::new(AbortOnDrop(task)),
+            _task: Arc::new(task),
         }
     }
 
@@ -373,14 +371,5 @@ pub async fn call_emission(
         } else {
             err.error
         }),
-    }
-}
-
-/// A task on the runtime, stopped when this is dropped (the watch's and the ask queue's).
-struct AbortOnDrop(tokio::task::JoinHandle<()>);
-
-impl Drop for AbortOnDrop {
-    fn drop(&mut self) {
-        self.0.abort();
     }
 }

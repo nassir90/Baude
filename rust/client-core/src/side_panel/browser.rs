@@ -15,7 +15,7 @@ pub mod watch;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Mutex,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use baude_wire::{
@@ -25,12 +25,13 @@ use baude_wire::{
 use serde::Deserialize;
 // Free-form settings.json preferences and schema-open BrowserPromptsReply entries.
 use serde_json::Value;
-use tokio::{runtime::Handle, sync::mpsc};
+use tokio::sync::mpsc;
 
 use crate::{
     connection::Endpoint,
     copy::say,
     network::Network,
+    rt::{self, Home, Instant},
     state::{HostItem, Settings},
 };
 use input::{Button, Clicks, Key, Mods, PaneCall, Press, Scroll};
@@ -104,6 +105,7 @@ pub fn whose_for(chat: &Session) -> Whose {
 }
 
 /// Whether read-only is kept on for browser id (settings.json's browser_read_only).
+#[cfg(not(target_arch = "wasm32"))]
 pub fn read_only_held(id: &str) -> bool {
     Settings::load_default()
         .ok()
@@ -111,6 +113,17 @@ pub fn read_only_held(id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Read-only kept on or off for browser id in settings.
+pub fn hold_read_only(settings: &mut Settings, id: &str, on: bool) {
+    let held = settings.browser_read_only.get_or_insert_default();
+    if on {
+        held.insert(id.to_owned(), true);
+    } else {
+        held.remove(id);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn keep_read_only(id: &str, on: bool) {
     let Ok(path) = Settings::default_path() else {
         return;
@@ -118,15 +131,10 @@ fn keep_read_only(id: &str, on: bool) {
     let Ok(mut settings) = Settings::load(&path) else {
         return;
     };
-    let held = settings.browser_read_only.get_or_insert_default();
-    if held.get(id).copied().unwrap_or(false) == on {
+    if settings.browser_read_only.as_ref().and_then(|held| held.get(id).copied()).unwrap_or(false) == on {
         return;
     }
-    if on {
-        held.insert(id.to_owned(), true);
-    } else {
-        held.remove(id);
-    }
+    hold_read_only(&mut settings, id, on);
     let _ = settings.save(&path);
 }
 
@@ -293,7 +301,7 @@ pub enum ProfileTarget {
 
 /// One Browser page (the side panel's, or a window's).
 pub struct Pane {
-    runtime: Handle,
+    runtime: Home,
     network: Network,
     asks: Asks,
     events: mpsc::UnboundedSender<Event>,
@@ -364,6 +372,13 @@ pub struct Pane {
     born: Instant,
     /// What's to go on this machine's clipboard (taken by the frontend).
     pub clipboard: Option<String>,
+    /// A PDF to give the person as a download, its name and bytes (taken by the frontend): a browser has no file of
+    /// theirs to write it to.
+    #[cfg(target_arch = "wasm32")]
+    pub download: Option<(String, Vec<u8>)>,
+    /// The browsers kept read-only, as the account's settings have them (held_came).
+    #[cfg(target_arch = "wasm32")]
+    held: BTreeMap<String, bool>,
     /// The address bar's text is to be the selected tab's (not while it's being typed in: the frontend says).
     pub address: String,
 }
@@ -371,14 +386,15 @@ pub struct Pane {
 impl Pane {
     /// A pane and the events its frontend drains into handle().
     pub fn new(
-        runtime: Handle,
+        runtime: impl Into<Home>,
         network: Network,
         window: bool,
     ) -> (Self, mpsc::UnboundedReceiver<Event>) {
+        let runtime = runtime.into();
         let (events, rx) = mpsc::unbounded_channel();
         let (watch_out, mut watch_rx) = mpsc::unbounded_channel::<(u64, Said)>();
         let forward = events.clone();
-        runtime.spawn(async move {
+        runtime.detach(async move {
             while let Some((generation, said)) = watch_rx.recv().await {
                 if forward.send(Event::Watch(generation, said)).is_err() {
                     break;
@@ -442,6 +458,10 @@ impl Pane {
             timers: [0; 9],
             born: Instant::now(),
             clipboard: None,
+            #[cfg(target_arch = "wasm32")]
+            download: None,
+            #[cfg(target_arch = "wasm32")]
+            held: BTreeMap::new(),
             address: String::new(),
         };
         (pane, rx)
@@ -479,7 +499,7 @@ impl Pane {
         self.remote = chat.as_ref().map(|c| c.host.clone());
         self.chat = chat;
         self.whose = whose;
-        self.read_only = self.whose.as_ref().is_some_and(|w| read_only_held(&w.id));
+        self.read_only = self.whose.as_ref().is_some_and(|w| self.held_read_only(&w.id));
         self.said = None;
         self.list_hosts();
         self.set_state(empty_state());
@@ -594,7 +614,7 @@ impl Pane {
             set_out(&whose.id, on);
         }
         if !on {
-            self.read_only = self.whose.as_ref().is_some_and(|w| read_only_held(&w.id));
+            self.read_only = self.whose.as_ref().is_some_and(|w| self.held_read_only(&w.id));
         }
         self.show_out();
         self.watch_if_shown();
@@ -1072,8 +1092,8 @@ impl Pane {
         let slot = timer as usize;
         self.timers[slot] += 1;
         let (n, events) = (self.timers[slot], self.events.clone());
-        self.runtime.spawn(async move {
-            tokio::time::sleep(after).await;
+        self.runtime.detach(async move {
+            rt::sleep(after).await;
             let _ = events.send(Event::Timer(timer, n));
         });
     }
@@ -1181,7 +1201,7 @@ impl Pane {
         let op = call.op();
         let answer = self.asks.put(client, whose, call);
         let (events, generation) = (self.events.clone(), self.generation);
-        self.runtime.spawn(async move {
+        self.runtime.detach(async move {
             let got = answer
                 .await
                 .unwrap_or_else(|_| Err("the server's gone".into()));
@@ -1205,6 +1225,17 @@ impl Pane {
     pub fn pdf_name(&self) -> Option<String> {
         let now = self.tabs().into_iter().find(|t| t.selected)?;
         Some(crate::emission::address::pdf_name(&now.title, &now.url))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn write_pdf(&mut self, path: &std::path::Path, _name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        std::fs::write(path, bytes).map_err(|e| e.to_string())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn write_pdf(&mut self, _path: &std::path::Path, name: &str, bytes: Vec<u8>) -> Result<(), String> {
+        self.download = Some((name.to_owned(), bytes));
+        Ok(())
     }
 
     pub fn choose_exit(&mut self, node: String) {
@@ -1263,7 +1294,7 @@ impl Pane {
             let written = got.as_ref().map_err(Clone::clone)
                 .and_then(|r| r.data.as_deref().ok_or_else(|| "no PDF came back".to_owned()))
                 .and_then(|d| base64::engine::general_purpose::STANDARD.decode(d).map_err(|e| e.to_string()))
-                .and_then(|bytes| std::fs::write(path, bytes).map_err(|e| e.to_string()));
+                .and_then(|bytes| self.write_pdf(path, &name, bytes));
             if self.capture_delay != 0 {
                 if self.said.as_ref().is_some_and(|s| s.stopped) {
                     self.after_pdf = self.said.take();
@@ -1389,11 +1420,33 @@ impl Pane {
             self.fit_page();
         }
         if let Some(whose) = &self.whose {
+            #[cfg(not(target_arch = "wasm32"))]
             keep_read_only(&whose.id, on);
+            // (the account's settings are the frontend's to change: hold_read_only)
+            #[cfg(target_arch = "wasm32")]
+            self.held.insert(whose.id.clone(), on);
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn held_read_only(&self, id: &str) -> bool {
+        read_only_held(id)
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn held_read_only(&self, id: &str) -> bool {
+        self.held.get(id).copied().unwrap_or(false)
+    }
+
+    /// The account's settings came, or changed on another page: the browser shown is read-only as they have it.
+    #[cfg(target_arch = "wasm32")]
+    pub fn held_came(&mut self, settings: &Settings) {
+        self.held = settings.browser_read_only.clone().unwrap_or_default();
+        self.read_only = self.whose.as_ref().is_some_and(|w| self.held_read_only(&w.id));
+    }
+
     /// Suggestions for an address typed: the browser's history, where it keeps it on this machine.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn suggest(&self, typed: &str) -> Vec<history::Offer> {
         let (Some(whose), Some(remote)) = (&self.whose, &self.remote) else {
             return Vec::new();

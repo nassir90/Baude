@@ -35,9 +35,9 @@ class VoiceService : Service() {
             .setSmallIcon(R.drawable.ic_baude)
             .setContentTitle(if (host == null) chat else Wording.Voice.onTitle(chat = chat))
             .setContentText(if (host != null) Wording.Voice.onBody(host = host)
-                else if (intent.getBooleanExtra("paused", false)) "Dictation paused" else "Dictating")
+                else if (intent.getBooleanExtra("paused", false)) Wording.Speech.paused else Wording.Speech.dictating)
             .setContentIntent(PendingIntent.getActivity(this, 4, show, PendingIntent.FLAG_IMMUTABLE))
-            .addAction(0, if (host == null) "Stop dictating" else Wording.Voice.stopTip,
+            .addAction(0, if (host == null) Wording.Speech.stop else Wording.Voice.stopTip,
                 PendingIntent.getService(this, session, stop, PendingIntent.FLAG_IMMUTABLE))
             .setOngoing(true)
             .setOnlyAlertOnce(true)

@@ -1,5 +1,6 @@
 //! One call belongs to one chat. Never route a late transcript by the current
 //! selection alone, or approve whatever happens to be the newest request.
+use client_core::copy::say;
 use super::lightbox::{LargeView as _, LargeViewHost as _};
 use super::linked_media::InView as _;
 use super::*;
@@ -103,7 +104,7 @@ pub(super) struct Voice {
     /// A call's live caption, as the box shows it while nothing's typed, and the words last put in it.
     caption: std::cell::OnceCell<(Entity<InputState>, std::cell::RefCell<String>)>,
     ask: Option<String>,
-    cursor: usize,
+    pub(super) cursor: usize,
     rebuilds: u64,
     waiting: bool,
 }
@@ -493,18 +494,18 @@ impl Shell {
                 && self.voice.call.as_ref().is_some_and(Call::receiving))
     }
 
-    pub(super) fn caption(&self, meta: bool) -> &str {
+    pub(super) fn caption(&self, meta: bool) -> String {
         if let Some(caption) = self.voice.scene_caption.as_deref().filter(|_| meta == self.voice.meta) {
-            return caption;
+            return caption.to_owned();
         }
         if if meta { self.voice.meta } else { self.voice_here() } {
             let preview = self.voice.controls.preview.text();
             if meta && let Some(call) = &self.voice.call {
                 return call.caption(preview);
             }
-            return preview;
+            return preview.to_owned();
         }
-        ""
+        String::new()
     }
 
     /// The window left: its keys are let go elsewhere, their key-ups never seen here.
@@ -1494,7 +1495,7 @@ impl Shell {
                 if client_core::voice_route::meta_target(&self.network, &self.area.settings, meta.clone(), None).is_none() {
                     if self.voice.started_meta {
                         self.voice.stop();
-                        self.toast("Could not start Meta voice chat", cx);
+                        self.toast(say("voice.meta_not_started", &[]), cx);
                     } else {
                         self.voice.started_meta = true;
                         self.meta_say(None, String::new(), cx);
@@ -1538,7 +1539,7 @@ impl Shell {
         });
         if self.voice.call.as_ref().is_some_and(|call| call.engine == Engine::Codex)
             && codex == Some(false) {
-            self.failure = Some("Codex Realtime stopped because the chat changed models.".into());
+            self.failure = Some(say("voice.model_changed", &[]));
             self.keep_heard();
             self.voice.stop();
             cx.notify();
@@ -1563,7 +1564,7 @@ impl Shell {
             let event = match call.try_event(self.pending, self.voice.ask.as_deref()) {
                 Ok(e) => e,
                 Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
-                    self.failure = Some("Voice disconnected. Restart voice to reconnect.".into());
+                    self.failure = Some(say("voice.disconnected", &[]));
                     self.keep_heard();
                     self.voice.stop();
                     cx.notify();
@@ -1626,7 +1627,7 @@ impl Shell {
                         .as_ref()
                         .and_then(Option::as_deref)
                         .unwrap_or("a tool");
-                    let prompt = format!("{tool} needs permission. Review the request on screen.");
+                    let prompt = say("voice.tool_permission", &[("tool", tool.to_string().into())]);
                     self.voice.call.as_ref().unwrap().say(prompt);
                 }
                 cx.notify();
@@ -1691,7 +1692,7 @@ impl Shell {
                 )
             });
             if blocked || decision(&text).is_some() {
-                self.failure = Some("Review the request in the voice chat".into());
+                self.failure = Some(say("voice.review_in_chat", &[]));
             } else {
                 self.say_turn(Some(owner), text, busy, cx);
             }
@@ -1714,7 +1715,7 @@ impl Shell {
                 };
                 self.answer_ask(chat, ask.request_id.clone(), how, cx);
             } else {
-                self.failure = Some("No single pending request to answer".into())
+                self.failure = Some(say("voice.no_single_ask", &[]))
             }
             return;
         }
@@ -1724,7 +1725,7 @@ impl Shell {
             return self.say_turn(Some(chat), text, true, cx);
         }
         if !self.chat_asks().list.is_empty() {
-            self.failure = Some("Review the pending request first".into());
+            self.failure = Some(say("voice.review_first", &[]));
             return;
         }
         self.say_turn(self.voice.owner.clone(), text, false, cx);
@@ -1747,7 +1748,7 @@ impl Shell {
     /// It couldn't be: no host to start it on.
     pub(super) fn voice_not_started(&mut self) {
         self.voice.stop();
-        self.failure = Some("Connect to a host to start a voice chat".into());
+        self.failure = Some(say("voice.connect_first", &[]));
     }
 
     fn start_voice_chat(&mut self, cx: &mut Context<Self>) {
@@ -1771,9 +1772,9 @@ impl Shell {
                     Ok(Ok(list)) => list,
                     _ => {
                         if write {
-                            this.failure = Some("Could not save the Codex account voice".into())
+                            this.failure = Some(say("voice.account_voice_unsaved", &[]))
                         }
-                        Account::Error("Codex voice settings unavailable".into())
+                        Account::Error(say("voice.account_voice_unavailable", &[]))
                     }
                 };
                 cx.notify()
@@ -2041,6 +2042,8 @@ impl Shell {
         let pending = working
             || self.meta.starting
             || self.meta.resuming
+            // (what's in it already is no answer to what's said now)
+            || self.meta.talk.opening()
             || !self.meta.input.read(cx).value().is_empty();
         while let Some(call) = self.voice.call.as_mut() {
             match call.try_event(false, None) {
@@ -2551,7 +2554,7 @@ impl Shell {
             self.voice.scene_caption = Some("Could you also group the fixes by area and then put the ones about sync at the top?".into());
         }
         if state == "error" {
-            self.toast("No microphone", cx);
+            self.toast(say("speech.no_microphone", &[]), cx);
         }
     }
 
@@ -2644,7 +2647,7 @@ impl Shell {
             let mut list = view::column().id("draft-models").w(px(288.)).p(px(8.))
                 .bg(cx.theme().popover).rounded(px(12.)).shadow_lg().occlude()
                 .on_mouse_down_out(cx.listener(|this,_,_,cx| { this.voice.draft_menu = None; cx.notify(); }))
-                .child(div().p(px(6.)).text_sm().child("Input Model"));
+                .child(div().p(px(6.)).text_sm().child(say("speech.input_model", &[])));
             for (i,r) in Settings::load(preference()).input_rows().into_iter().enumerate() {
                 let Some(Choice::Input(model)) = r.choice else { continue };
                 let mark = prefs_kit::icon(prefs_kit::icon_path(r.icon), 16.).text_color(fg);

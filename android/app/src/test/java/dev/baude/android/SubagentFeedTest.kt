@@ -49,7 +49,7 @@ class SubagentFeedTest {
         val again = feed.take(reply(listOf(file("agent-a12345.jsonl", jsonl)), more = false))
         assertFalse(again)
 
-        val shown = feed.shownLines()
+        val shown = agentLines(feed.page)
         assertEquals(listOf("you", "thinking", "call", "compact", "thinking", "bot"), shown.map { it.kind })
         assertEquals("Check the parser", shown[0].text)
         assertEquals("Let me inspect the source file first.", shown[1].text)
@@ -58,7 +58,7 @@ class SubagentFeedTest {
         assertEquals("Everything looks solid.", shown[4].text)
         assertEquals("All checks pass.", shown[5].text)
 
-        val readCall = feed.calls.byId["toolu_r1"]!!
+        val readCall = feed.page.calls.byId["toolu_r1"]!!
         assertEquals("done", readCall.state)
         assertEquals(1, readCall.outputs.size)
         assertEquals("fun main() {}", readCall.outputs[0].text)
@@ -88,7 +88,7 @@ class SubagentFeedTest {
         // Chunk 1: more = true -> must NOT prematurely settle toolu_c1 to interrupted!
         val again1 = feed.take(reply(listOf(file("agent-abig01.jsonl", chunk1, offset = 0, next = c1Len, size = total)), more = true))
         assertTrue(again1)
-        assertEquals("running", feed.calls.byId["toolu_c1"]!!.state)
+        assertEquals("running", feed.page.calls.byId["toolu_c1"]!!.state)
 
         // Next request carries have offset = c1Len and name = agent-abig01.jsonl
         val req2 = feed.request("s1")
@@ -98,11 +98,11 @@ class SubagentFeedTest {
         // Chunk 2: offset = c1Len, more = false
         val again2 = feed.take(reply(listOf(file("agent-abig01.jsonl", chunk2, offset = c1Len, next = total, size = total)), more = false))
         assertFalse(again2)
-        assertEquals("done", feed.calls.byId["toolu_c1"]!!.state)
-        assertEquals("done", feed.calls.byId["toolu_nested"]!!.state)
-        assertEquals("anest99", feed.nested["toolu_nested"])
-        assertEquals(listOf("you", "thinking", "call", "call", "bot"), feed.shownLines().map { it.kind })
-        assertEquals("Audit done.", feed.shownLines().last().text)
+        assertEquals("done", feed.page.calls.byId["toolu_c1"]!!.state)
+        assertEquals("done", feed.page.calls.byId["toolu_nested"]!!.state)
+        assertEquals("anest99", feed.page.agents.first { it.toolUseId == "toolu_nested" }.agentId.value)
+        assertEquals(listOf("you", "thinking", "call", "call", "bot"), agentLines(feed.page).map { it.kind })
+        assertEquals("Audit done.", agentLines(feed.page).last().text)
     }
 
     @Test fun discoversAgentIdFromMetaJsonInSameReplyEvenAfterJsonl() = runBlocking {
@@ -127,8 +127,8 @@ class SubagentFeedTest {
 
         assertFalse(again)
         assertEquals("afg100", agent.agentId.value)
-        assertEquals(listOf("you", "thinking", "bot"), feed.shownLines().map { it.kind })
-        assertEquals("Found 3 files.", feed.shownLines().last().text)
+        assertEquals(listOf("you", "thinking", "bot"), agentLines(feed.page).map { it.kind })
+        assertEquals("Found 3 files.", agentLines(feed.page).last().text)
         // Subsequent poll now asks specifically by name
         assertEquals("agent-afg100.jsonl", feed.request("s1").optString("name"))
     }
@@ -148,7 +148,7 @@ class SubagentFeedTest {
         ), more = true))
         assertTrue(again1)
         assertNull(agent.agentId.value)
-        assertTrue(feed.lines.isEmpty())
+        assertTrue(feed.page.lines.isEmpty())
 
         // Reply 2: .jsonl chunk 2 (offset = c1Len) AND .meta.json arrive -> agentId discovered, must refetch from 0!
         val again2 = feed.take(reply(listOf(
@@ -168,8 +168,8 @@ class SubagentFeedTest {
             file("agent-alate9.jsonl", chunk1 + chunk2, offset = 0, next = total, size = total)
         ), more = false))
         assertFalse(again3)
-        assertEquals(listOf("you", "thinking", "bot"), feed.shownLines().map { it.kind })
-        assertEquals("Checks green.", feed.shownLines().last().text)
+        assertEquals(listOf("you", "thinking", "bot"), agentLines(feed.page).map { it.kind })
+        assertEquals("Checks green.", agentLines(feed.page).last().text)
     }
 
     @Test fun externalAgentIdDiscoveryDropsUnparsedHeldOffset() = runBlocking {
@@ -178,7 +178,7 @@ class SubagentFeedTest {
 
         val jsonl = """{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"Working"}]}}""" + "\n"
         feed.take(reply(listOf(file("agent-aext7.jsonl", jsonl)), more = false))
-        assertTrue(feed.lines.isEmpty())
+        assertTrue(feed.page.lines.isEmpty())
         assertTrue("agent-aext7.jsonl" in feed.held)
 
         // Live event populates agentId externally
@@ -210,13 +210,13 @@ class SubagentFeedTest {
         val other = """{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"text","text":"Other"}]}}""" + "\n"
         val mine = """{"type":"assistant","isSidechain":true,"message":{"content":[{"type":"thinking","thinking":"Target thought"},{"type":"text","text":"Target answer"}]}}""" + "\n"
         assertTrue(feed.take(reply(listOf(file("agent-aaaa01.jsonl", other)), more = true)))
-        assertTrue(feed.lines.isEmpty())
+        assertTrue(feed.page.lines.isEmpty())
         // `have` advances past agent-aaaa01.jsonl
         assertTrue(feed.request("s1").getJSONObject("have").has("agent-aaaa01.jsonl"))
 
         assertFalse(feed.take(reply(listOf(file("agent-azzz99.jsonl", mine)), more = false)))
-        assertEquals(listOf("you", "thinking", "bot"), feed.shownLines().map { it.kind })
-        assertEquals("Target answer", feed.shownLines().last().text)
+        assertEquals(listOf("you", "thinking", "bot"), agentLines(feed.page).map { it.kind })
+        assertEquals("Target answer", agentLines(feed.page).last().text)
     }
 
     @Test fun asksForMetasAloneTillItsAgentIdIsKnown() = runBlocking {

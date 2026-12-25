@@ -1,15 +1,15 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A line of code the line profiler timed.",
+  "description": "A line of code the line profiler timed, or a whole function where the build it runs carries no line numbers (a released host's).",
   "properties": {
     "file": {
       "type": "string",
-      "description": "Its file: under the checkout, relative to it."
+      "description": "Its file: under the checkout, relative to it; empty for a whole function."
     },
     "line": {
       "type": "integer",
-      "description": "Its line number."
+      "description": "Its line number; 0 for a whole function."
     },
     "function": {
       "type": "string",

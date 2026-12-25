@@ -1,15 +1,27 @@
 {
  "id": "588-middle-rows",
  "rows": [
+  "P309-1",
+  "P326-1",
+  "P337-1",
+  "P338-1",
+  "P343-1",
+  "P346-1",
+  "P385-1",
+  "P402-1",
+  "P405-1",
+  "P409-1",
   "P440-1",
+  "P448-1",
   "P583-1",
   "P617-1",
   "P672-1",
+  "P690-1",
   "P699-1",
   "P712-1",
   "P713-1"
  ],
  "feature": "The phone's Settings by host, its cards, and a chat that says why a turn failed",
- "check": "Given two hosts, one signed in to Antigravity, when Subscriptions is opened, then only the computers are offered, never the phone, and Antigravity's row has a Week and a 5h bar under each kind of model. When an Antigravity account is added there and signed in to, then it's listed with its bars, a chat on one of its models can pick it at the top left, and the chat's menu shows its limits. When both hosts are picked on Dependencies or Access, then each has a section under its name. When a field low on Access is tapped, then the whole field stays in sight above the keyboard with its list against it, as the keyboard comes and as it goes. When a turn fails before the agent says anything, then the message stops being faded and a quiet line under it says why; a turn that was stopped, or whose error is already on screen, gets no such line. When a host's link drops and comes back, then the phone's own Telemetry lists the drop, each failed try and the comeback under the host's name, and an error lists where it was raised and what was asked. When any dialog that renames opens, then the old name is selected whole, so typing replaces it. This phone's groups have the same card as Settings' lists, in light and dark.",
+ "check": "Given two hosts, one signed in to Antigravity, when Subscriptions is opened, then only the computers are offered, never the phone, and Antigravity's row has a Week and a 5h bar under each kind of model. When an Antigravity account is added there and signed in to, then it's listed with its bars, a chat on one of its models can pick it at the top left, and the chat's menu shows its limits. When both hosts are picked on Dependencies or Access, then each has a section under its name. When a field low on Access is tapped, then the whole field stays in sight above the keyboard with its list against it, as the keyboard comes and as it goes. When a turn fails before the agent says anything, then the message stops being faded and a quiet line under it says why; a turn that was stopped, or whose error is already on screen, gets no such line. When a host's link drops and comes back, then the phone's own Telemetry lists the drop, each failed try and the comeback under the host's name, and an error lists where it was raised and what was asked. When any dialog that renames opens, then the old name is selected whole, so typing replaces it. This phone's groups have the same card as Settings' lists, in light and dark; moving a chat there to the trash asks about it by its name. When Appearance in Settings is Dark while Android is light, or the other way round, then the icons in Android's status bar can still be read. In Feedback the + is level with the microphone. With hosts connected and the app in the background, no permanent notification is shown.",
  "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*NameFieldTest' --tests '*TurnFailedTest' --tests '*LinkTelemetryTest'"
 }

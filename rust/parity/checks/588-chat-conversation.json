@@ -1,0 +1,7 @@
+{
+ "id": "588-chat-conversation",
+ "rows": ["P852-1"],
+ "feature": "A message between agents says who, where and what became of it, and its line opens the other chat",
+ "check": "Given a chat whose agent messaged a Bot by its name and got an answer, when it's opened, then the message is a grey bubble at the left whose line says \"to\" the Bot \"on\" its host, by name even if the agent gave the host's id, and the answer is in a bubble of its own under it, so it isn't taken for this chat's words; when what came back says the wait ran out, the connection was lost, it was interrupted, or that chat waits for an answer or its subscription, then the line says so; when it couldn't be sent, then the line says so and why is under it. Given the chat that got the message, on a host its reader's app knows by an id of the app's own, when the \"from\" line is pressed, then the chat that sent it opens, not an empty page; when that host isn't reached from here, then the app says the chat isn't listed here.",
+ "android": "cd android && ./gradlew :app:testDebugUnitTest --tests '*AgentMessagesTest'"
+}

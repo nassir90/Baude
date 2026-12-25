@@ -155,7 +155,7 @@ pub struct Place {
     pub name: String,
     pub kind: String,
     pub where_: String,
-    /// The version read when it was looked up, a stale name's ("As it was").
+    /// The version read when it was looked up, a stale name's (say("signal.as_it_was", &[])).
     pub as_it_was: bool,
 }
 
@@ -260,20 +260,17 @@ pub fn card(signal: &Signal, surface: &str) -> Option<Card> {
                     format!(
                         "{n} ({})",
                         if d.built_in {
-                            "built in"
+                            say("signal.built_in_here", &[])
                         } else {
-                            "defined here"
+                            say("signal.defined_here", &[])
                         }
                     )
                 })
                 .collect();
-            card.kinds_line = Some(format!("Subagent types: {}", types.join(", ")));
+            card.kinds_line = Some(say("signal.subagent_types_here", &[("names", types.join(", ").to_string().into())]));
         }
         if name == "Skill" && !signal.agents.skills.is_empty() {
-            card.kinds_line = Some(format!(
-                "Skills: {}",
-                signal.agents.skill_names().join(", ")
-            ));
+            card.kinds_line = Some(say("signal.skills_here", &[("names", (signal.agents.skill_names().join(", ")).to_string().into())]));
         }
     }
     Some(card)
@@ -395,7 +392,7 @@ pub fn card_of(r: &Ref, root: &str) -> Card {
                 full,
                 icon,
                 name,
-                kind: "As it was".into(),
+                kind: say("signal.as_it_was", &[]),
                 where_,
                 as_it_was: true,
             });

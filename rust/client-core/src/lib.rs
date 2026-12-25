@@ -9,6 +9,10 @@ pub mod app_list;
 pub mod counters;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod crash;
+// (what looks at a window's thread is macOS's alone)
+#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+pub mod freezes;
 pub mod encoded;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod pictures;
@@ -144,6 +148,7 @@ pub mod panes;
 pub mod queue;
 pub mod held;
 pub mod reach;
+pub mod reader;
 pub mod resend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unsent;

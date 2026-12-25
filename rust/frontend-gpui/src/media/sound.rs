@@ -128,7 +128,7 @@ fn speakers() -> Result<Arc<Speakers>, String> {
             }
         })
         .map_err(|e| e.to_string())?;
-    let mixer = said.recv_timeout(most).map_err(|_| "the speakers didn't open".to_owned())??;
+    let mixer = said.recv_timeout(most).map_err(|_| client_core::copy::say("media.no_speakers", &[]))??;
     let made = Arc::new(Speakers { mixer, _open: open });
     *out = Arc::downgrade(&made);
     Ok(made)

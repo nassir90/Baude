@@ -1,0 +1,8 @@
+{
+  "description": "Pictures, films, sounds and PDFs opened in the viewer.",
+  "messages": {
+    "not_drawn": "it can't be drawn",
+    "no_pages": "no pages in it",
+    "no_speakers": "the speakers didn't open"
+  }
+}

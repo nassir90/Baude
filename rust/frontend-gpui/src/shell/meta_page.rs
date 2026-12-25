@@ -21,7 +21,7 @@ use client_core::{
     state::{HostItem, Settings},
 };
 use gpui::{
-    AnyElement, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ListAlignment, ListState,
+    AnyElement, AppContext, AsyncApp, Context, Entity, InteractiveElement, IntoElement, ListState,
     ParentElement, SharedString, StatefulInteractiveElement, Styled, WeakEntity, Window, div, list,
     prelude::FluentBuilder, px,
 };
@@ -32,7 +32,7 @@ use gpui_kit::{
 
 use client_core::wire::types::SessionState;
 use frontend_gpui::chat_find::Scroller;
-use frontend_gpui::{composer_corner::{self, Corner}, message_box};
+use frontend_gpui::{composer_corner::{self, Corner}, message_box, talk_list};
 use frontend_gpui::meta_forms::MetaFormsOps as _;
 
 use super::{
@@ -73,11 +73,15 @@ pub(super) struct MetaPage {
     pub input: Entity<InputState>,
     list: ListState,
     /// What's been read of it.
-    talk: client_core::meta_talk::Conversation,
+    pub(super) talk: client_core::meta_talk::Conversation,
     /// The conversation as last drawn (the index taken off the first message: said_of).
     pub(super) blocks: Rc<Vec<Arc<ChatBlock>>>,
-    /// What it was last drawn from (its transcript's size): read again only as it grows.
-    drawn: u64,
+    /// What their Markdown views are kept by (talk_list::block_keys), an earlier page come in front or not.
+    keys: Rc<Vec<usize>>,
+    /// Its transcript held on to while it's shown here.
+    showing: Option<super::showing::Showing>,
+    /// What's shown hasn't been laid out since it changed.
+    unmeasured: bool,
     /// What it's cost, as its transcript last said.
     spent: Option<f64>,
     call_running: bool,
@@ -163,13 +167,11 @@ impl MetaPage {
             input,
             // (as the chat's list: from its top, following its end as it grows (owner, 2026-12-13: it started at the
             // bottom, unlike the chat))
-            list: {
-                let list = ListState::new(0, ListAlignment::Top, px(800.));
-                list.set_follow_mode(gpui::FollowMode::Tail);
-                list
-            },
+            list: talk_list::new_list(),
             blocks: Rc::default(),
-            drawn: u64::MAX,
+            keys: Rc::default(),
+            showing: None,
+            unmeasured: false,
             talk: Default::default(),
             spent: None,
             call_running: false,
@@ -203,7 +205,13 @@ impl MetaPage {
     #[cfg(feature = "snapshot")]
     pub(super) fn scene_blocks(&mut self, blocks: Rc<Vec<Arc<ChatBlock>>>) {
         self.list.reset(blocks.len());
+        self.put(blocks);
+    }
+
+    fn put(&mut self, blocks: Rc<Vec<Arc<ChatBlock>>>) {
+        self.keys = Rc::new(talk_list::block_keys(&blocks));
         self.blocks = blocks;
+        self.unmeasured = true;
     }
 
     /// Its conversation's list (tool_cards::toggle measures a card in it again).
@@ -507,6 +515,8 @@ impl Shell {
         self.meta.shown = Shown::None;
         self.meta.note = None;
         self.meta.blocks = Rc::default();
+        self.meta.talk = Default::default();
+        self.meta.showing = None;
         self.meta.list.reset(0);
         // (its prompt being sent, its changes bar and the forms it left open: the last conversation's)
         self.meta.pending = Default::default();
@@ -592,7 +602,7 @@ impl Shell {
     /// (pump) till it has; back in the box, and why said, if it won't. false: it couldn't be asked.
     pub(super) fn meta_commit_revert(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(chat) = self.meta.chat() else { return true };
-        let first = self.meta.own.values().next().cloned();
+        let first = self.meta.reverting.as_ref().is_some_and(|r| self.meta.talk.is_first(&self.meta.own, &r.uuid));
         let Some(rev) = self.meta.reverting.as_mut().filter(|r| !r.asked) else { return true };
         if self.network.client(&chat.host).is_none() {
             let why = say("chat_tile.host_away", &[("host", chat.host.as_str().into())]);
@@ -618,7 +628,7 @@ impl Shell {
                     // (its transcript says so too, about now: cut here at once, so none of it shows again meanwhile)
                     let from = this.meta.own.iter().find(|(_, u)| **u == uuid).map_or(this.meta.blocks.len(), |(i, _)| *i);
                     this.meta.reverting = None;
-                    this.meta.untold |= first.as_ref() == Some(&uuid);
+                    this.meta.untold |= first;
                     this.meta.gone = Some(revert::Gone::of(uuid, &this.meta.blocks, from));
                     this.meta_cut(from);
                 }
@@ -722,7 +732,7 @@ impl Shell {
         if start.is_some() {
             self.meta.first_said = Some(text.clone());
             self.meta.read_back = false;
-            self.meta.drawn = u64::MAX;
+            self.meta.talk.again();
         }
         let (words, sent) = (text.clone(), id);
         let text = if untold { network.read(|app| meta::first_message(&self.area.settings, app, &text)) } else { text };
@@ -786,8 +796,13 @@ impl Shell {
         };
         let Some(client) = self.network.client(&host) else { return };
         self.meta.resuming = true;
-        let id = last.clone();
-        let task = self.runtime.spawn(async move { client.attach_app_tools(&id).await.map_err(|e| e.to_string()) });
+        let chat = HostItem { host: host.clone(), id: last.clone() };
+        let showing = super::showing::Showing::new(chat.clone(), &self.network);
+        let (network, lifetime, copied) = (self.network.clone(), showing.lifetime(), showing.copied());
+        self.meta.showing = Some(showing);
+        let task = self.runtime.spawn(async move {
+            client_core::opening::open_meta(&network, &client, &chat, &lifetime, &copied).await.map_err(|e| e.to_string())
+        });
         cx.spawn(async move |weak, cx| {
             let attached = task.await;
             let _ = weak.update(cx, |this, cx| {
@@ -855,31 +870,54 @@ impl Shell {
         if self.meta.blocks.is_empty()
             && let Some(first) = self.meta.first_said.clone()
         {
-            self.meta.blocks = Rc::new(vec![Arc::new(ChatBlock::User(first))]);
+            self.meta.put(Rc::new(vec![Arc::new(ChatBlock::User(first))]));
             self.meta.list.reset(1);
         }
-        let Some(chat) = self.meta.chat() else { return };
-        let size = self.network.read(|app| {
-            let t = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
-            Some(t.size + t.live.len() as u64)
-        });
-        let Some(size) = size.filter(|s| *s != self.meta.drawn) else { return };
-        if !self.meta.talk.read(&self.network, &chat, meta::said_of) {
+        let Some(chat) = self.meta.chat() else {
+            if !self.meta.resuming { self.meta.showing = None; }
             return;
+        };
+        if self.meta.showing.as_ref().is_none_or(|showing| showing.chat != chat) {
+            self.meta.showing = Some(super::showing::Showing::new(chat.clone(), &self.network));
         }
-        self.meta.drawn = size;
-        self.meta.spent = self.meta.talk.history().cost;
-        self.meta.call_running = self.meta.talk.history().has_unanswered_call();
+        if let Some(reading) = self.meta.talk.read(&self.network, &chat, meta::said_of) {
+            talk_list::read_apart(reading, cx, |this, read, cx| {
+                this.meta.talk.come(read);
+                this.meta_refresh(cx);
+            });
+        }
+        let Some(rebuilt) = self.meta.talk.changed() else { return };
+        let mut over = false;
+        if let Some(history) = self.meta.talk.history() {
+            self.meta.spent = history.cost;
+            self.meta.call_running = history.has_unanswered_call();
+            over = history.ended > 0;
+        }
         let old = Rc::clone(&self.meta.blocks);
         let shown = self.meta.talk.shown(&mut self.meta.first_said, &mut self.meta.gone, &old, true);
-        if self.meta.talk.history().ended > 0 && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) {
-            let (network, chat) = (self.network.clone(), chat.clone());
+        if over && self.meta.first_said.is_some() && !std::mem::replace(&mut self.meta.read_back, true) {
+            let network = self.network.clone();
             drop(self.runtime.spawn(async move { revert::read_on(&network, &chat, "\"user\"").await }));
         }
-        self.meta.own = Rc::new(shown.own);
         // (what's as it was kept, so it isn't measured again and the place it's scrolled to stays: as the chat's)
-        super::wells::reshape_rows(&self.meta.list, &old, &shown.blocks);
-        self.meta.blocks = Rc::new(shown.blocks);
+        talk_list::renew_rows(&self.meta.list, &old, &shown.blocks, rebuilt);
+        if rebuilt {
+            // (what's from before is no answer to what's been said since)
+            let front = shown.in_front_of(&old, &self.meta.own);
+            self.meta.pending.earlier(front.replies);
+            if self.voice.meta { self.voice.cursor += front.rows; }
+        }
+        self.meta.own = Rc::new(shown.own);
+        self.meta.put(Rc::new(shown.blocks));
+    }
+
+    /// The page before what's held asked for.
+    fn meta_older(&mut self, cx: &mut Context<Self>) {
+        let (network, find) = (self.network.clone(), self.meta.find.clone());
+        let earlier = self.meta.talk.earlier(&network);
+        talk_list::ask_earlier(earlier, find.as_ref(), &network, &self.runtime.handle().clone(), cx, |this, item, came| {
+            this.meta.talk.earlier_came(item, came);
+        });
     }
 
     /// A start or a send that failed: said under the conversation; a start's first message not shown as said.
@@ -986,7 +1024,7 @@ impl Shell {
         }
         let theme = cx.theme().clone();
         let skin = Rc::clone(&self.skin);
-        let blocks = Rc::clone(&self.meta.blocks);
+        let (blocks, keys) = (Rc::clone(&self.meta.blocks), Rc::clone(&self.meta.keys));
         let entity = cx.entity().downgrade();
         // (the window's opened cards: tool_cards::toggle measures Meta's list again while its page is shown)
         let disclosed = self.disclosed.clone();
@@ -1000,14 +1038,22 @@ impl Shell {
         let own = if self.meta_can_revert() { Rc::clone(&self.meta.own) } else { Rc::default() };
         let hidden = self.meta.reverting.as_ref().and_then(|r| self.meta.own.iter().find(|(_, u)| **u == r.uuid)).map(|(i, _)| *i);
         let find = self.meta.find.clone();
+        let earlier = self.meta.talk.has_earlier();
+        // (its new rows' heights are known once they've been laid out)
+        if std::mem::take(&mut self.meta.unmeasured) {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        } else if earlier && talk_list::wants_earlier(&self.meta.list, find.as_ref(), cx) {
+            self.meta_older(cx);
+        }
         if let Some(find) = &find {
             let said = blocks.iter().enumerate().map(|(i, block)| {
                 if hidden.is_some_and(|from| i >= from) { "".into() } else { super::find::said(block, &disclosed) }
             });
-            find.update(cx, |find, cx| find.read(Scroller::List(self.meta.list.clone()), said, false, window, cx));
+            find.update(cx, |find, cx| find.read(Scroller::List(self.meta.list.clone()), said, earlier, window, cx));
         }
         let conversation = list(self.meta.list.clone(), move |index, window, cx| {
             let Some(block) = blocks.get(index).filter(|_| hidden.is_none_or(|from| index < from)) else { return div().into_any_element() };
+            let key = KEYS.wrapping_add(keys.get(index).copied().unwrap_or(index));
             let item = match own.get(&index) {
                 Some(uuid) => {
                     let weak = entity.clone();
@@ -1015,10 +1061,10 @@ impl Shell {
                         let _ = weak.update(cx, |this, cx| this.meta_revert(index, window, cx));
                     };
                     frontend_gpui::own_turn::own_turn(format!("meta-turn-{uuid}").into(), metrics.body, revert, window, cx, |button, window, cx| {
-                        super::view::transcript_item_beside(&skin, block, index, KEYS + index, &disclosed, &asks, &entity, metrics, dark, Some(button), window, cx)
+                        super::view::transcript_item_beside(&skin, block, index, key, &disclosed, &asks, &entity, metrics, dark, Some(button), window, cx)
                     })
                 }
-                None => super::view::transcript_item(&skin, block, index, KEYS + index, &disclosed, &asks, &entity, metrics, dark, window, cx),
+                None => super::view::transcript_item(&skin, block, index, key, &disclosed, &asks, &entity, metrics, dark, window, cx),
             };
             match &find {
                 Some(find) => find.read(cx).mark(index, item, cx),
@@ -1275,7 +1321,7 @@ async fn entered<F: std::future::Future>(runtime: &tokio::runtime::Runtime, fut:
 
 impl Shell{
     fn meta_hint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let prompt = self.caption(true).to_owned();
+        let prompt = self.caption(true);
         if prompt != self.meta.shown_hint {
             self.meta.shown_hint = prompt.to_owned();
             let hint = if prompt.is_empty() {

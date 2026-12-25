@@ -30,14 +30,14 @@ const ZOOM: (f32, f32) = (0.5, 6.);
 
 /// f's answer, a page this can't draw said as an error (it's another's file: whatever's in it, the app goes on).
 fn caught<T>(f: impl FnOnce() -> T) -> Result<T, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| "it can't be drawn".to_owned())
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).map_err(|_| say("media.not_drawn", &[]))
 }
 
 fn read(path: &Path) -> Result<Pdf, String> {
     let data = std::fs::read(path).map_err(|e| e.to_string())?;
     let pdf = caught(|| Pdf::new(data))?.map_err(|e| format!("{e:?}"))?;
     if caught(|| pdf.pages().len())? == 0 {
-        return Err("no pages in it".into());
+        return Err(say("media.no_pages", &[]));
     }
     Ok(pdf)
 }
@@ -61,7 +61,7 @@ pub fn first(path: &Path, tall: u32) -> Result<(image::RgbaImage, usize), String
     let pages = pdf.pages();
     let (w, h) = pages[0].render_dimensions();
     let made = caught(|| drawn(&pages[0], &RenderCache::new(), tall as f32 * w / h.max(1.)))?;
-    Ok((made.ok_or("it can't be drawn")?, pages.len()))
+    Ok((made.ok_or_else(|| say("media.not_drawn", &[]))?, pages.len()))
 }
 
 /// What a document's thread tells.

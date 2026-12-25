@@ -1,0 +1,7 @@
+{
+ "id": "821-a-released-hosts-profile",
+ "rows": [],
+ "feature": "A released host says where its own time goes, and where it panicked",
+ "check": "Given a host from a release (its build carries no line numbers), with Settings → Telemetry on. When Line Profiling is switched on and the host is kept busy for a minute. Then Top Lines lists the host's own functions by name (daemon_core::…), each with its hits and seconds, the most time first, two functions never added together, and no \":0\" before them; and the profile read back with telemetry_read names the build's commit. A host built with line numbers lists file:line as before. When a released host's thread panics, its error's stack has the names of the functions it was in.",
+ "gpui": "tests daemon_core::ownwatch samples_without_lines_are_kept_by_function, a_busy_function_is_in_the_profile; client_core::telemetry_page functions_without_a_line_are_told_apart_by_name"
+}

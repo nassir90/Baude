@@ -17,10 +17,10 @@ internal fun onDevice(ctx: Context) = Build.VERSION.SDK_INT >= 31 && SpeechRecog
  * must never silently switch to a network recognizer. */
 internal fun speechInput(ctx: Context, offline: Boolean, listener: RecognitionListener): SpeechRecognizer {
     val input = if (offline) {
-        check(Build.VERSION.SDK_INT >= 31 && onDevice(ctx)) { "On-device speech unavailable" }
+        check(Build.VERSION.SDK_INT >= 31 && onDevice(ctx)) { Wording.Speech.noOnDevice }
         SpeechRecognizer.createOnDeviceSpeechRecognizer(ctx)
     } else {
-        check(SpeechRecognizer.isRecognitionAvailable(ctx)) { "No Android speech recognizer installed" }
+        check(SpeechRecognizer.isRecognitionAvailable(ctx)) { Wording.Speech.noRecognizer }
         SpeechRecognizer.createSpeechRecognizer(ctx)
     }
     input.setRecognitionListener(listener)
@@ -58,11 +58,11 @@ internal class PhoneSpeech(
         output = TextToSpeech(context) { result -> Mesh.post {
             if (closed) return@post
             val engine = output
-            if (engine == null || result != TextToSpeech.SUCCESS) return@post failure("Android speech output unavailable")
+            if (engine == null || result != TextToSpeech.SUCCESS) return@post failure(Wording.Speech.noOutput)
             if (voiceName != null) {
                 val voice = engine.voices?.firstOrNull { it.name == voiceName && !it.isNetworkConnectionRequired }
                 if (voice == null || engine.setVoice(voice) != TextToSpeech.SUCCESS)
-                    return@post failure("Selected voice unavailable. Choose a different voice.")
+                    return@post failure(Wording.Speech.voiceGone)
             }
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(id: String) {}
@@ -73,7 +73,7 @@ internal class PhoneSpeech(
                     }
                 }
                 @Deprecated("Required by UtteranceProgressListener")
-                override fun onError(id: String) = Mesh.post { if (!closed) failure("Android speech output failed") }
+                override fun onError(id: String) = Mesh.post { if (!closed) failure(Wording.Speech.notSaid) }
             })
             initialized = true
             while (pending.isNotEmpty()) say(pending.removeFirst())
@@ -85,10 +85,10 @@ internal class PhoneSpeech(
         if (closed || speaking) return
         try {
             val recognizer = input ?: speechInput(context, offline, this).also { input = it }
-            status("Listening")
+            status(Wording.Voice.widgetListening)
             recognizer.startListening(speechIntent())
         } catch (e: Exception) {
-            failure(e.message ?: "Android speech recognition failed")
+            failure(e.message ?: Wording.Speech.notHeard)
         }
     }
 
@@ -101,10 +101,10 @@ internal class PhoneSpeech(
         speaking = true
         inPhrase = false
         input?.cancel()
-        status("Speaking")
+        status(Wording.Voice.widgetSpeaking)
         val id = (++generation).toString()
         if (output?.speak(text, TextToSpeech.QUEUE_ADD, null, id) != TextToSpeech.SUCCESS)
-            failure("Android speech output failed")
+            failure(Wording.Speech.notSaid)
     }
 
     fun close() {
@@ -143,8 +143,8 @@ internal class PhoneSpeech(
         }
         when (error) {
             SpeechRecognizer.ERROR_SPEECH_TIMEOUT, SpeechRecognizer.ERROR_NO_MATCH -> resume(300)
-            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> if (++retries < 3) resume(600) else failure("Microphone busy")
-            else -> failure("Android speech recognition failed ($error)")
+            SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> if (++retries < 3) resume(600) else failure(Wording.Speech.microphoneBusy)
+            else -> failure(Wording.Speech.notHeardCode(code = error.toString()))
         }
     }
     override fun onBeginningOfSpeech() {

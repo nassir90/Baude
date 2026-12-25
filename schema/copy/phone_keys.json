@@ -13,6 +13,8 @@
     "not_trusted_yet": "the host's key isn't trusted yet",
     "authenticity": "The authenticity of host '{$host} ({$address})' can't be established.",
     "fingerprint": "{$type} key fingerprint is {$fingerprint}.",
-    "continue_connecting": "Are you sure you want to continue connecting?"
+    "continue_connecting": "Are you sure you want to continue connecting?",
+    "backspace": "Backspace",
+    "enter": "Enter"
   }
 }

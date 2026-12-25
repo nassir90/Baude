@@ -554,6 +554,7 @@ object Mesh {
             PhoneLink.look()
         }
         if (c.place !is Place.Phone) PhoneHost.changed() // (the models the mesh serves the phone's agents: heads told)
+        if (c.state == "up") DocsState.connected(c.id)
         if (c.state == "up") for (l in listeners.toList()) l(c.id, JSONObject().put("op", "connected")) // (its pages:
     }                                                                                                    // attached again)
 

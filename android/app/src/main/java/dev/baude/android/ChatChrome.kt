@@ -270,7 +270,7 @@ fun newChatOn(chat: Chat, open: (String, String) -> Unit, cwd: String? = null) {
     val s = Mesh.session(at, chat.sid)
     val model = s?.model?.ifBlank { null }?.takeIf { program(it) == "claude" }
     val msg = Msg.Start(prompt = "", cwd = cwd ?: HomePrefs.folder(Mesh.app, at) ?: "~", model = model,
-        effort = if (model != null) s?.effort?.ifBlank { null } else null, mode = "auto", draft = true,
+        effort = if (model != null) s?.effort?.ifBlank { null } else null, mode = Levels.mode(at), draft = true,
         group = s?.group, spawnedBy = s?.spawnedBy?.ifBlank { null }).json()
     Mesh.ask(at, msg) { r ->
         val id = Msg.Started.from(r).session?.id

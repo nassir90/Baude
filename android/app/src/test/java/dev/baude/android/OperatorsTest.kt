@@ -111,6 +111,40 @@ class OperatorsTest {
         assertEquals(ShareLevel.READ, PhoneAccess.chat(From("m3"), chat))
     }
 
+    @Test fun givenAWriteShareWhenTheChatIsSomebodyElsesThenItIsntTheirsToDeleteOrShare() {
+        assertTrue(Operators.learn("m1", laptop.key, card(sam, "m1", laptop)))
+        val sams = JSONObject().put("operator", sam.id)
+        val minas = JSONObject().put("operator", mina.id)
+        PhoneAccess.set(From(null), Msg.AccessSet(who = PhoneAccess.operator(sam.id), share = "write"), minas)
+        assertEquals(ShareLevel.WRITE, PhoneAccess.chat(From("m1"), minas))
+        assertFalse(PhoneAccess.owns(From("m1"), minas))
+        grant(PhoneAccess.operator(sam.id), Level.HOST_READ)
+        assertFalse("started, but may start none now", PhoneAccess.owns(From("m1"), sams))
+        grant(PhoneAccess.operator(sam.id), Level.BAUDE_WRITE)
+        assertTrue(PhoneAccess.owns(From("m1"), sams))
+        assertFalse(PhoneAccess.owns(From("m1"), minas))
+        assertTrue("another's, never opened: not unread", PhoneAccess.othersChat(From("m1"), minas) && PhoneAccess.othersChat(null, sams))
+        assertFalse(PhoneAccess.othersChat(From("m1"), sams) || PhoneAccess.othersChat(null, JSONObject()))
+        grant(PhoneAccess.operator(sam.id), Level.HOST_WRITE)
+        assertTrue(PhoneAccess.owns(From("m1"), minas))
+    }
+
+    @Test fun givenBaudeWriteOnAHostWhenAChatIsStartedThereThenOnlyWhatAHeldAgentMayHaveIsAsked() {
+        @Suppress("UNCHECKED_CAST")
+        val known = Levels.javaClass.getDeclaredField("known").apply { isAccessible = true }.get(Levels) as MutableMap<String, Level>
+        known["mesh:m1"] = Level.BAUDE_WRITE
+        try {
+            assertEquals(listOf("default", "default", "default", "plan", "acceptEdits"),
+                listOf("auto", "bypassPermissions", "dontAsk", "plan", "acceptEdits").map { Levels.mode("mesh:m1", it) })
+            assertEquals(listOf("default", "acceptEdits", "plan"), Levels.modes("mesh:m1", MODES).map { it.first })
+            assertEquals(listOf(true, false, false, false), listOf("opus", "codex/gpt-5", "antigravity/x", "ollama/y").map { Levels.runs("mesh:m1", it) })
+            assertFalse("Sam's", Levels.owns("mesh:m1", Msg.Session(id = "s", operator = sam.id, can = "write")))
+            known["mesh:m1"] = Level.HOST_WRITE
+            assertEquals("auto", Levels.mode("mesh:m1"))
+            assertTrue(Levels.owns("mesh:m1", Msg.Session(id = "s", operator = sam.id)))
+        } finally { known.remove("mesh:m1") }
+    }
+
     @Test fun givenAChangeWhenTriedThenItsSaidAndNothingChanges() {
         Operators.learn("m1", laptop.key, card(sam, "m1", laptop))
         val who = PhoneAccess.operator(sam.id)

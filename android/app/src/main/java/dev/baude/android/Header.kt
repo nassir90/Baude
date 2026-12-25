@@ -286,7 +286,8 @@ fun meshModels(h: String?, shown: String? = null): List<ModelChoice> {
         out.add(ModelChoice(lead.value, nameOf(lead), if (lead.m.thinking == true) listOf("off", "low", "medium", "high") else emptyList(),
             lead.m.id?.ifBlank { null }))
     }
-    return out.map { m -> listed.firstOrNull { it.value == m.value }?.let { m.copy(name = toldApart(it, listed)) } ?: m }
+    return out.filter { it.value == shown || Levels.runs(h, it.value) }
+        .map { m -> listed.firstOrNull { it.value == m.value }?.let { m.copy(name = toldApart(it, listed)) } ?: m }
 }
 
 private fun nameOf(c: Copy) = c.m.displayName?.ifBlank { null } ?: c.value
@@ -517,7 +518,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
         val subs = (if (cli) listOf(Wording.Subscriptions.cliDefault to "") else emptyList()) +
             mine.map { it.name.orEmpty() to it.id.orEmpty() } +
             if (gone) listOf(Wording.Subscriptions.removedAccount to GONE_ACCOUNT) else emptyList()
-        if (copies.isEmpty() && prog in SUBSCRIBED && subs.size > 1 && s.takenUp != false) { // (its
+        if (copies.isEmpty() && prog in SUBSCRIBED && subs.size > 1 && s.takenUp != false && !Levels.held(hostId)) { // (its
             // host's subscriptions for its model's provider, the CLI's own sign-in first where available: each a
             // provider, by its name alone, as Baude's sync_accounts lists them; not for a Claude Desktop chat its host
             // only lists: nothing of it runs there)
@@ -581,8 +582,8 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             // claude's modes whatever the program: a phone's agents)
             val modes = programModes(prog)
             val mode = programMode(prog, listed("mode") ?: "default")
-            Picker(modes.firstOrNull { it.first == mode }?.second ?: mode, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
-                mode, enabled = may) { v ->
+            Picker(modes.firstOrNull { it.first == mode }?.second ?: mode, Wording.ChatHeader.modeTip,
+                Levels.modes(hostId, modes).map { it.second to it.first }, mode, enabled = may) { v ->
                 ModePick(v, mode, prog).send(chrome, hostId, sid, said)
             }
         }
@@ -619,7 +620,7 @@ private fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, ch
         // the same Bot if it's a Bot's new chat, at its effort if the one picked takes it)
         val effort = (asked["effort"] ?: s.effort?.ifBlank { null })?.takeIf { it in chosen(choices, v)?.efforts.orEmpty() }
         val msg = Msg.Start(prompt = "", cwd = s.cwd.orEmpty().ifBlank { "~" }, model = v, effort = effort,
-            mode = if (program(v) == "codex") "default" else "auto", draft = true, group = s.group,
+            mode = Levels.mode(hostId, if (program(v) == "codex") "default" else "auto"), draft = true, group = s.group,
             spawnedBy = s.spawnedBy?.ifBlank { null }).json()
         Mesh.ask(hostId, msg) { r ->
             val id = Msg.Started.from(r).session?.id
@@ -824,8 +825,8 @@ fun StartPickers(hostId: String?, model: String?, effort: String?, mode: String,
         }
         val prog = program(now?.value ?: model)
         val modes = programModes(prog)
-        val shown = programMode(prog, mode)
-        Picker(modes.firstOrNull { it.first == shown }?.second ?: shown, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
-            shown) { set(model, effort, it) }
+        val shown = programMode(prog, Levels.mode(hostId, mode))
+        Picker(modes.firstOrNull { it.first == shown }?.second ?: shown, Wording.ChatHeader.modeTip,
+            Levels.modes(hostId, modes).map { it.second to it.first }, shown) { set(model, effort, it) }
     }
 }

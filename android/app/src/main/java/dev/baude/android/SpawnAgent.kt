@@ -62,7 +62,7 @@ fun SpawnAgentForm(f: JSONObject) {
     val wrong = if (at == null) MetaTools.wrong("spawn_agent", f.optJSONObject("values") ?: JSONObject()) else null
     fun start(): String? {
         val h = at ?: return wrong
-        val msg = Msg.Start(prompt = prompt.text.trim(), cwd = cwd.text.trim().ifBlank { "~" }, mode = mode,
+        val msg = Msg.Start(prompt = prompt.text.trim(), cwd = cwd.text.trim().ifBlank { "~" }, mode = Levels.mode(h, mode),
             group = group.text.trim()).json()
         model?.let { msg.put("model", it) }
         effort?.let { msg.put("effort", it) }

@@ -411,12 +411,12 @@ object PhoneHost {
         val needs = when (op) { // (what each takes: any with none here, Host Write)
             Op.ATTACH, Op.DETACH, Op.TRANSCRIPT, Op.CHAT_SIZE, Op.SUBAGENTS, Op.SENDERS, Op.BOT_PICTURE, Op.SEEN -> ShareLevel.READ
             Op.MEMORY -> if (Msg.Memory.from(msg).let { it.text != null || it.seen != null }) ShareLevel.WRITE else ShareLevel.READ
-            Op.INPUT, Op.STOP, Op.RENAME, Op.DRAFT_SAVE, Op.QUEUE -> ShareLevel.WRITE
+            Op.INPUT, Op.STOP, Op.RENAME, Op.ARCHIVE, Op.UNARCHIVE, Op.DRAFT_SAVE, Op.QUEUE -> ShareLevel.WRITE
             else -> null
         }
         if (needs != null) {
             if (may < needs) return head.send(PhoneAccess.refused(req, needs))
-        } else if (!(op in setOf(Op.ARCHIVE, Op.UNARCHIVE, Op.DELETE) && PhoneAccess.started(head, s.meta)) && below(Level.HOST_WRITE)) return
+        } else if (!(op == Op.DELETE && PhoneAccess.owns(head, s.meta)) && below(Level.HOST_WRITE)) return
         if (loosens(op, msg, s) && below(Level.HOST_WRITE)) return
         when (op) {
             Op.ATTACH -> synchronized(lock) {
@@ -1311,7 +1311,9 @@ object PhoneHost {
             .put("spawned_by", s.meta.opt("spawned_by") ?: JSONObject.NULL).put("start_key", s.meta.opt("start_key") ?: JSONObject.NULL)
             .put("bot_of", if (bot == null) botOf(s) ?: JSONObject.NULL else JSONObject.NULL)
             .put("always_allow", JSONArray(s.alwaysAllow.sorted()))
-            .put("ended", s.meta.optJSONObject("ended") ?: JSONObject.NULL).put("seen", own(s, "seen", head) ?: JSONObject.NULL)
+            .put("ended", s.meta.optJSONObject("ended") ?: JSONObject.NULL).put("seen", own(s, "seen", head)
+                ?: s.meta.optJSONObject("ended")?.takeIf { PhoneAccess.othersChat(head, s.meta) } // (never opened: not unread)
+                ?: JSONObject.NULL)
             .put("operator", s.meta.str("operator") ?: JSONObject.NULL)
             .put("shares", JSONArray(PhoneAccess.chatOf(s.meta).shares.orEmpty().map { it.json() }))
             .put("can", (if (head == null) ShareLevel.WRITE else PhoneAccess.chat(head, s.meta) ?: ShareLevel.READ).wire)
@@ -1370,7 +1372,7 @@ object PhoneHost {
         }
         fun chat() = s?.let { synchronized(lock) { PhoneAccess.chatOf(it.meta) } }
         if (set != null) {
-            if (PhoneAccess.level(head) < Level.HOST_WRITE && !(s != null && PhoneAccess.started(head, s.meta)))
+            if (if (s != null) !PhoneAccess.owns(head, s.meta) else PhoneAccess.level(head) < Level.HOST_WRITE)
                 return head.send(PhoneAccess.refused(req, Level.HOST_WRITE))
             val change = synchronized(lock) { PhoneAccess.set(head, set, s?.meta, undoes = asked?.undo).also { if (it != null && s != null) save(s) } }
                 ?: return reply(Op.ERROR, arrayOf("error" to Wording.Access.badChange, "plain" to true))

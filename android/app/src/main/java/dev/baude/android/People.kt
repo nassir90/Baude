@@ -196,6 +196,25 @@ object Levels {
         }
     }
 
+    /** Is a chat its owner's, you: one you started where you may still start them, or any with Host Write? Sharing it, moving
+     * it to the Trash and taking it back to an earlier message are its owner's: a Write share isn't enough. */
+    fun owns(conn: String, s: Msg.Session?): Boolean = has(conn, Level.HOST_WRITE) ||
+        has(conn, Level.BAUDE_WRITE) && Operators.isMe(s?.operator, conn)
+
+    /** Are the agents you start on a host held in a sandbox there: you've less than Host Write? */
+    fun held(conn: String?): Boolean = conn != null && !has(conn, Level.HOST_WRITE)
+
+    /** The modes a held agent may be in: those that ask before what its sandbox doesn't keep in. */
+    private val HELD_MODES = setOf("default", "acceptEdits", "plan")
+
+    fun modes(conn: String?, all: List<Pair<String, String>>) = if (held(conn)) all.filter { it.first in HELD_MODES } else all
+
+    /** The mode to start a chat on a host in, of the one wanted. */
+    fun mode(conn: String?, wanted: String = "auto") = if (held(conn) && wanted !in HELD_MODES) "default" else wanted
+
+    /** May a held agent run on a model: Claude Code's own, whose sandbox keeps the host's keys from it? */
+    fun runs(conn: String?, model: String) = !held(conn) || program(model) == "claude" && providerOf(model) == null
+
     /** May you write in an open chat: as its host lists it, and as it said when it was attached to? */
     fun writes(chat: Chat): Boolean = chat.chrome.writes.value && can(Mesh.session(chat.hostId, chat.sid)) == ShareLevel.WRITE
 

@@ -406,6 +406,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     Mesh.tick.value // (a host's state changed: drawn again)
     var query by rememberSaveable { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
+    var foldering by remember { mutableStateOf<String?>(null) } // (the host a new chat's folder is asked for on)
     val snack = remember { SnackbarHostState() }
     // New session, a folder's + and Open folder…: a new chat on host h (none: the one picked), a draft till it's written
     // in, opened at once (Baude's new_chat, start_in_folder): in folder, kept as the host's last; else in the one last
@@ -413,9 +414,10 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     fun newSession(h: String? = picked(), folder: String? = null) {
         val at = h ?: return
         hostState(at)?.let { toast(it); return }
-        val group = newGroup(at)
+        if (folder == null && HomePrefs.folder(ctx, at) == null && Levels.held(at)) { foldering = at; return } // (its home's
+        val group = newGroup(at)                                                                   // not for a held agent)
         val cwd = folder?.trim()?.ifBlank { "~" } ?: HomePrefs.folder(ctx, at) ?: "~"
-        val msg = Msg.Start(prompt = "", cwd = cwd, mode = "auto", group = group).json().put("draft", true)
+        val msg = Msg.Start(prompt = "", cwd = cwd, mode = Levels.mode(at), group = group).json().put("draft", true)
         Mesh.ask(at, msg) { r ->
             val id = Msg.Started.from(r).session?.id
             if (r.optString("op") == Op.STARTED && id != null) {
@@ -545,6 +547,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
     }
     if (adding) AddHost(done = { adding = false })
+    foldering?.let { h -> StartFolder(h, done = { foldering = null }) { newSession(h, it) } }
 }
 
 /** What's said over the chats of a host that isn't reached: a placeholder in the rule's

@@ -174,7 +174,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         }
     } }
     var reverting by chat::reverting
-    val canRevert = own?.can?.invoke() ?: (takes(at, "control") && chat.sender == null && can == ShareLevel.WRITE)
+    val canRevert = own?.can?.invoke() ?: (takes(at, "control") && chat.sender == null && can == ShareLevel.WRITE && Levels.owns(at, session))
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text)) }
     if (field.text != text) { // (put in from outside: its bullets made as typed ones are)
@@ -785,7 +785,7 @@ fun AskButtons(chat: Chat, ask: Ask, name: String = "Claude") {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(Wording.Common.allow, suggested = true, enabled = writes) { Mesh.answer(chat, ask, allow = true) }
             // (a plan's agreed to each time)
-            if (always && ask.tool != "ExitPlanMode") Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
+            if (always && ask.tool != "ExitPlanMode" && !Levels.held(chat.hostId)) Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
                 enabled = writes) {
                 Mesh.answer(chat, ask, allow = true, always = true)
             }

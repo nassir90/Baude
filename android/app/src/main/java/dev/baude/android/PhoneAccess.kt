@@ -160,6 +160,15 @@ object PhoneAccess {
     fun started(head: Head, meta: JSONObject): Boolean = head.origin == null ||
         head.verified && acting(head) == null && starter(meta) in whos(head.origin!!)
 
+    /** Is a chat head's to share and delete: it started it and may still start them, or it has Host Write? */
+    fun owns(head: Head, meta: JSONObject): Boolean = level(head).let { it == Level.HOST_WRITE || it >= Level.BAUDE_WRITE && started(head, meta) }
+
+    /** Was a chat begun by somebody other than who's at head (null: this phone's own)? */
+    fun othersChat(head: Head?, meta: JSONObject): Boolean = starter(meta).let { by -> when {
+        head == null || person(head) == null -> by != null && !(by.startsWith("machine:") && Operators.of(by.substringAfter(":")).let { it != null && it == Operators.id })
+        else -> by == null || !started(head, meta)
+    } }
+
     /** Who started a chat, as rules name them; null: this phone's own. */
     fun starter(meta: JSONObject): String? = meta.str("operator")?.takeIf { it != Operators.id }?.let(::operator)
         ?: meta.optJSONObject("started_by")?.takeIf { it.optBoolean("verified") }?.str("id")?.let(::machine)

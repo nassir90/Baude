@@ -59,7 +59,8 @@ fn socket(runtime: &Path, app: &str, name: &str, longest: &str) -> io::Result<Pa
     {
         let (base, inside) = sockets(runtime, app, longest);
         if inside {
-            own_dir(runtime)?;
+            // (it may be a link to one)
+            own_dir(&runtime.canonicalize().unwrap_or_else(|_| runtime.to_owned()))?;
         }
         own_dir(&base)?;
         Ok(base.join(format!("{name}.sock")))
@@ -79,14 +80,19 @@ fn all(runtime: &Path, app: &str, longest: &str) -> io::Result<Vec<(String, Path
             .collect()
     };
     #[cfg(unix)]
-    let mut found: Vec<(String, PathBuf)> = match std::fs::read_dir(sockets(runtime, app, longest).0) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
-        entries => entries?
+    let mut found: Vec<(String, PathBuf)> = {
+        let (base, _) = sockets(runtime, app, longest);
+        if std::fs::symlink_metadata(&base).is_err_and(|e| e.kind() == io::ErrorKind::NotFound) {
+            return Ok(Vec::new());
+        }
+        // (another user's could answer as an app of this user's)
+        own_dir(&base)?;
+        std::fs::read_dir(&base)?
             .flatten()
             .map(|entry| entry.path())
             .filter(|path| path.extension().is_some_and(|x| x == "sock"))
             .filter_map(|path| Some((path.file_stem()?.to_str()?.to_owned(), path)))
-            .collect(),
+            .collect()
     };
     found.sort();
     Ok(found)
@@ -139,6 +145,23 @@ mod tests {
         // (what older versions' sockets are called)
         #[cfg(unix)]
         assert_eq!(key, "e11bf76d49e0f454d10d");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_that_isnt_this_users_own_has_none_of_its_apps() {
+        let dir = tempfile::tempdir().unwrap();
+        let (runtime, elsewhere) = (dir.path().join("run"), dir.path().join("elsewhere"));
+        assert!(terminals_sockets(&runtime).unwrap().is_empty());
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        std::fs::create_dir_all(&runtime).unwrap();
+        std::fs::write(elsewhere.join("4711.sock"), "").unwrap();
+        // (a link stands in for another user's: neither is a folder of this user's own)
+        std::os::unix::fs::symlink(&elsewhere, runtime.join("multiplex")).unwrap();
+        assert!(terminals_sockets(&runtime).is_err() && terminals_socket(&runtime, 1).is_err());
+        // (the runtime folder itself may be one)
+        std::os::unix::fs::symlink(&elsewhere, dir.path().join("linked")).unwrap();
+        assert!(profile_socket(&dir.path().join("linked"), "0123").is_ok());
     }
 
     #[tokio::test]

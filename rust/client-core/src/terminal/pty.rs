@@ -54,6 +54,9 @@ pub struct LocalPty {
     master: Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
     pid: Option<u32>,
+    /// Its program ended by force, one that a closed console doesn't end (a window of its own).
+    #[cfg(windows)]
+    killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
     clears: mpsc::Sender<(u16, u16)>,
 }
 
@@ -94,12 +97,16 @@ impl LocalPty {
         for (k, v) in terminal_env().into_iter().chain(extra_env.clone()) {
             command.env(k, v);
         }
+        #[cfg(windows)]
+        baude_children::shell::hear_ctrl_c();
         let child = pair
             .slave
             .spawn_command(command)
             .map_err(|e| e.to_string())?;
         drop(pair.slave);
         let pid = child.process_id();
+        #[cfg(windows)]
+        let killer = Mutex::new(child.clone_killer());
         let mut reader = pair.master.try_clone_reader().map_err(|e| e.to_string())?;
         let writer = pair.master.take_writer().map_err(|e| e.to_string())?;
         let master = Arc::new(Mutex::new(Some(pair.master)));
@@ -183,6 +190,8 @@ impl LocalPty {
             master,
             writer: Arc::new(Mutex::new(writer)),
             pid,
+            #[cfg(windows)]
+            killer,
             clears: size_tx,
         };
         Ok(pty)
@@ -192,6 +201,10 @@ impl LocalPty {
         self.pid
     }
 }
+
+/// How long a program has to end once its console's closed.
+#[cfg(windows)]
+const ENDS_WITHIN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A terminal's console closed (once): its programs are told it's gone, and end. It may wait for them.
 #[cfg(windows)]
@@ -205,7 +218,8 @@ fn wait_status(status: &portable_pty::ExitStatus) -> i32 {
         // (killed by a signal: portable-pty names it; SIGHUP's the one a closed terminal sends)
         1
     } else {
-        (status.exit_code() as i32) << 8
+        // (a crash on Windows is a number too large for one: 1)
+        i32::try_from(status.exit_code()).ok().filter(|code| *code < 1 << 23).unwrap_or(1) << 8
     }
 }
 
@@ -256,7 +270,12 @@ impl Pty for LocalPty {
         #[cfg(windows)]
         {
             let master = Arc::clone(&self.master);
-            let _ = thread::Builder::new().name("terminal-close".into()).spawn(move || close(&master));
+            let Ok(mut killer) = self.killer.lock().map(|killer| killer.clone_killer()) else { return };
+            let _ = thread::Builder::new().name("terminal-close".into()).spawn(move || {
+                close(&master);
+                thread::sleep(ENDS_WITHIN);
+                let _ = killer.kill();
+            });
         }
     }
 }

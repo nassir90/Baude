@@ -125,10 +125,14 @@ async fn a_bots_terminals(client: &Client, home: &Path, multiplex: &Path) {
     let waited = tool(client, to("wait", json!({"pattern": "(?m)^hello$", "timeout": 30}))).await.unwrap();
     assert_eq!(waited["matched"], json!("hello"));
     assert!(tool(client, to("read", json!({}))).await.unwrap()["screen"].as_str().unwrap().contains("hello"));
-    // (a line given up on: it isn't run)
-    tool(client, to("type", json!({"text": "exit 9"}))).await.unwrap();
+    // (a program stopped with Ctrl+C, and the shell there again)
+    let long = if cfg!(windows) { "ping -n 600 127.0.0.1" } else { "sleep 600" };
+    tool(client, to("type", json!({"text": long, "enter": true}))).await.unwrap();
     tool(client, to("key", json!({"keys": "ctrl+c"}))).await.unwrap();
-    assert_eq!(tool(client, to("read", json!({}))).await.unwrap()["running"], json!(true));
+    let after = if cfg!(windows) { "'af' + 'ter'" } else { "printf 'af%s\\n' ter" };
+    tool(client, to("type", json!({"text": after, "enter": true}))).await.unwrap();
+    let waited = tool(client, to("wait", json!({"pattern": "(?m)^after$", "timeout": 30}))).await.unwrap();
+    assert_eq!(waited["matched"], json!("after"));
 
     // (a second, in the same window; its status is read once it's ended)
     let second = tool(client, json!({"op": "open", "command": format!("{SAY}; exit 3"), "cwd": home})).await.unwrap();
@@ -185,6 +189,9 @@ fn terminals_are_opened_typed_in_read_and_closed() {
     let socket = home.join("run/host.sock");
     let _host = host(home, &socket, |host| {
         host.env("BAUDE_NO_DOCK", "1").env("BAUDE_UPDATE", "0");
+        // (this machine's own may ask things as it starts in a home that's new)
+        #[cfg(unix)]
+        host.env("SHELL", "/bin/sh");
         if let Some(multiplex) = &multiplex {
             assert!(multiplex.is_file(), "{}", multiplex.display());
             host.env("BAUDE_MULTIPLEX_BIN", multiplex);

@@ -1,5 +1,5 @@
 #[cfg(unix)]
-use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt};
 use std::{
     collections::{BTreeMap, BTreeSet},
     env, fs,

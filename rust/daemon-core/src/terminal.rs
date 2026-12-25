@@ -29,6 +29,9 @@ use crate::{
 
 const KEEP: Duration = Duration::from_secs(constants::TERMINAL_KEEP_S as u64);
 const KEPT: usize = constants::TERMINAL_KEPT_BYTES as usize;
+/// How long a program has to end once its console's closed.
+#[cfg(not(unix))]
+const ENDS_WITHIN: Duration = Duration::from_secs(5);
 const REAP_EVERY: Duration = Duration::from_secs(60);
 
 /// A connection attached to a terminal: the req of its terminal request, which its answers carry, and where they go.
@@ -51,13 +54,16 @@ struct Terminal {
     status: Option<i32>,
     left: Instant,
     pid: i32,
-    /// None once it's closed (Windows: as its program ends, or to end it).
+    /// None once it's closed (Windows: as its program ends, or to end it), and for one that couldn't start.
     master: Option<Box<dyn MasterPty + Send>>,
     /// What's typed, carried to the program asynchronously (never under a lock).
     input: Option<mpsc::UnboundedSender<Vec<u8>>>,
     /// Notifies the clear-screen filter when the terminal is resized.
     resized: Option<watch::Sender<(usize, usize)>>,
     _child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
+    /// Its program ended by force, one that a closed console doesn't end (a window of its own).
+    #[cfg(not(unix))]
+    killer: Option<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
 }
 
 impl Terminal {
@@ -98,8 +104,12 @@ impl Terminal {
             }
             // (no process group to hang up there: every program in a console ends as it's closed, which may wait for them)
             #[cfg(not(unix))]
-            if let Some(master) = self.master.take() {
-                std::thread::spawn(move || drop(master));
+            if let (Some(master), Some(mut killer)) = (self.master.take(), self.killer.take()) {
+                std::thread::spawn(move || {
+                    drop(master);
+                    std::thread::sleep(ENDS_WITHIN);
+                    let _ = killer.kill();
+                });
             }
         }
     }
@@ -435,6 +445,8 @@ fn started(
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "Multiplex");
+    #[cfg(windows)]
+    baude_children::shell::hear_ctrl_c();
     let child = match pair.slave.spawn_command(command) {
         Ok(child) => child,
         Err(e) => {
@@ -444,11 +456,14 @@ fn started(
                 argv[0],
                 e.to_string().rsplit(": ").next().unwrap_or_default()
             );
-            return Ok((couldnt_start(argv, cwd, title, columns, rows, said, pair), None));
+            drop(pair);
+            return Ok((couldnt_start(argv, cwd, title, columns, rows, said), None));
         }
     };
     drop(pair.slave);
     let pid = child.process_id().unwrap_or(0) as i32;
+    #[cfg(not(unix))]
+    let killer = Some(child.clone_killer());
     // (Unix keeps the child and waits on its pid; Windows hands the child to the pump to wait on)
     #[cfg(unix)]
     let (kept_child, waited) = (Some(child), None);
@@ -486,6 +501,8 @@ fn started(
         input: Some(input),
         resized: Some(resized_tx),
         _child: kept_child,
+        #[cfg(not(unix))]
+        killer,
     };
     let pump = Pump {
         reader,
@@ -506,9 +523,7 @@ fn couldnt_start(
     columns: i64,
     rows: i64,
     said: String,
-    pair: portable_pty::PtyPair,
 ) -> Terminal {
-    drop(pair.slave);
     let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
     Terminal {
         id: tid,
@@ -522,10 +537,12 @@ fn couldnt_start(
         status: Some(127),
         left: Instant::now(),
         pid: 0,
-        master: Some(pair.master),
+        master: None,
         input: None,
         resized: None,
         _child: None,
+        #[cfg(not(unix))]
+        killer: None,
     }
 }
 

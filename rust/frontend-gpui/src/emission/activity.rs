@@ -8,7 +8,6 @@ use client_core::glow::glow_frame;
 use client_core::glow::GlowTokens;
 use gpui_kit::wry;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 const RGB: (f64, f64, f64) = (55. / 255., 155. / 255., 1.);
 
 /// On the Mac: a layer over the web view's own, its fades run by the system.
@@ -177,15 +176,12 @@ impl Pulse {
     }
 }
 
-/// Elsewhere (Windows): none yet.
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-#[derive(Default)]
-pub struct Activity(());
-
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-impl Activity {
-    pub fn pulse(&self, _: &wry::WebView) {}
-}
+/// On Windows: a window of its own over the page's.
+#[cfg(target_os = "windows")]
+#[path = "activity_windows.rs"]
+mod over;
+#[cfg(target_os = "windows")]
+pub use over::Activity;
 
 #[cfg(test)]
 mod tests {

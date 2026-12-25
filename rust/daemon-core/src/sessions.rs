@@ -1220,9 +1220,9 @@ fn session_request(
         // (a transcript's pages and its subagents read off the host's lock: only where it is found under it)
         Request::Transcript(asked) => {
             let finder = session.transcript_finder(&server.dir);
-            let (offset, limit) = (int(&asked.offset), int(&asked.limit));
+            let (offset, limit, exact) = (int(&asked.offset), int(&asked.limit), asked.exact == Some(true));
             return Ok(off_lock_reply(server, conn, move || {
-                let mut out = read_lines(finder.find().as_deref(), offset, limit);
+                let mut out = read_lines(finder.find().as_deref(), offset, limit, exact);
                 out.req = req;
                 out.session = sid;
                 Outgoing::from(out)

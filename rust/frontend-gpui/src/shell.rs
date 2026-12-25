@@ -2563,8 +2563,15 @@ impl Shell {
         // (a chat another window has open too stays attached: detached once none has it, ⌘N's windows sharing the
         // one connection)
         let origin = if self.drawing_inactive { self.drawing_well } else { self.active_well() };
+        // (at its end, or with none of it in sight yet)
+        let at_end = self.history_key.as_ref() != Some(&chat) || self.shown.is_empty() || self.list.is_following_tail();
         let Some(showing) = self.showing.as_mut() else { return };
-        let (_, lifetime) = held_attach(&chat, 1);
+        let (panes, lifetime) = held_attach(&chat, 1);
+        // (in no other pane, and not being read further up: opened at its newest, whatever was held of it)
+        let anew = panes == 1 && at_end;
+        if anew {
+            self.fetching_older.retain(|(of, _)| *of != chat);
+        }
         let copied = showing.copied();
         showing.connection = connection;
         self.attached = Some(chat.clone());
@@ -2579,25 +2586,7 @@ impl Shell {
             if pending.upgrade().is_none() {
                 return Ok(());
             }
-            // (this machine's copy put in place now, or while its host was out of reach: its host's to confirm)
-            let restored = {
-                let mut copied = copied.lock().await;
-                let before = std::mem::take(&mut *copied);
-                client_core::mirror::restore(&network, &chat, &pending).await || before
-            };
-            if pending.upgrade().is_none() {
-                return Ok(());
-            }
-            let from = network.read(|app| {
-                if restored
-                    && let Some(remote) = app.hosts.remotes.get(&chat.host)
-                    && let Some(held) = remote.transcripts.get(&chat.id).and_then(|t| t.held())
-                {
-                    return client_core::mirror::verified_from(held);
-                }
-                client_core::chat::first_read(app, &chat)
-            });
-            client.open_chat_from(&chat.id, false, from).await
+            client_core::opening::open(&network, &client, &chat, &pending, &copied, anew).await
         });
         showing.attaching = Some(cx.spawn(async move |weak, cx| {
             let error = match task.await {

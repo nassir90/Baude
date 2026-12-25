@@ -239,18 +239,60 @@ pub const TRANSCRIPT_PAGE: u64 = 512 * 1024;
 /// How much of a long chat's end is read as it's opened: a screenful or more, small enough to come at once over the
 /// mesh's relay (a few hundred KB a second).
 pub const TRANSCRIPT_FIRST: u64 = 128 * 1024;
+/// The end of that, asked for by itself first: a few messages, in sight while the rest comes. Each machine on the way
+/// takes a page in whole before it passes it on, so a small one is there several times sooner on a slow way.
+pub const TRANSCRIPT_NEWEST: u64 = 32 * 1024;
+
+/// A place in a transcript, as its host said it.
+pub(crate) fn unsigned(n: &Option<baude_wire::Integer>) -> Option<u64> {
+    n.as_ref()?.as_i64()?.try_into().ok()
+}
+
+/// What of a chat's transcript is read as it's opened.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FirstRead {
+    /// On from what's held.
+    On { from: u64 },
+    /// Its newest page.
+    Newest(Newest),
+}
+
+/// A transcript's end: read alone from from, then what's before that back to rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Newest {
+    pub from: u64,
+    pub rest: u64,
+}
+
+impl Newest {
+    /// That of a transcript size long.
+    pub(crate) fn of(size: u64) -> Newest {
+        Newest { from: size.saturating_sub(TRANSCRIPT_NEWEST), rest: size.saturating_sub(TRANSCRIPT_FIRST) }
+    }
+}
 
 /// Where a chat's transcript is read from as it's opened (any head): one not held yet from its end, its last
 /// TRANSCRIPT_FIRST bytes (older pages read as it's scrolled up: read_chat_before); one held, from where what's held
 /// ends. Read from its start, a long chat came whole (a hundred MB) before it could be scrolled.
-pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem) -> u64 {
+/// anew: it's just been opened, at its end: one grown by more than that since is read as one not held is, not all that
+/// came between (what's held stays in sight till then).
+pub fn first_read(app: &crate::state::AppState, item: &crate::state::HostItem, anew: bool) -> FirstRead {
+    let held = app.hosts.remotes.get(&item.host).and_then(|r| r.transcripts.get(&item.id)).and_then(|t| t.held());
+    let newest = newest(app, item);
+    match held {
+        Some((_, end)) if !anew || end >= newest.rest => FirstRead::On { from: end },
+        _ => FirstRead::Newest(newest),
+    }
+}
+
+/// A chat's newest page, whatever's held of it. (Its size not listed yet: from 0, as an empty one's.)
+pub(crate) fn newest(app: &crate::state::AppState, item: &crate::state::HostItem) -> Newest {
     let size = app
         .session(item)
         .and_then(|s| s.size.as_ref())
         .and_then(crate::wire::Integer::as_i64)
         .map_or(0, |n| n.max(0) as u64);
-    let held = app.hosts.remotes.get(&item.host).and_then(|r| r.transcripts.get(&item.id)).and_then(|t| t.held());
-    held.map_or(size.saturating_sub(TRANSCRIPT_FIRST), |(_, end)| end)
+    Newest::of(size)
 }
 
 impl ChatOptions {
@@ -481,7 +523,7 @@ pub enum ChatOpenError {
 }
 
 impl ChatOpenError {
-    fn check(attached: Result<(), Error>, history: Result<(), Error>) -> Result<(), Self> {
+    pub(crate) fn check(attached: Result<(), Error>, history: Result<(), Error>) -> Result<(), Self> {
         attached.map_err(Self::Attach)?;
         history.map_err(Self::History)
     }
@@ -590,7 +632,7 @@ impl Client {
     }
 
     /// The chat attached (its live messages sent to this window; answers: this window answers what it asks).
-    async fn attach_only(&self, session: &str, answers: bool) -> Result<(), Error> {
+    pub(crate) async fn attach_only(&self, session: &str, answers: bool) -> Result<(), Error> {
         let _: Attached = self
             .call(&Attach {
                 op: AttachOp::Value,
@@ -629,19 +671,15 @@ impl Client {
     /// on, up to `before` (its host reads the line on to its end), or the line was never held whole and that call
     /// showed no output or picture for good (Call Bot, 2026-12-17).
     pub async fn read_chat_before(&self, session: &str, before: u64) -> Result<(), Error> {
-        let mut start = before.saturating_sub(TRANSCRIPT_PAGE);
+        self.read_page_before(session, before, TRANSCRIPT_PAGE).await
+    }
+
+    /// read_chat_before, a page this long.
+    pub(crate) async fn read_page_before(&self, session: &str, before: u64, page: u64) -> Result<(), Error> {
+        let mut start = before.saturating_sub(page);
         while start < before {
-            let got: TranscriptReply = self
-                .call(&TranscriptRequest {
-                    op: TranscriptOp::Value,
-                    req: None,
-                    trace: None,
-                    session: session.to_owned(),
-                    offset: Some((start as i64).into()),
-                    limit: Some(((before - start) as i64).into()),
-                })
-                .await?;
-            match got.next.as_ref().and_then(baude_wire::Integer::as_i64).map(|n| n.max(0) as u64) {
+            let got = self.read_transcript(session, start, before - start).await?;
+            match unsigned(&got.next) {
                 Some(next) if next > start => start = next,
                 _ => break,
             }
@@ -651,26 +689,49 @@ impl Client {
 
     /// Read a chat's transcript starting at `start_offset` (resuming past already-cached contiguous bytes).
     pub async fn read_chat_from(&self, session: &str, start_offset: u64) -> Result<(), Error> {
-        let mut offset = start_offset as i64;
+        self.read_on_from(session, start_offset).await.map(|_| ())
+    }
+
+    /// read_chat_from: how far that came, and where the line it starts part way through begins, if it does and its host
+    /// says.
+    pub(crate) async fn read_on_from(&self, session: &str, start: u64) -> Result<(u64, Option<u64>), Error> {
+        let (mut offset, mut line) = (start, None);
         loop {
-            let frame: TranscriptReply = self
-                .call(&TranscriptRequest {
-                    op: TranscriptOp::Value,
-                    req: None,
-                    trace: None,
-                    session: session.to_owned(),
-                    offset: Some(offset.into()),
-                    limit: Some((1024 * 1024).into()),
-                })
-                .await?;
-            match (
-                frame.next.as_ref().and_then(baude_wire::Integer::as_i64),
-                frame.size.as_ref().and_then(baude_wire::Integer::as_i64),
-            ) {
+            let frame = self.read_transcript(session, offset, 1024 * 1024).await?;
+            if offset == start {
+                line = unsigned(&frame.line);
+            }
+            match (unsigned(&frame.next), unsigned(&frame.size)) {
                 (Some(next), Some(size)) if next < size && next > offset => offset = next,
-                _ => return Ok(()),
+                (next, _) => return Ok((next.unwrap_or(offset), line)),
             }
         }
+    }
+
+    /// One read of a chat's transcript (its host sends whole lines: more than limit, for a line that's longer).
+    pub(crate) async fn read_transcript(&self, session: &str, offset: u64, limit: u64) -> Result<TranscriptReply, Error> {
+        self.read_part(session, offset, limit, false).await
+    }
+
+    /// The page of a chat's transcript that ends at before, no more than that, though it's a piece of a line. Whether its
+    /// host sent just that (one from before it could sends on to the line's end).
+    pub(crate) async fn read_piece_before(&self, session: &str, before: u64, page: u64) -> Result<bool, Error> {
+        let start = before.saturating_sub(page);
+        let got = self.read_part(session, start, before - start, true).await?;
+        Ok(unsigned(&got.next).is_some_and(|next| next <= before))
+    }
+
+    async fn read_part(&self, session: &str, offset: u64, limit: u64, exact: bool) -> Result<TranscriptReply, Error> {
+        self.call(&TranscriptRequest {
+            op: TranscriptOp::Value,
+            req: None,
+            trace: None,
+            session: session.to_owned(),
+            offset: Some((offset as i64).into()),
+            limit: Some((limit as i64).into()),
+            exact: exact.then_some(true),
+        })
+        .await
     }
 
     /// Send a typed agent stream-json message as an `Input` wire request.

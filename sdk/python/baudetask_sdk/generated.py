@@ -3495,6 +3495,8 @@ class TranscriptReply(Obj):
         offset (integer): Where data starts.
         next (integer): Where the next read starts.
         size (integer): The transcript's size.
+        line (integer): Where the line that data starts part way through begins (left out if data starts at a line's
+            start).
         data (string): The lines.
     """
 
@@ -5827,15 +5829,17 @@ class Ops(Area):
         """themes (Themes): The themes this host keeps, each worked out (Settings → Theme, on every app)."""
         return self._call("themes", {}, host, ThemesReply)
 
-    def transcript(self, *, session=None, offset=None, limit=None, host=None):
+    def transcript(self, *, session=None, offset=None, limit=None, exact=None, host=None):
         """transcript (Transcript): Whole lines of a session's transcript.
 
             session (string): The session's id.
             offset (integer): From here.
             limit (integer): This much at most.
+            exact (boolean): Just that much, though it ends part way through a line: a long line (a picture's) read
+                in pieces. (A host from before it sends on to the line's end.)
         """
         return self._call("transcript", {"session": session, "offset": offset,
-                                         "limit": limit}, host, TranscriptReply)
+                                         "limit": limit, "exact": exact}, host, TranscriptReply)
 
     def trust_folder(self, *, session=None, folder=None, config=None, host=None):
         """trust_folder (TrustFolder): Claude Code told to trust a chat's folder (its .claude.json's

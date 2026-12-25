@@ -66,12 +66,7 @@ fun tasksFrom(chat: Chat, line: Line) {
             } else null
             info ?: return
             val id = info.getString("task_id")
-            val known = c.tasks[id]
-            if (known != null) {
-                if (known.optString("output_file").isBlank() && info.has("output_file"))
-                    c.tasks[id] = JSONObject(known.toString()).put("output_file", info.getString("output_file"))
-                return
-            }
+            if (c.tasks[id] != null) return startedAs(c, id, info.put("tool_use_id", call.id))
             taskEvent(c, "task_started", info.put("tool_use_id", call.id).put("is_backgrounded", true))
         }
         "task" -> {
@@ -95,9 +90,10 @@ fun tasksFrom(chat: Chat, line: Line) {
  * agent isn't running was interrupted, not running for ever. */
 fun taskStatus(chat: Chat, t: JSONObject): String {
     val said = t.optString("status").ifBlank { "running" }
-    val listed = Mesh.session(chat.hostId, chat.sid)
-    if (said != "running" || listed == null) return said
-    return if (runs(t.optString("task_id"), t.optString("task_type") == "local_agent", listed)) said else "interrupted"
+    if (said != "running") return said
+    val listed = Mesh.session(chat.hostId, chat.sid) ?: return said
+    return if (runs(t.optString("task_id"), t.optString("task_type") == "local_agent", listed) ||
+        ofTurn(chat, t.optString("tool_use_id"))) said else "interrupted"
 }
 
 /** A task's line under its title (describe, marked): its kind, how it ended if it went wrong, what it's used, and
@@ -137,6 +133,9 @@ private fun processTitle(chat: Chat, t: JSONObject, c: BaudeColors): Pair<Annota
 }
 
 private fun commandOf(chat: Chat, t: JSONObject) = chat.calls.byId[t.optString("tool_use_id")]?.input?.optString("command").orEmpty()
+
+/** The chat's background commands that run now. */
+fun runningProcesses(chat: Chat) = processes(chat).filter { taskStatus(chat, it) == "running" }
 
 private fun processes(chat: Chat): List<JSONObject> {
     val c = chat.chrome

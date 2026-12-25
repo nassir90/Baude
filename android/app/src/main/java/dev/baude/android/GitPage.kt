@@ -363,7 +363,7 @@ fun GitPage(hostId: String, sid: String, here: Boolean, openPage: (String) -> Un
         }
         // (the repository, said only when it isn't the chat's own folder: the status line says that one)
         val top = page.top.orEmpty()
-        if (top.trimEnd('/') != cwd.orEmpty().trimEnd('/')) Text(shortPath(hostId, top.ifEmpty { cwd.orEmpty() }), style = Type.body,
+        if (top.trimEnd('/') != Mesh.session(hostId, sid)?.cwd.orEmpty().trimEnd('/')) Text(shortPath(hostId, top.ifEmpty { cwd.orEmpty() }), style = Type.body,
             color = c.dim, maxLines = 1, overflow = TextOverflow.StartEllipsis, modifier = Modifier.padding(start = 12.dp, end = 10.dp))
         // info
         val info = buildInfo(page, state.pr.takeIf { state.signedIn })

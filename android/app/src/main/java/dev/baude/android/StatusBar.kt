@@ -263,8 +263,8 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
         }
     }
     val asking = chat.asks.isNotEmpty() || !session?.asks.isNullOrEmpty()
-    val foreground = chat.calls.byId.values.any { it.state == "running" } ||
-        chat.agents.any { agentStatus(chat, it) == "running" } || runningTasks(chat).any { it.optString("task_type") == "local_agent" }
+    val agents = chat.agents.filter { agentStatus(chat, it) == "running" }
+    val foreground = agents.isNotEmpty() || chat.calls.byId.values.any { it.state == "running" }
     val dots = dotsState(working, asking, chat.activityAt, now, foreground)
     val window = session?.context?.maxTokens?.toInt()
     val used = session?.context?.totalTokens
@@ -282,9 +282,7 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
     }
     val text = c.fg.copy(alpha = c.fg.alpha * 0.75f)
     val address = Mesh.hosts.firstOrNull { it.id == at }?.address
-    val running = runningTasks(chat)
-    val agents = running.count { it.optString("task_type") == "local_agent" }
-    val procs = running.size - agents
+    val procs = runningProcesses(chat)
     val model = session?.model?.ifBlank { null }
     val cost = ch.cost.value
     val shown = contextShown(chat)
@@ -301,16 +299,16 @@ fun StatusBar(chat: Chat, openPage: (String) -> Unit) {
             Text(shortPath(at, cwd) + "   " + ch.lastTurn.value, style = Type.caption, color = text, maxLines = 1,
                 overflow = TextOverflow.Ellipsis, modifier = Modifier.tip(cwd))
         }
-        if (running.isNotEmpty()) {
-            val parts = listOfNotNull(if (procs > 0) Wording.StatusBar.processes(n = procs) else null,
-                if (agents > 0) Wording.StatusBar.subagents(n = agents) else null)
-            val what = running.joinToString("\n") { it.str("description") ?: it.optString("task_id") }
+        if (agents.isNotEmpty() || procs.isNotEmpty()) {
+            val parts = listOfNotNull(if (procs.isNotEmpty()) Wording.StatusBar.processes(n = procs.size) else null,
+                if (agents.isNotEmpty()) Wording.StatusBar.subagents(n = agents.size) else null)
+            val what = (procs.map { it.str("description") ?: it.optString("task_id") } + agents.map { it.description }).joinToString("\n")
             Box(Modifier.layoutId("tasks")) {
                 Text(Wording.StatusBar.running(tasks = parts.joinToString(" · ")),
                     style = Type.caption.copy(fontSize = Type.caption.fontSize * 0.95f), color = text, maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(horizontal = 8.dp).tip(what + "\n" + Wording.StatusBar.openPanel) {
-                        openPage(if (agents > 0) "agents" else "processes")
+                        openPage(if (agents.isNotEmpty()) "agents" else "processes")
                     })
             }
         }

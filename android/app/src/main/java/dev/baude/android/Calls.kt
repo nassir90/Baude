@@ -57,6 +57,7 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
                 report = text.trim()
                 outputs.add(Out(text, markdown = true))
             }
+            if (taskId != null) taskStatus = "completed" // (its report: over, its own word of that heard or not)
         } else if (name == ANSWER_TASK && !isError && answerResult(text)?.also { answer = it } != null) {
             // (it went through: the card says what was answered, no Output to open)
         } else if (name in ASKS_PERSON && !isError && askMade(text)?.also { askId = it } != null) {
@@ -86,10 +87,10 @@ class Call(val id: String, val name: String, input: JSONObject = JSONObject()) {
         if (state == "done") state = "background"
     }
 
-    /** Its task's state, by its chat's listing (settleTasks). */
-    fun settle(listed: Msg.Session) {
+    /** Its task's state, by its chat's listing (settleTasks); fresh: started too lately for that to have it, maybe. */
+    fun settle(listed: Msg.Session, fresh: Boolean) {
         val id = taskId.takeIf { taskStatus == "running" && (state == "background" || state == "interrupted") } ?: return
-        state = if (runs(id, taskType == "local_agent", listed)) "background" else "interrupted"
+        state = if (fresh || runs(id, taskType == "local_agent", listed)) "background" else "interrupted"
     }
 
     /** The task ended (ToolCard.finish_task): its report, or a command's summary, and how it ended. */
@@ -252,10 +253,16 @@ fun settle(calls: ChatCalls, state: String?) {
 }
 
 /** The background tasks calls started, as their chat's host lists them now: one never said to have ended goes on while
- * its agent runs it, and was cut off if it doesn't (history.rs's cards alike). */
-fun settleTasks(calls: ChatCalls, listed: Msg.Session?) {
-    if (listed != null) for (call in calls.byId.values) call.settle(listed)
+ * its agent runs it, and was cut off if it doesn't. turn: the lines of a chat at a turn, whose own may not be listed yet
+ * (history.rs, cut_tasks). */
+fun settleTasks(calls: ChatCalls, turn: List<Line>, listed: Msg.Session?) {
+    if (listed == null) return
+    val fresh = sinceYou(calls, turn).toSet()
+    for (call in calls.byId.values) call.settle(listed, call in fresh)
 }
+
+/** Whether a chat is at the turn that made this call: what it started may not be listed yet. */
+fun ofTurn(chat: Chat, call: String) = isWorking(chat) && sinceYou(chat.calls, chat.lines).any { it.id == call }
 
 /** (its host lists its session, at work or not) At work: the calls since you last wrote that settle took for over by a
  * listing from before their turn (a chat opened as the app comes back, a call read before its turn's listed) going on

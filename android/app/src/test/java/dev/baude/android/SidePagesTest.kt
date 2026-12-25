@@ -78,7 +78,7 @@ class SidePagesTest {
     /** What the host's asked for, and answers: the branches asked for, else the chat's own and main. */
     private val asked = ArrayList<Pair<List<String>?, Boolean>>()
 
-    private fun git() {
+    private fun git(cwd: String = "/home/dev/garden") {
         fun branch(name: String) = JSONObject().put("rev", name).put("name", name).put("label", name).put("touched", true)
         FixtureConnection.up(activity, Host(id = "here3", name = "studio", user = "dev", address = "studio.example")) { msg ->
             if (msg.optString("op") != "git" || msg.optString("what") != "page") null
@@ -91,7 +91,7 @@ class SidePagesTest {
                     .put("picked", JSONArray(revs ?: listOf("main", "fix/upload-retry"))).put("every", every).put("commits", JSONArray())
             }
         }
-        Mesh.sessions["here3"] = listOf(Msg.Session(id = "work", state = "idle", cwd = "/home/dev/garden"))
+        Mesh.sessions["here3"] = listOf(Msg.Session(id = "work", state = "idle", cwd = cwd))
         GitPages.prepare("here3", "work", null, false)
         activity.setContent { BaudeTheme { GitPage("here3", "work", here = true, openPage = {}) } }
         settle()
@@ -116,6 +116,19 @@ class SidePagesTest {
         settle()
         assertEquals("those two, and every one no more", listOf(listOf("docs", "main") to false), asked)
         assertEquals(listOf("docs", Wording.Git.moreBranches(n = 1)), button())
+    }
+
+    /** The folder's named only when it isn't the chat's. */
+    @Test fun theFolderShown() {
+        fun named() = everything().flatMap { it.words() }.filter { "garden" in it }
+        git()
+        assertEquals(emptyList<String>(), named())
+        activity.setContent {}
+        settle()
+        git("/home/dev/shed")
+        GitPages.of("here3", "work").pinned = "/home/dev/garden" // (opened from a link)
+        settle()
+        assertEquals(1, named().size)
     }
 
     /** The chat's buttons, wider than the screen, over pages a swipe turns: a long swipe along them only scrolls them. */

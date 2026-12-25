@@ -8,11 +8,20 @@ pub fn turns(scene: &[String]) -> Option<usize> {
     scene.iter().find_map(|s| s.strip_prefix("meta-long:")?.parse().ok())
 }
 
+/// The conversation the meta-open:CHAT scene opens (frontend_gpui::opening_probe).
+pub fn opens(scene: &[String]) -> Option<String> {
+    #[cfg(feature = "snapshot")]
+    return frontend_gpui::opening_probe::chat(scene);
+    #[cfg(not(feature = "snapshot"))]
+    scene.iter().find(|_| false).cloned()
+}
+
 #[cfg(feature = "snapshot")]
 mod run {
     use std::{sync::Arc, time::{Duration, Instant}};
 
     use client_core::{network::said_frame, state::HostItem};
+    use frontend_gpui::opening_probe::{Shown, measure};
     use gpui::{AnyWindowHandle, AppContext as _, Context};
     use serde_json::{Value, json};
 
@@ -43,6 +52,30 @@ mod run {
     }
 
     impl Shell {
+        /// The meta-open:CHAT scene: the conversation taken up again as the last one is once Meta's page is looked at.
+        pub(in crate::shell) fn meta_open(chat: String, window: AnyWindowHandle, cx: &mut Context<Self>) {
+            frontend_gpui::snapshot::stay_awake();
+            cx.spawn(async move |weak, cx| {
+                // (what the window reads as it opens, let be over)
+                cx.background_executor().timer(Duration::from_secs(4)).await;
+                let _ = weak.update(cx, |this, cx| {
+                    this.area.settings.meta_chats = Some(vec![chat]);
+                    this.show_aside(Aside::Meta, cx);
+                    this.refresh(cx);
+                });
+                let look = |cx: &mut gpui::AsyncApp| weak.update(cx, |this, _| Shown::of(&this.meta.blocks)).unwrap_or_default();
+                let up = |cx: &mut gpui::AsyncApp| {
+                    let _ = weak.update(cx, |this, cx| {
+                        this.meta.list.scroll_to(gpui::ListOffset::default());
+                        cx.notify();
+                    });
+                };
+                measure(window, look, up, cx).await;
+                cx.update(|cx| cx.quit());
+            })
+            .detach();
+        }
+
         pub(in crate::shell) fn meta_long(turns: usize, window: AnyWindowHandle, cx: &mut Context<Self>) {
             frontend_gpui::snapshot::stay_awake();
             cx.spawn(async move |weak, cx| {

@@ -3,7 +3,8 @@
 # sideways (code*, cards*: a wrapped one's Wrap long lines was never switched, the others' is off). Run from rust/ with the
 # snapshot-enabled apps and the daemon built. A long chat at its top as what's before is still coming (older*), read partway
 # with the left bar shut after (place, record-place; *-wide: before it's shut), a window with no room for both bars
-# (narrow*), and more tabs than fit (record-tabs*): bash frontend-gpui/tests/chat-marks.sh TARGET/debug PICTURES [case…]
+# (narrow*), and more tabs than fit (record-tabs*). Not among them unless asked for: a conversation of TURNS turns opened
+# in Meta, measured (meta-open, record-meta-open: said in its log) or drawn (record-meta-long*). bash frontend-gpui/tests/chat-marks.sh TARGET/debug PICTURES [case…]
 # Everything runs in a sandbox of its own, on chats written here.
 set -eu
 bin=$1 out=$2
@@ -72,6 +73,20 @@ def rows(session, with_mark, about=None):
         out += row("system", subtype="compact_boundary", content="Conversation compacted", compactMetadata=dict(trigger="auto", preTokens=167000, postTokens=18000, durationMs=41000))
     return out + user(summary, isCompactSummary=True) + said("All three had flat batteries. The report's written.\n\n" + "\n".join(f"- **{s}**: read again this morning" for s in stations)) \
         + user("<system-reminder>The date is 1 June.</system-reminder>\n\nThanks. Before you stop:\n\n- check the Ford\n- then the Weir")
+# Meta's: a question, two calls, an answer, over and over (opening_probe knows its first and last by their words)
+def asks(session, turns):
+    out, at = [], None
+    def row(kind, uuid, message):
+        nonlocal at
+        out.append(json.dumps(dict(type=kind, uuid=uuid, parentUuid=at, sessionId=session, cwd=str(trail), timestamp="2026-06-01T10:00:00.000Z", version="2.1.0", isSidechain=False, userType="external", message=message)) + "\n")
+        at = uuid
+    for n in range(turns):
+        says = lambda k, content, stop: row("assistant", f"00000000-0000-4000-8001-{n * 4 + k:012d}", dict(role="assistant", id=f"msg{n}-{k}", model="claude-opus-5-6", content=content, stop_reason=stop))
+        row("user", f"00000000-0000-4000-8002-{n:012d}", dict(role="user", content=f"Question {n}{', the first question' if n == 0 else ''}: which of the garden notes are about watering?"))
+        says(1, [dict(type="tool_use", id=f"call-{n}-{k}", name="Bash", input=dict(command=f"ls notes/{n}/{k}")) for k in range(2)], "tool_use")
+        row("user", f"00000000-0000-4000-8003-{n:012d}", dict(role="user", content=[dict(type="tool_result", tool_use_id=f"call-{n}-{k}", content="beds.md\nseeds.md\nwatering.md\n" * 12) for k in range(2)]))
+        says(2, [dict(type="text", text=f"Two of them, in folder {n}{', the last answer' if n == turns - 1 else ''}:\n\n- **watering.md**, what each bed needs in a dry week\n- **beds.md**, which names the beds by the tap\n\nThe others are about seeds.")], "end_turn")
+    return "".join(out)
 # (each answer one long paragraph, its sentences numbered: where it's read shows)
 days = [(f"What did the gauges say on day {d}?", " ".join(f"({n}) At {stations[n % 8]} on day {d} the rain was {(d * n) % 13} mm by the evening, and the reading before it was {(d + n) % 9} mm." for n in range(1, 41))) for d in range(1, 121)]
 folder = claude / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(trail))
@@ -80,7 +95,11 @@ folder.mkdir(parents=True)
 (folder / f"{lone}.jsonl").write_text(rows(lone, False))
 (folder / f"{code}.jsonl").write_text(rows(code, False, [(asked, answer)]))
 (folder / f"{items}.jsonl").write_text(rows(items, False, [("What's left to do at the Ford?", steps)]))
-(folder / f"{long_chat}.jsonl").write_text(rows(long_chat, False, days))
+if "meta-open" in os.environ["CHAT_MARKS_CASE"] or "meta-long" in os.environ["CHAT_MARKS_CASE"]:
+    turns = int(os.environ.get("TURNS", "2000"))
+    (folder / f"{long_chat}.jsonl").write_text(asks(long_chat, turns))
+else:
+    (folder / f"{long_chat}.jsonl").write_text(rows(long_chat, False, days))
 (trail / "long.jsonl").write_text(rows(long_chat, False, days[:6]))
 (trail / "chat.jsonl").write_text(rows(marks, True))
 (trail / "code.jsonl").write_text(rows(code, False, [(asked, answer)]))
@@ -106,6 +125,14 @@ serve() {
     for _ in $(seq 100); do test -S "$BAUDE_RUNTIME_DIR/host.sock" && break; sleep 0.1; done
 }
 case $case in
+    meta-open*|record-meta-open*)
+        serve
+        app=frontend-gpui
+        case $case in record*) app=record-gpui ;; esac
+        "${APP_BIN:-$bin/$app}" --snapshot "$sandbox/check.png" --size 1000x700 --scene "meta-open:$long" >"$out/$case.log" 2>&1 || { tail -20 "$out/$case.log"; exit 1; }
+        grep "^meta-open: " "$out/$case.log"
+        exit
+        ;;
     # (Record's Meta, its conversation compacted: as it runs, done, its summary open and read past its heading)
     record-notified)
         # (Meta answers with Git in its page's place: what the desktop would have shown is said in the log)

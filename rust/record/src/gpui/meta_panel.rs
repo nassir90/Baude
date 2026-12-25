@@ -336,6 +336,33 @@ impl Record {
         .detach();
     }
 
+    /// The meta-open:CHAT scene (frontend_gpui::opening_probe): the conversation taken up again as a restart does.
+    #[cfg(feature = "snapshot")]
+    pub(super) fn meta_open_scene(&mut self, chat: String, window: &mut Window, cx: &mut Context<Self>) {
+        use frontend_gpui::opening_probe::{Shown, measure};
+        frontend_gpui::snapshot::stay_awake();
+        (self.right_open, self.right_page) = (true, 0);
+        let handle = window.window_handle();
+        cx.spawn(async move |weak, cx| {
+            cx.background_executor().timer(std::time::Duration::from_secs(4)).await;
+            let _ = weak.update(cx, |this, cx| {
+                *this.meta.link.chat.borrow_mut() = this.own_host().map(|host| HostItem { host, id: chat });
+                this.meta.attach = true;
+                this.meta_attach(cx);
+            });
+            let look = |cx: &mut gpui::AsyncApp| weak.update(cx, |this, _| Shown::of(&this.meta.blocks)).unwrap_or_default();
+            let up = |cx: &mut gpui::AsyncApp| {
+                let _ = weak.update(cx, |this, cx| {
+                    this.meta.scroll.set_offset(gpui::point(px(0.), px(0.)));
+                    cx.notify();
+                });
+            };
+            measure(handle, look, up, cx).await;
+            cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
     /// The relayed tool lines listened to (Meta's calls answered here), and the window drawn again as its chat goes on.
     pub(super) fn meta_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut lines = self.network.app_tools();

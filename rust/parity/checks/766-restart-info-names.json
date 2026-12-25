@@ -1,0 +1,8 @@
+{
+ "id": "766-restart-info-names",
+ "rows": [],
+ "feature": "What holds a host's restart is named only to who its access rules let see it, asked or not (BaudeInternal#766)",
+ "check": "Given two hosts linked in a mesh, a terminal someone's at and a restart waiting on the other, and that host's Settings → Access letting nobody use its terminals, when an app reaches it through the mesh, then nothing the host sends it (as it connects, as it lists its chats, or later unasked) has the terminal's name or command: only that there's one terminal. An app on that host itself is told both. The same goes for a chat, a task or an agent's run where its chats aren't the app's to see. When the rule is changed to let everybody, then the names are there without connecting again. An older app that lists what the restart waits for has as many rows as before, those without a name blank.",
+ "gtk": "",
+ "gpui": "rust/baude-daemon/tests/mesh.rs what_holds_a_restart_is_named_only_to_who_may_see_it (two linked daemons); daemon-core selfupdate::shown. Rendered in the app from before BaudeInternal#758: fix-shots 766-restart-info/"
+}

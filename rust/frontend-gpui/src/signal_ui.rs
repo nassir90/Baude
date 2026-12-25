@@ -1,9 +1,8 @@
 //! Signal in the GPUI window: the side panel's Signal
-//! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the links in
-//! replies (a reply with Signal links is drawn here, its paragraphs as interactive text: a click or hover on a name
-//! is Signal's), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
+//! page (the chat's names by kind, a name's card), the header's Signal button and its two switches, the names linked in
+//! replies (for the view that draws them: names), and their popovers. What's found and what a click does is client_core::side_panel::signal's.
 
-use std::{cell::RefCell, collections::BTreeSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
+use std::{cell::RefCell, collections::BTreeSet, rc::Rc, sync::Arc, time::Duration};
 
 use client_core::{
     copy::say,
@@ -18,11 +17,12 @@ use client_core::{
     state::HostItem,
 };
 use gpui::{
-    AnyElement, App, AppContext, Context, Entity, FontStyle, FontWeight, InteractiveElement,
-    InteractiveText, IntoElement, ParentElement, Pixels, Point, SharedString,
-    StatefulInteractiveElement, Styled, StyledText, Window, anchored, deferred, div,
+    AnyElement, App, AppContext, Context, Entity, FontWeight, InteractiveElement,
+    IntoElement, ParentElement, Pixels, Point, SharedString,
+    StatefulInteractiveElement, Styled, Window, anchored, deferred, div,
     prelude::FluentBuilder, px, svg,
 };
+use gpui_kit::text::{Name, NameEvent, Names, Pill};
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Disableable, Selectable, Sizable, Theme,
@@ -31,7 +31,6 @@ use gpui_kit::{
     switch::Switch,
     tooltip::Tooltip,
 };
-use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use crate::{
     side_pages::widgets,
@@ -40,8 +39,8 @@ use crate::{
 };
 
 /// The window a chat's Signal is drawn in (Baude's, Record's reader): its chat (the one shown, its folder, its history
-/// as the reader reads it), the hosts it reaches, its Git and Files pages, where a name's link goes, and its links'
-/// finding and opening (the chat's Markdown links).
+/// as the reader reads it), the hosts it reaches, its Git and Files pages, where a name's link goes, and a name's
+/// menu.
 pub trait SignalHost: Sized + 'static {
     /// The Signal page's state (its filter, the card shown, the toast).
     fn signal_state(&mut self) -> &mut State;
@@ -84,11 +83,10 @@ pub trait SignalHost: Sized + 'static {
     fn signal_open_database(&mut self, _container: &str, _database: &str, _schema: &str, _table: Option<&str>, _column: Option<&str>) -> bool {
         false
     }
-    /// The paths and addresses in a reply's text, as links (md_links'), and one of them opened.
-    fn signal_find_links(text: &str) -> Vec<(Range<usize>, String)>;
+    /// A name's page on the web opened.
     fn signal_open_url(this: &gpui::WeakEntity<Self>, url: &str, cx: &mut App);
-    /// A link in a reply right-clicked: its menu shown at a point of the window (a name's: what it copies).
-    fn signal_link_menu(this: &gpui::WeakEntity<Self>, link: LinkAt, at: Point<Pixels>, window: &mut Window, cx: &mut App);
+    /// A name in a reply right-clicked: its menu (what it copies) shown at a point of the window.
+    fn signal_name_menu(this: &gpui::WeakEntity<Self>, copied: client_core::links::Copied, at: Point<Pixels>, window: &mut Window, cx: &mut App);
 }
 
 // ------------------------------------------------------------------------------------------- the window's Signal --
@@ -640,626 +638,96 @@ fn reply_links(text: &str) -> Rc<Vec<Link>> {
     signal.with(|s| with(|w| w.found.links(s, text, &message)))
 }
 
-/// A reply drawn with its Signal links (None: it has none, and the transcript's markdown view draws it): its
-/// paragraphs, headings, list items and quotes as interactive text, the rest (code, tables) by the markdown view.
-/// red_words: words of its prose drawn in red, as TextView::red_words has them.
-pub fn reply<H: SignalHost>(
-    text: &str,
-    index: usize,
-    shell: &gpui::WeakEntity<H>,
-    metrics: Metrics,
-    red_words: Option<&gpui_kit::text::WordFinder>,
-    markdown: &dyn Fn(SharedString, &str, &mut Window, &mut App) -> AnyElement,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<AnyElement> {
+/// The names Signal knows in a reply, for the view that draws its Markdown (TextView::names): each with its look, its logo,
+/// how many it may be and its tooltip, or as its pull request's pill. None: it has none, or Signal's links are off.
+pub fn names<H: SignalHost>(text: &str, shell: &gpui::WeakEntity<H>, cx: &App) -> Option<Names> {
     let found = reply_links(text);
     if found.is_empty() {
         return None;
     }
-    let theme = cx.theme().clone();
-    let mut base = window.text_style();
-    base.color = theme.foreground;
-    base.font_size = px(metrics.body).into();
-    // (blocks as far apart as the chat's Markdown has them: a list's items none, other blocks 0.35rem; not a gap of
-    // their own that spread a reply out once its links were found)
-    let mut out = column();
-    let mut prev_depth: Option<usize> = None;
-    let mut block: Option<(
-        String,
-        Vec<(Range<usize>, Style)>,
-        Vec<(Range<usize>, usize)>,
-        u8,
-        usize,
-    )> = None;
-    let mut styles: Vec<Style> = Vec::new();
-    let addresses = std::cell::RefCell::new(Vec::new());
-    let mut lists: Vec<Option<u64>> = Vec::new();
-    let mut raw_from: Option<(usize, u32)> = None;
-    let mut n = 0usize;
-    let parser = Parser::new_ext(text, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES)
-        .into_offset_iter();
-    let flush = |block: &mut Option<(
-        String,
-        Vec<(Range<usize>, Style)>,
-        Vec<(Range<usize>, usize)>,
-        u8,
-        usize,
-    )>,
-                 out: &mut gpui::Div,
-                 n: &mut usize,
-                 prev_depth: &mut Option<usize>,
-                 window: &mut Window,
-                 cx: &mut App| {
-        if let Some((plain, mut runs, linked, level, depth)) = block.take() {
-            if plain.trim().is_empty() {
-                return;
+    let theme = cx.theme();
+    let all = found.iter().map(|link| {
+        let said = match &text[link.start..link.end] {
+            // (as Markdown reads it: a space inside each of its ends isn't in it)
+            span if link.code => {
+                let code = span.trim_matches('`');
+                let inner = code.strip_prefix(' ').and_then(|code| code.strip_suffix(' '));
+                inner.filter(|code| !code.trim().is_empty()).unwrap_or(code)
             }
-            // (not over code or a link; found here, before a link's logo or count goes into the text)
-            for r in red_words.map(|find| find(&plain)).unwrap_or_default() {
-                let over = |o: &Range<usize>| o.start < r.end && r.start < o.end;
-                let taken = linked.iter().any(|(l, _)| over(l))
-                    || runs.iter().any(|(c, style)| matches!(style, Style::Code | Style::Link(_) | Style::Elsewhere) && over(c));
-                if !taken {
-                    runs.push((r, Style::Red));
-                }
-            }
-            *n += 1;
-            let tight = prev_depth.is_none() || depth > 0 && prev_depth.is_some_and(|d| d > 0);
-            *prev_depth = Some(depth);
-            let drawn = paragraph(
-                index, *n, plain, runs, linked, level, depth, &found, &addresses.borrow(), shell, metrics, &theme, &base, window, cx,
-            );
-            out.extend([div().when(!tight, |d| d.mt(gpui::rems(0.35))).child(drawn).into_any_element()]);
-        }
-    };
-    let mut raws = 0usize;
-    for (event, range) in parser {
-        if let Some((start, depth)) = raw_from {
-            // (a code block, a table or a block of HTML: by the markdown view, as written)
-            match &event {
-                Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
-                    raw_from = Some((start, depth + 1))
-                }
-                Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) if depth > 1 => {
-                    raw_from = Some((start, depth - 1))
-                }
-                Event::End(TagEnd::CodeBlock | TagEnd::Table | TagEnd::HtmlBlock) => {
-                    raw_from = None;
-                    // (spaced from what's before it as any block)
-                    let gap = prev_depth.is_some();
-                    prev_depth = Some(0);
-                    // (each its own id: a table and a code block in one reply are two views, never one drawn over the
-                    // other)
-                    raws += 1;
-                    let id = SharedString::from(format!("reply-raw-{raws}"));
-                    out = out.child(div().when(gap, |d| d.mt(gpui::rems(0.35))).child(markdown(id, &text[start..range.end], window, cx)));
-                }
-                _ => {}
-            }
-            continue;
-        }
-        match event {
-            Event::Start(Tag::CodeBlock(_) | Tag::Table(_) | Tag::HtmlBlock) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                raw_from = Some((range.start, 1));
-            }
-            Event::Rule => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                prev_depth = Some(0);
-                out = out.child(div().h(px(1.)).my(px(6.)).bg(theme.border));
-            }
-            Event::Start(Tag::Paragraph) => {
-                if block.is_none() {
-                    block = Some((String::new(), Vec::new(), Vec::new(), 0, 0));
-                }
-            }
-            Event::Start(Tag::Heading { level, .. }) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                block = Some((String::new(), Vec::new(), Vec::new(), level as u8, 0));
-            }
-            Event::End(TagEnd::Paragraph) | Event::End(TagEnd::Heading(_)) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx)
-            }
-            Event::Start(Tag::List(first)) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                lists.push(first);
-            }
-            Event::End(TagEnd::List(_)) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                lists.pop();
-            }
-            Event::Start(Tag::Item) => {
-                flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-                let depth = lists.len().max(1);
-                let marker = match lists.last_mut() {
-                    Some(Some(k)) => {
-                        let m = format!("{k}.");
-                        *k += 1;
-                        m
-                    }
-                    _ => {
-                        if depth % 2 == 1 {
-                            "•".into()
-                        } else {
-                            "◦".into()
-                        }
-                    }
-                };
-                block = Some((
-                    format!("{marker}\u{2003}"),
-                    Vec::new(),
-                    Vec::new(),
-                    0,
-                    depth,
-                ));
-            }
-            Event::End(TagEnd::Item) => flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx),
-            // (a link as written, on the web: Signal's own are found by name, below)
-            Event::Start(Tag::Link { dest_url, .. }) if ["https://", "http://", "mailto:"].iter().any(|s| dest_url.starts_with(s)) => {
-                let mut urls = addresses.borrow_mut();
-                styles.push(Style::Link(urls.len()));
-                urls.push(dest_url.to_string());
-            }
-            Event::Start(Tag::Link { .. }) => styles.push(Style::Elsewhere),
-            Event::End(TagEnd::Link) if matches!(styles.last(), Some(Style::Link(_) | Style::Elsewhere)) => {
-                styles.pop();
-            }
-            Event::Start(Tag::Strong) => styles.push(Style::Bold),
-            Event::Start(Tag::Emphasis) => styles.push(Style::Italic),
-            Event::Start(Tag::Strikethrough) => styles.push(Style::Strike),
-            Event::End(TagEnd::Strong)
-            | Event::End(TagEnd::Emphasis)
-            | Event::End(TagEnd::Strikethrough) => {
-                styles.pop();
-            }
-            Event::Text(t) | Event::Code(t) => {
-                let code = text[range.clone()].starts_with('`');
-                let b = block.get_or_insert_with(|| (String::new(), Vec::new(), Vec::new(), 0, 0));
-                let at = b.0.len();
-                b.0.push_str(&t);
-                let span = at..b.0.len();
-                for s in &styles {
-                    b.1.push((span.clone(), *s));
-                }
-                if code {
-                    b.1.push((span.clone(), Style::Code));
-                }
-                if styles.iter().any(|s| matches!(s, Style::Link(_))) {
-                    continue;
-                }
-                // (the Signal links in this stretch of the source, where they land in the plain text)
-                for (i, l) in found.iter().enumerate() {
-                    if l.start >= range.start && l.end <= range.end {
-                        if code {
-                            b.2.push((span.clone(), i));
-                        } else if let Some(off) = t.find(&text[l.start..l.end]) {
-                            b.2.push((at + off..at + off + (l.end - l.start), i));
-                        }
-                    }
-                }
-            }
-            Event::SoftBreak => {
-                if let Some(b) = block.as_mut() {
-                    b.0.push('\n');
-                }
-            }
-            Event::HardBreak => {
-                if let Some(b) = block.as_mut() {
-                    b.0.push('\n');
-                }
-            }
-            // (<module>, Vec<String>: seen as they are in the chat's Markdown)
-            Event::InlineHtml(t) => {
-                let words = between_brackets(&t);
-                if !words.is_empty() {
-                    let b = block.get_or_insert_with(|| (String::new(), Vec::new(), Vec::new(), 0, 0));
-                    let at = b.0.len();
-                    b.0.push_str(words);
-                    let span = at..b.0.len();
-                    b.1.extend(styles.iter().map(|s| (span.clone(), *s)));
-                }
-            }
-            _ => {}
-        }
-    }
-    flush(&mut block, &mut out, &mut n, &mut prev_depth, window, cx);
-    Some(out.into_any_element())
-}
-
-/// What's drawn of what Markdown takes for a tag: as it's written where it isn't one of HTML's, a <br>'s new line.
-fn between_brackets(raw: &str) -> &str {
-    if !gpui_kit::text::is_html(raw) {
-        return raw;
-    }
-    let name = raw.trim_start_matches('<').split([' ', '/', '>', '\n']).next().unwrap_or_default();
-    if name.eq_ignore_ascii_case("br") { "\n" } else { "" }
-}
-
-#[cfg(test)]
-mod bracket_tests {
-    #[test]
-    fn only_tags_of_htmls_go_unseen() {
-        let shown = ["<T>", "<module>", "<path/to>", "<br>", "<br />", "<br class=\"x\">", "<sub>", "</sub>", "<!-- note -->"].map(super::between_brackets);
-        assert_eq!(shown, ["<T>", "<module>", "<path/to>", "\n", "\n", "\n", "", "", ""]);
-    }
-}
-
-/// A link in a reply under the pointer: an address, or one of Signal's names, as what it copies.
-pub enum LinkAt {
-    Url(String),
-    Name(client_core::links::Copied),
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Style {
-    /// A link as written: which of the block's addresses.
-    Link(usize),
-    /// A link's words that open nothing from here (a file beside another): as the text around them.
-    Elsewhere,
-    Bold,
-    Italic,
-    Strike,
-    Code,
-    /// A word marked in red (reply's red_words).
-    Red,
-}
-
-/// One block of a reply as interactive text: its styles (code in the code's letters), its Signal links styled by how
-/// far each lookup got with their logos before the found ones (LinkLabel), a click on one doing what open_ref does,
-/// hovering one lighting its Git row, its summary its tooltip.
-#[allow(clippy::too_many_arguments)]
-fn paragraph<H: SignalHost>(
-    index: usize,
-    n: usize,
-    plain: String,
-    runs: Vec<(Range<usize>, Style)>,
-    linked: Vec<(Range<usize>, usize)>,
-    level: u8,
-    depth: usize,
-    found: &[Link],
-    addresses: &[String],
-    shell: &gpui::WeakEntity<H>,
-    metrics: Metrics,
-    theme: &Theme,
-    base: &gpui::TextStyle,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    // (what goes in: a count after a name with several matches, a place for a found one's logo before it)
-    let mut plain = plain;
-    let mut runs = runs;
-    let mut linked = linked;
-    let mut logos: Vec<(usize, &'static str)> = Vec::new();
-    // (paths and addresses besides Signal's links linked too, as anywhere in a reply: not in code, not over one of its)
-    let mut extra: Vec<(Range<usize>, String, bool)> = H::signal_find_links(&plain)
-        .into_iter()
-        .filter(|(r, _)| {
-            let over = |o: &Range<usize>| o.start < r.end && r.start < o.end;
-            !linked.iter().any(|(l, _)| over(l)) && !runs.iter().any(|(c, st)| matches!(st, Style::Code | Style::Link(_)) && over(c))
-        })
-        .map(|(r, url)| (r, url, true))
-        .collect();
-    // (a link written in several styles is one)
-    for (r, st) in &runs {
-        let Style::Link(i) = st else { continue };
-        match extra.last_mut() {
-            Some((last, url, false)) if last.end == r.start && *url == addresses[*i] => last.end = r.end,
-            _ => extra.push((r.clone(), addresses[*i].clone(), false)),
-        }
-    }
-    // (pull requests' as their pills, whichever found them)
-    let mut pills: Vec<(Range<usize>, gpui_kit::text::Pill)> = linked
-        .iter()
-        .filter_map(|(r, i)| Some((r.clone(), crate::link_pills::named(found[*i].pull.as_ref()?, &plain[r.clone()], cx)?)))
-        .chain(extra.iter().filter_map(|(r, url, bare)| Some((r.clone(), crate::link_pills::link(url, &plain[r.clone()], *bare, cx)?))))
-        .collect();
-    let mut inserts: Vec<(usize, String, Option<&'static str>)> = Vec::new();
-    for (r, i) in linked.iter().filter(|(r, _)| !pills.iter().any(|(p, _)| p == r)) {
-        let link = &found[*i];
-        if let Look::Several(c) = link.look {
-            inserts.push((r.end, c.to_string(), None));
-        }
-        if let Some(icon) = link.icon {
-            inserts.push((r.start, "\u{2003}".into(), Some(icon)));
-        }
-    }
-    inserts.sort_by_key(|(at, _, _)| std::cmp::Reverse(*at));
-    let mut counts: Vec<Range<usize>> = Vec::new();
-    for (at, text, logo) in inserts {
-        plain.insert_str(at, &text);
-        let len = text.len();
-        let shift = |x: usize, start: bool| {
-            if x > at || (x == at && start) {
-                x + len
-            } else {
-                x
-            }
+            words => words,
         };
-        for (r, _) in runs.iter_mut() {
-            *r = shift(r.start, true)..shift(r.end, false);
-        }
-        let links = linked.iter_mut().map(|(r, _)| r).chain(extra.iter_mut().map(|(r, ..)| r)).chain(pills.iter_mut().map(|(r, _)| r));
-        for r in links {
-            *r = shift(r.start, true)..shift(r.end, false);
-        }
-        for r in counts.iter_mut() {
-            *r = shift(r.start, true)..shift(r.end, false);
-        }
-        for (x, _) in logos.iter_mut() {
-            if *x >= at {
-                *x += len;
-            }
-        }
-        match logo {
-            Some(icon) => logos.push((at, icon)),
-            None => counts.push(at..at + len),
-        }
-    }
-    pills.sort_by_key(|(r, _)| r.start);
-    let size = match level {
-        1 => 22.,
-        2 => 18.,
-        3 => 16.,
-        _ => metrics.body,
-    };
-    let spaced = gpui::TextStyle { font_weight: if level > 0 { FontWeight::BOLD } else { base.font_weight }, ..base.clone() };
-    let (plain, moves, pills) = gpui_kit::text::place_pills(&plain, pills, &spaced, px(size), window);
-    let moved = linked.iter_mut().map(|(r, _)| r).chain(extra.iter_mut().map(|(r, ..)| r)).chain(runs.iter_mut().map(|(r, _)| r)).chain(&mut counts);
-    for r in moved {
-        *r = moves.range(r);
-    }
-    for (at, _) in &mut logos {
-        *at = moves.range(&(*at..*at)).start;
-    }
-    let pill_at = |r: &Range<usize>| pills.iter().find(|p| p.range == *r);
-    // (the text cut where any style starts or ends; each piece a run of its own)
-    let mut cuts: Vec<usize> = vec![0, plain.len()];
-    cuts.extend(extra.iter().flat_map(|(r, ..)| [r.start, r.end]));
-    cuts.extend(runs.iter().flat_map(|(r, _)| [r.start, r.end]));
-    cuts.extend(linked.iter().flat_map(|(r, _)| [r.start, r.end]));
-    cuts.extend(counts.iter().flat_map(|r| [r.start, r.end]));
-    cuts.retain(|c| *c <= plain.len() && plain.is_char_boundary(*c));
-    cuts.sort();
-    cuts.dedup();
-    let mono: SharedString = theme.mono_font_family.clone();
-    let mut text_runs = Vec::new();
-    for w in cuts.windows(2) {
-        let (a, b) = (w[0], w[1]);
-        if a == b {
-            continue;
-        }
-        // (a pill in the text's own letters, whatever its link's in)
-        let pill = pills.iter().any(|p| p.range.start <= a && p.range.end >= b);
-        let has = |s: Style| {
-            !(pill && s == Style::Code) && runs.iter()
-                .any(|(r, st)| *st == s && r.start <= a && r.end >= b)
+        let (colour, line, wavy) = match link.look {
+            Look::Found | Look::Several(_) => (theme.link, Some(theme.link), false),
+            Look::Pending => (theme.link.opacity(0.55), None, false),
+            Look::NotFound => (gpui::rgb(0x8a8a8a).into(), Some(gpui::rgb(0xc0c0c0).into()), false),
+            Look::Stale => (gpui::rgb(0xc27b00).into(), Some(gpui::rgb(0xc27b00).into()), true),
         };
-        let mut font = base.font();
-        if has(Style::Code) {
-            font.family = mono.clone();
-        }
-        if has(Style::Bold) || level > 0 {
-            font.weight = FontWeight::BOLD;
-        }
-        if has(Style::Italic) {
-            font.style = FontStyle::Italic;
-        }
-        let mut run = gpui::TextRun {
-            len: b - a,
-            font,
-            color: if has(Style::Red) { theme.danger } else { base.color },
-            background_color: has(Style::Code).then(|| theme.foreground.opacity(0.08)),
-            underline: None,
-            strikethrough: has(Style::Strike).then_some(gpui::StrikethroughStyle {
-                thickness: px(1.),
-                color: None,
-            }),
+        let look = gpui::HighlightStyle {
+            color: Some(colour),
+            underline: line.map(|colour| gpui::UnderlineStyle { thickness: px(1.), color: Some(colour), wavy }),
+            ..Default::default()
         };
-        if let Some((_, i)) = linked.iter().find(|(r, _)| r.start <= a && r.end >= b) {
-            let link = &found[*i];
-            let (color, line): (gpui::Hsla, Option<gpui::Hsla>) = match link.look {
-                Look::Found | Look::Several(_) => (theme.link, Some(theme.link)),
-                Look::Pending => (theme.link.opacity(0.55), None),
-                Look::NotFound => (gpui::rgb(0x8a8a8a).into(), Some(gpui::rgb(0xc0c0c0).into())),
-                Look::Stale => (gpui::rgb(0xc27b00).into(), Some(gpui::rgb(0xc27b00).into())),
+        let pill = link.pull.as_ref().and_then(|pull| crate::link_pills::named(pull, said, cx)).unwrap_or_else(|| {
+            let after = match link.look {
+                Look::Several(count) => count.to_string(),
+                _ => String::new(),
             };
-            run.color = color;
-            run.underline = line.map(|c| gpui::UnderlineStyle {
-                thickness: px(1.),
-                color: Some(c),
-                wavy: link.look == Look::Stale,
-            });
-        }
-        if extra.iter().any(|(r, ..)| r.start <= a && r.end >= b) {
-            run.color = theme.link;
-            run.underline = Some(gpui::UnderlineStyle { thickness: px(1.), color: Some(theme.link), wavy: false });
-        }
-        if counts.iter().any(|r| r.start <= a && r.end >= b) {
-            run.color = base.color.opacity(0.6);
-            run.underline = None;
-        }
-        text_runs.push(run);
-    }
-    let signals = linked.len();
-    let extra_urls: Vec<String> = extra.iter().map(|(_, u, _)| u.clone()).collect();
-    let mut ranges: Vec<Range<usize>> = linked.iter().map(|(r, _)| r.clone()).collect();
-    let surfaces: Vec<(String, String, String)> = linked
-        .iter()
-        .map(|(r, i)| {
-            (
-                found[*i].surface.clone(),
-                pill_at(r).map_or_else(|| found[*i].title.clone(), |p| p.pill.tip.to_string()),
-                found[*i].href.clone(),
-            )
-        })
-        .collect();
-    let (s1, s2, s3) = (surfaces.clone(), surfaces.clone(), surfaces);
-    let (r2, r3) = (ranges.clone(), ranges.clone());
-    ranges.extend(extra.iter().map(|(r, ..)| r.clone()));
-    let extra_tips: Vec<(Range<usize>, SharedString)> = extra.iter().filter_map(|(r, ..)| Some((r.clone(), pill_at(r)?.pill.tip.clone()))).collect();
-    // (their tooltips are the interactive text's, over it)
-    let seen_pills = pills.into_iter().map(|mut p| { p.pill.tip = SharedString::default(); p }).collect();
-    let menu = {
-        let (ranges, surfaces, urls, weak, layout_of) = (ranges.clone(), s3.clone(), extra_urls.clone(), shell.clone(), std::rc::Rc::new(std::cell::OnceCell::<gpui::TextLayout>::new()));
-        (layout_of.clone(), move |ev: &gpui::MouseDownEvent, window: &mut Window, cx: &mut App| {
-            let Some(at) = layout_of.get().and_then(|l| l.index_for_position(ev.position).ok()) else { return };
-            let Some(i) = ranges.iter().position(|r| r.contains(&at)) else { return };
-            let link = match urls.get(i.wrapping_sub(signals)) {
-                Some(url) if i >= signals => LinkAt::Url(url.clone()),
-                _ => {
-                    let Some(signal) = current() else { return };
-                    let message = links::decode(&surfaces[i].2).and_then(|(_, m)| m);
-                    LinkAt::Name(page::copied(&signal, &surfaces[i].0, message.as_deref()))
-                }
+            // (a pull request's or an issue's logo in the colour of where it stands (signal.pr-*), the rest the text's)
+            let tint = match link.icon {
+                Some("pr_open") => crate::theme::token("signal.pr-open", cx),
+                Some("pr_merged") => crate::theme::token("signal.pr-merged", cx),
+                Some("pr_closed" | "issue_closed") => crate::theme::token("signal.pr-closed", cx),
+                _ => None,
             };
-            cx.stop_propagation();
-            H::signal_link_menu(&weak, link, ev.position, window, cx);
-        })
-    };
-    let weak = shell.clone();
-    // (what's seen: the same runs as text under the chat's shared selection, selected and copied by the drag across
-    // the chat (chat_select.rs); the interactive text over it, its ink clear, only for its links' clicks, hover and
-    // tips, and where its logos go: both laid out alike)
-    let mut highlights = Vec::new();
-    let mut mono_ranges = Vec::new();
-    let mut at = 0;
-    for run in &text_runs {
-        let r = at..at + run.len;
-        at += run.len;
-        if run.font.family == mono {
-            mono_ranges.push(r.clone());
-        }
-        highlights.push((
-            r,
-            gpui::HighlightStyle {
-                color: Some(run.color),
-                font_weight: Some(run.font.weight),
-                font_style: Some(run.font.style),
-                background_color: run.background_color,
-                underline: run.underline,
-                strikethrough: run.strikethrough,
-                ..Default::default()
-            },
-        ));
-    }
-    let seen = gpui_kit::text::SharedText::new(
-        SharedString::from(format!("reply-seen:{index}:{n}")),
-        SharedString::from(plain.clone()),
-        highlights,
-        window,
-        cx,
-    )
-    .mono(mono_ranges)
-    .pills(seen_pills, moves)
-    // (a list's items copied a line apart; a paragraph or heading a paragraph of its own, a blank line between)
-    .lines(depth > 0);
-    let clear = gpui::transparent_black();
-    let text_runs: Vec<gpui::TextRun> = text_runs
-        .into_iter()
-        .map(|mut run| {
-            run.color = clear;
-            run.background_color = None;
-            run.underline = run.underline.map(|u| gpui::UnderlineStyle { color: Some(clear), ..u });
-            run.strikethrough = None;
-            run
-        })
-        .collect();
-    let styled = StyledText::new(plain).with_runs(text_runs);
-    let layout = styled.layout().clone();
-    let _ = menu.0.set(layout.clone());
-    let text = InteractiveText::new(SharedString::from(format!("reply:{index}:{n}")), styled)
-        .on_click(ranges, move |i, window, cx| {
-            if i >= signals {
-                if let Some(url) = extra_urls.get(i - signals) {
-                    H::signal_open_url(&weak, url, cx);
-                }
-                return;
-            }
-            let surface = s1[i].0.clone();
-            with(|w| w.message = links::decode(&s1[i].2).and_then(|(_, m)| m));
-            let at = window.mouse_position();
-            let _ = weak.update(cx, |this, cx| {
-                with(|w| w.pointer = at);
+            Pill::plain(link.icon.map(link_icon), tint.unwrap_or(theme.foreground), after.into(), link.title.clone().into())
+        });
+        Name { at: link.start..link.end, said: said.to_owned().into(), url: link.href.clone().into(), look, pill }
+    });
+    let shell = shell.clone();
+    let told = move |event: NameEvent, window: &mut Window, cx: &mut App| match event {
+        NameEvent::Clicked(url, at) => {
+            let Some((surface, message)) = links::decode(url) else { return };
+            let _ = shell.update(cx, |this, cx| {
+                with(|w| {
+                    w.message = message;
+                    w.pointer = at;
+                });
                 open_ref(this, &surface, at, cx);
             });
-        })
-        .on_hover({
-            let weak = shell.clone();
-            move |ix, _e, _window, cx| {
-                let uri = ix
-                    .and_then(|ix| r2.iter().position(|r| r.contains(&ix)))
-                    .map(|i| s2[i].0.clone());
-                if with(|w| w.hovered == uri) {
-                    return;
-                }
-                with(|w| w.hovered = uri.clone());
-                // (a table or column: its running database looked for now, so a click opens it at once)
-                if let (Some(s), Some(sig)) = (&uri, current())
-                    && page::db_target(&sig, s, with(|w| w.message.clone()).as_deref()).is_some()
-                {
-                    sig.prefetch_db();
-                }
-                let lit = uri.and_then(|s| current().and_then(|sig| page::hover(&sig, &s)));
-                let _ = weak.update(cx, |this, cx| {
-                    if let Some(git) = this.signal_git() {
-                        git.update(cx, |git, cx| git.hover(lit, cx));
-                    }
-                });
+        }
+        NameEvent::Asked(url, at) => {
+            if let (Some((surface, message)), Some(signal)) = (links::decode(url), current()) {
+                H::signal_name_menu(&shell, page::copied(&signal, &surface, message.as_deref()), at, window, cx);
             }
-        })
-        .tooltip(move |ix, window, cx| {
-            let tip: SharedString = match r3.iter().position(|r| r.contains(&ix)) {
-                Some(i) => s3[i].1.clone().into(),
-                None => extra_tips.iter().find(|(r, _)| r.contains(&ix))?.1.clone(),
-            };
-            Some(Tooltip::new(tip).build(window, cx))
-        });
-    let ink = base.color;
-    let logo_px = (size * 0.9).round();
-    let logos_layer = gpui::canvas(
-        |_, _, _| (),
-        move |_bounds, _, window, cx| {
-            let line = layout.line_height();
-            for (at, icon) in &logos {
-                if let Some(p) = layout.position_for_index(*at) {
-                    let top = p.y + (line - px(logo_px)) / 2.;
-                    let bounds = gpui::Bounds::new(
-                        gpui::point(p.x + px(1.), top),
-                        gpui::size(px(logo_px), px(logo_px)),
-                    );
-                    // (a pull request's or an issue's logo in the colour of where it stands (signal.pr-*), the rest the
-                    // text's)
-                    let tint = match *icon {
-                        "pr_open" => crate::theme::token("signal.pr-open", cx),
-                        "pr_merged" => crate::theme::token("signal.pr-merged", cx),
-                        "pr_closed" | "issue_closed" => crate::theme::token("signal.pr-closed", cx),
-                        _ => None,
-                    };
-                    let _ = window.paint_svg(
-                        bounds,
-                        link_icon(icon),
-                        None,
-                        gpui::TransformationMatrix::unit(),
-                        tint.unwrap_or(ink),
-                        cx,
-                    );
-                }
+        }
+        NameEvent::Entered(url) => point_at(&shell, links::decode(url).map(|(surface, _)| surface), cx),
+        NameEvent::Left(url) => {
+            if with(|w| w.hovered.is_some() && w.hovered == links::decode(url).map(|(surface, _)| surface)) {
+                point_at(&shell, None, cx);
             }
-        },
-    )
-    .absolute()
-    .top_0()
-    .left_0()
-    .size_full();
-    div()
-        .relative()
-        .text_size(px(size))
-        .when(depth > 0, |el| el.pl(px(6. + 18. * (depth - 1) as f32)))
-        // (the seen text and the clear one over it in one box inside the item's indent: laid out at the same place)
-        .child(div().relative().child(seen).child(div().absolute().top_0().left_0().size_full().on_mouse_down(gpui::MouseButton::Right, menu.1).child(text)))
-        .child(logos_layer)
-        .into_any_element()
+        }
+    };
+    Some(Names { text: text.to_owned().into(), all: all.collect(), told: Arc::new(told) })
+}
+
+/// The name pointed at in a reply (None: none now): its commit or file lit in the side panel.
+fn point_at<H: SignalHost>(shell: &gpui::WeakEntity<H>, name: Option<String>, cx: &mut App) {
+    if with(|w| w.hovered == name) {
+        return;
+    }
+    with(|w| w.hovered = name.clone());
+    // (a table or column: its running database looked for now, so a click opens it at once)
+    if let (Some(name), Some(signal)) = (&name, current())
+        && page::db_target(&signal, name, with(|w| w.message.clone()).as_deref()).is_some()
+    {
+        signal.prefetch_db();
+    }
+    let lit = name.and_then(|name| current().and_then(|signal| page::hover(&signal, &name)));
+    let _ = shell.update(cx, |this, cx| {
+        if let Some(git) = this.signal_git() {
+            git.update(cx, |git, cx| git.hover(lit, cx));
+        }
+    });
 }
 
 /// A Signal link clicked (open_ref).
@@ -1421,6 +889,12 @@ pub fn cancel_pick<H: SignalHost>(shell: &mut H, cx: &mut Context<H>) {
     state.tables = None;
     state.looking = None;
     with(|w| w.pop = None);
+}
+
+/// Said in passing at the window's foot, gone after a while.
+pub fn tell<H: SignalHost>(shell: &mut H, text: String, cx: &mut Context<H>) {
+    shell.signal_state().toast = Some((text, false, std::time::Instant::now()));
+    cx.notify();
 }
 
 /// A project name from either palette. A saved name does not require the reader to be on.
@@ -1758,48 +1232,15 @@ fn names_popover_of<H: SignalHost>(
     if !card.places.is_empty() {
         let mut table = column()
             .id("pop-places")
-            .max_h(px(12. * 28.))
+            .max_h(px(12. * crate::ref_list::ROW_H))
             .overflow_y_scroll();
         for (i, place) in card.places.iter().enumerate() {
             let (s, index, was) = (surface.to_owned(), place.index, place.as_it_was);
             let saved = project.as_ref().and_then(|(root, r)| r.locations.get(index).map(|loc| (root.clone(), loc.clone())));
             table = table.child(
-                row()
+                crate::ref_list::ref_row(&crate::ref_list::Row { item: place.item(), face: None }, &[], false, cx)
                     .id(SharedString::from(format!("place:{i}")))
-                    .gap(px(8.))
-                    .h(px(28.))
-                    .px(px(6.))
-                    .rounded(px(6.))
-                    .when(was, |el| el.opacity(0.6))
                     .hover(|el| el.bg(theme.foreground.opacity(0.06)))
-                    .child(
-                        svg()
-                            .path(link_icon(place.icon))
-                            .size(px(16.))
-                            .text_color(theme.foreground),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(220.))
-                            .truncate()
-                            .child(place.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.muted_foreground)
-                            .child(
-                                [place.kind.as_str(), place.where_.as_str()]
-                                    .into_iter()
-                                    .filter(|s| !s.is_empty())
-                                    .collect::<Vec<_>>()
-                                    .join(" · "),
-                            ),
-                    )
                     .cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                         with(|w| w.pop = None);
                         if let Some((root, loc)) = saved.clone().filter(|_| !was) {

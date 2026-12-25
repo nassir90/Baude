@@ -1,0 +1,7 @@
+{
+ "id": "776-signal-same-lists",
+ "rows": [],
+ "feature": "A reply's lists look the same with Signal on as with it off",
+ "check": "Given a reply that names a file Signal knows and holds a to-do list with one item done and one not, a bulleted list, a numbered list that goes past 9 with a code block under its items, and an item with two paragraphs, when it's read with Signal on and then with Signal off, then both are the same, apart from the names' links: the to-dos are check boxes, never [x]; each item's words are as close to their bullet or number; the code is in line with its item's words, however wide the number; the item after the one with two paragraphs is as far under it.",
+ "gpui": "Rendered: fix-shots one-drawer/"
+}

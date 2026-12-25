@@ -127,7 +127,8 @@ impl Shell {
                     self.pending_scene = Some(path);
                 }
                 Err(why) => {
-                    self.failure = Some(frontend_gpui::theme::refused(self.applied_theme.name.as_deref().unwrap_or_default(), &why));
+                    let said = frontend_gpui::theme::refused(self.applied_theme.name.as_deref().unwrap_or_default(), &why);
+                    self.toast_with(said, None, 8, cx);
                     self.pending_theme = frontend_gpui::theme::load(None).ok();
                     self.pending_scene = Some(None);
                 }

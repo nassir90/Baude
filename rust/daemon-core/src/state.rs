@@ -1210,6 +1210,21 @@ fn clean_prompt(text: &str) -> String {
 }
 
 #[cfg(test)]
+#[test]
+fn a_page_from_part_way_through_a_line_says_where_the_line_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("chat.jsonl");
+    // (a short line, a picture's far longer than a look back, a short one)
+    let picture = 700_000;
+    fs::write(&path, format!("one\n{}\nlast\n", "p".repeat(picture))).unwrap();
+    let line = |offset: i64| read_lines(Some(&path), Some(offset), Some(1000)).line.and_then(|n| n.as_i64());
+    let last = 4 + picture as i64 + 1;
+    assert_eq!([0, 2, 4, 5, last - 1, last, last + 2].map(line), [None, Some(0), None, Some(4), Some(4), None, Some(last)]);
+    let page = read_lines(Some(&path), Some(last - 10), Some(1000));
+    assert_eq!((page.offset, page.next), (Some((last - 10).into()), page.size));
+}
+
+#[cfg(test)]
 mod title_tests {
     use super::*;
 
@@ -1294,6 +1309,24 @@ fn chunk_limit(limit: Option<i64>) -> u64 {
         .clamp(4096, 16 << 20) as u64
 }
 
+/// Where the line at offset starts: offset itself, if it's a line's start.
+fn line_start(file: &mut File, offset: u64) -> io::Result<u64> {
+    let mut end = offset;
+    let mut block = Vec::new();
+    while end > 0 {
+        // (a short look first: most lines are)
+        let start = end.saturating_sub(if end == offset { 4 << 10 } else { 256 << 10 });
+        file.seek(SeekFrom::Start(start))?;
+        block.clear();
+        file.take(end - start).read_to_end(&mut block)?;
+        if let Some(at) = block.iter().rposition(|b| *b == b'\n') {
+            return Ok(start + at as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
+}
+
 pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option<i64>) -> wire::TranscriptReply {
     let read = || -> io::Result<wire::TranscriptReply> {
         let mut file = File::open(path.ok_or_else(|| io::Error::other("no transcript"))?)?;
@@ -1302,6 +1335,7 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
             Some(n) if n < 0 => return Err(io::Error::other("negative offset")),
             given => given.map(|n| n as u64).filter(|at| *at <= size).unwrap_or(0),
         };
+        let line = line_start(&mut file, offset)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut data = Vec::new();
         let chunk = chunk_limit(limit);
@@ -1317,6 +1351,7 @@ pub(crate) fn read_lines(path: Option<&Path>, offset: Option<i64>, limit: Option
             offset: Some((offset as i64).into()),
             next: Some(((offset + data.len() as u64) as i64).into()),
             size: Some((size as i64).into()),
+            line: (line < offset).then(|| (line as i64).into()),
             data: Some(STANDARD.encode(data)),
             ..Default::default()
         })

@@ -223,6 +223,11 @@ pub const TRANSCRIPT_FIRST: u64 = 128 * 1024;
 /// takes a page in whole before it passes it on, so a small one is there several times sooner on a slow way.
 pub const TRANSCRIPT_NEWEST: u64 = 32 * 1024;
 
+/// A place in a transcript, as its host said it.
+pub(crate) fn unsigned(n: &Option<baude_wire::Integer>) -> Option<u64> {
+    n.as_ref()?.as_i64()?.try_into().ok()
+}
+
 /// What of a chat's transcript is read as it's opened.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FirstRead {
@@ -634,17 +639,8 @@ impl Client {
     pub(crate) async fn read_page_before(&self, session: &str, before: u64, page: u64) -> Result<(), Error> {
         let mut start = before.saturating_sub(page);
         while start < before {
-            let got: TranscriptReply = self
-                .call(&TranscriptRequest {
-                    op: TranscriptOp::Value,
-                    req: None,
-                    trace: None,
-                    session: session.to_owned(),
-                    offset: Some((start as i64).into()),
-                    limit: Some(((before - start) as i64).into()),
-                })
-                .await?;
-            match got.next.as_ref().and_then(baude_wire::Integer::as_i64).map(|n| n.max(0) as u64) {
+            let got = self.read_transcript(session, start, before - start).await?;
+            match unsigned(&got.next) {
                 Some(next) if next > start => start = next,
                 _ => break,
             }
@@ -654,26 +650,35 @@ impl Client {
 
     /// Read a chat's transcript starting at `start_offset` (resuming past already-cached contiguous bytes).
     pub async fn read_chat_from(&self, session: &str, start_offset: u64) -> Result<(), Error> {
-        let mut offset = start_offset as i64;
+        self.read_on_from(session, start_offset).await.map(|_| ())
+    }
+
+    /// read_chat_from, and where the line it starts part way through begins, if it does and its host says.
+    pub(crate) async fn read_on_from(&self, session: &str, start: u64) -> Result<Option<u64>, Error> {
+        let (mut offset, mut line) = (start, None);
         loop {
-            let frame: TranscriptReply = self
-                .call(&TranscriptRequest {
-                    op: TranscriptOp::Value,
-                    req: None,
-                    trace: None,
-                    session: session.to_owned(),
-                    offset: Some(offset.into()),
-                    limit: Some((1024 * 1024).into()),
-                })
-                .await?;
-            match (
-                frame.next.as_ref().and_then(baude_wire::Integer::as_i64),
-                frame.size.as_ref().and_then(baude_wire::Integer::as_i64),
-            ) {
+            let frame = self.read_transcript(session, offset, 1024 * 1024).await?;
+            if offset == start {
+                line = unsigned(&frame.line);
+            }
+            match (unsigned(&frame.next), unsigned(&frame.size)) {
                 (Some(next), Some(size)) if next < size && next > offset => offset = next,
-                _ => return Ok(()),
+                _ => return Ok(line),
             }
         }
+    }
+
+    /// One read of a chat's transcript (its host sends whole lines: more than limit, for a line that's longer).
+    pub(crate) async fn read_transcript(&self, session: &str, offset: u64, limit: u64) -> Result<TranscriptReply, Error> {
+        self.call(&TranscriptRequest {
+            op: TranscriptOp::Value,
+            req: None,
+            trace: None,
+            session: session.to_owned(),
+            offset: Some((offset as i64).into()),
+            limit: Some((limit as i64).into()),
+        })
+        .await
     }
 
     /// Send a typed agent stream-json message as an `Input` wire request.

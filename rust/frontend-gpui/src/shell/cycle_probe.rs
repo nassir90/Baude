@@ -145,9 +145,13 @@ async fn through(weak: &WeakEntity<Shell>, window: AnyWindowHandle, chat: HostIt
     while since.elapsed() < OPENED_IN {
         draw(cx)?;
         if weak.update(cx, |this, _| this.history_key.as_ref() == Some(&chat) && !this.shown.is_empty()).ok()? {
+            // (what came between that frame and the look: drawn, so the time's till it's in sight)
+            draw(cx)?;
+            eprintln!("cycle-chats: {} in sight after {} ms", chat.id, since.elapsed().as_millis());
             break;
         }
-        cx.background_executor().timer(PAGE).await;
+        // (looked at as often as a screen draws)
+        cx.background_executor().timer(Duration::from_millis(8)).await;
     }
     // (at its top this many pages running: an older page asked for as it got there would have come in in front)
     let mut at_top = 0;

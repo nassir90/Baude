@@ -3480,6 +3480,8 @@ class TranscriptReply(Obj):
         offset (integer): Where data starts.
         next (integer): Where the next read starts.
         size (integer): The transcript's size.
+        line (integer): Where the line that data starts part way through begins (left out if data starts at a line's
+            start).
         data (string): The lines.
     """
 

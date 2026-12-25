@@ -4,12 +4,12 @@
 use std::sync::Weak;
 
 use crate::{
-    chat::{ChatOpenError, FirstRead, TRANSCRIPT_PAGE, first_read},
+    chat::{ChatOpenError, FirstRead, TRANSCRIPT_NEWEST, TRANSCRIPT_PAGE, first_read, unsigned},
     connection::{Client, Error},
     history::ChatHistory,
     mirror,
     network::Network,
-    state::{AppState, HostItem},
+    state::{AppState, HostItem, Transcript},
 };
 
 /// Opens chat for as long as it's shown (lifetime). copied: whether what's held of it is this machine's copy, its host
@@ -36,8 +36,8 @@ pub async fn open(
         match read {
             FirstRead::On { from } => client.read_chat_from(&chat.id, from).await,
             FirstRead::Newest { from, rest } => {
-                client.read_chat_from(&chat.id, from).await?;
-                fill(network, client, chat, lifetime, rest).await
+                let line = client.read_on_from(&chat.id, from).await?;
+                fill(network, client, chat, lifetime, rest, line).await
             }
         }
     };
@@ -56,41 +56,75 @@ fn what_to_read(app: &AppState, chat: &HostItem, copy: bool, anew: bool) -> Firs
     }
 }
 
-/// How many pages are read back for something to show.
+/// How many times what's further back is read for something to show.
 const LOOKS: usize = 16;
 
-/// The rest of chat's newest page, back to rest, and on back while there's nothing in it to show: a picture an agent
-/// read is one line, often longer than the page, and a chat that ended in one opened blank for good.
-async fn fill(network: &Network, client: &Client, chat: &HostItem, lifetime: &Weak<()>, rest: u64) -> Result<(), Error> {
+/// The rest of chat's newest page, back to rest. One with nothing in it to show (a picture an agent read is one line,
+/// often longer than the page) is read on back from first, a little at a time, till there's something; then what was
+/// passed over. line: where the line the page starts part way through begins, as its host says.
+async fn fill(
+    network: &Network,
+    client: &Client,
+    chat: &HostItem,
+    lifetime: &Weak<()>,
+    rest: u64,
+    mut line: Option<u64>,
+) -> Result<(), Error> {
+    let of = |ask: fn(&Transcript) -> Option<(u64, u64)>| {
+        network.read(|app| ask(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?))
+    };
+    let mut further = false;
     for _ in 0..LOOKS {
-        let held = network.read(|app| {
-            let transcript = app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?;
-            let first = transcript.held()?.0;
-            // (what's before rest is only for want of anything to show)
-            Some((first, (first <= rest).then(|| ChatHistory::default().snapshot(transcript))))
-        });
-        let Some((first, page)) = held.filter(|(first, _)| *first > 0) else { return Ok(()) };
-        let shows = |page| {
-            let mut history = ChatHistory::default();
-            history.apply_snapshot(page);
-            !history.blocks.is_empty()
-        };
-        if lifetime.upgrade().is_none() || page.is_some_and(shows) {
+        let Some((first, _)) = of(Transcript::held) else { return Ok(()) };
+        if lifetime.upgrade().is_none() {
             return Ok(());
         }
-        let page = if first > rest { first - rest } else { TRANSCRIPT_PAGE };
-        client.read_page_before(&chat.id, first, page).await?;
+        if shows(network, chat) {
+            if first > rest && !further {
+                client.read_page_before(&chat.id, first, first - rest).await?;
+            }
+            break;
+        }
+        match line {
+            Some(0) => break,
+            // (past the line without reading it)
+            Some(at) => {
+                let from = at.saturating_sub(TRANSCRIPT_NEWEST);
+                let page = client.read_transcript(&chat.id, from, at - from).await?;
+                line = unsigned(&page.line).or(Some(from));
+                further = true;
+            }
+            // (its host is from before it said so, or the page starts where a line does)
+            None if first == 0 => break,
+            None => client.read_page_before(&chat.id, first, if first > rest { first - rest } else { TRANSCRIPT_PAGE }).await?,
+        }
+    }
+    let mut last = None;
+    while let Some((from, to)) = of(Transcript::hole).filter(|hole| last != Some(*hole)) {
+        if lifetime.upgrade().is_none() {
+            return Ok(());
+        }
+        last = Some((from, to));
+        client.read_page_before(&chat.id, to, to - from).await?;
     }
     Ok(())
+}
+
+/// Whether what's held of chat has anything in it to show.
+fn shows(network: &Network, chat: &HostItem) -> bool {
+    let mut history = ChatHistory::default();
+    let page = network.read(|app| {
+        Some(history.snapshot(app.hosts.remotes.get(&chat.host)?.transcripts.get(&chat.id)?))
+    });
+    page.is_some_and(|page| history.apply_snapshot(page)) && !history.blocks.is_empty()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{
-        chat::{TRANSCRIPT_FIRST, TRANSCRIPT_NEWEST},
+        chat::TRANSCRIPT_FIRST,
         hosts::{FoundBy, Remote},
-        state::Transcript,
     };
 
     const HELD: u64 = 40_000;
@@ -135,6 +169,9 @@ mod tests {
         // (what follows on, and a page before, are added)
         t.seed_bytes(100, 108, b"{\"c\":3}\n".to_vec());
         t.seed_bytes(84, 108, b"{\"d\":0}\n".to_vec());
-        assert_eq!(t.held(), Some((84, 108)));
+        assert_eq!((t.held(), t.hole()), (Some((84, 108)), None));
+        // (one further back, what's between still to be read: not held as far as that)
+        t.seed_bytes(0, 108, b"{\"a\":1}\n".to_vec());
+        assert_eq!((t.held(), t.hole()), (Some((84, 108)), Some((8, 84))));
     }
 }

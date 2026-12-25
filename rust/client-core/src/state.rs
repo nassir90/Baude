@@ -892,9 +892,29 @@ impl Transcript {
         *self = Self { live: std::mem::take(&mut self.live), ..Self::default() };
     }
 
-    /// What's held of it, if anything: from the first byte of its first page to the end of its last.
+    /// What's held of it, if anything, up to its end: from where all of it is there to the end of its last page.
     pub fn held(&self) -> Option<(u64, u64)> {
-        Some((*self.chunks.keys().next()?, self.chunks.values().next_back()?.next))
+        let end = self.chunks.values().next_back()?.next;
+        Some((self.unbroken().0?.offset, end))
+    }
+
+    /// What's not held yet just before that, an earlier page being there already: from, to.
+    pub fn hole(&self) -> Option<(u64, u64)> {
+        let (first, before) = self.unbroken();
+        Some((before?.next, first?.offset))
+    }
+
+    /// The first of the pages its end follows on from with none missing, and the page before the one that is.
+    fn unbroken(&self) -> (Option<&TranscriptChunk>, Option<&TranscriptChunk>) {
+        let mut pages = self.chunks.values().rev();
+        let mut first = pages.next();
+        for page in pages {
+            if first.is_some_and(|f| page.next < f.offset) {
+                return (first, Some(page));
+            }
+            first = Some(page);
+        }
+        (first, None)
     }
 
     /// Raw transcript bytes read directly from local disk, from offset, the file size long.

@@ -1165,7 +1165,9 @@ pub(crate) fn remove(name: &str) -> Result<Option<wire::ThemeFiles>> {
 /// reads a theme half saved, and one asked for after a save has it.
 pub(crate) fn answer(tx: crate::server::Sender, request: Request) {
     static ASKED: InTurn = InTurn::new();
-    ASKED.add(Box::new(move || crate::server::send_on(&tx, handle(&request))));
+    ASKED.add(Box::new(move || {
+        crate::server::send_on(&tx, handle(&request));
+    }));
     tokio::task::spawn_blocking(|| ASKED.next());
 }
 

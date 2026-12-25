@@ -97,6 +97,7 @@ mod palette;
 use frontend_gpui::resources;
 mod row_menu;
 mod scene;
+mod session_list;
 mod cycle_probe;
 mod bar_probe;
 mod panels_scene;
@@ -920,6 +921,8 @@ struct Shell {
     picks: client_core::row_menu::Picks,
     sidebar_dirs: row_menu::FolderChecks,
     chat_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The left bar's list of chats: where it is, and what it holds.
+    sessions: session_list::SessionList,
     /// A right-click's menu, open where it was asked for: a chat's row's, a group's, a file link's, the selection's
     /// (show_popup).
     row_menu_open: Option<gpui_kit::menu::MenuAt>,
@@ -1492,6 +1495,7 @@ impl Shell {
             picks: Default::default(),
             sidebar_dirs: Default::default(),
             chat_drag: Default::default(),
+            sessions: Default::default(),
             row_menu_open: None,
             host_press: None,
             host_button_bounds: Default::default(),

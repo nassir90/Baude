@@ -334,13 +334,13 @@ mod tests {
         let mut app = app(told(&WAITING.replacen(r#""session": "b""#, r#""session": "kid""#, 1)));
         let remote = app.hosts.remotes.get_mut(HOST).unwrap();
         remote.chats = serde_json::from_str(
-            r#"[{"id": "b", "bot": {"name": "Juniper", "picture": "s1"}}, {"id": "kid", "bot_of": {"id": "b"}}]"#,
+            r#"[{"id": "b", "bot": {"name": "Juniper", "picture": 12.5}}, {"id": "kid", "bot_of": {"id": "b"}}]"#,
         ).unwrap();
         let rows = dialog(&app, HOST).rows.unwrap();
         let juniper = BlockerBot {
             chat: HostItem { host: HOST.into(), id: "b".into() },
             name: "Juniper".into(),
-            picture: Some("s1".into()),
+            picture: Some("12.5".into()),
         };
         assert_eq!((rows[0].title.as_str(), &rows[0].bot), ("its first message", &Some(juniper.clone())));
         assert_eq!((rows[2].title.as_str(), &rows[2].bot), ("Nightly", &Some(juniper)));

@@ -1679,8 +1679,12 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         self.open_changelog(commit, cx);
     }
     fn ad_rename_host(&mut self, key: String, window: &mut Window, cx: &mut Context<Self>) {
-        let alias = self.network.read(|app| app.hosts.remotes.get(&key).and_then(|r| r.alias.clone())).unwrap_or_default();
-        let entry = self.rename_entry("", &alias, window, cx);
+        let (alias, own) = self.network.read(|app| {
+            let r = app.hosts.remotes.get(&key);
+            (r.and_then(|r| r.alias.clone()).unwrap_or_default(), r.and_then(|r| r.info.as_ref()?.name.clone()).unwrap_or_default())
+        });
+        // (left empty, its own name again)
+        let entry = self.rename_entry(&own, &alias, window, cx);
         self.area.overlays.push(Overlay::MeshRename { key, entry });
         cx.notify();
     }
@@ -1706,8 +1710,8 @@ impl frontend_gpui::app_dialogs_ui::AppDialogsHost for Shell {
         self.close_overlay(cx);
         frontend_gpui::app_dialogs_ui::watch_restarts(self, cx);
     }
-    fn ad_restarts_watch(&mut self) -> &mut u64 {
-        &mut self.area.restarts_watch
+    fn ad_restarts(&mut self) -> &mut frontend_gpui::app_dialogs_ui::Restarts {
+        &mut self.area.restarts
     }
     fn ad_restarts_shown(&self) -> frontend_gpui::app_dialogs_ui::RestartsShown {
         use frontend_gpui::app_dialogs_ui::RestartsShown;

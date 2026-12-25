@@ -1014,7 +1014,7 @@ pub struct EditCards {
 impl EditCards {
     /// Only the last successful call for a proposal owns the live controls.
     /// Two revisions can have identical text, and a host can merge proposals.
-    pub fn for_blocks(blocks: &[crate::history::ChatBlock]) -> Self {
+    pub fn for_blocks<B: std::borrow::Borrow<crate::history::ChatBlock>>(blocks: &[B]) -> Self {
         use crate::history::ChatBlock;
         let mut cards = Self::default();
         let mut remember = |call: &crate::history::ToolCall| {
@@ -1026,7 +1026,7 @@ impl EditCards {
             }
         };
         for block in blocks {
-            match block {
+            match block.borrow() {
                 ChatBlock::Tool(call) => remember(call),
                 ChatBlock::Tools(run) => run.calls().for_each(&mut remember),
                 _ => {}

@@ -1,0 +1,126 @@
+# GitHub often has no Mac runner free: a build no runner takes in 15 minutes is cancelled, and its release goes out
+# without that package, so it can't be put on the site. After each release run (and hourly, for one a runner failed
+# twice), this builds the Mac packages the newest release lacks, and adds them to it. Apart from the release workflow,
+# whose next build this mustn't hold up, and where a rerun would find its release already made.
+name: Mac packages
+
+on:
+  workflow_run:
+    workflows: [Rust suite]
+    types: [completed]
+    branches: [main]
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One at a time. (A release run that was replaced while it waited starts this too, with nothing to do: in a group of
+  # its own, as a new run here takes the place of one that's waiting)
+  group: mac-packages${{ github.event.workflow_run.conclusion == 'cancelled' && format('-{0}', github.run_id) || '' }}
+
+env:
+  CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  missing:
+    # (a cancelled run was replaced before it built anything)
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled'
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.find.outputs.tag }}
+      commit: ${{ steps.find.outputs.commit }}
+      packages: ${{ steps.find.outputs.packages }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - id: find
+        name: The Mac packages the newest release lacks
+        run: |
+          # (by its number: a release's date says when it was made, and two can be made out of order. One over six
+          # hours old is left: by then its build has failed for a reason of its own)
+          release=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=30" --jq '
+            [.[] | select(.tag_name | test("^rust-v0\\.1\\.[0-9]+$"))] | max_by(.tag_name | split(".")[2] | tonumber)
+            | {tag: .tag_name, fresh: ((now - (.published_at | fromdateiso8601)) < 21600), has: [.assets[].name]}')
+          tag=$(jq -r .tag <<< "$release")
+          packages=$(jq -c --arg v "${tag#rust-v}" '. as $r
+            | [ {app: "daemon", target: "aarch64-apple-darwin", os: "macos-15", ext: "tar.gz"},
+                {app: "gpui", target: "aarch64-apple-darwin", os: "macos-15", ext: "zip"},
+                {app: "daemon", target: "x86_64-apple-darwin", os: "macos-15-intel", ext: "tar.gz"},
+                {app: "gpui", target: "x86_64-apple-darwin", os: "macos-15-intel", ext: "zip"} ]
+            | map(.file = "baude-\(.app)-\($v)-\(.target).\(.ext)")
+            | map(select($r.fresh and ((.file as $f | $r.has | index($f) and index($f + ".sha256")) | not)))' <<< "$release")
+          commit=$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)
+          { echo "tag=$tag"; echo "commit=$commit"; echo "packages=$packages"; } >> "$GITHUB_OUTPUT"
+          echo "$tag lacks: $(jq -r 'map(.file) | join(", ") | if . == "" then "nothing" else . end' <<< "$packages")" | tee -a "$GITHUB_STEP_SUMMARY"
+
+  build:
+    needs: missing
+    if: needs.missing.outputs.packages != '[]'
+    name: ${{ matrix.app }} · ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      # (GitHub runs a few Mac jobs at once for an account, and the next release needs four)
+      max-parallel: 1
+      matrix:
+        include: ${{ fromJSON(needs.missing.outputs.packages) }}
+    env:
+      VERSION: ${{ needs.missing.outputs.tag }}
+      TAG: ${{ needs.missing.outputs.tag }}
+      BAUDE_COMMIT: ${{ needs.missing.outputs.commit }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.missing.outputs.commit }}
+      # (the release's code, built as main says to now: a release from before this action has none of its own)
+      - uses: actions/checkout@v7
+        with:
+          path: .main
+          sparse-checkout: .github/actions
+      - name: Version
+        run: |
+          echo "VERSION=${TAG#rust-v}" >> "$GITHUB_ENV"
+          echo "BAUDE_RELEASE=${TAG#rust-v}" >> "$GITHUB_ENV"
+      - uses: ./.main/.github/actions/rust-package
+        with:
+          app: ${{ matrix.app }}
+          target: ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.app }}-${{ matrix.target }}
+          path: rust/dist/${{ matrix.file }}
+          if-no-files-found: error
+
+  # (apart from the build, which runs other people's code, crates and their build scripts: it can't write to the repo)
+  attach:
+    needs: [missing, build]
+    # Each package that was built, whether or not the others were.
+    if: ${{ !cancelled() && needs.missing.result == 'success' && needs.missing.outputs.packages != '[]' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ needs.missing.outputs.tag }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          path: dist
+          merge-multiple: true
+      - name: Add them to the release
+        run: |
+          cd dist 2>/dev/null || { echo "Nothing was built"; exit 0; }
+          for f in baude-*; do
+            [ -e "$f" ] || continue
+            sha256sum "$f" > "$f.sha256"
+            # (its checksum last: a package without one isn't taken yet)
+            gh release upload "$TAG" "$f" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$TAG" "$f.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+            echo "Added $f to $TAG" | tee -a "$GITHUB_STEP_SUMMARY"
+          done

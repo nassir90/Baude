@@ -11,6 +11,8 @@ use gpui::{
 
 /// What's kept between a control and the page's edge.
 const MARGIN: Pixels = px(24.);
+/// How wide a stop's ring is.
+const RING: Pixels = px(2.);
 /// A stop's own name among the contexts of what has the focus.
 const STOP: &str = "Stop";
 
@@ -40,7 +42,7 @@ pub fn stop(control: Stateful<Div>, id: &ElementId, ring: Hsla) -> Stateful<Div>
         .relative()
         .key_context(context)
         .tab_index(0)
-        .border_2()
+        .border(RING)
         .border_color(transparent_black())
         .focus_visible(move |s| s.border_color(ring))
         .child(
@@ -53,7 +55,7 @@ pub fn stop(control: Stateful<Div>, id: &ElementId, ring: Hsla) -> Stateful<Div>
                 |_, _, _, _| {},
             )
             .absolute()
-            .inset_0(),
+            .inset(-RING),
         )
 }
 
@@ -129,7 +131,7 @@ mod tests {
             cx.run_until_parked();
         };
         // (each row 100 tall in a room of 300: what's in sight of the nth, 24 round it)
-        press(cx, "tab");
+        cx.update(|window, cx| window.focus_next(cx));
         press(cx, "tab");
         assert_eq!(scroll.offset().y, px(0.), "the first two are in sight");
         for _ in 0..3 {

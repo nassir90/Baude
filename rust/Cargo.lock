@@ -1155,6 +1155,8 @@ name = "baude-pipe"
 version = "0.1.0"
 dependencies = [
  "sha1_smol",
+ "tempfile",
+ "tokio",
  "windows-sys 0.59.0",
 ]
 
@@ -3953,6 +3955,8 @@ dependencies = [
  "tokio",
  "ureq 3.6.0",
  "webkit2gtk",
+ "webview2-com",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
  "x11-dl",
  "x11rb",

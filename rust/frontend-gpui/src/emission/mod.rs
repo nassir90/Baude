@@ -525,7 +525,6 @@ fn listen(model: &Rc<Model>, control: &Rc<Control<Model>>, pid: &str, cx: &mut A
                             model.draw_now();
                         }
                     }
-                    #[cfg(unix)]
                     if head.op == "watch" {
                         let request = asked.parse().unwrap_or_default();
                         if let Some((stream,leftover)) = asked.keep_async_with_leftover() {

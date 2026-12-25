@@ -1,6 +1,6 @@
 //! Capture only the webview viewport. The watcher keeps the original logical
 //! viewport for input, even when the picture is smaller or the display is HiDPI.
-use super::{Fut, Picture, wry};
+use super::{Fut, Picture, shrunk, wry};
 use image::RgbaImage;
 
 pub(super) fn picture(view: &wry::WebView, within: Option<(u32, u32)>) -> Fut<Result<Picture, String>> {
@@ -47,12 +47,7 @@ fn fallback(image: &gtk3::cairo::ImageSurface, within: Option<(u32, u32)>) -> Re
     for row in buf.read_pixel_bytes().chunks(buf.rowstride() as usize) {
         rgba.extend_from_slice(&row[..w as usize * 4]);
     }
-    let mut pixels = RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("Incomplete browser surface")?;
-    if let Some((mw, mh)) = within
-        && (pixels.width() > mw || pixels.height() > mh)
-    {
-        pixels = image::DynamicImage::ImageRgba8(pixels).thumbnail(mw.max(1), mh.max(1)).into_rgba8();
-    }
+    let pixels = shrunk(RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("Incomplete browser surface")?, within);
     Ok(Picture { width: pixels.width(), height: pixels.height(), rgba: pixels.into_raw() })
 }
 
@@ -76,12 +71,7 @@ fn convert(
     bytes.truncate(row * h as usize);
     // thumbnail averages channels independently. Resize native words before
     // unpacking them, keeping alpha premultiplied until after filtering.
-    let mut pixels = RgbaImage::from_raw(w, h, bytes).ok_or("Incomplete browser surface")?;
-    if let Some((mw, mh)) = within
-        && (w > mw || h > mh)
-    {
-        pixels = image::DynamicImage::ImageRgba8(pixels).thumbnail(mw.max(1), mh.max(1)).into_rgba8();
-    }
+    let pixels = shrunk(RgbaImage::from_raw(w, h, bytes).ok_or("Incomplete browser surface")?, within);
     let (width, height) = pixels.dimensions();
     let mut rgba = pixels.into_raw();
     for pixel in rgba.chunks_exact_mut(4) {

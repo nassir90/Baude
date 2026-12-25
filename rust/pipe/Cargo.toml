@@ -1,6 +1,6 @@
 [package]
 name = "baude-pipe"
-description = "Where this machine's daemon listens on Windows (a named pipe by the user's SID) and who may open it: one place for the daemon and the desktops."
+description = "Baude's programs' links to each other on one machine: a Unix socket, or on Windows a named pipe only its user may open. One place for the daemon and the desktops."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,5 +9,11 @@ publish.workspace = true
 [dependencies]
 sha1_smol = "1"
 
+[target.'cfg(any(unix, windows))'.dependencies]
+tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Threading"] }
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
+
+[target.'cfg(any(unix, windows))'.dev-dependencies]
+tempfile = "3"

@@ -713,37 +713,24 @@ pub fn exec_command(command: &mut std::process::Command) -> std::io::Error {
 }
 
 /// ☰ → Quit Baude's last step: every Emission running here asked to quit (Baude's own socket left alone).
-#[cfg(unix)]
 pub fn quit_emissions() {
-    use sha1::{Digest, Sha1};
-    use std::io::Write;
-    let Ok(runtime) = crate::connection::runtime_dir() else {
-        return;
+    let home = baude_pipe::profile_key(&crate::folders::data().join("baude/emission"), "home");
+    #[cfg(windows)]
+    let sockets = baude_pipe::profile_pipes().unwrap_or_default().into_iter().filter(|p| !p.to_string_lossy().ends_with(&home));
+    #[cfg(unix)]
+    let sockets = {
+        let Ok(entries) = crate::connection::runtime_dir().and_then(|runtime| std::fs::read_dir(runtime.join("emission"))) else {
+            return;
+        };
+        let home = format!("{home}.sock");
+        entries.flatten().map(|entry| entry.path()).filter(move |p| {
+            p.extension().is_some_and(|x| x == "sock") && p.file_name().is_some_and(|name| *name != *home)
+        })
     };
-    let data = crate::folders::data().join("baude/emission");
-    let home: String = Sha1::digest(format!("{}\0home", data.display()).as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect::<String>()[..20]
-        .to_owned()
-        + ".sock";
-    let Ok(entries) = std::fs::read_dir(runtime.join("emission")) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if !name.ends_with(".sock") || name == home {
-            continue;
-        }
-        if let Ok(mut s) = std::os::unix::net::UnixStream::connect(entry.path()) {
-            let _ = s.set_write_timeout(Some(std::time::Duration::from_secs(3)));
-            let _ = s.write_all(b"{\"op\": \"quit\"}\n");
-        }
+    for socket in sockets {
+        let _ = baude_pipe::ask_line(&socket, b"{\"op\": \"quit\"}\n", std::time::Duration::from_secs(1));
     }
 }
-
-#[cfg(not(unix))]
-pub fn quit_emissions() {}
 
 /// Quit's ask of this machine's host: stop once idle, or now (confirmed).
 pub fn quit_msg(confirmed: bool) -> Quit {

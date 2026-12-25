@@ -148,6 +148,73 @@ class VoiceInputTest {
         assertEquals(listOf("hello" to false), sent)
     }
 
+    @Test fun stoppingKeepsTheLastWordsAndCanStillBeSent() {
+        val input = input("notes")
+        val d = Dictation(input)
+        d.start()
+        assertFalse(d.receiving)
+        d.onReadyForSpeech(null)
+        assertTrue(d.receiving)
+        d.onResults(words("first."))
+        assertTrue("on from one phrase to the next", d.receiving)
+        d.stop()
+        assertFalse(d.receiving)
+        assertFalse(d.listening)
+        assertFalse(d.sending)
+        d.onPartialResults(words("last"))
+        d.submit()
+        assertTrue(d.sending)
+        d.onResults(words("last words."))
+        advance()
+        assertEquals(listOf("notes first. last words." to false), sent)
+        assertNull(Dictating.now)
+        Dictation(input).start()
+        input.active!!.stop()
+        advance()
+        assertNull(Dictating.now)
+        assertEquals("stopping sends nothing", 1, sent.size)
+    }
+
+    @Test fun leavingAsItStopsOrSendsNeverTurnsTheMicrophoneOnInTheNextChat() {
+        val first = input("first")
+        Dictation(first).start()
+        first.active!!.stop()
+        assertNotNull("its last words still to come", first.active)
+        Dictating.leave(first)
+        assertNull(Dictating.pending)
+        val second = input("second")
+        Dictating.enter(second)
+        assertNull(Dictating.now)
+        assertTrue(sent.isEmpty())
+        Dictation(second).start()
+        second.active!!.onPartialResults(words("words"))
+        second.active!!.submit()
+        Dictating.leave(second)
+        assertEquals("sent, though its chat was left at once", listOf("second words" to false), sent)
+        val third = input("third")
+        Dictating.enter(third)
+        assertNull(Dictating.now)
+        advance()
+        assertEquals(1, sent.size)
+    }
+
+    @Test fun aBoxChangedAfterStoppingKeepsWhatTheUserMadeOfIt() {
+        val input = input("")
+        Dictation(input).start()
+        val d = input.active!!
+        d.onPartialResults(words("water the"))
+        d.stop()
+        d.onPartialResults(words("water the beds"))
+        assertEquals("water the beds", input.text())
+        input.write("")
+        d.onResults(words("water the beds daily"))
+        assertEquals("", input.text())
+        assertNull(Dictating.now)
+        assertTrue("a second tap there isn't a call", Dictating.justOver())
+        advance()
+        assertFalse(Dictating.justOver())
+    }
+
     @Test fun physicalShiftSpaceOnlyJumpsOnAHold() {
         val chat = input("text")
         fun key(action: Int, elapsed: Long) = chat.sendShortcut(android.view.KeyEvent(

@@ -3,6 +3,7 @@ members = [
     "voice",
     "accounts",
     "children",
+    "agentdone",
     "clears",
     "notesync",
     "nouns",
@@ -49,6 +50,7 @@ baude-wire = { path = "baude-wire" }
 baude-toolnames = { path = "toolnames" }
 baude-nouns = { path = "nouns" }
 baude-children = { path = "children" }
+baude-agentdone = { path = "agentdone" }
 baude-clears = { path = "clears" }
 baude-plaintext = { path = "plaintext" }
 baude-units = { path = "units" }

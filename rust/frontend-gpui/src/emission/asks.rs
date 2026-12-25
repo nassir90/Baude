@@ -68,7 +68,7 @@ impl Model {
     }
 
     /// f done in the window once what's running now is done (never inside the app's update that's running).
-    fn later(self: &Rc<Self>, f: impl FnOnce(&Rc<Model>, &mut Window, &mut App) + 'static) {
+    pub(super) fn later(self: &Rc<Self>, f: impl FnOnce(&Rc<Model>, &mut Window, &mut App) + 'static) {
         let Some(cx) = self.cx.borrow().clone() else { return };
         let me = Rc::clone(self);
         cx.spawn(async move |_| {
@@ -366,7 +366,7 @@ pub(super) mod hooks {
         PAGES.with_borrow_mut(|p| p.remove(&key(view)));
     }
 
-    fn page(view: *mut AnyObject) -> Option<(Rc<Model>, String)> {
+    pub fn page(view: *mut AnyObject) -> Option<(Rc<Model>, String)> {
         PAGES.with_borrow(|p| p.get(&(view as usize)).and_then(|(m, t)| Some((m.upgrade()?, t.clone()))))
     }
 

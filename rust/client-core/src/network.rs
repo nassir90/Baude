@@ -413,6 +413,31 @@ impl Network {
         }
     }
 
+    /// A command or subagent the chat's agent runs moved to the background, where it goes on: asked of the agent, its
+    /// answer read off the chat as it comes, for up to 15 s. what: the call, as it's shown.
+    pub async fn to_background(&self, chat: &crate::state::HostItem, tool_use_id: &str, what: &str) -> crate::chat::ToBackground {
+        use crate::{chat::{ControlRequest, ToBackground}, copy::say};
+        let not = |why: Option<String>| ToBackground::Not(match why {
+            Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
+            None => say("tool_calls.not_moved", &[("what", what.into())]),
+        });
+        let Some(client) = self.client(&chat.host) else { return not(Some(crate::connection::Error::Closed.to_string())) };
+        let request = ControlRequest::BackgroundTasks { tool_use_id: tool_use_id.to_owned() };
+        let request_id = match client.control(&chat.id, &request).await {
+            Ok(id) => id,
+            Err(why) => return not(Some(why.to_string())),
+        };
+        for _ in 0..60 {
+            rt::sleep(Duration::from_millis(250)).await;
+            match self.read(|app| crate::chat::background_outcome(app, chat, &request_id)) {
+                Some(Ok(())) => return ToBackground::Moved,
+                Some(Err(why)) => return not(why),
+                None => {}
+            }
+        }
+        ToBackground::Unanswered
+    }
+
     /// Follow the agent's answer even when its chat is no longer visible.
     pub async fn change_mode(&self, chat: &crate::state::HostItem, mode: String) -> Result<crate::chat::ModeReply, crate::connection::Error> {
         use crate::{chat::ControlRequest, connection::Error};
@@ -474,6 +499,27 @@ impl Network {
         remote.transcripts.entry(item.id.clone()).or_default().seed_bytes(offset, wanted.size, bytes);
         self.shared.changed(&mut inner);
         true
+    }
+
+    /// A host of that id there.
+    #[cfg(test)]
+    pub(crate) fn with_host(&self, id: &str) {
+        let remote = crate::hosts::Remote::new(1, id.into(), Default::default(), crate::hosts::FoundBy::Local);
+        self.shared.lock().state.hosts.remotes.insert(id.into(), remote);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn gone(&self, host: &str, id: &str) {
+        self.shared.lock().state.hosts.remotes.get_mut(host).unwrap().transcripts.remove(id);
+    }
+
+    /// A page of a transcript that came otherwise than as one (a subagent's, of a host that only sends its files).
+    pub(crate) fn page_came(&self, item: &crate::state::HostItem, page: crate::state::TranscriptChunk) {
+        let mut inner = self.shared.lock();
+        if let Some(remote) = inner.state.hosts.remotes.get_mut(&item.host) {
+            remote.transcripts.entry(item.id.clone()).or_default().insert(page);
+            self.shared.changed_in_a_chat(&mut inner);
+        }
     }
 
     /// The chat at item is being read at its newest page (Transcript::at_newest).

@@ -40,6 +40,7 @@ use client_core::outbox::To;
 
 mod account_menu;
 mod agent_pane;
+mod agent_talk;
 mod app_dialogs;
 mod app_update;
 mod area;
@@ -95,13 +96,17 @@ mod md_links;
 mod prefs_kit;
 #[cfg(feature = "snapshot")]
 mod lost_answer_scene;
+#[cfg(feature = "snapshot")]
+mod theme_scene;
 mod outgoing;
 mod palette;
 use frontend_gpui::app_window;
 use frontend_gpui::resources;
 mod row_menu;
 mod scene;
+mod session_list;
 mod cycle_probe;
+mod bar_probe;
 mod switch_probe;
 mod meta_long_probe;
 mod panels_scene;
@@ -312,6 +317,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             // (a ButterBench probe runs on the window's own frames and quits when it's done: its snapshot isn't taken)
             let probing = launch.scene.iter().any(|s| client_core::butterbench::Profile::from_scene(s).is_some())
                 || cycle_probe::rest(&launch.scene).is_some()
+                || bar_probe::step(&launch.scene).is_some()
                 || switch_probe::rounds(&launch.scene).is_some()
                 || meta_long_probe::turns(&launch.scene).is_some();
             let snapshot = snapshot.filter(|_| !probing);
@@ -932,6 +938,8 @@ struct Shell {
     picks: client_core::row_menu::Picks,
     sidebar_dirs: row_menu::FolderChecks,
     chat_drag: std::rc::Rc<std::cell::Cell<bool>>,
+    /// The left bar's list of chats: where it is, and what it holds.
+    sessions: session_list::SessionList,
     /// A right-click's menu, open where it was asked for: a chat's row's, a group's, a file link's, the selection's
     /// (show_popup).
     row_menu_open: Option<gpui_kit::menu::MenuAt>,
@@ -1507,6 +1515,7 @@ impl Shell {
             picks: Default::default(),
             sidebar_dirs: Default::default(),
             chat_drag: Default::default(),
+            sessions: Default::default(),
             row_menu_open: None,
             host_press: None,
             host_button_bounds: Default::default(),
@@ -1673,6 +1682,10 @@ impl Shell {
             shell.scene_send_edge(case.to_owned(), window, cx);
         }
         #[cfg(feature = "snapshot")]
+        if let Some(themes) = launch.scene.iter().find_map(|s| s.strip_prefix("theme-live:")) {
+            shell.scene_theme_live(themes.to_owned(), window, cx);
+        }
+        #[cfg(feature = "snapshot")]
         if let Some(case) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:lost-answer:")) {
             shell.scene_lost_answer(case.to_owned(), window, cx);
         }
@@ -1692,6 +1705,10 @@ impl Shell {
         #[cfg(feature = "snapshot")]
         if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:wrap-")) {
             shell.wrap_scene(state, window, cx);
+        }
+        #[cfg(feature = "snapshot")]
+        if let Some(state) = launch.scene.iter().find_map(|s| s.strip_prefix("voice:state-")) {
+            shell.state_scene(state, window, cx);
         }
         #[cfg(feature = "snapshot")]
         if launch.scene.iter().any(|s| s == "voice:long-draft") {
@@ -1837,6 +1854,12 @@ impl Shell {
         view::keep_faces(&shell.network, &shell.bot_pictures);
         if let Some(step) = cycle_probe::scroll_cost(&launch.scene) {
             Self::scroll_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
+        if let Some(step) = bar_probe::step(&launch.scene) {
+            Self::bar_cost(step, cycle_probe::after(&launch.scene), window.window_handle(), cx);
+        }
+        if let Some(by) = bar_probe::scrolled(&launch.scene) {
+            Self::bar_scrolled(by, cycle_probe::after(&launch.scene), window.window_handle(), cx);
         }
         Self::panels_scene(&launch.scene, window.window_handle(), cx);
         shell.side.scene_running = panels_scene::running(&launch.scene);
@@ -2549,19 +2572,8 @@ impl Shell {
             // (the blocks that are as they were kept, matched from the end, so the list keeps what it measured and
             // only what's new is spliced in front: reset, every block was measured and laid out again, a frame of
             // 50-70 ms on each older page)
-            // (and what's in sight kept in sight: the same block, counted from the chat's end, at the same place, as
-            // GTK's scroll anchoring; the splice alone slipped where the first block held changed, a run of calls
-            // joined across the page's edge)
-            let (old, top) = (self.shown.len(), self.list.logical_scroll_top());
-            let following = self.list.is_following_tail();
-            self.reshape_rebuilt();
-            if !following && old > 0 {
-                let from_end = old.saturating_sub(top.item_ix);
-                self.list.scroll_to(gpui::ListOffset {
-                    item_ix: self.shown.len().saturating_sub(from_end),
-                    offset_in_item: top.offset_in_item,
-                });
-            }
+            let list = self.list.clone();
+            wells::keep_in_sight(&list, || self.reshape_rebuilt());
         } else if grew {
             // (the blocks streaming in again too: a reply grows in place)
             self.reshape(Some(settled.min(before).min(now)));
@@ -2883,19 +2895,10 @@ impl Shell {
         }
     }
 
-    /// What each block drawn keeps its views by (view::block_key), a block saying what another nearer the end says
-    /// told apart by how many do, counted from the end (an older page in front doesn't move it); made as the blocks
-    /// are, not hashed every frame.
+    /// What each block drawn keeps its views by, and which turns can be reverted: made as the blocks are, not hashed
+    /// every frame.
     fn rekey(&mut self) {
-        let mut seen: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
-        let mut keys = vec![0usize; self.shown.len()];
-        for (i, block) in self.shown.iter().enumerate().rev() {
-            let base = view::block_key(block);
-            let n = seen.entry(base).or_default();
-            keys[i] = base ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15);
-            *n += 1;
-        }
-        self.shown_keys = Rc::new(keys);
+        self.shown_keys = Rc::new(view::block_keys(&self.shown));
         self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
     }
 
@@ -2907,7 +2910,7 @@ impl Shell {
         if anew {
             self.list.reset(new.len());
         } else {
-            wells::splice_changed(&self.list, &old, &new);
+            wells::reshape_rows(&self.list, &old, &new);
         }
         self.shown = Rc::new(new);
         if let Some(blocks) = self.scene_blocks.clone().filter(|_| !self.arcs.is_empty()) {
@@ -3059,13 +3062,9 @@ impl Shell {
                 self.scene_to_top = None;
             }
         }
-        // (and while the chat doesn't fill its view, its newest page short: the list's still following its end then)
-        let unfilled = self.list.viewport_bounds().size.height > px(1.)
-            && f32::from(self.list.max_offset_for_scrollbar().y) <= 1.;
-        let near_top = !self.list.is_following_tail() && self.list.logical_scroll_top().item_ix <= 2;
         // (or its find's looking in it)
         let wanted = self.find.clone().filter(|find| find.read(cx).wants_earlier());
-        if !self.shown.is_empty() && (unfilled || near_top || wanted.is_some()) {
+        if !self.shown.is_empty() && (wells::near_top(&self.list) || wanted.is_some()) {
             self.fetch_older(cx);
         }
         if let Some(find) = wanted {
@@ -3123,7 +3122,7 @@ impl Shell {
             };
             for t in calls {
                 if let Some(ask) = client_core::tool_view::question_ask_for(t, &asks) {
-                    wanted.push((ask.request_id.clone(), tool_cards::questions(&t.input).map(|q| q.0).collect()));
+                    wanted.push((ask.request_id.clone(), client_core::tool_view::asked(&t.input).into_iter().map(|q| q.question).collect()));
                 }
             }
         }
@@ -3144,7 +3143,7 @@ impl Shell {
             let (picks, own): (Vec<_>, Vec<_>) = asked
                 .iter()
                 .map(|_| {
-                    let (picks, own) = kept.next().map(|a| ((a.picked, a.other), a.own)).unwrap_or_default();
+                    let (picks, own) = kept.next().map(|a| (client_core::tool_view::Picked { chosen: a.picked, other: a.other }, a.own)).unwrap_or_default();
                     let input = cx.new(|cx| InputState::new(window, cx).placeholder(say("asks.own_answer", &[])).default_value(own));
                     cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
                         if matches!(event, InputEvent::Change) {
@@ -3196,23 +3195,9 @@ impl Shell {
     }
 
 
-    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
-    /// again since).
+    /// The open chat's calls whose background task went without its end told (ChatHistory::cut_tasks).
     fn cut_tasks(&self) -> BTreeSet<String> {
-        use client_core::history::ChatBlock;
-        let Some(chat) = self.current() else { return BTreeSet::new() };
-        // (at a turn, one that turn started may not be listed yet: only those before it)
-        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
-        let before = if turn {
-            self.history.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
-        } else {
-            self.history.blocks.len()
-        };
-        self.history.blocks.iter().take(before).filter_map(|block| {
-            let ChatBlock::Tool(tool) = block else { return None };
-            let task = tool.background.as_ref().filter(|b| !b.over)?;
-            (!client_core::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
-        }).collect()
+        self.current().map(|chat| self.history.cut_tasks(chat)).unwrap_or_default()
     }
 
     /// The end of what each ended background command wrote, read once its card's Output is open.
@@ -3340,55 +3325,32 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether the open chat's agent moves a command or subagent it's running to the background when asked: only Claude
-    /// Code does (background_tasks); Codex, pi and Apple's model have no way to.
+    /// Whether the open chat's agent moves what it runs to the background when asked.
     fn offers_background(&self) -> bool {
-        self.current().is_some_and(|c| c.model.clone().flatten().is_none_or(|m| client_core::account_picker::program_of(&m) == Some("claude")))
+        self.current().is_some_and(client_core::chat::moves_to_background)
     }
 
-    /// A running command or subagent moved to the background (its card's Background): asked of the chat's agent, its
-    /// answer read off the chat as it comes, for up to 15 s; refused (or nothing to move), said, and its button back.
+    /// A running command or subagent moved to the background (its card's Background); refused (or nothing to move),
+    /// said, and its button back.
     fn to_background(&mut self, tool_use_id: String, what: String, cx: &mut Context<Self>) {
+        use client_core::chat::ToBackground;
         let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
-        let Some(client) = self.network.client(&item.host) else { return };
+        if self.network.client(&item.host).is_none() {
+            return;
+        }
         self.backgrounding.insert(tool_use_id.clone());
         cx.notify();
-        let (chat, id) = (item.id.clone(), tool_use_id.clone());
-        let asked = self.runtime.spawn(async move {
-            client.control(&chat, &client_core::chat::ControlRequest::BackgroundTasks { tool_use_id: id }).await.map_err(|e| e.to_string())
-        });
+        let (network, id) = (self.network.clone(), tool_use_id.clone());
+        let asked = self.runtime.spawn(async move { network.to_background(&item, &id, &what).await });
         cx.spawn(async move |weak, cx| {
-            let mut answered = true;
-            let outcome = match asked.await.unwrap_or_else(|e| Err(e.to_string())) {
-                Err(why) => Err(Some(why)),
-                Ok(request_id) => {
-                    // (no answer in 15 s: its button back, quietly, as it may have moved all the same)
-                    answered = false;
-                    let mut got = Ok(());
-                    for _ in 0..60 {
-                        cx.background_executor().timer(std::time::Duration::from_millis(250)).await;
-                        let Ok(answer) = weak.update(cx, |this, _| this.network.read(|app| client_core::chat::background_outcome(app, &item, &request_id))) else { return };
-                        if let Some(answer) = answer {
-                            got = answer;
-                            answered = true;
-                            break;
-                        }
-                    }
-                    got
-                }
-            };
+            // (moved: its card goes on as its call does; not moved, or no answer: its button back)
+            let outcome = asked.await.unwrap_or(ToBackground::Unanswered);
             let _ = weak.update(cx, |this, cx| {
-                if !answered {
+                if outcome != ToBackground::Moved {
                     this.backgrounding.remove(&tool_use_id);
                 }
-                // (moved: its card goes on as its call does; not moved: its button back, and why)
-                if let Err(why) = outcome {
-                    this.backgrounding.remove(&tool_use_id);
-                    let said = match why {
-                        Some(why) => say("tool_calls.not_moved_why", &[("why", why.as_str().into())]),
-                        None => say("tool_calls.not_moved", &[("what", what.as_str().into())]),
-                    };
-                    this.toast(said, cx);
+                if let ToBackground::Not(why) = outcome {
+                    this.toast(why, cx);
                 }
                 cx.notify();
             });
@@ -3404,51 +3366,8 @@ impl Shell {
 
     /// open_asked_runs for a chat's asks: the blocks it shows, and the list they're in.
     fn open_asked(&mut self, asks: tool_cards::Asks, shown: Rc<Vec<std::sync::Arc<client_core::history::ChatBlock>>>, list: gpui::ListState) {
-        use client_core::tool_view;
-        if asks.list.is_empty() && self.opened_to_ask.is_empty() {
-            return;
-        }
-        let mut asking = std::collections::HashSet::new();
-        // (the calls shown, by id, and their rows: only theirs folded again, only those rows measured again)
-        let mut rows: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-        for (ix, block) in shown.iter().enumerate() {
-            // (a run's calls, its own fold opened for one that asks; or a call on its own)
-            let (run_key, calls): (Option<String>, Vec<&client_core::history::ToolCall>) = match block.as_ref() {
-                client_core::history::ChatBlock::Tools(run) => (Some(tool_view::run_key(run)), run.calls().collect()),
-                client_core::history::ChatBlock::Tool(t) => (None, vec![t]),
-                _ => continue,
-            };
-            let mut changed = false;
-            for t in calls {
-                rows.insert(t.id.clone(), ix);
-                let permission = tool_view::ask_for(t, &asks.list).is_some();
-                if (permission || tool_view::question_ask_for(t, &asks.list).is_some())
-                    && let Some(key) = &run_key
-                {
-                    changed |= self.disclosed.insert((key.clone(), false));
-                }
-                // (asked about it: what it would run opened, to judge it, once; closed again by you, it stays closed;
-                // folded again once it's answered unless you'd opened it)
-                if permission && t.name != "AskUserQuestion" && !tool_view::input_redundant(t) {
-                    asking.insert(t.id.clone());
-                    if !self.opened_to_ask.contains_key(&t.id) {
-                        let ours = self.disclosed.insert((t.id.clone(), false));
-                        self.opened_to_ask.insert(t.id.clone(), ours);
-                        changed |= ours;
-                    }
-                }
-            }
-            if changed {
-                list.remeasure_items(ix..ix + 1);
-            }
-        }
-        // (answered: a call of this chat's that isn't asked about any more; another chat's are left as they are)
-        let answered: Vec<(String, usize)> =
-            self.opened_to_ask.keys().filter(|id| !asking.contains(*id)).filter_map(|id| rows.get(id).map(|ix| (id.clone(), *ix))).collect();
-        for (id, ix) in answered {
-            if self.opened_to_ask.remove(&id) == Some(true) && self.disclosed.remove(&(id, false)) {
-                list.remeasure_items(ix..ix + 1);
-            }
+        for ix in client_core::tool_view::open_asked(&shown, &asks.list, &mut self.disclosed, &mut self.opened_to_ask) {
+            list.remeasure_items(ix..ix + 1);
         }
     }
 

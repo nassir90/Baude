@@ -19,7 +19,6 @@ mod window_border;
 pub mod actions;
 
 pub mod animation;
-pub mod assets;
 pub mod button;
 pub mod checkbox;
 pub mod clipboard;

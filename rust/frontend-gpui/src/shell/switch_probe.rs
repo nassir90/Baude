@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use client_core::state::HostItem;
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp, Context};
 
+use super::cycle_probe::worked;
 use super::Shell;
 
 /// How long each chat's looked at, and how often the screen draws.
@@ -21,19 +22,6 @@ const STALL: Duration = Duration::from_millis(50);
 
 pub fn rounds(scene: &[String]) -> Option<usize> {
     scene.iter().find_map(|s| s.strip_prefix("switch-chats:")?.parse().ok())
-}
-
-/// How long this thread's been at work since it started.
-#[cfg(unix)]
-pub(super) fn worked() -> Duration {
-    let mut at = libc::timespec { tv_sec: 0, tv_nsec: 0 };
-    // SAFETY: a clock every Unix here has, written into a value of ours.
-    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut at) };
-    Duration::new(at.tv_sec as u64, at.tv_nsec as u32)
-}
-#[cfg(not(unix))]
-pub(super) fn worked() -> Duration {
-    Duration::ZERO
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,13 +136,7 @@ fn draw(watch: &mut Watch, window: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
         if watch.time(What::Between, || cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))).is_err() {
             return false;
         }
-        let dirty = cx.update(|cx| {
-            let state = cx.debug_state();
-            let id = window.window_id().as_u64();
-            let ours = state["windows"].as_array().and_then(|all| all.iter().find(|w| w["id"].as_u64() == Some(id)));
-            ours.is_some_and(|w| w["frame"]["dirty"] == true)
-        });
-        if !dirty {
+        if !super::cycle_probe::dirty(window, cx) {
             return true;
         }
     }

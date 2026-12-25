@@ -2738,6 +2738,117 @@ Which one leads the listing?
         dev.baude.android.Dictating.cancel()
     }
 
+    /** BaudeInternal#806: the chat's box in every state of voice, drawn with nothing in it and with a draft that ends at
+     * its buttons. In none of them is the box or its text anywhere but where the same words are with voice off. */
+    @Test fun voiceStates() {
+        org.robolectric.Shadows.shadowOf(activity.application).grantPermissions(android.Manifest.permission.RECORD_AUDIO)
+        org.robolectric.shadows.ShadowSpeechRecognizer.setIsOnDeviceRecognitionAvailable(true)
+        Mesh.sessions["h1"] = Mesh.sessions.getValue("h1").map { if (it.id == "a") Msg.Session.from(it.json().put("state", "idle")) else it }
+        val chat = Mesh.openChat("h1", "a")
+        fill(chat)
+        show { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+        val draft = "Put the sync fixes first, then settings, and"
+        val words = "then thank everyone who sent one in."
+        fun field() = nodes().single { it.config.contains(androidx.compose.ui.semantics.SemanticsProperties.EditableText) }
+        fun place() = field().let { "${it.positionInRoot} ${it.size}" }
+        fun type(text: String) {
+            field().config[androidx.compose.ui.semantics.SemanticsActions.SetText].action!!
+                .invoke(androidx.compose.ui.text.AnnotatedString(text))
+            laidOut()
+        }
+        fun heard(text: String) = android.os.Bundle().apply {
+            putStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION, arrayListOf(text))
+        }
+        fun dictate(): dev.baude.android.Dictation {
+            val label = if (field().config[androidx.compose.ui.semantics.SemanticsProperties.EditableText].text.isEmpty())
+                dev.baude.android.Wording.Voice.startTip else dev.baude.android.Wording.Common.send
+            tap(label, dictate = true)
+            return checkNotNull(dev.baude.android.Dictating.now)
+        }
+        val moved = mutableListOf<String>()
+        for ((prefix, text) in listOf("" to "", "draft-" to draft)) {
+            var rest = ""
+            fun frame() {
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+                org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(Duration.ofMillis(16))
+                for (v in windows()) if (v.width > 0 && v.height > 0)
+                    v.draw(android.graphics.Canvas(android.graphics.Bitmap.createBitmap(v.width, v.height, android.graphics.Bitmap.Config.ARGB_8888)))
+            }
+            // (soon: laid out with the clock where it is, for what a moment changes)
+            fun state(name: String, soon: Boolean = false) {
+                if (!soon) laidOut() else repeat(2) { frame() }
+                if (place() != rest) moved += "$prefix$name: $rest -> ${place()}"
+                // (not Roborazzi's, which waits for a screen at rest: a held button never is)
+                java.io.File("$shots/voice-states").mkdirs()
+                withMenus("voice-states/$prefix$name")
+            }
+            type(text)
+            rest = place()
+            state("idle")
+            // (the button held, at Dictate: a finger down and the clock moved on)
+            val button = nodes().single { n -> n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription) { emptyList() }
+                .any { it == if (text.isEmpty()) dev.baude.android.Wording.Voice.startTip else dev.baude.android.Wording.Common.send } }.boundsInRoot.center
+            val at = android.os.SystemClock.uptimeMillis()
+            fun finger(action: Int) = activity.window.decorView.dispatchTouchEvent(
+                android.view.MotionEvent.obtain(at, android.os.SystemClock.uptimeMillis(), action, button.x, button.y, 0))
+            finger(android.view.MotionEvent.ACTION_DOWN)
+            fun held() = android.os.SystemClock.uptimeMillis() - at
+            fun open() = nodes().any { n -> n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == "Dictate" } }
+            while (held() < dev.baude.android.Hold.DICTATE + 170 || (!open() && held() < dev.baude.android.Hold.CALL - 100)) frame()
+            check(open()) { "${prefix}hold: the chip never opened, held ${held()} ms" }
+            state("hold", soon = true)
+            // (taken away by the system, not let go: no microphone, and no call)
+            finger(android.view.MotionEvent.ACTION_CANCEL)
+            laidOut()
+            if (dev.baude.android.Dictating.now != null || dev.baude.android.Voice.call != null) {
+                moved += "${prefix}hold: taken away by the system, it started the microphone"
+                dev.baude.android.Dictating.cancel()
+                dev.baude.android.Voice.stop()
+                laidOut()
+            }
+            var d = dictate()
+            state("starting")
+            d.onReadyForSpeech(null)
+            state("listening")
+            d.togglePause()
+            state("paused")
+            dev.baude.android.Dictating.cancel()
+            // (the same words typed, voice off: what the box is like with them in it)
+            val said = if (text.isEmpty()) words else "$text $words"
+            type(said)
+            val after = place()
+            type(text)
+            d = dictate()
+            d.onReadyForSpeech(null)
+            d.onPartialResults(heard(words))
+            val before = rest
+            rest = after
+            state("words")
+            d.finish {} // (as Send, with nothing sent: its last words still to come)
+            state("sending", soon = true)
+            dev.baude.android.Dictating.cancel()
+            type(text)
+            rest = before
+            d = dictate()
+            d.onReadyForSpeech(null)
+            d.onError(android.speech.SpeechRecognizer.ERROR_AUDIO)
+            state("error")
+            dev.baude.android.Voice.start(activity, chat, chat.hostId)
+            val call = checkNotNull(dev.baude.android.Voice.call)
+            check(!call.receiving || call.state == "Listening")
+            call.state = "Connecting Codex…" // (a host's own first word of it)
+            check(!call.receiving)
+            state("call-starting")
+            call.state = "Listening"
+            state("call-listening")
+            call.heard = "Could you also group the fixes by area and then put the ones about sync at the top?"
+            state("call-words")
+            dev.baude.android.Voice.stop()
+            settle()
+        }
+        assertEquals("what voice did to the box", "", moved.joinToString("\n"))
+    }
+
     @Test fun chat() = chatAt("10-chat", "chat")
 
     @Test fun refusedLiveMode() {

@@ -259,6 +259,8 @@ impl Outgoing {
                         let inline: Vec<_> = files.iter().filter_map(inline).collect();
                         let after = m.after.unwrap_or_else(|| shell.network.length(&chat.host, &chat.id));
                         shell.network.said_with(&chat.host, &chat.id, &m.id, text, &inline, after);
+                        // (in the chat as it stops being on its way: never a frame of neither)
+                        shell.catch_up();
                     }
                 }
                 files.iter().for_each(crate::picked::let_go);

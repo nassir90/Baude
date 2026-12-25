@@ -21,6 +21,7 @@ use gpui::{
     prelude::FluentBuilder, px,
 };
 
+use crate::link_menu::LinkMenu as _;
 use crate::{
     media::{self, File, Media, pdf::PdfView, play::{self, Playing}},
     picture::is_svg,
@@ -463,7 +464,7 @@ pub fn with_menu<H: LargeViewHost>(
             });
         // (a web picture's: the original where it came from)
         let menu = menu.when_some(me.url.clone(), |menu, url| {
-            menu.item(PopupMenuItem::new(say("images.open_in_browser", &[])).on_click(move |_, _, cx| cx.open_url(&url)))
+            crate::link_menu::items(client_core::links::Copied::Link(url)).into_iter().fold(menu, gpui_kit::menu::PopupMenu::item)
         });
         menu.when_some(me.media.clone(), |menu, file| {
             let (shell, path) = (shell.clone(), file.path.clone());
@@ -952,6 +953,7 @@ pub trait LargeView: LargeViewHost {
             .when_some(shown.url.clone(), |bar, url| {
                 bar.child(
                     button("lightbox-browser", say("images.open_in_browser", &[]), say("images.open_original_in_browser", &[]))
+                        .link_menu(url.as_str())
                         .on_click(move |_, _, cx| cx.open_url(&url)),
                 )
             })

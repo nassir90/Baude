@@ -16,7 +16,7 @@ mod run {
     use gpui::{AnyWindowHandle, AppContext as _, Context};
     use serde_json::{Value, json};
 
-    use super::super::{Aside, Shell, switch_probe::{ms, worked}};
+    use super::super::{Aside, Shell, cycle_probe::worked, switch_probe::ms};
 
     /// How many messages are added, each measured.
     const NEW: usize = 40;

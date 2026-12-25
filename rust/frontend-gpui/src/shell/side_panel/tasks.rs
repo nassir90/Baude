@@ -1181,11 +1181,6 @@ fn run_page(
             if i > 0 {
                 card = card.child(sep(&theme));
             }
-            let color = match dot {
-                Dot::Working => theme.muted_foreground,
-                Dot::Waiting => theme.warning,
-                _ => theme.primary,
-            };
             let host = shell
                 .side
                 .tasks
@@ -1196,7 +1191,7 @@ fn run_page(
             card = card.child(
                 list_row(SharedString::from(format!("started:{id}")), true)
                     .cursor_pointer()
-                    .child(div().size(px(8.)).rounded_full().bg(color))
+                    .child(div().size(px(8.)).rounded_full().when_some(frontend_gpui::theme::dot_colour(dot, cx), |d, c| d.bg(c)))
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     .child(icon("adwaita/go-next-symbolic.svg").text_color(theme.foreground))
                     .on_click(cx.listener(move |shell, _, window, cx| {

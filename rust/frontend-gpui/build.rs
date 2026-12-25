@@ -1,4 +1,6 @@
 fn main() {
+    // (assets.rs has the whole folder: an icon put there or taken out builds it again)
+    println!("cargo:rerun-if-changed=../../schema/icons");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos") {
         return;
     }

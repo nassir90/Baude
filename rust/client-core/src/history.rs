@@ -218,7 +218,7 @@ pub fn grouped(blocks: &[std::sync::Arc<ChatBlock>], before: &[std::sync::Arc<Ch
         .collect();
     let mut out = Vec::with_capacity(blocks.len());
     let mut run: Vec<std::sync::Arc<ChatBlock>> = Vec::new();
-    let mut flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
+    let flush = |run: &mut Vec<std::sync::Arc<ChatBlock>>, out: &mut Vec<std::sync::Arc<ChatBlock>>| {
         if run.len() >= 2 {
             let made = ToolRun(std::mem::take(run));
             let kept = made.0.first().and_then(|f| earlier.get(&std::sync::Arc::as_ptr(f))).filter(
@@ -975,6 +975,8 @@ pub struct ChatHistory {
     sites: crate::side_panel::artifacts::SiteTitles,
     pub blocks: Vec<ChatBlock>,
     pub cost: Option<f64>,
+    /// A subagent's own transcript: its lines, marked as a side chain's of its chat, are what's shown.
+    agent: bool,
     seen: BTreeSet<String>,
     /// Every call's block, by its id: a result finds its call by it, even one that comes after its turn ended.
     tools: BTreeMap<String, usize>,
@@ -1112,10 +1114,33 @@ impl ChatHistory {
         ids
     }
 
+    /// The calls whose background task the chat's agent no longer runs, their end never told (it went, or was started
+    /// again since).
+    pub fn cut_tasks(&self, chat: &crate::wire::types::Session) -> BTreeSet<String> {
+        use crate::wire::types::SessionState;
+        // (at a turn, one that turn started may not be listed yet: only those before it)
+        let turn = matches!(chat.state, Some(SessionState::Working | SessionState::Waiting));
+        let before = if turn {
+            self.blocks.iter().rposition(|b| matches!(b, ChatBlock::User(_))).unwrap_or(0)
+        } else {
+            self.blocks.len()
+        };
+        self.blocks.iter().take(before).filter_map(|block| {
+            let ChatBlock::Tool(tool) = block else { return None };
+            let task = tool.background.as_ref().filter(|b| !b.over)?;
+            (!crate::side_panel::told::runs(&task.task, !tool.is_shell(), chat)).then(|| tool.id.clone())
+        }).collect()
+    }
+
     pub fn read(transcript: &Transcript) -> Self {
         let mut history = Self::default();
         history.update(transcript);
         history
+    }
+
+    /// One for the transcript held by id: a chat's, or a subagent's (state::agent_transcript).
+    pub fn of(id: &str) -> Self {
+        Self { agent: crate::state::of_agent(id).is_some(), ..Self::default() }
     }
 
     /// How many blocks lead the stream's (those streaming in, last, may change on the next update).
@@ -1174,7 +1199,7 @@ impl ChatHistory {
             return None;
         }
         if self.revision.is_none() {
-            return Some(Self::default());
+            return Some(Self { agent: self.agent, ..Self::default() });
         }
         // An attach can first deliver an empty transcript, setting revision
         // before any persisted page arrives.
@@ -1184,6 +1209,7 @@ impl ChatHistory {
             pages: self.pages.clone(),
             seen: self.seen.clone(),
             early: self.early,
+            agent: self.agent,
             rebuilds: self.rebuilds,
             ..Self::default()
         })
@@ -1222,6 +1248,7 @@ impl ChatHistory {
             previously_seen = std::mem::take(&mut self.seen);
             *self = Self {
                 rebuilds: self.rebuilds + 1,
+                agent: self.agent,
                 ..Self::default()
             };
         }
@@ -1260,7 +1287,10 @@ impl ChatHistory {
             }
             let rest = rest.map(<[u8]>::to_vec).unwrap_or_default();
             for line in lines {
-                if let Ok(row) = serde_json::from_slice(line) {
+                if let Ok(mut row) = serde_json::from_slice::<TranscriptRow>(line) {
+                    if self.agent {
+                        (row.is_sidechain, row.parent_tool_use_id) = (None, None);
+                    }
                     self.take(row, false);
                 }
             }

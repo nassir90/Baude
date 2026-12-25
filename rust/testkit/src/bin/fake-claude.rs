@@ -685,6 +685,13 @@ impl Fake {
             }
             self.keep_agent(&task(i), "meta", meta);
             self.keep_agent(&task(i), "user", json!(prompt));
+            // (FAKE_AGENT_DID: what the first has done already, that many steps of 5 KB)
+            for k in 0..if i == 0 { secs("FAKE_AGENT_DID", 0.0) as usize } else { 0 } {
+                let (file, tool) = (agents[i].3[k % 3], format!("{}_did{k}", call(i)));
+                self.keep_agent(&task(i), "assistant", json!([{"type": "text", "text": format!("Looked at `{file}`, {k} so far.")}]));
+                self.keep_agent(&task(i), "assistant", json!([{"type": "tool_use", "id": tool, "name": "Read", "input": {"file_path": file}}]));
+                self.keep_agent(&task(i), "user", json!([{"type": "tool_result", "tool_use_id": tool, "content": format!("{k}\tlet next = token();\n").repeat(200)}]));
+            }
             self.out(json!({"type": "user", "parent_tool_use_id": parent.map(call), "session_id": s, "message": {"role": "user", "content": [{"type": "tool_result",
                 "tool_use_id": call(i), "is_error": false, "content": format!("Async agent launched successfully.\nagentId: {} (internal ID)", task(i))}]}}));
         }

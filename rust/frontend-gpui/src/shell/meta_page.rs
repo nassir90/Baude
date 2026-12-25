@@ -878,7 +878,7 @@ impl Shell {
         }
         self.meta.own = Rc::new(shown.own);
         // (what's as it was kept, so it isn't measured again and the place it's scrolled to stays: as the chat's)
-        super::wells::splice_changed(&self.meta.list, &old, &shown.blocks);
+        super::wells::reshape_rows(&self.meta.list, &old, &shown.blocks);
         self.meta.blocks = Rc::new(shown.blocks);
     }
 

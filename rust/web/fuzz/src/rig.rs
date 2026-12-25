@@ -38,7 +38,7 @@ fn checkout() -> PathBuf {
 }
 
 /// One record of a transcript as claude keeps it.
-fn record(kind: &str, n: usize, session: &str, cwd: &str, message: Value) -> String {
+pub fn record(kind: &str, n: usize, session: &str, cwd: &str, message: Value) -> String {
     json!({
         "type": kind, "uuid": format!("{session}-{n}"), "parentUuid": (n > 0).then(|| format!("{session}-{}", n - 1)),
         "sessionId": session, "cwd": cwd, "timestamp": format!("2026-12-0{}T10:{:02}:00Z", 1 + n % 6, n % 60),
@@ -109,6 +109,7 @@ pub fn write_chats(
             "Summarise this week's notes",
         ),
         ("0b1c2d3e-0000-4000-8000-000000000004", 1, "Long chat"),
+        (crate::cards::CHAT, 0, crate::cards::TITLE),
     ];
     let mut made = Vec::new();
     for (id, folder, title) in chats {
@@ -123,6 +124,8 @@ pub fn write_chats(
             for turn in 0..long_turns {
                 lines.extend(listing_turn(id, &cwd, turn * 4));
             }
+        } else if id == crate::cards::CHAT {
+            lines = crate::cards::transcript(&cwd);
         } else if title == "list the files" {
             lines = listing_turn(id, &cwd, 0);
         } else {
@@ -164,7 +167,8 @@ impl Rig {
             .prefix("bw-")
             .tempdir_in("/tmp")
             .map_err(|e| e.to_string())?;
-        let root = folder.path();
+        // (its real path, as its processes see it: a chat's folder names its transcript's, and a link's isn't it)
+        let root = &folder.path().canonicalize().map_err(|e| e.to_string())?;
         let home = root.join("home");
         let claude = root.join("claude-config");
         std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
@@ -413,6 +417,19 @@ impl Rig {
     /// The Inbox's fixtures raised again: a walk's random clicks answer asks on the one host every walk shares.
     pub async fn reseed(&self) -> Result<(), String> {
         seed_inbox(&self.socket, &self.claude, &self.home).await
+    }
+
+    /// The throwaway folder everything's in.
+    pub fn folder(&self) -> &Path {
+        self._folder.path()
+    }
+
+    /// A message sent to a chat from elsewhere than the page.
+    pub async fn ask(&self, chat: &str, words: &str) -> Result<(), String> {
+        let now = std::time::UNIX_EPOCH.elapsed().unwrap_or_default().as_micros();
+        let message = json!({"op": "input", "session": chat, "msg": {
+            "type": "user", "uuid": format!("44444444-4444-4444-8444-{:012x}", now & 0xffff_ffff_ffff), "message": {"role": "user", "content": words}}});
+        host_says(&self.socket, "", &[message]).await.map(drop)
     }
 }
 

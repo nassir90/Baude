@@ -1,0 +1,7 @@
+{
+ "id": "767-remote-open",
+ "rows": [],
+ "feature": "A chat on another host shows its text at once, or as soon as its newest messages can cross",
+ "check": "Given a chat on another host reached through a third over a slow way (5 Mbit, 40 ms a link), a thousand chats there and agents at work in some, when it's opened for the first time, then its newest messages are in sight within 1.5 s, and its host's list of chats isn't sent again whole meanwhile. When it was opened before, then what was last seen of it is in sight at once, however much it's grown since, and its newest messages take that text's place as they come. When its end is one long line (a picture an agent read), then the messages before the picture are in sight without the picture having come, and the picture follows.",
+ "gpui": "cargo test -p baude-daemon --test remote_open"
+}

@@ -26,6 +26,10 @@
     "limit": {
       "type": "integer",
       "description": "This much at most."
+    },
+    "exact": {
+      "type": "boolean",
+      "description": "Just that much, though it ends part way through a line: a long line (a picture's) read in pieces. (A host from before it sends on to the line's end.)"
     }
   },
   "required": ["op", "session"],

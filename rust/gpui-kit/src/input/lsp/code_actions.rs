@@ -43,6 +43,10 @@ impl InputState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // (nothing to offer: the key's the window's, whose own it may be, as Send Feedback's Ctrl+.)
+        if self.lsp.code_action_providers.is_empty() {
+            return cx.propagate();
+        }
         self.handle_code_action_trigger(window, cx)
     }
 

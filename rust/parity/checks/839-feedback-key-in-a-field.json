@@ -1,0 +1,6 @@
+{
+ "id": "839-feedback-key-in-a-field",
+ "rows": [],
+ "feature": "Send Feedback's shortcut works with the caret in a text field (BaudeInternal#839)",
+ "check": "Given the caret in a chat's box, a note or Meta's box, when Ctrl+. (⌘. on a Mac) is pressed, then Send Feedback opens with the caret in its note, and nothing is written in the field it was pressed in."
+}

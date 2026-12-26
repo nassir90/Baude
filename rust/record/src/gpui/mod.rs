@@ -4464,6 +4464,10 @@ impl Render for Record {
         let app_dialog = self.app_dialog_view(window, cx);
         let top = self.dialogs().last().copied();
         let hold = |dialog: gpui::AnyElement, name: Over| if top == Some(name) { on_top(dialog) } else { over(dialog) };
+        // (a dialog opened by its keys with ☰ open: ☰ closes, as a press outside it closes it)
+        if self.menu_open && (self.dialogs().len() > self.dialog_keys.open() || gpui_kit::WindowExt::has_active_dialog(window, cx)) {
+            (self.menu_open, self.menu_drop) = (false, None);
+        }
         let main_menu = self.menu_open.then(|| {
             let rows = self.menu_rows(cx);
             div().absolute().top(px(46.)).right(px(8.)).child(
@@ -4853,12 +4857,23 @@ impl Render for Record {
                 if ev.keystroke.key == "escape" && ev.keystroke.modifiers == gpui::Modifiers::default() && !ev.is_held
                     && !gpui_kit::WindowExt::has_active_dialog(window, cx)
                 {
-                    if this.app_dialog.is_some() {
-                        this.close_app_dialog(cx);
-                    } else if this.settings_open {
-                        this.escape_settings(window, cx);
-                    } else if !this.escape_conversation(window, cx) {
-                        return;
+                    match this.dialogs().last() {
+                        // (☰, a list open in it first)
+                        _ if this.menu_open => {
+                            if this.menu_drop.take().is_some() {
+                                frontend_gpui::resources::ResourcesHost::res_list_closed(this, window, cx);
+                            } else {
+                                this.menu_open = false;
+                            }
+                            cx.notify();
+                        }
+                        Some(Over::App) => this.close_app_dialog(cx),
+                        Some(Over::Settings | Over::Page) => this.escape_settings(window, cx),
+                        Some(Over::Feedback) => frontend_gpui::feedback_ui::FeedbackHost::feedback_show(this, None, cx),
+                        // (⌘K has its own)
+                        Some(Over::Palette) => return,
+                        None if this.escape_conversation(window, cx) => {}
+                        None => return,
                     }
                     cx.stop_propagation();
                 }

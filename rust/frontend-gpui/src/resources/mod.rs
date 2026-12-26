@@ -480,7 +480,7 @@ const BUTTONS_W: f32 = 3. * 26. + 8.;
 
 pub trait ResCore: ResourcesHost {
     /// The host list (crate::host_list's), for a menu or drop-down to hold: a pick not added closes it.
-    fn res_host_list(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick<Self>, cx: &mut Context<Self>) -> gpui::Div {
+    fn res_host_list(&self, id: &str, items: Vec<Item>, picked: &[String], several: bool, on_pick: OnPick<Self>, cx: &mut Context<Self>) -> crate::host_list::HostList {
         crate::host_list::list(
             self.res_host_search(),
             id,

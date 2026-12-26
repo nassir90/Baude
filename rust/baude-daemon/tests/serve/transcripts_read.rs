@@ -140,3 +140,47 @@ fn an_app_reads_files_and_docs_as_a_chats_own_tools_do() {
     assert_eq!(app(json!({"op": "memory", "session": bot}))["op"], "error");
     assert_eq!(folders(), 0);
 }
+
+/// The same for the Inbox: its list and an ask's picture, as they are once each change to an ask is answered.
+#[test]
+fn an_app_reads_the_inbox_as_a_chats_own_tools_do() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("run/host.sock");
+    let sessions = home.path().join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let chat = CHATS[0];
+    let meta = json!({"id": chat, "cwd": home.path(), "title": "Tea", "created": 1});
+    std::fs::write(sessions.join(format!("{chat}.json")), meta.to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut app = open(&socket, json!({"op": "hello", "client": "baude", "here": true}));
+    let mut tools = open(&socket, json!({"op": "hello", "as": chat}));
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let mut raised = |body: &str| {
+        let ask = json!({"op": "inbox_raise", "session": chat, "body": body, "buttons": [{"label": "OK"}],
+            "pictures": [{"name": "leaf.png", "data": png}]});
+        let said = tools(ask);
+        said["ask"].as_str().unwrap_or_else(|| panic!("{said}")).to_owned()
+    };
+    let (first, second) = (raised("Which tea?"), raised("How strong?"));
+    let mut same = |asked: Value| {
+        let (to_app, to_tools) = (app(asked.clone()), tools(asked.clone()));
+        assert_eq!(to_app, to_tools, "{asked}");
+        to_app
+    };
+    let listed = |said: &Value| said["asks"].as_array().unwrap().iter().map(|ask| ask["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(listed(&same(json!({"op": "inbox"}))), [first.clone(), second.clone()]);
+    let picture = |ask: &str, version: i64, name: &str| json!({"op": "inbox_picture", "ask": ask, "version": version, "name": name});
+    let shown = same(picture(&first, 1, "leaf.png"));
+    assert_eq!(shown["data"], png, "{shown}");
+    for none in [picture("none", 1, "leaf.png"), picture(&first, 2, "leaf.png"), picture(&first, 1, "none.png")] {
+        assert_eq!(same(none)["op"], "error");
+    }
+    let revised = tools(json!({"op": "inbox_revise", "ask": first, "body": "Which leaves?"}));
+    assert_ne!(revised["op"], "error", "{revised}");
+    let withdrawn = tools(json!({"op": "inbox_withdraw", "ask": second, "session": chat}));
+    assert_ne!(withdrawn["op"], "error", "{withdrawn}");
+    let now = app(json!({"op": "inbox"}));
+    assert_eq!(listed(&now), [first, second]);
+    assert_eq!(now["asks"][0]["versions"].as_array().unwrap().len(), 2, "{now}");
+    assert_eq!(now["asks"][1]["status"], "withdrawn", "{now}");
+}

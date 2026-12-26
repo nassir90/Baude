@@ -1,0 +1,7 @@
+{
+ "id": "835-lists-by-keyboard",
+ "rows": [],
+ "feature": "What's in a hosts list or a subscription's menu can be picked by keyboard (BaudeInternal#835)",
+ "check": "Given a list of hosts, groups or Bots open (the sidebar's, Settings', New session's, an Inbox filter's), when Down or Up is pressed, then one is lit, starting at the first, and the list scrolls to it under its search; Enter picks it and closes the list, and where several can be picked Ctrl or ⌘ with Enter adds it and the list stays; typing lights the first match; nothing's lit as it opens, and Enter then picks nothing. Given a subscription's ⋮ menu open, when Down is pressed twice and Enter, then its second item is done; Escape closes the menu and ⋮ has the keys again. Clicks do as before.",
+ "gpui": "cargo test -p frontend-gpui --lib -- host_list:: pick_list::"
+}

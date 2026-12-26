@@ -21,7 +21,6 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsAnimation;
 import android.view.WindowInsetsController;
 import android.widget.FrameLayout;
-import android.widget.OverScroller;
 
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
@@ -65,7 +64,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private static final int PRECISE = 1 << 22;
     private final Choreographer clock = Choreographer.getInstance();
     private final ViewConfiguration config;
-    private final OverScroller fling;
+    private final Glide fling = new Glide();
     private volatile Handler worker;
     // A native Blood frame can exceed the default Android thread stack (1 MiB).
     private static final class RenderThread extends Thread {
@@ -74,6 +73,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         RenderThread() { super(null, null, "BloodView", 8L << 20); }
 
         @Override public void run() {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
             Looper.prepare();
             synchronized (this) {
                 loop = Looper.myLooper();
@@ -113,7 +113,6 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     public BloodView(Context context) {
         super(context);
         config = ViewConfiguration.get(context);
-        fling = new OverScroller(context);
         canvas = new SurfaceView(context);
         canvas.getHolder().addCallback(this);
         cover(true);
@@ -619,7 +618,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     /** Request a single display tick on the UI thread. */
     public void requestFrame() {
         pending = true;
-        if (!visible || !ready || scheduled || inFlight) return;
+        if (!visible || !ready || scheduled) return;
         scheduled = true;
         clock.postFrameCallback(frame);
     }
@@ -659,6 +658,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         fingerDown = false;
         main.removeCallbacks(idleRate);
         vote(false);
+        lateVsync = 0;
         clock.removeFrameCallback(frame);
         scheduled = false;
         stopTouch();
@@ -689,9 +689,27 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         }
     }
 
+    // Keep at most one vsync while the worker presents. Waiting until after
+    // presentation to register can miss a whole refresh on a fast screen.
+    private long lateVsync;
     private void drawFrame(long ns) {
-        scheduled = pending = false;
+        scheduled = false;
+        if (!visible || !ready) return;
+        if (inFlight) {
+            lateVsync = ns;
+            scheduled = true;
+            clock.postFrameCallback(frame);
+        } else if (pending) beginFrame(ns);
+    }
+
+    private void beginFrame(long ns) {
+        pending = false;
         inFlight = true;
+        lateVsync = 0;
+        if (!scheduled && voted) {
+            scheduled = true;
+            clock.postFrameCallback(frame);
+        }
         int change = windowChange;
         boolean afterTab = changingFocus;
         boolean[] live = surfaceLive;
@@ -727,7 +745,10 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
                 }
                 inFlight = false;
                 if (moving || (flags & FRAME) != 0) motion();
-                if (pending || (flags & FRAME) != 0 || moving) requestFrame();
+                if (pending || (flags & FRAME) != 0 || moving) {
+                    if (lateVsync != 0 && visible && ready && surfaceLive == live) beginFrame(lateVsync);
+                    else requestFrame();
+                }
             });
         });
     }
@@ -742,6 +763,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
     private float fromX, fromY;
     private boolean scrolling, scrubbing, moved;
     private int flingX, flingY;
+    private boolean interruptedGlide;
 
     private void stopTouch() {
         long ns = System.nanoTime();
@@ -750,7 +772,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     private void cancelTouch(long ns) {
         if (!fling.isFinished()) {
-            fling.forceFinished(true);
+            fling.cancel();
             send(SCROLL, PRECISE | CANCELLED << 19, 0, 0, ns, null);
         }
         if (velocity != null) {
@@ -765,15 +787,15 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
 
     private void advanceFling(Handler owner, long ns) {
         if (fling.isFinished()) return;
-        fling.computeScrollOffset();
-        int nextX = fling.getCurrX(), nextY = fling.getCurrY();
+        fling.advance(ns);
+        int nextX = dp(fling.x), nextY = dp(fling.y);
         if (!fling.isFinished() && nextX == flingX && nextY == flingY) return;
         int phase = fling.isFinished() ? ENDED : CHANGED;
         int flags = dispatch(owner, SCROLL, PRECISE | phase << 19,
-                dp(nextX) - dp(flingX), dp(nextY) - dp(flingY), ns, null);
+                nextX - flingX, nextY - flingY, ns, null);
         // No paint requested for a nonzero delta: the list hit its limit.
         if (phase == CHANGED && (flags & FRAME) == 0) {
-            fling.forceFinished(true);
+            fling.cancel();
             send(SCROLL, PRECISE | ENDED << 19, 0, 0, ns, null);
         }
         flingX = nextX;
@@ -946,6 +968,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         long ns = e.getEventTime() * 1000000L;
         int action = e.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            interruptedGlide = !fling.isFinished();
             cancelTouch(ns);
             x = e.getX();
             y = e.getY();
@@ -981,7 +1004,8 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
         } else if (action == MotionEvent.ACTION_MOVE) {
             float dx = e.getX() - x, dy = e.getY() - y;
             if (!scrolling && !scrubbing) {
-                if (Math.hypot(dx, dy) <= config.getScaledTouchSlop()) return;
+                // Catching a moving page already establishes drag intent.
+                if (Math.hypot(dx, dy) <= (interruptedGlide ? 0 : config.getScaledTouchSlop())) return;
                 scrubbing = dragging && Math.abs(dx) >= Math.abs(dy);
                 if (dragging && !scrubbing) send(BLUR, 0, 0, 0, ns, null);
             }
@@ -990,7 +1014,7 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             } else {
                 // Only travel beyond the threshold belongs to the page. Absolute
                 // positions keep fractional pixels across slow moves and reversals.
-                if (!scrolling) {
+                if (!scrolling && !interruptedGlide) {
                     double fraction = config.getScaledTouchSlop() / Math.hypot(dx, dy);
                     x += dx * fraction;
                     y += dy * fraction;
@@ -1005,11 +1029,13 @@ public final class BloodView extends FrameLayout implements SurfaceHolder.Callba
             if (scrolling) {
                 send(SCROLL, PRECISE | ENDED << 16, 0, 0, ns, null);
                 velocity.computeCurrentVelocity(1000, config.getScaledMaximumFlingVelocity());
-                int vx = (int)velocity.getXVelocity(), vy = (int)velocity.getYVelocity();
-                flick(e, vx, vy, ns);
+                float vx = velocity.getXVelocity(), vy = velocity.getYVelocity();
+                flick(e, (int)vx, (int)vy, ns);
                 if (Math.hypot(vx, vy) >= config.getScaledMinimumFlingVelocity()) {
                     flingX = flingY = 0;
-                    fling.fling(0, 0, vx, vy, Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE);
+                    // Compose computes decay at the density of the content,
+                    // including the same 1.2 scale as configureWindow.
+                    fling.start(ns, vx, vy, density, ViewConfiguration.getScrollFriction());
                     send(SCROLL, PRECISE | BEGAN << 19, 0, 0, ns, null);
                     post(this::requestFrame);
                 }

@@ -71,7 +71,7 @@ pub fn shown(h: daemon.Host, conn: Option<u64>, all: Vec<str>) -> Vec<str> {
 fn restart_state(h: daemon.Host, conn: Option<u64>) -> str {
     let .Some(r) = h.core.restart else { return "null" }
     let by = if r.update && !r.head { "update" } else { "head" }
-    "{\"by\":\"$by\",\"to\":${or_null(r.to)},\"paused\":${h.core.holds.len() > 0},\"blockers\":[${std.text.join(shown(h, conn, daemon.blockers(h)), ",")}]}"
+    "{\"by\":\"$by\",${if r.to == "" { "" } else { "\"to\":${wire.quoted(r.to)}," }}\"paused\":${h.core.holds.len() > 0},\"blockers\":[${std.text.join(shown(h, conn, daemon.blockers(h)), ",")}]}"
 }
 
 /// Where it stands, and what one forced would stop.

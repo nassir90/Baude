@@ -28,3 +28,17 @@ test "uploading unseen frames cannot keep a movie alive" {
     p.frame(bytes.view_of())
     assert p.made.len() == 0
 }
+
+test "large gallery crops leave the render thread and keep a separate cache key" {
+    let p = Pictures { background: true, scale: 1.0 }
+    p.put("plate", [10, 20, 30])
+    p.sizes.insert("plate", ui.Size { w: 480.0, h: 300.0 })
+    p.want("1|1|false|plate", 7)
+    assert !p.make()
+    assert p.decoding is .Some(_)
+    let reply: Vec<u8> = [10, 20, 30, 255]
+    p.received(reply.view_of())
+    assert p.made.len() == 1
+    assert p.made[0].key == "plate@1.0x1.0c"
+    assert p.made[0].window == 7
+}

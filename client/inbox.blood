@@ -119,6 +119,8 @@ pub struct AskRef {
     pub host_name: str = ""
     /// Its host is connected now.
     pub alive: bool = false
+    /// Shown as out of reach: it isn't just being reached again.
+    pub gone: bool = false
     pub ask: wire.InboxAsk = wire.InboxAsk {}
     /// Its latest version's.
     pub title: str = ""
@@ -714,7 +716,7 @@ fn asker_of(h: Host, asked_by: Option<u64>, ask: wire.InboxAsk) -> str {
 }
 
 fn ask_ref(h: Host, asked_by: Option<u64>, move ask: wire.InboxAsk) -> AskRef {
-    let a = AskRef { host: h.key.clone(), host_name: its_name(h), alive: h.link is .Joined, bot: ask.bot.clone(), needs_you: needs_you(ask) }
+    let a = AskRef { host: h.key.clone(), host_name: its_name(h), alive: h.link is .Joined, gone: h.gone(), bot: ask.bot.clone(), needs_you: needs_you(ask) }
     if latest_of(ask) is .Some(v) { a.title = title_of(v) }
     if asked_by is .Some(i) { if h.sessions[i].bot is .Some(b) { a.bot = b.name.clone(); a.picture = b.picture } }
     a.asker = asker_of(h, asked_by, ask)
@@ -1013,7 +1015,15 @@ fn BoxDraft.joined_to(mut b: BoxDraft, theirs: str) -> bool {
 pub fn BoxDraft.reattached(mut b: BoxDraft, draft: Option<wire.ChatDraft>, now: f64) -> Option<Request> {
     if !b.open { return .None }
     if draft is .Some(d) { if b.joined_to(d.text) { b.rev = d.rev; b.epoch = d.epoch; b.typed_in = d.epoch; b.base = d.text.clone() } }
-    if b.dirty { return b.save(true) }
+    if b.dirty {
+        if draft is .Some(d) {
+            if d.epoch > b.typed_in && d.rev > b.rev {
+                b.rebase(d, now)
+                if !b.dirty { return .None }
+            }
+        }
+        return b.save(true)
+    }
     if draft is .Some(d) { b.came(d, now) }
     .None
 }
@@ -1035,7 +1045,7 @@ pub fn BoxDraft.typed(mut b: BoxDraft, move text: str, hosted: bool, now: f64, s
         b.base = ""
     }
     b.typed_in = b.epoch
-    if b.sent is .None && b.theirs is .Some(t) {
+    if b.flights.len() == 0 && b.sent is .None && b.theirs is .Some(t) {
         if t == b.text { b.dirty = false; b.let_in(now); return }
     }
     b.dirty = true

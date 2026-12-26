@@ -13,7 +13,7 @@ const LISTING = 'hosts'
 const encoder = new TextEncoder(), decoder = new TextDecoder()
 const sockets = new Map()
 const form = document.getElementById('sign-in')
-let app = null, frame = null, asked = 0, ruled = null
+let app = null, frame = null, asked = 0, ruled = null, butterMedia = null
 
 const withBytes = (size, use) => {
   const { e, guard } = app
@@ -36,6 +36,7 @@ function tell(what, host = '', text = '') {
 
 const redraw = () => {
   carry()
+  if (butterMedia) return // the benchmark already schedules every refresh
   asked ||= requestAnimationFrame(() => { asked = 0; frame() })
 }
 
@@ -458,9 +459,17 @@ async function moving(mine, bytes) {
     mine.seen = performance.now()
     if (!calm.matches) (async () => {
       for (; !gone(); await rest(33)) {
-        if (away()) { film.pause(); continue }
+        if (away()) {
+          if (!film.paused && butterMedia) butterMedia.stopped++
+          film.pause()
+          continue
+        }
         if (film.paused) await film.play().catch(() => rest(1000))
-        if (!gone() && film.readyState > 1) drawn(film, film.videoWidth, film.videoHeight)
+        if (!gone() && film.readyState > 1 && mine.time !== film.currentTime) {
+          mine.time = film.currentTime
+          if (butterMedia) butterMedia.film++
+          drawn(film, film.videoWidth, film.videoHeight)
+        }
       }
     })()
     return canvas
@@ -481,6 +490,7 @@ async function moving(mine, bytes) {
       if (gone()) return
       if (away()) { ms = 250; continue }
       ms = await show(n)
+      if (butterMedia) butterMedia.gif++
       n = (n + 1) % many
     }
   })().catch(() => {})
@@ -552,6 +562,34 @@ function stage(off) {
 }
 document.addEventListener('visibilitychange', play)
 // (what the app takes, for the checks)
+globalThis.bloodButter = profile => new Promise((resolve, reject) => {
+  const { e, handle } = app
+  const ns = ms => BigInt(Math.round(ms * 1e6))
+  const began = performance.now()
+  if (!/^(slow|steady|fast|varying|fling|wheel)$/.test(profile)) return reject(new Error('Unknown profile'))
+  if (butterMedia) return reject(new Error("ButterBench already running"))
+  butterMedia = { film: 0, gif: 0, stopped: 0 }
+  tell(110, '', profile)
+  const step = time => {
+    try {
+      if (time - began > 30000) throw new Error('No chat rows')
+      const scale = devicePixelRatio
+      e.app_butter(handle, ns(time), false, scale, 0, 0)
+      frame()
+      const now = ns(performance.now())
+      const size = e.app_butter(handle, now, true, scale, 0, 0)
+      if (!size) return requestAnimationFrame(step)
+      resolve(withBytes(size, at => {
+        e.app_butter(handle, now, true, scale, at, size)
+        const csv = decoder.decode(new Uint8Array(e.memory.buffer, at, size).slice())
+        const { film, gif, stopped } = butterMedia
+        butterMedia = null
+        return csv + `# web film=${film} gif=${gif} stopped=${stopped}\n`
+      }))
+    } catch (error) { butterMedia = null; reject(error) }
+  }
+  requestAnimationFrame(step)
+})
 globalThis.bloodMemory = () => app?.e.memory.buffer.byteLength ?? 0
 globalThis.bloodDump = () => {
   const { e, handle, guard } = app

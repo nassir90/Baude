@@ -10,7 +10,7 @@ class Finger {
     static final int MOVE=3, BLUR=4, SCROLL=6, CHANGED=0, BEGAN=1, PRECISE=0;
     float density=3.15f, x, y, fromX, fromY, fingerX, fingerY;
     int ns, totalX, totalY, calls;
-    boolean dragging, scrolling, scrubbing;
+    boolean dragging, scrolling, scrubbing, interruptedGlide;
     Finger config=this, e=this;
     float getX(){return fingerX;}
     float getY(){return fingerY;}
@@ -37,6 +37,10 @@ class Finger {
             assert f.totalY==0;
         }
         Finger f=new Finger();
+        f.interruptedGlide = true;
+        f.move(0,4);
+        assert f.totalY==f.dp(4):"second flick lost its first move";
+        f=new Finger();
         f.move(18,24);
         assert f.totalX==f.dp(5.4f) && f.totalY==f.dp(7.2f);
     }
@@ -46,3 +50,9 @@ with tempfile.TemporaryDirectory() as folder:
     path = pathlib.Path(folder)/"Finger.java"
     path.write_text(test)
     subprocess.run(["java", "-ea", str(path)],check=True)
+
+# The same physical speed and density as the external motion probe.
+with tempfile.TemporaryDirectory() as folder:
+    subprocess.run(["javac", "-d", folder, top/"android/java/org/bloodlang/ui/Glide.java",
+                    top/"test/motion/GlideTest.java"],check=True)
+    subprocess.run(["java", "-ea", "-cp", folder, "org.bloodlang.ui.GlideTest"],check=True)

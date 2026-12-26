@@ -35,6 +35,8 @@ const NEAR_MS: u64 = 5000
 const FAR_MS: u64 = 30000
 /// How long a try may have heard nothing when the network changes or the computer wakes.
 const STUCK_MS: u64 = 2000
+/// How long a host the phone has lost is only being reached again: Android closes an app's connections whenever it's put away.
+const LEEWAY_MS: u64 = 30000
 /// How long a host's own way has before the mesh is tried too.
 const OWN_FIRST_MS: u64 = 3000
 /// A host pings every 5 s, a little late while it's busy.
@@ -166,6 +168,38 @@ fn App.say_link(mut a: App, i: u64) {
     let trying = untried || h.ways.any(|w| w.link is .Joining || h.key == HERE && !h.been && w.tries > 0) || (h.way(.Mesh) is .Some(_) && here is .Joining && h.online)
     let now: Link = if h.on is .Some(_) { .Joined } else if !h.off && trying && !h.dropped && !h.ways.any(|w| w.failed) { .Joining } else { .Away }
     if now != a.hosts[i].link { a.hosts[i].link = now; a.listings += 1 }
+    a.ease(i)
+}
+
+/// A phone's host that's gone is only being reached again for a while, its chats as they were: from when it went or the app was brought back.
+/// Not one that's known not to be there, nor for a reason that another try won't mend.
+fn App.ease(mut a: App, i: u64) {
+    let h = a.hosts[i]
+    let on = a.phone.here && !h.off && !h.phone && !(h.link is .Joined) && h.lost != 0 && a.now < h.lost + LEEWAY_MS && !a.known_gone(i) && !h.why.contains("key") && h.why != words.hosts.not_a_host()
+    if on != h.easing { a.hosts[i].easing = on; a.listings += 1 }
+}
+
+/// What lists it is there, and doesn't have it.
+fn App.known_gone(a: App, i: u64) -> bool {
+    let h = a.hosts[i]
+    if h.online || h.way(.Own) is .Some(_) { return false }
+    if h.way(.Server) is .Some(_) { return a.listing is .Joined }
+    if a.carrier(i) is .Some(c) { a.hosts[c].link is .Joined } else { false }
+}
+
+/// The app's in front again: every host away has its leeway anew, and a connection silent for so long that its host has let go of it is made
+/// again now, not asked first.
+fn App.back_again(mut a: App) {
+    a.woken = false
+    for i in 0..a.hosts.len() {
+        for w in 0..a.hosts[i].ways.len() {
+            if !(a.hosts[i].ways[w].link is .Joined) || a.now <= a.hosts[i].ways[w].heard + SILENT_MS { continue }
+            a.drop_way(i, w, words.host_status.no_answer())
+        }
+        if !(a.hosts[i].link is .Joined) { a.hosts[i].lost = a.now }
+        a.ease(i)
+    }
+    a.look_again()
 }
 
 // ---- connections
@@ -359,7 +393,9 @@ pub fn App.closed(mut a: App, key: str, why: str) {
     let was = a.hosts[i].ways[w].link
     a.hosts[i].ways[w].link = .Away
     a.hosts[i].ways[w].doubt = 0
-    let wait = wait_ms(a.hosts[i].ways[w].tries, a.hosts[i].ways[w].via, a.hosts[i].over != "")
+    // (a phone's own network comes back a moment after its screen: tried again soon at first)
+    let lately = a.hosts[i].on == .Some(w) || a.hosts[i].lost != 0 && a.now < a.hosts[i].lost + LEEWAY_MS
+    let wait = if a.phone.here && lately && a.hosts[i].ways[w].via is .Own { longer(1000, a.hosts[i].ways[w].tries) } else { wait_ms(a.hosts[i].ways[w].tries, a.hosts[i].ways[w].via, a.hosts[i].over != "") }
     a.hosts[i].ways[w].retry = a.now + if a.hosts[i].ways[w].via is .Own { a.spread(wait) } else { wait }
     a.hosts[i].ways[w].tries += 1
     if was is .Joining { a.hosts[i].ways[w].failed = a.hosts[i].key != HERE || a.hosts[i].been || a.hosts[i].ways[w].tries >= LOOKS || why == words.hosts.not_a_host(); if a.hosts[i].on is .None { a.hosts[i].dropped = false } }
@@ -370,6 +406,7 @@ pub fn App.closed(mut a: App, key: str, why: str) {
         a.hosts[i].move_by = 0
         a.hosts[i].why = why.clone()
         a.hosts[i].dropped = true
+        a.hosts[i].lost = a.now
         a.gone_from(i)
         a.heard.push(Heard { host: a.hosts[i].key.clone(), op: "lost", body: "" })
         a.phone_link(a.hosts[i].key.clone(), false)
@@ -388,7 +425,7 @@ pub fn App.tick(mut a: App, now: u64) {
     let slept = a.now != 0 && now > a.now + SLEPT_MS
     let late = a.held_up(now)
     // (asked for before the app knew the time)
-    if a.now == 0 { for i in 0..a.hosts.len() { for w in 0..a.hosts[i].ways.len() { a.hosts[i].ways[w].asked = now; a.hosts[i].ways[w].heard = now } } }
+    if a.now == 0 { for i in 0..a.hosts.len() { if a.hosts[i].id != "" { a.hosts[i].lost = now }; for w in 0..a.hosts[i].ways.len() { a.hosts[i].ways[w].asked = now; a.hosts[i].ways[w].heard = now } } }
     a.now = now
     a.outbox_tick()
     a.phone_tick()
@@ -397,7 +434,7 @@ pub fn App.tick(mut a: App, now: u64) {
     a.meta_unhold()
     a.wedge_tick()
     a.talks_tick()
-    if slept { a.look_again() }
+    if a.phone.here && (slept || a.woken) { a.back_again() } else if slept { a.look_again() }
     a.lone_tick(late)
     let i: u64 = 0
     while i < a.hosts.len() {
@@ -414,6 +451,7 @@ pub fn App.tick(mut a: App, now: u64) {
             }
         }
         a.move_over(i)
+        a.ease(i)
         i += 1
     }
     if a.signed is .In && a.listing is .Away && now >= a.listing_retry {
@@ -448,6 +486,7 @@ pub fn App.next_tick(a: App) -> u64 {
             }
         }
         if a.hosts[i].move_by != 0 { due = first_of(due, a.now + 250) }
+        if a.hosts[i].easing { due = first_of(due, a.hosts[i].lost + LEEWAY_MS) }
     }
     for x in a.lone {
         due = first_of(due, std.num.max<u64>(x.heard + SILENT_MS, x.spared) + 1)
@@ -866,6 +905,9 @@ fn session_kept(mut o: str, s: wire.Session) {
     if s.desktop { o.push(",\"desktop\":true") }
     if s.taken_up is .Some(up) { o.push(",\"taken_up\":${up}") }
     if s.bot is .Some(b) { o.push(",\"bot\":{\"name\":${quoted(b.name)}}") }
+    // (whether its last turn has been seen)
+    if s.ended is .Some(e) { o.push(",\"ended\":${e.write()}") }
+    if s.seen is .Some(e) { o.push(",\"seen\":${e.write()}") }
     o.push("}")
 }
 
@@ -987,6 +1029,7 @@ fn App.host_came(mut a: App, x: std.json.Cursor) {
         // (carried by another: looked for as soon as that one's there)
         if over != "" && place is .None { h.ways = [Way { key: "mesh:$key", via: .Mesh }]; h.over = over.clone(); h.online = true }
         h.id = id.clone()
+        h.lost = a.now
         a.hosts.push(move h)
         // (a phone with hosts of its own opens on them, signed in to a server or not)
         // The phone's details can arrive last. goes_apart checks phone.here when the page is drawn.

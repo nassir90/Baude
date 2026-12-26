@@ -202,6 +202,15 @@ fn away(s: views.Model, at: views.At, w: f32, fg: ui.Color, mut v: ui.View<views
     let l = s.side
     let said = client.host_in_the_way(s.app.hosts, set_of(s, at), k.0, k.1)
     if said == "" { return }
+    if said == words.hosts.reconnecting() {
+        // (as tall as the island, so that nothing moves if that takes its place)
+        v.row("away", ui.Box { h: .Fixed(away_h(l, said, w, 14.0, 4.0, 10.0)), align: .Center, justify: .Center, gap: 6.0 }) { mut v =>
+            kit.icon(l, mut v, "icon", .WeatherOvercast, 16.0, kit.dim(l))
+            kit.text(l, mut v, "said", said, 10.0, kit.dim(l))
+        }
+        v.describe(0u8, said)
+        return
+    }
     away_note(l, s.kit, mut v, "away", said, w, 14.0, 4.0, 10.0)
 }
 

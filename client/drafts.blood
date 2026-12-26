@@ -4,13 +4,17 @@ namespace client
 /// As JSON, for the shell to keep; "" for a box with nothing its host doesn't have.
 pub fn BoxDraft.kept(b: BoxDraft) -> str {
     if b.text.trim() == "" && !b.dirty { return "" }
-    "{\"host\":${quoted(b.to.host)},\"id\":${quoted(b.to.id)},\"text\":${quoted(b.text)},\"base\":${quoted(b.base)},\"epoch\":${b.typed_in},\"dirty\":${b.dirty}}"
+    let given = ""
+    if b.given is .Some(g) { if b.text == g.1 { given = g.0.clone() } }
+    "{\"host\":${quoted(b.to.host)},\"id\":${quoted(b.to.id)},\"text\":${quoted(b.text)},\"base\":${quoted(b.base)},\"epoch\":${b.typed_in},\"dirty\":${b.dirty},\"given\":${quoted(given)}}"  // (untyped: the app's own kept drafts, no host's)
 }
 
 /// Given back as the app starts: shown at once, and settled with its host's as that comes.
 pub fn BoxDraft.back(c: std.json.Cursor, head: str) -> BoxDraft {
     let b = BoxDraft.of(Item.of(text_at(c, "host"), text_at(c, "id")), false, head)
     b.text = text_at(c, "text")
+    let given = text_at(c, "given")  // (untyped: the app's own kept drafts, no host's)
+    if given != "" { b.given = .Some((given.clone(), b.text.clone())) }
     b.base = text_at(c, "base")
     b.typed_in = size_at(c, "epoch").to_i64()
     b.dirty = flag_at(c, "dirty")
@@ -18,3 +22,16 @@ pub fn BoxDraft.back(c: std.json.Cursor, head: str) -> BoxDraft {
 }
 
 pub fn BoxDraft.is_open(b: BoxDraft) -> bool { b.open }
+
+/// Local storage and attach can answer in either order. Never undo typing made since launch.
+pub fn BoxDraft.restore(mut b: BoxDraft, move old: BoxDraft, now: f64) {
+    if b.dirty || b.n != 0 { return }
+    if !b.open { b = move old; return }
+    if !old.dirty { return }
+    let base = b.base.clone()
+    b.given = old.given.clone()
+    b.set(old.text.clone())
+    if !b.joined_to(base) && old.typed_in < b.epoch { b.set(after_send(old.base, b.text, base)) }
+    b.dirty = b.text != base
+    if b.dirty { b.due = .Some(now) }
+}

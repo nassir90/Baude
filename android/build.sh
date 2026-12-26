@@ -27,9 +27,10 @@ if [ "${BUTTERBENCH:-0}" = 1 ]; then AS="$AS --debug-mode"; fi
 rm -rf out; mkdir -p out/gen out/classes out/apk/lib/arm64-v8a
 (
   cd ..
-  # Blood 0.0.22 uses the build's worker count for ThinLTO too. Keep the
-  # ordinary limit for trial builds and honour an explicit JOBSET.
-  if [ "$(uname)" = Darwin ] && [ "${LTO:-thin}" = thin ]; then export JOBSET=${JOBSET:-4}; fi
+  # Blood 0.0.22 gives ThinLTO the build's worker count. On the M5 Pro
+  # with two other builds, 12 beat both 4 and 8 with byte-identical output.
+  # Keep the ordinary limit for trials and honour an explicit JOBSET.
+  if [ "$(uname)" = Darwin ] && [ "${LTO:-thin}" = thin ]; then export JOBSET=${JOBSET:-12}; fi
   ./sandboxed-blood build android --emit cdylib --target android-arm64 -o android/out/apk/lib/arm64-v8a/libapp.so
 )
 mkdir -p out/assets/fonts

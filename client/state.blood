@@ -50,6 +50,9 @@ pub struct Host {
     been: bool = false
     /// Its connection was lost and hasn't been tried again to an end yet.
     pub dropped: bool = false
+    /// When it went, or the app was brought back if that's later; and whether it's only being reached again (hosts.blood, `ease`).
+    lost: u64 = 0
+    pub easing: bool = false
     /// What it said as it stopped.
     pub stopped: Option<wire.Stopping> = .None
     /// False while the server or the mesh says it isn't there.
@@ -68,6 +71,8 @@ pub struct Host {
 pub enum Signed { NotNeeded, Checking, Out, Busy, In }
 
 pub struct App {
+    /// Brought back since the last tick.
+    woken: bool = false
     wedged: Wedged = Wedged {}
     pub hosts: Vec<Host> = []
     pub out: Vec<Out> = []

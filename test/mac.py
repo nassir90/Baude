@@ -661,18 +661,29 @@ def updates(home):
     base_env = stand_in(r, home)
 
     def package(version, by=seed, **more):
-        served.clear()
-        at = home / "new-0"
+        which = more.pop("which", "baude-blood")
+        if which == "baude-blood": served.clear()
+        at = home / ("new-0" if which == "baude-blood" else which)
         shutil.rmtree(at, ignore_errors=True)
         app = bundle(at, version, more.pop("commit", "b" * 40), "new", "1.2.0", more.pop("ident", "dev.baude.Made"))
+        if more.get("broken"): (app / "Contents/Resources/said.txt").write_text("changed after sealing")
         subprocess.run(["/usr/bin/ditto", "-c", "-k", "--keepParent", app, at / "app.zip"], check=True)
         raw = (at / "app.zip").read_bytes()
-        p = {"app": "baude-blood", "target": tick, "versionCode": int(version.replace(".", "")), "versionName": "1.2.0", "file": f"{at.name}.zip", "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+        p = {"app": which, "target": tick, "versionCode": int(version.replace(".", "")), "versionName": "1.2.0", "file": f"{at.name}.zip", "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
              "commit": "b" * 40, "publishedAt": "2026-12-25T09:00:00Z", "releaseUrl": "", "notes": "Clocks strike on the hour."}
         text = "\n".join(["baude app 1", *(str(p[k]) for k in ("app", "target", "versionCode", "versionName", "file", "size", "sha256", "commit", "publishedAt", "releaseUrl", "notes"))])
         p["sig"] = base64.b64encode(signed(by, text.encode())[1]).decode()
         served["/" + p["file"]] = more.get("sent", lambda b: b)(raw)
-        served["/apps.json"] = json.dumps({"apps": [p]}).encode()
+        previous = json.loads(served.get("/apps.json", b'{"apps":[]}'))["apps"]
+        served["/apps.json"] = json.dumps({"apps": previous + [p]}).encode()
+
+    def companion(name, by=seed, **more):
+        ident = f"dev.baude.{name}.Blood"
+        path = here.parent / f"{name} Blood.app"
+        if not path.exists():
+            bundle(home / ("old-" + name), "20260101.0900", "a" * 40, "old", ident=ident, program="/bin/sleep").rename(path)
+        package("20261225.0900", by, which=name.lower() + "-blood", ident=ident, **more)
+        return path
 
     def go(lines, app=here):
         env = {**base_env, "BAUDE_QUIET": "1", "BAUDE_BLOOD_HOME": str(home), "BAUDE_APPS_DIR": str(apps), "BAUDE_FONTS": str(HERE / "desktop/fonts"), "BAUDE_WIRE_LOG": str(log), "BAUDE_DRIVE": "\n".join(["patience 25000", "see Search sessions", *lines])}
@@ -706,17 +717,43 @@ def updates(home):
             check(name + ", why said and Retry with it", ok and words in x and said(here) == "old" and not (home / "opened").exists(), (asked, x))
             check(name + ", its package fetched only if the feed's signed", ("/new-0.zip" in asked) == ("by" not in more), asked)
         package("20261225.0900")
+        record = companion("Record")
+        emission = companion("Emission", other)
         shots = HERE / "out"
         shots.mkdir(exist_ok=True)
         ok, x = go(["see Update", f"shot {shots}/update-bar.png", "press Update", "see Restart & Update", "rest 400", f"shot {shots}/update-ask.png", f"show {'a' * 7}", "show 1.2.0", f"show {'b' * 7}", "show Clocks strike on the hour.", "see Later", "press Later", "rest 300", "say later",
                     *BUILD, "see Update to 1.2.0", "rest 300", f"shot {shots}/update-general.png", "key escape", "rest 300"])
         check("offered, and Later leaves it", ok and said(here) == "old" and not (home / "opened").exists(), x)
         ok, x = go(["see Update", "press Update", "see Restart & Update", "press Restart & Update", "rest 25000"])
+        check("Record replaced before restart, bad signature left alone", said(record) == "new" and said(apps / "baude-blood/Record/before/Made Up.app") == "old" and said(emission) == "old" and "/emission-blood.zip" not in asked, (asked, x))
+        package("20261225.0900")
+        companion("Emission")
         begun = was_opened(home)
         whole = not subprocess.run(["/usr/bin/codesign", "--verify", "--strict", here], capture_output=True).returncode
         check("in its place, whole, the old one kept, opened again", said(here) == "new" and whole and said(apps / "baude-blood/before/Made Up.app") == "old" and begun.strip().endswith("/place/Made Up.app"), (begun, os.listdir(apps / "baude-blood"), x))
-        ok, x = go(["show Updated Baude to 1.2.0", *BUILD, "show Up to date", "rest 500", "words"])
+        ok, x = go(["show Updated Baude to 1.2.0", *BUILD, "show Up to date", "rest 1800", "words"])
         check("says so as it starts, and is up to date", ok, x)
+        check("next start catches up Emission", said(emission) == "new", asked)
+        package("20261225.0900", which="multiplex-blood", ident="dev.baude.Multiplex.Blood")
+        ok, x = go(["rest 1200"])
+        check("absent companion never fetched or added", ok and "/multiplex-blood.zip" not in asked and not (here.parent / "Multiplex Blood.app").exists(), (asked, x))
+        package("20261225.0900")
+        multiplex = companion("Multiplex", broken=True)
+        ok, x = go(["rest 2400"])
+        check("signed archive with broken seal refused", ok and said(multiplex) == "old" and "/multiplex-blood.zip" in asked, (asked, x))
+        package("20261225.0900")
+        companion("Multiplex")
+        blocked = apps / "baude-blood/Multiplex"
+        base_env["BAUDE_TEST_FULL"] = "1"
+        ok, x = go(["rest 1200", "words"])
+        check("no space, old copy intact", ok and "Couldn't update" in x and said(multiplex) == "old", x)
+        del base_env["BAUDE_TEST_FULL"]
+        with subprocess.Popen([multiplex / "Contents/MacOS/Made Up", "7"]) as live:
+            ok, x = go(["rest 2000"])
+            check("live program left in place", ok and live.poll() is None and said(multiplex) == "old" and (blocked / "pending.zip").exists(), (asked, x))
+            count = asked.count("/multiplex-blood.zip")
+            ok, x = go(["rest 12500"])
+            check("after quit, staged package used once", ok and said(multiplex) == "new" and asked.count("/multiplex-blood.zip") == count, (asked, x))
         # (made after what's offered, or from the same commit: it has it already)
         for name, code, commit in (("a build made after it is offered nothing", "20270101.0900", "c" * 40), ("nor one of its own commit", "20260101.0900", "b" * 40)):
             later = bundle(home / name.split()[1], code, commit, "old")

@@ -618,12 +618,12 @@ fn from(s: views.Model, at: views.At, c: Card, w: f32, h: f32, mut v: ui.View<vi
     let side = if older { client_version(s, c) } else { "" }
     let room = w - kit.TALL - 6.0 - (if side != "" { l.wide(side, kit.TEXT) + 6.0 } else { 0.0 })
     v.row("row", ui.Box { w: .Fixed(w), h: .Fixed(h), gap: 6.0, align: .Center }) { mut v =>
-        let left = room - (if a.bot != "" { FACE + 6.0 } else { 0.0 }) - (if a.alive { 0.0 } else { 22.0 })
+        let left = room - (if a.bot != "" { FACE + 6.0 } else { 0.0 }) - (if a.gone { 22.0 } else { 0.0 })
         v.row("from", ui.Box { w: .Hug, h: .Fixed(h), gap: 6.0, align: .Center }) { mut v =>
             if a.bot != "" { kit.face(l, s.kit, mut v, "face", a.bot, FACE, bot_picture(a.host, a.ask.session, a.picture)) }
             let said = kit.cut(l, mut v, a.from_line(), kit.TEXT, left)
             kit.text(l, mut v, "said", said, kit.TEXT, caption_ink(l, c.mode))
-            if !a.alive { kit.icon(l, mut v, "away", .NoConnection, 16.0, kit.dim(l)); kit.tip(l, s.kit, mut v, words.sidebar.no_connection()) }
+            if a.gone { kit.icon(l, mut v, "away", .NoConnection, 16.0, kit.dim(l)); kit.tip(l, s.kit, mut v, words.sidebar.no_connection()) }
         }
         if a.ask.session != "" { v.on_click(msg(at, .Chat(a.chat()))) }
         v.space()

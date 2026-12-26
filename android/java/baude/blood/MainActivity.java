@@ -75,8 +75,8 @@ public final class MainActivity extends Activity {
         shell.front(true);
         shell.updates.back();
         says("seen", "on", true);
-        // (what it had open may have died unheard while it was out of sight)
-        if (left != 0 && android.os.SystemClock.elapsedRealtime() - left > 20000) wire.says("woke", new org.json.JSONObject());
+        // (what it had open may have died unheard while it was out of sight, or been closed by Android)
+        if (left != 0) wire.says("woke", new org.json.JSONObject());
         clock.removeCallbacks(tick);
         clock.post(tick);
     }
@@ -142,7 +142,9 @@ public final class MainActivity extends Activity {
     /** A notification was pressed: the app shows what it's about, once it's signed in. */
     private void opened(android.content.Intent with) {
         if (Bots.isShare(with)) { share = with; shell.shared(with); return; }
-        if (Hourly.pressed(this, with)) { shell.updates.go(); return; }
+        // Android can deliver onNewIntent while restoring a killed activity, before
+        // BloodView has its worker. Post the verified press to the attached view.
+        if (Hourly.pressed(this, with)) { view.post(shell.updates::go); return; }
         String to = with.getStringExtra(Told.OPEN);
         if (to == null || (with.getFlags() & android.content.Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0) return;
         try { wire.says("opened", new org.json.JSONObject(to)); } catch (org.json.JSONException never) { }

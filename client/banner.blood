@@ -18,6 +18,8 @@ pub struct ChatLine {
     pub waiting: bool = false
     pub button: str = ""
     pub act: LineAct = .None
+    /// Its host is only being reached again: said quietly, with a cloud.
+    pub cloud: bool = false
 }
 
 /// There's someone to send to.
@@ -38,6 +40,7 @@ pub fn App.chat_line(a: App, host: str, chat: str, why: str = "", retrying: str 
     if stopping != "" && !a.hosts[i].off { return .Some(ChatLine { kind: .HostAway, text: move stopping }) }
     if !there {
         if mine { if a.wedge_line() is .Some(l) { return .Some(l) } }
+        if a.hosts[i].easing { return .Some(ChatLine { kind: .HostAway, text: words.hosts.reconnecting(), cloud: true }) }
         let dropped = a.hosts[i].dropped && !a.hosts[i].off
         if !dropped { return .Some(ChatLine { kind: .HostAway, text: a.away(i, name) }) }
         return .Some(ChatLine { kind: .Dropped, text: words.chat_tile.host_away(name), waiting: true })
@@ -71,7 +74,7 @@ pub fn App.troubles(a: App) -> Vec<str> {
         let mine = h.key == HERE
         let stopping = if h.off { "" } else { h.said_stopping(a.now) }
         if stopping != "" { out.push(move stopping) }
-        else if !h.off && h.link is .Away && (!mine || h.sessions.len() == 0 || h.why == words.hosts.not_a_host()) { out.push(a.away(i, if mine { "daemon" } else { label.clone() })) }
+        else if !h.off && !h.easing && h.link is .Away && (!mine || h.sessions.len() == 0 || h.why == words.hosts.not_a_host()) { out.push(a.away(i, if mine { "daemon" } else { label.clone() })) }
         let outs = Set.new<str>()
         for c in h.sessions { let said = subscription_out(c, now); if said != "" { outs.insert(move said) } }
         let all = outs.items()
@@ -89,7 +92,7 @@ pub fn App.op_refused(mut a: App, host: str, chat: str, why: str) { if a.talk_at
 pub fn App.start_line(a: App, host: str) -> Option<ChatLine> {
     let .Some(i) = a.host_at(host) else { return .None }
     // (one that's stopping takes no more)
-    if a.hosts[i].said_stopping(a.now) == "" && (a.hosts[i].there() || a.hosts[i].link is .Joining) { return .None }
+    if a.hosts[i].said_stopping(a.now) == "" && (a.hosts[i].there() || a.hosts[i].link is .Joining || a.hosts[i].easing) { return .None }
     a.chat_line(host, "")
 }
 

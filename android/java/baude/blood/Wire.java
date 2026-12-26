@@ -159,12 +159,26 @@ final class Wire implements BloodView.Outbox {
         try {
             ByteBuffer request = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN);
             int w = request.getInt(), h = request.getInt();
+            boolean crop = request.get() != 0;
             if (w <= 0 || h <= 0 || (long)w * h > 2000000) return;
             bitmap = android.graphics.ImageDecoder.decodeBitmap(
                     android.graphics.ImageDecoder.createSource(request.slice()), (decoder, info, source) -> {
                         decoder.setAllocator(android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE);
                         decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB));
-                        decoder.setTargetSize(w, h);
+                        if (!crop) {
+                            decoder.setTargetSize(w, h);
+                            return;
+                        }
+                        // ImageDecoder crops after scaling. Fill the target and
+                        // take its centre, matching kit's gallery thumbnails.
+                        int iw = info.getSize().getWidth(), ih = info.getSize().getHeight();
+                        double scale = Math.max((double)w / iw, (double)h / ih);
+                        int sw = Math.max(w, (int)Math.round(scale * iw));
+                        int sh = Math.max(h, (int)Math.round(scale * ih));
+                        if ((long)sw * sh > 8000000) throw new IllegalArgumentException("extreme aspect ratio");
+                        int x = (sw - w) / 2, y = (sh - h) / 2;
+                        decoder.setTargetSize(sw, sh);
+                        decoder.setCrop(new android.graphics.Rect(x, y, x + w, y + h));
                     });
             // getPixels returns straight ARGB even for premultiplied and padded bitmaps.
             int[] row = new int[w];

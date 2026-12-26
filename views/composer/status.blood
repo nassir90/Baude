@@ -244,7 +244,8 @@ fn status(s: views.Model, at: views.At, width: f32, mut v: ui.View<views.Msg>) {
             v.row("folder", ui.Box { w: .Fixed(f.folder), h: .Fixed(press), align: .Center, pad: ui.Insets.xy(6.0, 0.0), style: if mine { pill } else { v.style(ui.Style {}) } }) { mut v =>
                 if mine { v.on_click(.In(at, .Composer(.Folder))) }
                 let path = std.num.min<f32>(f.folder, path_w) - 12.0
-                words_of(l, mut v, "path", cut_to(l, folder, caption(l), path), caption(l), dim, path)
+                let ink = v.style(ui.Style { color: .Some(dim), hover_color: if mine { .Some(l.c.window_fg_color) } else { .None }, inherit_hover: true, font: l.font(caption(l), look.SANS) })
+                v.text_box("path", cut_to(l, folder, caption(l), path), .Fixed(path), .Fixed(l.line(caption(l))), ink)
                 let left = f.folder - path_w - apart
                 if last != "" && left >= PART_LEAST {
                     v.spacer("apart", .Fixed(apart), .Fixed(1.0))

@@ -90,6 +90,8 @@ struct Room {
 }
 
 struct State {
+    bench: views.chat.Butter = views.chat.Butter {}
+    bench_next: u64 = 0
     model: views.Model
     rooms: Vec<Room> = []
     /// Where the browser's own window was last left: the next one's there.
@@ -338,6 +340,11 @@ priv fn carry(mut s: State) needs { Native } {
 
 /// A test asks for one of these itself, by its name.
 priv fn State.called(mut s: State, what: str, data: str) {
+    if s.headless && what == "ButterBench" {
+        s.bench = views.chat.Butter { profile: data.clone() }
+        s.bench_next = 1
+        return
+    }
     for d in [
         client.Do.Url, .Copy, .Paste, .Pick, .Save, .Read, .Keep, .Kept, .Notify, .Unnotify, .Run, .Reveal, .Badge, .Mic, .Play, .Window, .Web, .Look, .Clip, .Shot, .Font, .Notes, .Speech, .Saved, .Update
     ] { if "${d}" == what || "${d}".ends_with(".${what}") { s.model.app.out.push(client.Out { kind: d, host: "test", data: data.clone() }) } }
@@ -625,7 +632,7 @@ priv fn density(sh: ui.Window, wide: f32) -> f32 needs { ui.WindowHost } {
 }
 
 /// Draws a window that has anything new, and again at once if what it showed moved something.
-priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64) -> bool needs { ui.WindowHost, Native } {
+priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64, measuring: bool) -> bool needs { ui.WindowHost, Native } {
     let n = w.id.n
     // The runner can draw a pending invalidation before we get here. Its draw
     // doesn't run views.after, where pages advance their motion and ask again.
@@ -638,7 +645,13 @@ priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64) ->
         beat(mut s, mut w, t)
         return false
     }
+    let began = if measuring { std.perf.now_ns() } else { 0u64 }
     if views.ready(mut s.model, n, t) { w.session.scene.invalidate() }
+    // A movie frame is already decoded when the host hands it in. Give
+    // the scene its image before layout instead of invalidating it afterwards.
+    if s.model.kit.pictures.pending() && s.model.kit.pictures.upload(mut w.sh, w.session.scene, t) {
+        w.session.scene.invalidate()
+    }
     let kind = w.session.scene.step_host_with_deferred(s, mut w.sh, |m, mut v| draw(m, n, mut v))
     let anew = kind is .Rebuild { .. }
     let passes: u8 = 0
@@ -661,11 +674,16 @@ priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64) ->
         if !(kind is .Idle) { s.rooms[i].beats = views.beats_of(s.model, n, s.rooms[i].beats, anew, mut w.session.scene) }
         s.rooms[i].beats.go(s.model, n, mut w.session.scene, t)
     }
+    let laid = if measuring { std.perf.now_ns() } else { 0u64 }
     w.sh.encode(w.session.scene, kind)
     typing(n, mut w.sh, w.session.scene)
     lay_pages(mut s, n, w.session.scene)
     let active = w.session.scene.wants_frame_now()
     let _ = w.sh.present(mut w.session.scene, kind, active)
+    if measuring {
+        let shown = std.perf.now_ns()
+        s.bench.sample(s.model, shown, scale, passes.to_u32() + 1, laid - began, shown - laid)
+    }
     let size = w.session.scene.vp()
     Native.drawn(n, (size.w * 16.0).to_u32(), (size.h * 16.0).to_u32())
     !(kind is .Idle)
@@ -788,6 +806,7 @@ priv fn rest(s: State, d: Drive, now: u64) -> u64 {
     if s.model.next_wake() != 0 { due = std.num.min<u64>(due, s.model.next_wake()) }
     if s.drawn != 0 { due = std.num.min<u64>(due, s.drawn + KEEP_MS + 1) }
     if now < s.began + 1500 { due = std.num.min<u64>(due, s.began + 1500) }
+    if s.bench_next != 0 { due = std.num.min<u64>(due, s.bench_next) }
     let driven = d.next(now)
     if driven != 0 { due = std.num.min<u64>(due, driven) }
     if due <= now { 1 } else { due - now }
@@ -1056,7 +1075,22 @@ priv fn settle_room(mut s: State, mut r: ui.app.Runner<Win, views.Msg>, i: u64, 
             w.session.invalidate()
         }
         let fresh = scenery(mut s, mut w, i, t)
-        let painted = paint(mut s, mut w, t)
+        // The offscreen runner has no display link. Use its 16 ms headless clock.
+        let bench = n == views.FIRST && s.bench.profile != "" && now_ms() >= s.bench_next
+        if bench {
+            if s.bench.advance(mut s.model, t) {
+                w.session.invalidate()
+                // Keep the simulated display on its own clock. Skip missed
+                // ticks without accumulating the wake-up delay on every frame.
+                let now = now_ms()
+                if s.bench_next == 0 { s.bench_next = now }
+                s.bench_next += ((now - s.bench_next) / 16 + 1) * 16
+            } else { s.bench_next = 0 }
+        }
+        let painted = paint(mut s, mut w, t, bench)
+        if bench {
+            if s.bench.csv != "" { tell(s.bench.csv); s.bench = views.chat.Butter {} }
+        }
         if fresh && !painted { w.sh.encode(w.session.scene, .Paint); let _ = w.sh.present(mut w.session.scene, .Paint, false) }
         if painted { s.model.step_ms = now_ms(); views.sidebar.drawn(mut s.model, n) }
         if painted { drive.drew(mut w, i, now_ms()); if s.drawn == 0 { s.drawn = now_ms() } }

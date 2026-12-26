@@ -619,7 +619,8 @@ def write(root, small=False, crowd=False):
             (media/f"{i}.png").write_bytes(png(w, h, (i*9, 120, 200), (80, 90, 110), 12))
 
         def bench(c, kind):
-            for i in range(72):
+            # A wide desktop wraps less. Leave room for the full 8000-point fast sweep.
+            for i in range(128 if kind == "text" else 72):
                 c.user(f"Harbour study {i+1}")
                 if kind in ("text", "mixed"):
                     c.says(prose(c.r, 55))

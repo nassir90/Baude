@@ -568,6 +568,44 @@ test "the line of a model's answer has the model's icon, a Bot's none" {
     if x.asks[0].proposed() is .Some(p) { assert p.icon == "" } else { assert false }
 }
 
+test "returning to words still on the wire stays dirty if that save is lost" {
+    let b = writing("local")
+    b.typed("local!", true, 11.0)
+    b.typed("local", true, 11.1)
+    b.saved(b.n, answer("", "lost", ""), 11.2)
+    b.came(elsewhere(), 11.3)
+    assert b.dirty && b.text == "local"
+    assert b.tick(true, 13.0) is .Some(_)
+}
+
+test "a link shared offline still joins the host's words after restart" {
+    let b = client.BoxDraft.of(it("chat"), false, "me")
+    b.give("link", false, 1.0)
+    let json = b.kept()
+    let fresh = client.BoxDraft.back(std.json.Cursor.new(json), "next")
+    let _ = fresh.opened(true, .Some(elsewhere()))
+    assert fresh.text == "elsewhere\nlink"
+}
+
+test "reconnecting after a send rebases offline edits before saving" {
+    let b = client.BoxDraft.of(it("chat"), false, "me")
+    let _ = b.opened(true, .Some(elsewhere()))
+    b.typed("elsewhere and more", false, 10.0)
+    let r = b.reattached(.Some(wire.ChatDraft { rev: 2, epoch: 1, text: "", head: "other" }), 11.0)
+    assert b.text == "and more" && r is .Some(_)
+}
+
+test "late disk recovery honours offline edits after host attach" {
+    let b = client.BoxDraft.of(it("chat"), false, "me")
+    let _ = b.opened(true, .Some(elsewhere()))
+    let offline = client.BoxDraft.of(it("chat"), false, "old")
+    offline.typed("offline", false, 1.0)
+    let json = offline.kept()
+    let fresh = client.BoxDraft.back(std.json.Cursor.new(json), "me")
+    b.restore(move fresh, 2.0)
+    assert b.dirty && b.text == "offline"
+}
+
 test "a phone's offline answer waits for the same version, once, and a settled ask drops the answer" {
     let hosts = three()
     let s = client.InboxState {}

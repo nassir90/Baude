@@ -634,8 +634,12 @@ pub fn transcript(s: views.Model, at: views.At, host: str, chat: str, room: ui.S
                 kit.spinner(s.look, s.kit, mut v, "turning", 24.0, look.mix(s.look.c.view_bg_color, s.look.c.view_fg_color, 0.55 * c.clear))
             }
         }
-        if c.on && c.chat == chat && c.cells.len() > 0 && c.page.offset() <= 0.0 && reads_back(s, c) {
-            v.row("older", ui.Box { w: .Fixed(room.w), h: .Fixed(28.0), align: .Center, justify: .Center }) { mut v => kit.spinner(s.look, s.kit, mut v, "turning", 16.0, look.mix(s.look.c.view_bg_color, s.look.c.view_fg_color, 0.55)) }
+        // In the room kept for it over the first line, and up out of sight with it.
+        let left = c.page.lead - c.page.offset().to_f32()
+        if c.on && c.chat == chat && c.cells.len() > 0 && left > 0.0 && reads_back(s, c) {
+            v.list("older", ui.Box { w: .Fixed(room.w), h: .Fixed(left) }, ui.ListAt { first: 0, end: 1, anchor: 0, top: left - c.page.lead, sticky: .None, count: 1 }) { mut v =>
+                v.row("older", ui.Box { w: .Fixed(room.w), h: .Fixed(c.page.lead), align: .Center, justify: .Center }) { mut v => kit.spinner(s.look, s.kit, mut v, "turning", 16.0, look.mix(s.look.c.view_bg_color, s.look.c.view_fg_color, 0.55)) }
+            }
         }
         if s.record { views.record.draw_card(s, at, room.w, room.h, mut v) }
     }

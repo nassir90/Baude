@@ -1264,6 +1264,59 @@ def model_gone(p):
         web.shutdown()
 
 
+@check("6-35", ways=(DARK, LIGHT))
+def draft_folder_hover(p):
+    "The folder at the foot of the chat lights up under a hand"
+    p.go_to("Fix the slow clock")
+    p.move((p.edge + 180, 90))
+    p.rest(0.3)
+    path = "~/projects/clock"
+
+    def strength():
+        # The text run keeps its base colour when hover changes the drawn ink.
+        line = p.see(path, kind="text", last=True)
+        r = next(w.rect for w in line.words if "clock" in w.text)
+        pixel = p.pixels()
+        levels = [sum(pixel(x, y)) / 3 for x in range(int(r.x), int(r.right)) for y in range(int(r.y), int(r.bottom))]
+        return 255 - min(levels) if p.light else max(levels)
+
+    before = strength()
+    p.shot(f"folder-idle-{p.name}.png")
+    p.hover(p.see(path, kind="control", last=True))
+    p.cursor("hand")
+    p.rest(0.4)
+    p.shot(f"folder-hot-{p.name}.png")
+    expect(strength() > before + 15, "the folder's words stayed dim")
+
+
+@check("4-26", "6-9", own=True, ways=(DARK,), s=100)
+def slow_draft_restart(p):
+    "Editing a list on a slow host, leaving and restarting while disconnected keeps every line once"
+    far = "Sweep the attic stairs"
+    p.go_to(far)
+    p.rig.link("far", "slow")
+    try:
+        p.press(p.box)
+        lines = "\n".join(f"lamp {i}" for i in range(6))
+        p.type(lines)
+        reads(p, lines)
+        p.rest(1)
+        p.rig.link("far", "cut")
+        p.key("cmd+right")
+        p.type(" and wick")
+        lines += " and wick"
+        reads(p, lines)
+        p.go_to("Fix the slow clock")
+        expect(not p.box.value, "the other chat has a draft")
+        p.again()
+    finally:
+        p.rig.link("far", "ok")
+    p.go_to(far)
+    reads(p, lines, 12)
+    p.rest(2)
+    reads(p, lines)
+
+
 @check("6-24", "6-25", web=True)
 def names_after_spaces(p):
     "A nonbreaking space or an ideographic space also starts a word"

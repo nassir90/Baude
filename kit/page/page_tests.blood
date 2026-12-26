@@ -59,6 +59,22 @@ test "read further up, nothing moves whatever comes above or below" {
     assert seen(p).0 == was.0 && (seen(p).1 - was.1).abs() < 0.01
 }
 
+test "room kept over the first row is scrolled with it, and older rows come into it with nothing moving" {
+    let p = filled(200)
+    p.lead = 44.0
+    step(mut p)
+    p.to_top()
+    step(mut p)
+    // The first row starts under all of it.
+    assert p.offset() == 0.0 && p.top_of(0) == 44.0
+    let was = seen(p)
+    p.insert(0, [said(1, "Old one\n\nwith more"), said(2, "Older")])
+    p.lead = 8.0
+    step(mut p)
+    let i = p.find_row(was.0) ?? 0
+    assert i == 2 && (p.top_of(i) - 44.0).abs() < 0.01
+}
+
 test "every scroll moves the way it's scrolled, by as much" {
     let p = filled(300)
     step(mut p)

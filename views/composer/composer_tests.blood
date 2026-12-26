@@ -94,6 +94,30 @@ test "on a phone the microphone moves nothing in the box: what's sent or stopped
 }
 
 
+test "a lost draft reply wakes the composer again without another keystroke" {
+    let s = joined()
+    s.show(CHAT, views.Page.chat("here", "s1"))
+    let i = s.areas.composer.held.find_index(|h| h.draft.to.id == "s1") ?? 0
+    let _ = s.areas.composer.held[i].draft.opened(true, .None)
+    s.areas.composer.held[i].draft.typed("keep", true, 0.0)
+    let request = s.areas.composer.held[i].draft.tick(true, 1.0) ?? client.Request { host: "", tag: "", body: "" }
+    assert request.tag != ""
+    views.composer.replied(mut s, client.Reply { area: .Composer, tag: request.tag.clone(), host: "here", op: "lost", body: "" })
+    s.app.tick(3000)
+    views.composer.replied(mut s, client.Reply { area: .Composer, tag: "tick", host: "", op: "native", body: "" })
+    assert s.areas.composer.held[i].draft.wake() is .None
+}
+
+test "attachment of the chat before local storage answers still restores offline typing" {
+    let s = joined()
+    s.show(CHAT, views.Page.chat("here", "s1"))
+    let i = s.areas.composer.held.find_index(|h| h.draft.to.id == "s1") ?? 0
+    let _ = s.areas.composer.held[i].draft.opened(true, .Some(wire.ChatDraft { rev: 1, text: "older" }))
+    let json = "{\"drafts\":[{\"host\":\"here\",\"id\":\"s1\",\"dirty\":true,\"text\":\"offline\"}]}"
+    views.composer.replied(mut s, client.Reply { area: .Composer, tag: "kept", host: "", op: "native", body: "{\"text\":${client.quoted(json)}}" })
+    assert words_at(s, CHAT) == "offline"
+}
+
 test "the first host to answer cannot take a restored new session draft" {
     let s = joined()
     let saved = "{\"drafts\":[{\"id\":\"new\",\"text\":\"workshop only\",\"target\":\"workshop\",\"folder\":\"/home/sam/lamp\"}]}"

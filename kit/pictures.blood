@@ -287,14 +287,14 @@ priv fn Pictures.make_shade(mut p: Pictures, size: f32, window: u64) {
     p.made.push(Made { window, key: "shade ${size}", w: px, h: px, rgba: shade_pixels(px, p.scale, p.linear), fixed: true })
 }
 
-/// The native image decoder is only asked about uncropped stills big
+/// The native image decoder is only asked about stills big
 /// enough to stall scrolling. No second compressed file waits in Java.
 fn Pictures.off_thread(mut p: Pictures, w: Want) -> bool {
-    if !p.background || !w.whole || p.moves(w.key) || p.fallback.contains(w.key) { return false }
+    if !p.background || p.moves(w.key) || p.fallback.contains(w.key) { return false }
     let .Some(z) = p.size(w.key) else { return false }
     if z.w * z.h < 120000.0 || w.w * w.h * p.scale * p.scale > 2000000.0 { return false }
     if p.decoding is .None {
-        p.decoding = .Some(Want { window: w.window, key: w.key.clone(), w: w.w, h: w.h, whole: true })
+        p.decoding = .Some(Want { window: w.window, key: w.key.clone(), w: w.w, h: w.h, whole: w.whole })
         p.asked = false
         p.obsolete = false
     }
@@ -306,13 +306,14 @@ pub fn Pictures.decode_request(mut p: Pictures, mut out: [u8]) -> u64 {
     if p.asked { return 0 }
     if p.obsolete { p.decoding = .None; return 0 }
     let .Some(bytes) = p.from.get_view_str(w.key) else { p.decoding = .None; return 0 }
-    let size = 13 + bytes.len()
+    let size = 14 + bytes.len()
     if out.len() >= size {
         out[0] = 111
         std.bytes.store_u32_le_slice(mut out, 1, 0)
         std.bytes.store_u32_le_slice(mut out, 5, std.num.max<f32>(1.0, std.f32.round(w.w * p.scale)).to_u32())
         std.bytes.store_u32_le_slice(mut out, 9, std.num.max<f32>(1.0, std.f32.round(w.h * p.scale)).to_u32())
-        for i in 0..bytes.len() { out[13 + i] = bytes[i] }
+        out[13] = if w.whole { 0 } else { 1 }
+        for i in 0..bytes.len() { out[14 + i] = bytes[i] }
         p.asked = true
     }
     size
@@ -324,7 +325,7 @@ pub fn Pictures.received(mut p: Pictures, bytes: [u8]) {
     let width = std.num.max<f32>(1.0, std.f32.round(w.w * p.scale)).to_u64()
     let height = std.num.max<f32>(1.0, std.f32.round(w.h * p.scale)).to_u64()
     if bytes.len() == 4 * width * height {
-        p.made.push(Made { window: w.window, key: named(w.key, w.w, w.h, true), w: width, h: height, rgba: bytes.to_vec() })
+        p.made.push(Made { window: w.window, key: named(w.key, w.w, w.h, w.whole), w: width, h: height, rgba: bytes.to_vec() })
         p.decoded += 1
     } else { let _ = p.fallback.insert(w.key.clone()) }
 }

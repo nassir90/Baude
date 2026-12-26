@@ -24,6 +24,7 @@ Package {
             "blood_app_out",
             "blood_android_register_view",
             "JNI_OnLoad",
+            "arc4random",
         ]
         common: Link {
             c_sources: [

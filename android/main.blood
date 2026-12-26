@@ -65,6 +65,7 @@ const PINCHED: u32 = (1u32 << 22) | 1u32
 const KEY_BACK: i32 = 4
 
 extern service Bridge { fn register(vm: u64) -> i32 = "blood_android_register_view"; }
+extern service Chance { fn draw() -> u32 = "arc4random"; }
 
 @export("JNI_OnLoad")
 pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
@@ -73,8 +74,9 @@ pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
 }
 
 @export("blood_android_open")
-pub fn open(snapshot: [u8]) -> u64 {
-    let model = views.Model.new(1, true)
+pub fn open(snapshot: [u8]) -> u64 needs { Chance } {
+    // The names its boxes go by to a host are made from this: two phones with one name take each other's typing for their own.
+    let model = views.Model.new(Chance.draw().to_u64() << 32 | Chance.draw().to_u64(), true)
     // Known before the shell reads the phone's name and key, even if server and files answer first.
     model.app.phone.here = true
     model.app.reports.phone = true

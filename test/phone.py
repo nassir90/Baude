@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """The Android app as a person uses it, on an emulator started for it with no window and ended after.
 
-    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
+    ./android/build.sh && python3 -I test/phone.py [PART]…      parts: sign_in accounts chat words shared_draft send allow deny back away held menu copy link attach restart_send pictures web_picture films outlives told nothing_standing keyboard sizes returns viewer over microphone taken_back own_errors code_font picks_picture cards rows turned share pages others this_phone agents browser ssh ssh_four ssh_password updates hourly again
+    … sign_in hourly_tap    install from the hourly notification after process death, even without Wi-Fi
     … cold_starts --apk FILE    twenty force-stops and launches, saving logcat on failure
     … ssh_offline_answers    SSH-only permission and Inbox button across offline restarts
     … ssh_edge --apk FILE    owner build: uncached list, 10,000 turns, table and silence on paced EDGE (five minutes connected)
@@ -216,6 +217,30 @@ def words(p):
     time.sleep(2)                               # (what's written is kept a moment later)
 
 
+def shared_draft(p):
+    "After a restart, edits from a phone with the first launch's identity still reach the box"
+    title = "Repaint the hands"
+    p.go(title)
+    p.press(p.box)
+    p.type("lantern")
+    with contextlib.closing(p.rig.host("workshop")) as h:
+        chat = _chat_id(p, h, title)
+
+        def saved():
+            d = h.ask("attach", session=chat).get("draft") or {}
+            return d if d.get("text") == "lantern" and d.get("head") else None
+
+        first = _till(saved, "the host never received the phone's draft", 10)
+        p.again()
+        p.go(title)
+        p.until(lambda f: _in_box(f, "lantern"), "the draft restored")
+    # (nothing answered the host's pings while the app started again: it has let that connection go)
+    with contextlib.closing(p.rig.host("workshop")) as h:
+        h.ask("draft_save", session=chat, epoch=first.get("epoch", 0), text="window", head=first["head"])
+        p.until(lambda f: _in_box(f, "window") and not _in_box(f, "lantern"), "the other phone's edit", 8)
+        h.ask("draft_save", session=chat, epoch=first.get("epoch", 0), text="", head=first["head"])
+
+
 def _send(p, text):
     """Typed and sent."""
     p.press(p.box)
@@ -393,6 +418,25 @@ def _web_link(p):
     return 221, f.rect.bottom - 14
 
 
+def motion(p):
+    """Finger-to-screen travel and glide at 120 Hz in a private API 35 emulator."""
+    if GOING is None or not os.environ.get("BAUDE_BUTTER"):
+        raise Wrong("motion needs its own emulator and BAUDE_BUTTER=1")
+    from motion.run import probe
+    p.go("Harbour text")
+    probe(p, SDK, "blood")
+    if os.environ.get("MOTION_KOTLIN"):
+        result = run(ADB, "-s", p.serial, "install", "-r", os.environ["MOTION_KOTLIN"])
+        if result.returncode:
+            raise Wrong(result.stderr)
+        k = Phone(p.rig, p.serial, sign_in=False)
+        with kotlin_host(k):
+            k.sh("input tap 353 810; sleep .4; input text Harbour%stext; sleep .4; input keyevent BACK")
+            k.press(k.until(lambda f: next((c for c in f.lines if tidy(c.text) == "Harbour text" and c.rect.cy*k.dp > 950), None), "Harbour text result"))
+            k.see("Harbour study")
+            probe(k, SDK, "kotlin")
+
+
 def butterbench(p):
     "Scroll the made-up chats on the display clock, with a BUTTERBENCH=1 trial"
     import butterbench as b
@@ -409,6 +453,9 @@ def butterbench(p):
             since = p.sh("date +%s.%3N").strip()
             p.sh(f"am start -W -n baude.blood/.MainActivity --es butterbench {profile}")
             end = time.time() + 30
+            time.sleep(1)
+            display = p.sh("dumpsys display | grep -m1 DisplayDeviceInfo")
+            path.with_suffix(".display").write_text(display)
             while True:
                 time.sleep(0.5)
                 if p.sh("run-as baude.blood test -s files/butterbench.csv && echo ready").strip()=="ready":
@@ -1331,8 +1378,8 @@ def _sshd(p, connect=False, edge=False):
         shutil.rmtree(at, ignore_errors=True)
 
 
-def kotlin(p):
-    """The Kotlin fallback reaches Workshop by SSH and Attic through it, answers an ask and sends a picture."""
+@contextlib.contextmanager
+def kotlin_host(p):
     import getpass
     p.app = "dev.baude.android"
     p.dp = int(re.findall(r"\d+", p.sh("wm density"))[-1]) / 160
@@ -1356,6 +1403,12 @@ def kotlin(p):
         p.see("=Yes", 40)
         p.press("=Yes")
         p.see("Juniper", 60)
+        yield
+
+
+def kotlin(p):
+    """The Kotlin fallback reaches Workshop by SSH and Attic through it, answers an ask and sends a picture."""
+    with kotlin_host(p):
         p.press("Workshop")
         p.press("=Attic")
         p.see("Mend the attic window", 60)
@@ -2041,6 +2094,11 @@ class _Feed:
         class Site(http.server.SimpleHTTPRequestHandler):
             def __init__(self, *a): super().__init__(*a, directory=str(me.there))
             def log_message(self, *_): me.got.append(self.path)
+            def do_GET(self):
+                if not self.path.startswith("/sent/"): return super().do_GET()
+                self.send_response(302)
+                self.send_header("Location", self.path[5:])
+                self.end_headers()
         self.site = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Site)
         threading.Thread(target=self.site.serve_forever, daemon=True).start()
         self.port, self.public = self.site.server_address[1], ""
@@ -2059,18 +2117,19 @@ class _Feed:
             if made.returncode:
                 raise Wrong("no next version to find: " + made.stderr[-300:])
             body = (self.there / f"v{code}.apk").read_bytes()
-        name, file, sha = f"1.0.{code}", f"v{code}.apk", hashlib.sha256(body).hexdigest()
+        name, file, sha = f"1.0.{code}", f"sent/v{code}.apk", hashlib.sha256(body).hexdigest()
         self.public, sig = self.signed(b"made up for tests, never a key..", f"baude app 1\n{self.p.app}\nandroid-arm64\n{code}\n{name}\n{file}\n{len(body)}\n{sha}\n\n\n\n".encode())
         if code:
             sig = sig if good else sig[:-1] + bytes([sig[-1] ^ 1])
             apps = [{"app": self.p.app, "target": "android-arm64", "versionCode": code, "versionName": name, "file": file, "size": len(body), "sha256": sha, "sig": base64.b64encode(sig).decode()}]
         (self.there / "apps.json").write_text(json.dumps({"apps": apps}))
 
-    def told(self):
+    def told(self, metered=False):
         """The app's told where to look, and started again."""
         at, p = f"/data/data/{self.p.app}/files/kept/settings.json", self.p
         p.sh(f"am force-stop {p.app}")
         now = json.loads(p.sh(f"cat {at} 2>/dev/null") or "{}")
+        if metered: now["metered_updates"] = True
         now["update_feed"] = {"url": f"http://127.0.0.1:{self.port}/apps.json", "key": base64.b64encode(self.public).decode()}
         said = base64.b64encode(json.dumps(now).encode()).decode()
         p.sh(f"mkdir -p $(dirname {at}); echo {said} | base64 -d > {at}; chown -R $(stat -c %U:%G /data/data/{p.app}) /data/data/{p.app}/files/kept; restorecon -R /data/data/{p.app}/files")
@@ -2090,7 +2149,12 @@ class _Feed:
         return self.got[n:]
 
 
-def hourly(p):
+def hourly_tap(p):
+    "Update from a notification reaches a restored activity and installs without a second tap inside the app"
+    hourly(p, tap_only=True)
+
+
+def hourly(p, tap_only=False):
     "A newer version is found by an hourly look with the app ended, told of once, and put in place from the notification's Update, which says so after; one by another key isn't, and on a metered network none is fetched till the switch in Settings is on"
     def metered(on):
         p.sh(f"svc data disable; cmd netpolicy set metered-network AndroidWifi {str(on).lower()}")
@@ -2100,14 +2164,15 @@ def hourly(p):
         p.sh("cmd statusbar expand-notifications")
         time.sleep(1.5)
         p.shot("phone-hourly-shade.png")
-        at = p.until(lambda f: f.find(name), f"{name} in the shade").rect
-        p.sh(f"input swipe {p.px(at.cx, at.cy)} {p.px(at.cx, at.cy)} 90")
+        # Android's whole shade also matches the notification by its children's words.
+        at = p.until(lambda f: f.find(name, kind="text"), f"{name} in the shade").rect
+        p.sh(f"input tap {p.px(at.cx, at.cy)}")
     p.sh(f"pm grant {p.app} android.permission.POST_NOTIFICATIONS; appops set {p.app} REQUEST_INSTALL_PACKAGES allow")
     feed = _Feed(p)
     ready = lambda: any("A new version is ready" in n for n in _notes(p))
     try:
         was = feed.code()
-        feed.told()
+        feed.told(metered=tap_only)
         _till(lambda: feed.got, "it never looked at the site", 30)
         time.sleep(2)
         feed.has(was + 1, good=False)
@@ -2115,10 +2180,11 @@ def hourly(p):
         if ready() or any(".apk" in g for g in feed.got):
             raise Wrong(f"one signed by another key was taken: {feed.got}")
         feed.has(was + 1)
-        metered(True)
-        if any(".apk" in g for g in feed.looks()) or ready():
-            raise Wrong("it was fetched on a metered network")
-        metered(False)
+        if not tap_only:
+            metered(True)
+            if any(".apk" in g for g in feed.looks()) or ready():
+                raise Wrong("it was fetched on a metered network")
+            metered(False)
         feed.looks()
         _till(ready, lambda: f"nothing's told of: {_notes(p)}, fetched {feed.got}", 20)
         shade("=Update")
@@ -2128,6 +2194,7 @@ def hourly(p):
             raise Wrong("in place, it's still told of as ready")
         shade("Baude updated")
         p.until(lambda f: f.find("Juniper"), "the new one, opened from there", 30)
+        if tap_only: return
         metered(True)
         feed.has(was + 2)
         n = len(feed.got)
@@ -2140,9 +2207,8 @@ def hourly(p):
         p.shot("phone-hourly-switch.png")
         _till(lambda: any(".apk" in g for g in feed.got[n:]), "the switch is on, and nothing's fetched", 30)
     finally:
-        metered(False)
-        p.sh("svc data enable")
         feed.site.shutdown()
+        if not tap_only: p.sh("cmd netpolicy set metered-network AndroidWifi false; svc data enable")
 
 
 def agents(p):
@@ -2981,11 +3047,89 @@ def accounts(p):
         raise Wrong("it offers this phone as local")
 
 
-PARTS = [sign_in, accounts, chat, words, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
+PARTS = [sign_in, accounts, chat, words, shared_draft, send, allow, deny, back, away, every, find, folder, held, menu, copy, link, attach, restart_send, halfway, pictures, signs, web_picture, films, far_film, outlives, told, nothing_standing, share, keyboard, sizes, returns, viewer, over, microphone, pages, others, more, suits, note, rests, taken_back, own_errors, code_font, picks_picture, cards, rows, menu_edges, turned, this_phone, agents, browser, ssh, updates, hourly, again]
 
 
 PARTS.extend([travel_files, travel_git])
 PARTS.append(terminal_keys)
+
+
+def put_away(p):
+    """Put away and opened again (its process asleep and its connections closed meanwhile, then ended by Android), every chat is as it was, not crossed out; it's connected again within seconds, and says so plainly only once a host has stayed away for half a minute."""
+    p.adb("root")
+    p.adb("wait-for-device")
+    p.sh(f"am force-stop {p.app}; pm clear {p.app}; pm grant {p.app} android.permission.POST_NOTIFICATIONS; am start -W -n {p.app}/.MainActivity")
+    crossed, quiet = "No connection", "Reconnecting"
+
+    def ups(): return sum(r.get("kind") == "up" for r in _kept_there(p, "links/*"))
+
+    def watch(name, was, s=20):
+        # (the screen over and over from the first moment, by the phone itself: a screen reader waits till it's still)
+        there = f"/data/local/tmp/put-away-{name}"
+        reel = threading.Thread(target=p.sh, args=(f"rm -rf {there}; mkdir -p {there}; for i in $(seq 10 33); do screencap -p {there}/$i-$(date +%s%3N).png; done",))
+        began = int(p.sh("date +%s%3N"))
+        reel.start()
+        p.sh(f"am unfreeze {p.app}; am start -n {p.app}/.MainActivity")
+        start = time.monotonic()
+        p.until(lambda f: f.find("Juniper"), "the chats, before there's a network", 20)
+        said = p.now.all
+        time.sleep(max(0, start + 5 - time.monotonic()))
+        server.start()
+        start = time.monotonic()
+        while ups() <= was:
+            if time.monotonic() - start > s * rigs.longer():
+                raise Wrong(f"{name}: no host connected in {s} s")
+            time.sleep(.1)
+        up = time.monotonic() - start
+        reel.join()
+        kept = HERE.parent / ".tmp/shots" / f"put-away-{name}"
+        shutil.rmtree(kept, ignore_errors=True)
+        p.adb("pull", there, str(kept))
+        for f in kept.glob("*.png"):
+            f.rename(kept / f"{int(f.stem.split('-')[1]) - began:05d}.png")
+        print(f"          {name}: a host connected {up:.1f} s after the network was back", flush=True)
+        return [w for w in (crossed, "Can't connect", "Lost the connection") if w in said]
+
+    with _sshd(p) as (port, keys, fingerprint, server):
+        _by_ssh(p, port, keys, fingerprint, fresh=True)
+        p.see("Juniper", 45)
+        p.see("Willow", 45)
+        time.sleep(4)
+        bad = []
+
+        def leave(asleep=True):
+            p.sh("input keyevent HOME")
+            time.sleep(3)
+            if asleep:
+                p.sh(f"am freeze {p.app}")
+            server.stop()
+
+        leave()
+        time.sleep(20)
+        bad += watch("asleep", ups())
+
+        leave(asleep=False)
+        time.sleep(2)
+        bad += watch("a-moment", ups())
+
+        leave(asleep=False)
+        p.sh(f"am kill {p.app}")
+        bad += watch("ended", ups())
+
+        # (a host that stays away: quiet at first, then said)
+        p.go("Repaint the hands")
+        server.stop()
+        p.see(quiet, 25)
+        p.shot("phone-put-away-chat.png")
+        start = time.monotonic()
+        p.until(lambda f: "Can't connect" in f.all or "Lost the connection" in f.all, "the host said to be away", 60)
+        print(f"          said to be away {time.monotonic() - start:.0f} s later", flush=True)
+        p.shot("phone-put-away-chat-gone.png")
+        server.start()
+        _home(p)
+
+        if bad:
+            raise Wrong("chats were crossed out while it was only connecting again")
 
 
 def ssh_offline_answers(p):
@@ -3108,9 +3252,9 @@ def main(argv):
             if want == ["cold_starts"]:
                 p = Phone(rig, serial, sign_in=False)
                 return cold_starts(p)
-            if want == ["ssh_edge"]:
-                ssh_edge(Phone(rig, serial, sign_in=False))
-                print("passed    ssh_edge")
+            if want in (["ssh_edge"], ["put_away"]):
+                {"ssh_edge": ssh_edge, "put_away": put_away}[want[0]](Phone(rig, serial, sign_in=False))
+                print(f"passed    {want[0]}")
                 return 0
             if want == ["ssh_notifications"]:
                 ssh_notifications(Phone(rig, serial, sign_in=False))
@@ -3127,7 +3271,7 @@ def main(argv):
             print(f"failed    {step}: {str(e)[:700]}", flush=True)
             kept(serial)
             return 1
-        for part in PARTS + [upgrade, chat_apk, composition, ssh_four, ssh_password, scroll_rate, drag_rows, drag_thumb, butterbench] if want else PARTS:
+        for part in PARTS + [hourly_tap, upgrade, chat_apk, composition, ssh_four, ssh_password, scroll_rate, drag_rows, drag_thumb, butterbench, motion] if want else PARTS:
             if want and part.__name__ not in want:
                 continue
             at = time.time()
@@ -3198,7 +3342,43 @@ def meta_on_road(p):
         p.sh("settings put system user_rotation 0; settings put system accelerometer_rotation 1; settings put system font_scale 1.0")
         time.sleep(3)
 
-PARTS.extend([meta_on_road, ssh_edge])
+def reads_back(p):
+    "While what came before in a long chat is read, the wheel turns in room of its own over the first line, never on its words; once that's come the words stay where they were"
+    import signal, uuid
+    sid = p.rig.ids["scratch"]
+    at = next(p.rig.root.glob(f"claude/projects/*/{sid}.jsonl"))
+    last = next(r for r in reversed(p.rig.said("scratch")) if r.get("type") == "assistant" and any(b.get("type") == "text" for b in r["message"]["content"]))
+    with at.open("a") as f:
+        for n in range(60):  # (few lines of many bytes: a page of them is soon scrolled through)
+            row = json.loads(json.dumps(last))
+            row.update(uuid=str(uuid.uuid4()), parentUuid=row["uuid"], padding="-" * 16000)
+            row["message"].update(id=f"msg_wheel{n}", content=[{"type": "text", "text": f"Line {n} of the harbour's log. " + "The tide turned and the lamps were lit along the quay. " * 5}])
+            f.write(json.dumps(row) + "\n")
+    pid, born = p.rig.d["pids"]["server"]
+    if rigs.born(pid) != born:
+        raise Wrong("the rig's server went away")
+    p.go("Repaint the hands")
+    p.see("Line 59", 20)
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        p.sh("; ".join([f"input swipe {p.px(150, 200)} {p.px(150, 620)} 60"] * 25))
+        time.sleep(1.5)
+        p.shot("reads-back.png")
+        held = p.until(lambda f: f if any("of the harbour's log" in l.text for l in f.lines) else None, "the log's lines")
+        top = min((l for l in held.lines if "of the harbour's log" in l.text), key=lambda l: l.rect.y)
+    finally:
+        os.kill(pid, signal.SIGCONT)
+    time.sleep(3)
+    now = p.until(lambda f: next((l for l in f.lines if l.text == top.text), None), "the line that was first")
+    p.shot("reads-back-come.png")
+    if abs(now.rect.y - top.rect.y) > 1:
+        raise Wrong(f"the first line moved from {top.rect.y} to {now.rect.y}")
+    before = int(re.search(r"Line (\d+)", top.text)[1]) - 1
+    p.sh(f"input swipe {p.px(150, 250)} {p.px(150, 450)} 400")
+    p.see(f"Line {before} of", 10)
+
+
+PARTS.extend([meta_on_road, ssh_edge, put_away, reads_back])
 
 
 if __name__ == "__main__":

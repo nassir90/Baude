@@ -363,8 +363,7 @@ fn kept_came(mut s: views.Model, body: str) {
             if id == "" { continue }
             let k = held(mut s, client.text_at(x, "host"), if id == NEW { "" } else { id })
             // (something's been typed there already: that stays)
-            if s.areas.composer.held[k].draft.dirty || s.areas.composer.held[k].draft.is_open() { continue }
-            if id == NEW {
+            if id == NEW && !s.areas.composer.held[k].draft.dirty && !s.areas.composer.held[k].draft.is_open() {
                 let target = client.text_at(x, "target")  // (untyped: optional local draft destination)
                 if target != "" {
                     s.app.new_host = target
@@ -372,12 +371,15 @@ fn kept_came(mut s: views.Model, body: str) {
                     s.app.first_there = ""
                 }
             }
-            s.areas.composer.held[k].draft = client.BoxDraft.back(x, s.areas.composer.head)
+            let old = client.BoxDraft.back(x, s.areas.composer.head)
+            s.areas.composer.held[k].draft.restore(move old, s.now().to_f64() / 1000.0)
+            due_in(mut s, 0)
+            put_text(mut s, k)
+            if s.areas.composer.held[k].files.len() != 0 { continue }
             if client.node_at(x, "files") is .Some(f) {
                 s.areas.composer.held[k].files = client.files_in(client.raw_of(f), true)
                 show_all(mut s, k)
             }
-            put_text(mut s, k)
         }
     }
     if s.app.phone.here {
@@ -819,6 +821,7 @@ pub fn replied(mut s: views.Model, r: client.Reply) {
         if s.areas.composer.at(r.host, id) is .Some(k) {
             let was = s.areas.composer.held[k].draft.put
             s.areas.composer.held[k].draft.saved(n, r, s.now().to_f64() / 1000.0)
+            if s.areas.composer.held[k].draft.wake() is .Some(_) { due_in(mut s, 0) }
             if s.areas.composer.held[k].draft.put != was { put_text(mut s, k) }
         }
         return
@@ -883,6 +886,7 @@ fn news(mut s: views.Model) {
         let text = if g.text == "" { now } else if now.trim() == "" { g.text.clone() } else { "${g.text}\n\n${now}" }
         let there = g.chat != "" && s.app.there(g.host)
         s.areas.composer.held[k].draft.typed(text, there, s.now().to_f64() / 1000.0)
+        if s.areas.composer.held[k].draft.wake() is .Some(_) { due_in(mut s, 0) }
         put_text(mut s, k)
         let files = g.files.clone()
         files.append_move(std.mem.replace(mut s.areas.composer.held[k].files, []))
@@ -908,6 +912,7 @@ pub fn heard(mut s: views.Model, h: client.Heard) {
     let .Some(k) = s.areas.composer.at(h.host, d.session) else { return }
     let was = s.areas.composer.held[k].draft.put
     s.areas.composer.held[k].draft.came(d.draft, s.now().to_f64() / 1000.0)
+    if s.areas.composer.held[k].draft.wake() is .Some(_) { due_in(mut s, 0) }
     if s.areas.composer.held[k].draft.put != was { put_text(mut s, k); s.touch(.Composer) }
 }
 

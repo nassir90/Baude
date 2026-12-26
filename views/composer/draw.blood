@@ -108,6 +108,7 @@ fn act_h(l: look.Look) -> f32 { std.num.max<f32>(l.line(CAPTION), 15.0) }
 fn away_w(w: f32) -> f32 { std.num.max<f32>(1.0, w - SIDE * 4.0) }
 
 fn line_h(l: look.Look, x: client.ChatLine, w: f32) -> f32 {
+    if x.cloud { return std.num.max<f32>(l.line(CAPTION), kit.icon_size(l, 16.0)) + 4.0 }
     if x.kind is .HostAway { return kit.para_h(l, x.text, CAPTION, away_w(w)) + 4.0 }
     if x.button == "" { note_h(l) } else { act_h(l) + 4.0 }
 }
@@ -122,6 +123,14 @@ fn drawn_in(s: views.Model, at: views.At) -> view look.Look {
 fn said_line(s: views.Model, at: views.At, x: client.ChatLine, w: f32, mut v: ui.View<views.Msg>) {
     let l = drawn_in(s, at)
     let ink = faded(l, l.quiet(0.55))
+    if x.cloud {
+        v.row("in_the_way", ui.Box { h: .Fixed(line_h(l, x, w)), align: .Center, justify: .Center, gap: 6.0, pad: ui.Insets { left: 0.0, top: 0.0, right: 0.0, bottom: 4.0 } }) { mut v =>
+            kit.icon(l, mut v, "cloud", .WeatherOvercast, 16.0, ink)
+            kit.text(l, mut v, "text", x.text, CAPTION, ink)
+        }
+        v.describe(0u8, x.text)
+        return
+    }
     if x.kind is .HostAway {
         v.row("in_the_way", ui.Box { h: .Fixed(line_h(l, x, w)), pad: ui.Insets { left: SIDE * 2.0, top: 0.0, right: SIDE * 2.0, bottom: 4.0 } }) { mut v =>
             kit.pickable(l, s.kit, mut v, "text", "line ${at.window}.${at.pane}", x.text, CAPTION, ink, away_w(w))

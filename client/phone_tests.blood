@@ -320,3 +320,81 @@ test "a phone started offline can queue another message in each kept chat across
         assert !d.can_send(host, "s1")
     }
 }
+
+/// On to then, a second at a time, as the phone ticks: a longer gap is a sleep.
+fn until(mut a: client.App, from: u64, to: u64) { let at = from; while at < to { a.tick(at); at += 1000 }; a.tick(to) }
+
+fn host(a: client.App, id: str) -> client.Host { a.hosts[a.host_at(id) ?? 0].clone() }
+
+test "the app put away and Android closing its connections: its hosts' chats stay as they were for half a minute from its coming back, then they're said to be away" {
+    let a = with_cache(member("desk"))
+    joined(mut a, "desk")
+    for key in [CACHE, "mesh:desk"] { a.line(key, "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Clock\"}]}") }
+    a.closed("mesh:desk", "lost the connection to the host")
+    a.closed(CACHE, "lost the connection to the host")
+    for id in ["cache", "desk"] { assert !host(a, id).there() && !host(a, id).gone() }
+    assert client.host_in_the_way(a.hosts, client.ListState {}, "cache", "cache") == words.hosts.reconnecting()
+    assert client.hosts_to_start(a.hosts, client.ListState {}).len() == 2
+    let .Some(l) = a.chat_line("desk", "s1") else { assert false; return }
+    assert l.cloud && l.text == words.hosts.reconnecting() && a.can_send("desk", "s1") && a.troubles().len() == 0
+    // (away for an hour: half a minute from when it's back, its tries failing all the while)
+    a.shell_says("woke", "{}")
+    a.out.clear()
+    a.tick(4600000)
+    assert did(a, .Open, CACHE, "") && !host(a, "cache").gone() && !host(a, "desk").gone()
+    a.closed(CACHE, "the host didn't answer")
+    until(mut a, 4601000, 4629900)
+    assert !host(a, "cache").gone() && !host(a, "desk").gone()
+    a.closed(CACHE, "the host didn't answer")
+    a.tick(4630001)
+    assert host(a, "cache").gone() && host(a, "desk").gone()
+    assert client.host_in_the_way(a.hosts, client.ListState {}, "cache", "cache") == words.hosts.down_because("cache", "the host didn't answer")
+    // (brought back again, it has its half minute again)
+    a.shell_says("woke", "{}")
+    a.tick(4700000)
+    assert !host(a, "cache").gone()
+}
+
+test "brought back after a sleep, a connection silent for longer than its host waits is made again at once; a fresh one is only asked" {
+    let a = with_cache("")
+    a.tick(1005000)
+    a.line(CACHE, "{\"op\":\"ping\"}")
+    a.out.clear()
+    a.shell_says("woke", "{}")
+    a.tick(1010000)
+    assert !did(a, .Close, CACHE, "") && did(a, .Send, CACHE, "inbox") && there(a, "cache")
+    a.line(CACHE, "{\"op\":\"ping\"}")
+    a.out.clear()
+    a.shell_says("woke", "{}")
+    a.tick(1600000)
+    assert did(a, .Close, CACHE, "") && did(a, .Open, CACHE, "") && !host(a, "cache").gone()
+}
+
+test "a host that won't come back by itself is said to be away at once: its key refused, or its mesh doesn't have it any more" {
+    let a = with_cache(member("desk"))
+    joined(mut a, "desk")
+    a.closed("mesh:desk", "gone")
+    assert !host(a, "desk").gone()
+    a.line(CACHE, cache_says("sessions", ""))
+    a.tick(1000500)
+    assert host(a, "desk").gone()
+    a.closed(CACHE, "this phone's key isn't in the host's authorized_keys")
+    assert host(a, "cache").gone()
+}
+
+test "started again, the hosts it kept have their half minute too" {
+    let a = with_cache(member("desk"))
+    joined(mut a, "desk")
+    for key in [CACHE, "mesh:desk"] { a.line(key, "{\"op\":\"sessions\",\"sessions\":[{\"id\":\"s1\",\"title\":\"Clock\",\"ended\":{\"uuid\":\"u2\",\"size\":9},\"seen\":{\"uuid\":\"u1\",\"size\":4}}]}") }
+    let kept = "{\"text\":${wire.quoted(a.hosts_kept())}}"
+    let b = client.App.new(2, true)
+    b.keep_lists()
+    b.tick(1005000)
+    b.signed_out("")
+    b.hosts_came(kept, "")
+    b.shell_says("phone", "{\"name\":\"Hall\"}")
+    b.tick(1005100)
+    for id in ["cache", "desk"] { assert !host(b, id).there() && !host(b, id).gone() && client.unseen(host(b, id).sessions[0]) }
+    until(mut b, 1006000, 1036000)
+    for id in ["cache", "desk"] { assert host(b, id).gone() }
+}

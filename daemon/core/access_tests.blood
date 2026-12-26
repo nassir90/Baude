@@ -327,6 +327,9 @@ test "what a restart waits for, and what this host is, are told only as far as s
         // (and nobody but who may restart it is told they may)
         has(told(mut h, 2, "{\"op\":\"restart_status\"}"), "\"may_restart\":false")
         has(told(mut h, 1, "{\"op\":\"restart\",\"do\":\"free\"}"), "\"restart\":{\"by\":\"head\",\"paused\":false,\"blockers\":[]}")
+        // (the list goes out as it's written, what the host is with it: nothing in it the wire has no place for, or no agent finds a chat)
+        let .Some(list) = daemon.js.parse(told(mut h, 1, "{\"op\":\"subscribe\"}")) else { assert false; return }
+        assert daemon.schema.misfit(list, daemon.schema.named("Sessions")) == .None
         has(told(mut h, 1, "{\"op\":\"restart\",\"do\":\"pause\"}"), "\"paused\":true")
         daemon.core.look(mut h)
         assert !h.stopped

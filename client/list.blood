@@ -239,6 +239,9 @@ pub fn machine(h: Host) -> str { if h.key == HERE && h.name != "" { h.name.clone
 /// The host answers: its chats can be opened, and started on.
 pub fn Host.there(h: Host) -> bool { h.link is .Joined }
 
+/// Its chats are shown as out of reach: not while it's only being reached again.
+pub fn Host.gone(h: Host) -> bool { !(h.link is .Joined) && !h.easing }
+
 fn ListState.off(s: ListState, host: str) -> bool { if s.notes.get_view_str(host) is .Some(n) { n.off } else { false } }
 
 /// What the island over the list and a New session say while the host picked isn't there; "" while it is.
@@ -249,6 +252,7 @@ pub fn host_in_the_way(hosts: Vec<Host>, s: ListState, key: str, name: str) -> s
         let called = host_label(h)
         if s.off(key) { return words.hosts.deactivated(called) }
         if s.notes.get_view_str(key) is .Some(n) { if n.stopping != "" { return n.stopping.clone() } }
+        if h.easing { return words.hosts.reconnecting() }
         return match h.link {
             .Joined => ""
             .Joining => words.hosts.looking(called)
@@ -287,7 +291,7 @@ pub fn host_list(hosts: Vec<Host>, s: ListState, with_chats: bool) -> Vec<HostCh
         let one = HostChoice { key: if h.key == HERE { "local" } else { h.key.clone() }, host: h.key.clone(), name: host_label(h), there: h.there() }
         if h.key == HERE { out.push(one); continue }
         let phone = if s.notes.get_view_str(h.key) is .Some(n) { n.phone } else { false }
-        if !phone && (h.there() || with_chats && !h.sessions.is_empty()) { rest.push(one) }
+        if !phone && (!h.gone() || with_chats && !h.sessions.is_empty()) { rest.push(one) }
     }
     rest.sort_by { a, b => a.name.lower().cmp(b.name.lower()).then(a.key.cmp(b.key)) }
     out.append_move(move rest)
@@ -445,6 +449,8 @@ struct Entry {
     host: u64
     at: u64
     away: bool
+    /// It's shown so: it isn't just being reached again.
+    gone: bool
     /// Its host isn't among those picked: it's listed only under an agent that is.
     out: bool
     archived: bool
@@ -502,7 +508,7 @@ fn sections(hosts: Vec<Host>, p: Prefs, s: ListState, now: f64, z: Zone) -> Vec<
                 let begun = !s.typed.trim().is_empty() || !c.title.trim().is_empty() || c.state is .Working || c.state is .Waiting
                 if !(s.host == h.key && s.chat == c.id && begun) { continue }
             }
-            all.push(Entry { host: n, at: k, away, out, archived: c.archived, time: if by is .Created { made_at(c) } else { last_used(c) } })
+            all.push(Entry { host: n, at: k, away, gone: h.gone(), out, archived: c.archived, time: if by is .Created { made_at(c) } else { last_used(c) } })
         }
     }
     all.sort_by { a, b => newest(a.time, b.time) }
@@ -790,7 +796,7 @@ fn tree_rows(mut out: Vec<Row>, hosts: Vec<Host>, t: Tree, group: str, s: ListSt
                 }
             }
             above.push(title)
-            r.dot = Dot.of(c, e.away)
+            r.dot = Dot.of(c, e.gone)
             if r.key == open { r.lit = if s.aside { .No } else { .Full } } else if s.panes.contains(r.key) { r.lit = .Faint }
             if c.bot is .Some(b) {
                 r.bot = true
@@ -799,9 +805,9 @@ fn tree_rows(mut out: Vec<Row>, hosts: Vec<Host>, t: Tree, group: str, s: ListSt
             }
             r.archived = c.archived
             r.unsaved = c.draft
-            r.asleep = c.account_disabled && !e.away
-            r.cloud = e.away && !s.off(r.host)
-            r.dim = e.away || r.asleep || c.bot_child_archive_at is .Some(_) || c.archived && group != "archived"
+            r.asleep = c.account_disabled && !e.gone
+            r.cloud = e.gone && !s.off(r.host)
+            r.dim = e.gone || r.asleep || c.bot_child_archive_at is .Some(_) || c.archived && group != "archived"
             r.held = !c.held.is_empty()
             r.picked = s.picks.picked.contains(r.key)
             r.cut = s.picks.cut.contains(r.key)
@@ -851,7 +857,7 @@ pub fn row_tip(hosts: Vec<Host>, p: Prefs, s: ListState, host: str, chat: str, n
                     seen = n.seen
                 }
                 out.push(if s.off(host) { words.sidebar.tip_on_deactivated(name) }
-                    else if !h.there() && seen > 0.0 { words.sidebar.tip_on_unreachable(name, time_ago(seen, now)) }
+                    else if h.gone() && seen > 0.0 { words.sidebar.tip_on_unreachable(name, time_ago(seen, now)) }
                     else { words.sidebar.tip_on(name) })
             }
             if !c.held.is_empty() { out.push(words.sidebar.tip_held(c.held.len())) }

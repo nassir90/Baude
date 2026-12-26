@@ -127,7 +127,8 @@ pub const SHELL: str = ""
 /// The shell says something unasked.
 pub fn App.shell_says(mut a: App, op: str, body: str) {
     // The connections made before are gone or silent: found out now, not when their time's up.
-    if op == "woke" || (op == "net" && body.contains("true")) { a.look_again() }
+    // (a phone's: at the tick that follows, which knows how long it was)
+    if op == "woke" && a.phone.here { a.woken = true } else if op == "woke" || (op == "net" && body.contains("true")) { a.look_again() }
     if op == "kept" { a.prefs_again(text_at(std.json.Cursor.new(body), "text")); return }
     if op == "update" { if UpdatePart.read(body).go { a.updates.wanted() } else { a.updates.coming_in(UpdatePart.read(body).part); return } }
     if op == "phone" { a.phone.told(body); a.reports.phone = true; a.reports.pid = a.phone.pid; return }

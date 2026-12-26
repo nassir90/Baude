@@ -93,7 +93,20 @@ pub fn beside(feed: str, file: str) -> str {
 /// `Waiting`: there's a newer one, and this network's paid for by what's sent: it's fetched once a person asks.
 pub enum UpdateFound { UpToDate, Waiting(Release), Ready(Release), Failed(str) }
 
-enum UpdateStage { Idle, Reading, Getting, Unpacking, Placing }
+@derive(std.Json)
+struct Companion {
+    @std.Json(rename: "do") pub does: str = "companion"
+    pub app: str
+    pub url: str
+    pub code: u64
+    pub size: u64
+    pub sha256: str
+}
+
+@derive(std.Json)
+struct CompanionReply { pub running: bool = false }
+
+enum UpdateStage { Idle, Reading, Getting, Unpacking, Together, Placing }
 
 pub struct Updates {
     /// The shell has updates, and has said what build this is.
@@ -114,6 +127,11 @@ pub struct Updates {
     pub mine: OwnBuild = OwnBuild {}
     pub found: UpdateFound = .UpToDate
     stage: UpdateStage = .Idle
+    // Signed companion requests. A running app waits for another tick.
+    companions: Vec<Companion> = []
+    waiting: Vec<Companion> = []
+    after: str = ""
+    warning: str = ""
     /// The one being fetched.
     coming: Release = Release {}
     /// A person asked for this look, so what's found is opened.
@@ -153,6 +171,9 @@ pub fn Updates.ready(u: Updates) -> Option<Release> { if u.found is .Ready(r) { 
 pub fn Updates.from(mut u: Updates, url: str, key: str) {
     let to = if may_fetch(url) { url.clone() } else { "" }
     if u.url == to && u.key == key { return }
+    u.companions = []
+    u.waiting = []
+    u.warning = ""
     u.url = to
     u.key = key.clone()
     u.found = .UpToDate
@@ -202,8 +223,12 @@ pub fn Updates.tick(mut u: Updates, now: u64, free: bool, auto: bool, follow: bo
     let out = UpdateNext {}
     if follow { out.ask.push("{\"do\":\"stamp\"}") } else { u.stamp = ""; u.rebuilt = false }
     if !u.on() || u.busy() { return out }
-    if auto && u.by_itself() && idle { if u.found is .Ready(r) { if r.code != u.tried { let code = r.code; u.tried = code; out.ask.push(u.place()); return out } } }
+    if auto && u.by_itself() && idle { if u.found is .Ready(r) { if r.code != u.tried { let code = r.code; u.tried = code; return u.together(true) } } }
     if now >= u.next { let next = u.look(now); for x in next.ask { out.ask.push(x.clone()) } }
+    else if u.waiting.len() > 0 {
+        while u.waiting.try_remove(0) is .Some(x) { u.companions.push(x) }
+        return u.together(false)
+    }
     out
 }
 
@@ -214,7 +239,43 @@ pub fn Updates.wanted(mut u: Updates) { u.asked = true; u.now() }
 pub fn Updates.now(mut u: Updates) { u.next = 0; u.looked = 0 }
 
 /// Restart & Update pressed.
-pub fn Updates.go(mut u: Updates) -> UpdateNext { if u.found is .Ready(_) && !u.busy() { UpdateNext { ask: [u.place()] } } else { UpdateNext {} } }
+pub fn Updates.go(mut u: Updates) -> UpdateNext { if u.found is .Ready(_) && !u.busy() { u.together(true) } else { UpdateNext {} } }
+
+fn Updates.beside_me(mut u: Updates, body: str, feed: str, placing: bool) {
+    if u.mine.app != "baude-blood" || u.installs { return }
+    let c = std.json.Cursor.new(body)
+    u.companions = []
+    u.waiting = []
+    u.warning = ""
+    for app in ["record-blood", "emission-blood", "multiplex-blood"] {
+        let have = size_at(c, app)
+        if have == 0 || (!placing && have >= u.mine.code) { continue }
+        let .Some(r) = newest_release(feed, app, u.mine.target) else { continue }
+        if r.code <= have { continue }
+        if !r.signed_by(app, u.mine.target, u.key) { u.warning = "$app: ${words.updates.other_key()}"; continue }
+        let url = beside(u.url, r.file)
+        if url == "" { u.warning = "$app: ${words.updates.cant_read()}"; continue }
+        u.companions.push(Companion { app: app.clone(), url, code: r.code, size: r.size, sha256: r.sha256.clone() })
+    }
+}
+
+fn Updates.together(mut u: Updates, place: bool) -> UpdateNext {
+    u.after = if place { u.place() } else { "" }
+    u.advance()
+}
+
+fn Updates.advance(mut u: Updates) -> UpdateNext {
+    let why = u.warning.clone()
+    u.warning = ""
+    if u.companions.len() > 0 {
+        u.stage = .Together
+        return UpdateNext { ask: [std.json.encode<Companion>(u.companions[0])], error: why }
+    }
+    if u.after != "" { u.stage = .Placing; return UpdateNext { ask: [u.after.clone()], error: why } }
+    let out = u.same()
+    out.error = why
+    out
+}
 
 fn Updates.place(mut u: Updates) -> str {
     u.stage = .Placing
@@ -255,8 +316,11 @@ pub fn Updates.told(mut u: Updates, did: str, body: str, error: str) -> UpdateNe
     if did == "feed" && u.stage is .Reading {
         // (not to be reached now: nothing's said of it, unless a person asked)
         if error != "" { return if u.asked { u.fail(words.updates.couldnt_update(error)) } else { u.stage = .Idle; UpdateNext {} } }
-        let .Some(r) = newest_release(text_at(c, "text"), u.mine.app, u.mine.target) else { return u.same() }
-        if r.code <= u.mine.code || (r.commit != "" && r.commit == u.mine.commit) { u.found = .UpToDate; return u.same() }
+        let feed = text_at(c, "text")
+        let .Some(r) = newest_release(feed, u.mine.app, u.mine.target) else { u.beside_me(body, feed, false); return u.together(false) }
+        let newer = r.code > u.mine.code && (r.commit == "" || r.commit != u.mine.commit)
+        u.beside_me(body, feed, newer)
+        if !newer { u.found = .UpToDate; return u.together(false) }
         if !r.signed_by(u.mine.app, u.mine.target, u.key) { return u.fail(words.updates.other_key()) }
         if u.found is .Waiting(have) { if have.code != r.code { u.found = .UpToDate } }
         if u.ready() is .Some(have) { if have.code >= r.code { return u.same() } }
@@ -292,6 +356,13 @@ pub fn Updates.told(mut u: Updates, did: str, body: str, error: str) -> UpdateNe
         u.failed = 0
         u.found = .Ready(r)
         return u.same()
+    }
+    if did == "companion" && u.stage is .Together {
+        if u.companions.try_remove(0) is .Some(x) {
+            if error != "" { u.warning = words.updates.couldnt_update(x.app) }
+            else if try { std.json.decode<CompanionReply>(body)?.running } catch { _ => false } { u.waiting.push(x) }
+        }
+        return u.advance()
     }
     if did == "place" && u.stage is .Placing {
         u.stage = .Idle

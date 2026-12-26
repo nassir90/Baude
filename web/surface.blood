@@ -2,6 +2,8 @@
 namespace web
 
 struct State {
+    bench: views.chat.Butter = views.chat.Butter {}
+    bench_passes: u32 = 0
     model: views.Model
     surface: ui.web.Surface<views.Msg>
     dump: str = ""
@@ -34,11 +36,13 @@ pub fn step_surface(handle: u64, now_ns: u64, kind0: u32, mods0: u32, a0: i32, b
     let (kind, mods, a, b) = (kind0, mods0, a0, b0)
     // (a stroke of a finger's that takes a page along is that page's alone)
     if s.model.strokes(ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }, mut s.surface.win) { kind = 0; mods = 0; a = 0; b = 0 }
+    s.bench_passes = 1
     let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, views.draw, views.on)
     // (again at once while what it showed moved something, as the desktop's `paint`: nothing half done is seen)
     for _ in 0..3 {
         if !views.after(mut s.model, views.FIRST, mut s.surface.win, now_ns) { break }
         s.surface.win.invalidate()
+        s.bench_passes += 1
         h = s.surface.step_with(mut s.model, now_ns, 0, 0, 0, 0, views.draw, views.on)
     }
     ui.web.write_header(h, mut header)
@@ -75,6 +79,10 @@ pub fn edit_surface(
 pub fn tell(handle: u64, what: u32, split: u32, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    if what == 110 {
+        s.bench = views.chat.Butter { profile: std.text.from_utf8_lossy(data) }
+        return true
+    }
     if what == 10 {
         let op = std.text.from_utf8_lossy(data[0u64..split.to_u64()])
         let c = std.json.Cursor.new(data[split.to_u64()..data.len()])
@@ -139,7 +147,27 @@ pub fn shape(handle: u64) -> u32 {
     match s.model.kit.pointer(s.surface.win) { .Default => 0, .Pointer => 1, .Text => 2, .ResizeEW => 3, .ResizeNS => 4 }
 }
 
-/// For the tests: how long the line of JSON is that says what the frame shows (views/dump.blood), and that line.
+/// Advance before drawing, sample the completed layout afterwards.
+@export("app_butter")
+pub fn butter(handle: u64, now: u64, after: bool, scale: f32, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    if !after {
+        if s.bench.advance(mut s.model, now) {
+            let _ = views.ready(mut s.model, views.FIRST, now)
+            s.surface.win.invalidate()
+        }
+        return 0
+    }
+    s.bench.sample(s.model, now, scale, s.bench_passes)
+    let size = s.bench.csv.len
+    if size != 0 && out.len() >= size {
+        for i in 0..size { out[i] = s.bench.csv.byte(i) }
+        s.bench = views.chat.Butter {}
+    }
+    size.to_u32()
+}
+
 @export("app_dump")
 pub fn dump(handle: u64, n: u32, now_ms: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }

@@ -155,7 +155,9 @@ fn a_second_launch_goes_to_the_first(home: &std::path::Path, emission: &std::pat
             std::thread::sleep(Duration::from_millis(100));
         }
     };
-    let mut first = common::Running(launch("/one").spawn().unwrap());
+    // (what it says goes beside what the Bot's says, as its host keeps that)
+    let said = home.join("data/baude/emission/launched.log");
+    let mut first = common::Running(launch("/one").stderr(std::fs::File::create(said).unwrap()).spawn().unwrap());
     opened("/one");
     let second = launch("/two").output().unwrap();
     println!("a second launch: {:?} {}", second.status, String::from_utf8_lossy(&second.stdout).trim());
@@ -169,6 +171,14 @@ fn a_second_launch_goes_to_the_first(home: &std::path::Path, emission: &std::pat
         assert!(Instant::now() < end, "Emission didn't go as Baude was quit");
         std::thread::sleep(Duration::from_millis(100));
     }
+}
+
+/// What each Emission said, by its log.
+fn said_by_emission(home: &std::path::Path) -> Vec<(PathBuf, String)> {
+    let logs = std::fs::read_dir(home.join("data/baude/emission")).into_iter().flatten().flatten().map(|entry| entry.path());
+    logs.filter(|path| path.extension().is_some_and(|x| x == "log"))
+        .map(|path| (path.clone(), std::fs::read_to_string(&path).unwrap_or_default()))
+        .collect()
 }
 
 #[test]
@@ -227,6 +237,17 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
             tool(client, json!({"op": "navigate", "url": format!("{site}/second")})).await;
             frame(&watch, &mut said, "the second page", |f| like(middle(&f.jpeg).0, BLUE)).await;
 
+            // (two more tabs, and back to it: each opens its own page)
+            let mut tabs = Vec::new();
+            for _ in 0..2 {
+                tabs.push(tool(client, json!({"op": "new_tab", "url": site})).await["tab"].clone());
+            }
+            frame(&watch, &mut said, "a third tab", |f| like(middle(&f.jpeg).0, GREEN)).await;
+            for tab in tabs {
+                tool(client, json!({"op": "close_tab", "tab": tab})).await;
+            }
+            frame(&watch, &mut said, "the second page again", |f| like(middle(&f.jpeg).0, BLUE)).await;
+
             // (shown larger: the frames asked for at that size)
             watch.resize((1000, 900));
             let larger = frame(&watch, &mut said, "the second page, larger", |f| f.w > 640 || f.h > 480).await;
@@ -245,11 +266,7 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
     }));
     drop(runtime);
     if ran.is_err() {
-        for entry in std::fs::read_dir(home.join("data/baude/emission")).into_iter().flatten().flatten() {
-            if entry.path().extension().is_some_and(|x| x == "log") {
-                println!("{}:\n{}", entry.path().display(), std::fs::read_to_string(entry.path()).unwrap_or_default());
-            }
-        }
+        said_by_emission(home).iter().for_each(|(path, log)| println!("{}:\n{log}", path.display()));
     }
     let left = std::panic::catch_unwind(|| gone(&profiles::bot_profile_id(BOT)));
     if let Err(why) = ran {
@@ -258,4 +275,17 @@ fn a_bots_page_is_seen_through_its_host_and_driven() {
     left.unwrap();
     #[cfg(windows)]
     a_second_launch_goes_to_the_first(home, &emission, &site, &_asked);
+    // (a window answers what it's sent while a page is made in it)
+    let logs = said_by_emission(home);
+    assert!(!logs.is_empty());
+    let mut refused = 0;
+    for (path, log) in &logs {
+        let times = log.lines().filter(|line| line.contains("already borrowed")).count();
+        println!("{}: kept from what its window was sent {times} times", path.file_name().unwrap().display());
+        if times > 0 {
+            println!("{log}");
+        }
+        refused += times;
+    }
+    assert_eq!(refused, 0, "Emission's windows answer while a page is made");
 }

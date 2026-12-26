@@ -3,7 +3,7 @@ import os, pathlib, sys, subprocess, time, json
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 OUT = ROOT / ".tmp/butterbench"
 PROFILES = "slow steady fast varying fling wheel".split()
-KINDS = "text pictures media mixed".split()
+KINDS = "list text pictures media mixed".split()
 
 def profiles():
     return os.environ.get("PROFILES", " ".join(PROFILES)).split()
@@ -36,6 +36,51 @@ def finish(path, csv):
     with path.with_suffix(".load").open("a") as out:
         subprocess.run(["uptime"], stdout=out)
 
+def evenness(path):
+    """Row travel at each refresh, including intervening holds. Wheel pulses are intentional."""
+    import statistics as stats
+    frames = []
+    for line in path.read_text().splitlines():
+        p = line.split(",")
+        if p[0] == "F":
+            frames.append((float(p[1]), float(p[3]), {}))
+        if p[0] == "R":
+            frames[-1][2][p[2]] = float(p[3])
+    if len(frames) < 10:
+        return " no trace"
+    period = 16 if path.stem.startswith("mac-") else 1000/60
+    if path.stem.startswith("phone-"):
+        import re
+        display = path.with_suffix(".display")
+        rate = re.search(r"renderFrameRate ([0-9.]+)",display.read_text()) if display.exists() else None
+        period = 1000/float(rate[1]) if rate and float(rate[1]) > 0 else stats.median(
+            b[0]-a[0] for a,b in zip(frames,frames[1:]))
+    steps, misses = [], 0
+    for (a,x,old),(b,y,new) in zip(frames,frames[1:]):
+        common = old.keys() & new.keys()
+        if not common:
+            continue
+        moved = stats.median(old[k]-new[k] for k in common)
+        skipped = max(0, round((b-a)/period)-1)
+        misses += skipped
+        if path.stem.endswith("-wheel"):
+            if x != y or moved:
+                steps.append((moved, y-x))
+        else:
+            steps.extend([(0.,0.)]*skipped)
+            steps.append((moved, y-x))
+    if not path.stem.endswith("-wheel"):
+        # The profile reverses direction. Keep the two smooth parts separate.
+        steps = [(steps[i][0],stats.mean(x for x,_ in steps[i-3:i+4]))
+                 for i in range(3,len(steps)-3)
+                 if not (min(y for _,y in steps[i-3:i+4])<0<max(y for _,y in steps[i-3:i+4]))]
+    travel = sum(abs(y) for _,y in steps)
+    if not travel:
+        return " no motion"
+    err = sum(abs(x-y) for x,y in steps)
+    return f" jitter {err/len(steps):.2f}px {100*err/travel:.1f}% missed {misses}"
+
+
 def details(path):
     import re
     rows = [dict((k,int(v)) for k,v in re.findall(r"(\w+)=(\d+)", line))
@@ -64,7 +109,7 @@ def details(path):
         value = re.search(r"TOTAL PSS:\s*([0-9,]+)", memory.read_text())
         if value:
             note += f" PSS {int(value[1].replace(',',''))/1024:.1f}MiB"
-    return extra,note
+    return extra,note+evenness(path)
 
 def table(paths):
     import re
@@ -83,6 +128,11 @@ def table(paths):
         loads = [float(n) for n in re.findall(r"load averages?:\s*([0-9.]+)", path.with_suffix(".load").read_text())]
         load = max(loads) if len(loads)==2 else float("inf")
         verdict = "busy" if load > 15 else "fail" if result.returncode else "pass"
+        if verdict == "pass" and "-list-" in path.stem:
+            changes = len(set(re.findall(r"^# listing=(\d+)", path.read_text(), re.M))) - 1
+            note += f" listings changed {changes} times"
+            if changes < 1:
+                verdict = "no host update"
         if verdict == "pass" and path.stem == "phone-pictures-fling" and s["over_25ms"]:
             verdict = "over 25ms"
         if verdict != "busy" and path.stem.split("-")[1] in ("media","mixed"):
@@ -104,6 +154,26 @@ def table(paths):
             print(f"{name:32} p95 median {median(times):5.1f} ms from {len(times)}/{len(rounds())} quiet rounds")
     return failed
 
+def playing(rig, kind, profile):
+    """Update a real listing during the pass without moving its row to a new group."""
+    if kind != "list":
+        return profile, None
+    import threading, contextlib, concurrent.futures
+    result = concurrent.futures.Future()
+    def change():
+        try:
+            update()
+            result.set_result(True)
+        except Exception as e:
+            result.set_exception(e)
+    def update():
+        with contextlib.closing(rig.host()) as host:
+            host.ask("rename", session=rig.ids["light-0"], title="Signal " + profile)
+            host.ask("seen", session=rig.ids["light-1"], upto=10**9)
+    timer = threading.Timer(1.7, change)
+    timer.start()
+    return "list-"+profile, result
+
 def other(app):
     sys.path.insert(0,str(ROOT/"test"))
     from person import Desktop, Web, rigs
@@ -114,13 +184,18 @@ def other(app):
         for kind in kinds():
             name = f"{app}-{kind}"
             with (Desktop(rig,name=name) if app=="mac" else Web(rig,name=name)) as p:
-                p.go("Harbour "+kind)
-                if kind != "text":
+                if kind == "list":
+                    p.see("Juniper", 30)
+                    time.sleep(2)
+                else:
+                    p.go("Harbour "+kind)
+                if kind not in ("text","list"):
                     p.press("Show more")
                     time.sleep(.8)
                     p.shot(f"butter-{app}-{kind}.png")
                 for lap,profile in trials():
                     path = start(app,kind,profile,lap)
+                    profile, update = playing(rig,kind,profile)
                     if app=="web":
                         csv = p.js(f"bloodButter({json.dumps(profile)})")
                     else:
@@ -139,6 +214,7 @@ def other(app):
                                 break
                             time.sleep(.25)
                         csv = "kind,t_ms," + csv.partition("\n\n")[0]
+                    if update: update.result(timeout=10)
                     finish(path,csv)
     finally:
         if rig.d:

@@ -1,0 +1,31 @@
+/// ButterBench on the actual home list and the desktop's left bar.
+namespace views.sidebar
+
+pub fn bench_ready(s: views.Model) -> bool {
+    let seat = s.seats[s.seat(views.At {})].sidebar
+    seat.rows.len() > 0 && seat.at.h > 0.0
+}
+
+pub fn bench_move(s: views.Model, mut w: ui.Scene<views.Msg>, y: f32, ns: u64) {
+    let seat = s.seats[s.seat(views.At {})].sidebar
+    let most = std.num.max<f32>(seat.tops[seat.rows.len()] + BELOW - seat.at.h, 0.0)
+    // Leave room for the return stroke at the top, even on an exact final tick.
+    let _ = w.eph.scroll_by(list_id(), 80.0 + y - w.scroll_of(list_id()), most, ns)
+}
+
+pub fn bench_rows(s: views.Model, w: ui.Scene<views.Msg>, mut lines: Vec<str>, t: f64, dt: f64, input: f32, scale: f32, layout: u64, paint: u64) {
+    let seat = s.seats[s.seat(views.At {})].sidebar
+    let n = seat.rows.len()
+    let h = seat.at.h
+    let top = w.scroll_of(list_id())
+    lines.push("# listing=${s.app.listings}\n")
+    lines.push("F,${t},${dt},${input * scale},${top * scale},${(seat.tops[n] + BELOW) * scale},${h * scale},0/${n},${layout.to_f64() / 1000000.0},${paint.to_f64() / 1000000.0}\n")
+    let i = row_at(seat.tops, top)
+    while i < n && seat.tops[i] < top + h {
+        let id = list_id().child_bytes(std.bytes.of_str(seat.rows[i].key).view_of())
+        if w.rect_of(id) is .Some(r) {
+            lines.push("R,${t},${id.bits},${r.y * scale},${r.h * scale}\n")
+        }
+        i += 1
+    }
+}

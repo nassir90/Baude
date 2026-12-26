@@ -42,3 +42,12 @@ test "large gallery crops leave the render thread and keep a separate cache key"
     assert p.made[0].key == "plate@1.0x1.0c"
     assert p.made[0].window == 7
 }
+
+test "small bot portraits also go to the background decoder" {
+    let p = Pictures { background: true, scale: 1.0 }
+    p.put("bot:workshop/beacon", [10, 20, 30])
+    p.sizes.insert("bot:workshop/beacon", ui.Size { w: 256.0, h: 256.0 })
+    p.want("24|24|false|bot:workshop/beacon", 7)
+    assert !p.make()
+    assert p.decoding is .Some(_)
+}

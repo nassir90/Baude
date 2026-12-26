@@ -947,6 +947,22 @@ void app_begin(void) {
 
 // ---- What Blood calls ----
 
+// Offscreen ButterBench has no display link. Use a monotonic deadline
+// rather than a coalesced millisecond sleep between test frames.
+void native_bench_wait(uint64_t ns) {
+    static dispatch_source_t timer;
+    static dispatch_semaphore_t ready;
+    if (!timer) {
+        ready = dispatch_semaphore_create(0);
+        timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, DISPATCH_TIMER_STRICT,
+                                       dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0));
+        dispatch_source_set_event_handler(timer, ^{ dispatch_semaphore_signal(ready); });
+        dispatch_resume(timer);
+    }
+    dispatch_source_set_timer(timer, dispatch_time(DISPATCH_TIME_NOW, ns), DISPATCH_TIME_FOREVER, 0);
+    dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
+}
+
 // Before the loop waits: how long it may, and whether nothing's moving, so it can really be that long.
 void native_sleep(uint64_t ms, uint32_t still) {
     g_sleep_ms = ms;

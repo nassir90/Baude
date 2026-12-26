@@ -1,0 +1,13 @@
+namespace kit.page
+
+test "touch scroll keeps subpixel travel to the renderer" {
+    assert row_origin(0.125, true) == -0.125
+    assert row_origin(0.375, true) == -0.375
+    assert row_origin(0.375, false) == -0.5
+    let previous: f32 = 0.0
+    for i in 1..61 {
+        let y = std.f32.round(-row_origin(i.to_f32() * (1000.0 / 120.0) / 3.15, true) * 3.15)
+        assert y - previous == 8.0 || y - previous == 9.0
+        previous = y
+    }
+}

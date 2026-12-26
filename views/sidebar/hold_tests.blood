@@ -50,3 +50,19 @@ test "frames are let go of once no press can be on them" {
     for n in 0..200 { showed(mut h, 60001 + n, n.to_f32() + 1.0, 0.0) }
     assert h.shown.len() == KEPT && h.lays.len() == 0
 }
+
+test "host listing waits through the glide but a local change can take effect immediately" {
+    let s = views.Model.new(7, false)
+    s.app.now = 700
+    s.step_ms = 700
+    s.seats[0].sidebar.rows = two("a", "b")
+    s.seats[0].sidebar.made.listings = 3
+    s.seats[0].sidebar.rolling = 860
+    s.app.listings = 4
+    assert made_now(s, views.At {}).listings == 3
+    s.step_ms = 860
+    assert made_now(s, views.At {}).listings == 4
+    s.seats[0].sidebar.rolling = 1020
+    loosen(mut s, 0)
+    assert made_now(s, views.At {}).listings == 4
+}

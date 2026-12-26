@@ -423,6 +423,8 @@ def motion(p):
     if GOING is None or not os.environ.get("BAUDE_BUTTER"):
         raise Wrong("motion needs its own emulator and BAUDE_BUTTER=1")
     from motion.run import probe
+    sign_in(p)
+    probe(p, SDK, "blood", home=True)
     p.go("Harbour text")
     probe(p, SDK, "blood")
     if os.environ.get("MOTION_KOTLIN"):
@@ -431,8 +433,10 @@ def motion(p):
             raise Wrong(result.stderr)
         k = Phone(p.rig, p.serial, sign_in=False)
         with kotlin_host(k):
+            probe(k, SDK, "kotlin", home=True)
             k.sh("input tap 353 810; sleep .4; input text Harbour%stext; sleep .4; input keyevent BACK")
-            k.press(k.until(lambda f: next((c for c in f.lines if tidy(c.text) == "Harbour text" and c.rect.cy*k.dp > 950), None), "Harbour text result"))
+            hit = k.until(lambda f: next((c for c in f.lines if tidy(c.text) == "Harbour text" and c.rect.cy*k.dp > 950), None), "Harbour text result")
+            k.press((hit.rect.cx, hit.rect.cy))
             k.see("Harbour study")
             probe(k, SDK, "kotlin")
 
@@ -442,8 +446,12 @@ def butterbench(p):
     import butterbench as b
     sign_in(p)
     for kind in b.kinds():
-        p.go("Harbour "+kind)
-        if kind != "text":
+        if kind == "list":
+            p.see("Juniper",30)
+            time.sleep(2)
+        else:
+            p.go("Harbour "+kind)
+        if kind not in ("text","list"):
             p.press("Show more")
             time.sleep(.8)
             p.shot(f"butter-open-{kind}.png")
@@ -451,6 +459,7 @@ def butterbench(p):
             path = b.start("phone", kind, profile, lap)
             p.sh("run-as baude.blood rm -f files/butterbench.csv")
             since = p.sh("date +%s.%3N").strip()
+            profile, update = b.playing(p.rig,kind,profile)
             p.sh(f"am start -W -n baude.blood/.MainActivity --es butterbench {profile}")
             end = time.time() + 30
             time.sleep(1)
@@ -463,6 +472,7 @@ def butterbench(p):
                 if time.time() >= end:
                     raise Wrong("No CSV. Build with BUTTERBENCH=1 sh android/build.sh")
             csv = p.sh("run-as baude.blood cat files/butterbench.csv")
+            if update: update.result(timeout=10)
             b.finish(path, csv)
             path.with_suffix(".players").write_text(p.sh(f"logcat -d -T {since} -b main -s ButterBench:I"))
             path.with_suffix(".memory").write_text(p.sh("dumpsys meminfo baude.blood"))

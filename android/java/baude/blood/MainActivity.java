@@ -126,7 +126,7 @@ public final class MainActivity extends Activity {
         setIntent(with);
         if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
             String bench = with.getStringExtra("butterbench");
-            if (bench != null && bench.matches("slow|steady|fast|fling|varying|wheel"))
+            if (bench != null && bench.matches("(list-)?(slow|steady|fast|fling|varying|wheel)"))
                 wire.tell(110, "", bench.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         }
         opened(with);

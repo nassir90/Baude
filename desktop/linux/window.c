@@ -179,6 +179,11 @@ void app_look(uint32_t window, const char *key, const J *d) {
 }
 
 // Before the loop waits: how long it may, and whether nothing's moving.
+void native_bench_wait(uint64_t ns) {
+    struct timespec delay = { .tv_sec = ns / 1000000000, .tv_nsec = ns % 1000000000 };
+    while (nanosleep(&delay, &delay) && errno == EINTR) {}
+}
+
 void native_sleep(uint64_t wait, uint32_t still) {
     atomic_fetch_add(&g_turns, 1);
     static bool was;

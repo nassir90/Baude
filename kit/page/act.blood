@@ -565,11 +565,17 @@ fn Page.thumb(p: Page) -> (f32, f32) {
     (y, long)
 }
 
+// A half point on a 3.15x phone is 1.575 pixels. Let the renderer place
+// glyphs on device pixels without rounding the entire page first.
+fn row_origin(into: f32, touch: bool) -> f32 {
+    if touch { -into } else { std.f32.round(-into * 2.0) / 2.0 }
+}
+
 /// Draws the rows in sight, filling the room it's in. `row` draws one, in a box as wide as the page and as tall as the row:
 /// its frame, then `page.part` for each of its proses, then what's over them. `send` makes the caller's message of an act.
 pub fn Page.draw<Msg>(p: Page, mut v: ui.View<Msg>, key: str, l: look.Look, send: |Act| -> Msg, row: |mut ui.View<Msg>, u64| -> ()) {
     v.stack(key, ui.Box.fill()) { mut v =>
-        let top = std.f32.round(-p.into * 2.0) / 2.0
+        let top = row_origin(p.into, l.touch)
         let end = p.top
         let y = top
         while end < p.rows.len() && y < p.h { y += p.rows[end].h; end += 1 }

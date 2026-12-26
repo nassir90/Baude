@@ -566,7 +566,7 @@ globalThis.bloodButter = profile => new Promise((resolve, reject) => {
   const { e, handle } = app
   const ns = ms => BigInt(Math.round(ms * 1e6))
   const began = performance.now()
-  if (!/^(slow|steady|fast|varying|fling|wheel)$/.test(profile)) return reject(new Error('Unknown profile'))
+  if (!/^(list-)?(slow|steady|fast|varying|fling|wheel)$/.test(profile)) return reject(new Error('Unknown profile'))
   if (butterMedia) return reject(new Error("ButterBench already running"))
   butterMedia = { film: 0, gif: 0, stopped: 0 }
   tell(110, '', profile)

@@ -137,6 +137,24 @@ fn pointed(s: views.Model, at: views.At) -> str {
 /// The same for rows on a card.
 fn Inks.on_paper(l: look.Look) -> Inks { let fg = l.c.window_fg_color; Inks { lit: kit.solid(l, fg, 0.12), faint: kit.solid(l, fg, 0.06), dim_line: kit.solid(l, fg, 0.19), ..Inks.of(l) } }
 
+/// Measure a title once when it enters the buffer. A new list or text scale resets it.
+fn widths(mut s: views.Model, i: u64) {
+    if !s.side.ruler.known() { return }
+    let from = row_at(s.seats[i].sidebar.tops, s.seats[i].sidebar.drawn - OVER)
+    let to = std.num.min<u64>(s.seats[i].sidebar.widths.len(), row_at(s.seats[i].sidebar.tops, s.seats[i].sidebar.drawn + std.num.max<f32>(s.seats[i].sidebar.at.h, 200.0) + OVER) + 1)
+    for k in from..to {
+        if s.seats[i].sidebar.widths[k] >= 0.0 { continue }
+        let r = s.seats[i].sidebar.rows[k]
+        if r.kind is .Group {
+            s.seats[i].sidebar.widths[k] = s.side.wide(r.title, kit.TEXT * 0.85, look.SANS_BOLD)
+            continue
+        }
+        if !is_row(r) { continue }
+        let wide = s.side.wide(r.title.replace("\n", " "), kit.TEXT, if r.kind is .Bot { look.SANS_SEMIBOLD } else { look.SANS })
+        s.seats[i].sidebar.widths[k] = wide
+    }
+}
+
 /// The list, `room` tall. `rows` and `tops` go together.
 fn list(s: views.Model, at: views.At, rows: Vec<client.Row>, tops: Vec<f32>, slips: Vec<Option<Slip>>, room: ui.Size, mut v: ui.View<views.Msg>) {
     let seat = s.seats[s.seat(at)].sidebar
@@ -161,7 +179,12 @@ fn list(s: views.Model, at: views.At, rows: Vec<client.Row>, tops: Vec<f32>, sli
                 }
             } }
             match r.kind {
-                .Group => heading(s, at, r, i == 0 || !rows.view_of()[0..i].any(|x| x.kind is .Group), room.w, ink, mut v)
+                .Group => {
+                    // tops_of has already accounted for the first heading's shorter gap.
+                    let first = tops[i + 1] - tops[i] - clear < row_h(l, r, false) - HEAD_TOP / 2.0
+                    let cached = if i < seat.widths.len() && seat.rows[i].title == r.title && seat.rows[i].kind is .Group && l.text == seat.made.text { seat.widths[i] } else { -1.0 }
+                    heading(s, at, r, first, cached, room.w, ink, mut v)
+                }
                 .More => more(s, at, r, ink, mut v)
                 _ => chat(s, at, rows, i, room.w, if slip is .Some(q) { Inks.on_paper(s.on_card(.Some(q.card))) } else { ink }, set, slip, mut v)
             }
@@ -181,7 +204,7 @@ pub fn fold_action(mut v: ui.View<views.Msg>, folded: bool, name: str, move acti
 }
 
 /// A group's name, what folds it when it's pointed at, and its + at the end.
-fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, w: f32, ink: Inks, mut v: ui.View<views.Msg>) {
+fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, cached: f32, w: f32, ink: Inks, mut v: ui.View<views.Msg>) {
     let l = s.side
     let h = row_h(l, r, first)
     let top = SPACE + if first { 0.0 } else { HEAD_TOP }
@@ -195,7 +218,7 @@ fn heading(s: views.Model, at: views.At, r: client.Row, first: bool, w: f32, ink
             let adds = starts(s, r)
             let plus: f32 = if adds { side + 6.0 } else { 0.0 }
             let room = w - MARGIN * 2.0 - PAD * 2.0 - 4.0 - side - plus - 6.0
-            let name = kit.cut(l, mut v, r.title, size, room, face)
+            let name = if !own && cached >= 0.0 && cached <= room { r.title.clone() } else { kit.cut(l, mut v, r.title, size, room, face) }
             kit.text(l, mut v, "name", name, size, if r.current { if l.skin.glass is .Some(_) { look.readable(l.c.accent_color, l.c.frame, l.c.window_fg_color) } else { l.c.accent_color } } else { l.ink_of(.Folder, kit.solid(l, l.c.window_fg_color, 0.6)) }, face)
             if r.tip != "" { kit.tip(l, s.kit, mut v, r.tip) }
             // Shown while the heading's pointed at; always where it's folded, or there's no pointer.
@@ -317,14 +340,15 @@ fn chat(s: views.Model, at: views.At, rows: Vec<client.Row>, i: u64, w: f32, ink
             if called { room -= icon + gap }
             if r.asleep { room -= icon + gap }
             if !(r.dot is .None) { room -= icon + gap }
-            let tag = l.width(mut v, words.sidebar.held(), 9.0) + 10.0
+            let tag = if r.held { l.width(mut v, words.sidebar.held(), 9.0) + 10.0 } else { 0.0 }
             if r.held { room -= tag + gap }
             let there = s.present(r.host, r.chat)
             let faces: f32 = if bot { 20.0 } else { 16.0 }
             if there.len() > 0 { room -= kit.people_wide(there.len(), faces, FACES) + gap }
             // (what Meta points out: its name in the accent till the next thing said to it)
             let color = if r.chat != "" && s.app.meta.marked.contains(client.chat_key(r.host, r.chat)) { l.c.accent_color } else if r.dim { if r.asleep && r.depth > 0 { kit.dim(l, 0.35) } else { ink.dim } } else if r.depth > 0 { look.mix(l.c.frame, said, 0.85) } else { said }
-            title(l, r, room, body, color, if bot { look.SANS_SEMIBOLD } else { look.SANS }, ground, over, plain && !worn && (if slip is .Some(q) { l.skin.papers.uneven(q.card) } else { graded(l, .Side) }), mut v)
+            let cached = if i < seat.widths.len() && i < seat.rows.len() && seat.rows[i].title == r.title && seat.rows[i].kind == r.kind && l.text == seat.made.text { seat.widths[i] } else { -1.0 }
+            title(l, r, cached, room, body, color, if bot { look.SANS_SEMIBOLD } else { look.SANS }, ground, over, plain && !worn && (if slip is .Some(q) { l.skin.papers.uneven(q.card) } else { graded(l, .Side) }), mut v)
             if r.cloud { kit.icon(l, mut v, "cloud", .NoConnection, 16.0, ink.dim); kit.tip(l, s.kit, mut v, words.sidebar.no_connection()) }
             if called { kit.icon(l, mut v, "voice", .AudioVolumeHigh, 16.0, l.c.accent_bg_color); kit.tip(l, s.kit, mut v, words.voice.on_here_tip()) }
             if r.held {
@@ -396,10 +420,10 @@ fn working(s: views.Model, at: views.At) -> ui.Color { kit.solid(s.side, s.side.
 fn graded(l: look.Look, p: look.Part) -> bool { if l.worn(p) is .Some(d) { (d.rest.layers ?? []).len() > 0 } else { false } }
 
 /// `uneven`: on a ground of more colours than one. One line in the room it has: faded out where it's cut, never "…", and what was searched for shaded in it.
-fn title(l: look.Look, r: client.Row, room: f32, size: f32, color: ui.Color, face: u8, ground: ui.Color, over: ui.Color, uneven: bool, mut v: ui.View<views.Msg>) {
+fn title(l: look.Look, r: client.Row, cached: f32, room: f32, size: f32, color: ui.Color, face: u8, ground: ui.Color, over: ui.Color, uneven: bool, mut v: ui.View<views.Msg>) {
     let words = r.title.replace("\n", " ")
     let room = std.num.max<f32>(room, 8.0)
-    let wide = l.width(mut v, words, size, face)
+    let wide = if cached >= 0.0 { cached } else { l.width(mut v, words, size, face) }
     let h = l.line(size)
     let clip = v.style(ui.Style { clip_children: true })
     let far = from_right(words)

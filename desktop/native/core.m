@@ -632,6 +632,7 @@ void native_ask(uint32_t asked, uint32_t what, const uint8_t *k, size_t kn, cons
     @autoreleasepool {
         NSString *key = text_of(k, kn);
         uint32_t window = asked ? asked : app_front();
+        if (what == DO_PORTRAIT) return portrait(window, [NSData dataWithBytes:p length:n]);
         if (what == DO_SEND) return link_send(key, p, n);
         if (what == DO_OPEN) return link_open(key, text_of(p, n));
         if (what == DO_CLOSE) return link_close(key, n > 0);

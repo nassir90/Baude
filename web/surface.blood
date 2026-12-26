@@ -153,13 +153,13 @@ pub fn butter(handle: u64, now: u64, after: bool, scale: f32, mut out: [u8]) -> 
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0 }
     defer { std.hot.box_put<State>(handle, move s) }
     if !after {
-        if s.bench.advance(mut s.model, now) {
+        if s.bench.advance(mut s.model, mut s.surface.win, now) {
             let _ = views.ready(mut s.model, views.FIRST, now)
             s.surface.win.invalidate()
         }
         return 0
     }
-    s.bench.sample(s.model, now, scale, s.bench_passes)
+    s.bench.sample(s.model, s.surface.win, now, scale, s.bench_passes)
     let size = s.bench.csv.len
     if size != 0 && out.len() >= size {
         for i in 0..size { out[i] = s.bench.csv.byte(i) }

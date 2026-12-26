@@ -652,6 +652,17 @@ def write(root, small=False, crowd=False):
     for i in range(84):
         r = random.Random(i)
         chat(f"rest-{i}", titles[i % 12] + (f", part {i // 12 + 1}" if i >= 12 else ""), FOLDERS[r.randrange(10)], D * 0.4 + i * 0.35 * D, lambda c: plain(c, r.randint(1, 14)), unseen=i in (3, 17, 40), model=["claude-opus-5-6", "claude-sonnet-5-5", "claude-haiku-4-5"][i % 3])
+    if os.environ.get("BAUDE_BUTTER"):
+        for i in range(260):
+            chat(f"light-{i}", f"{titles[i%12]}, watch {i+1}", f"station-{i%31+1}", (1+i*.12)*H,
+                 lambda c: plain(c, 1), attic=i%4==3, unseen=i%5==1,
+                 group=f"Watch {i%9+1}" if i%3==0 else None)
+        for i in range(6):
+            name = f"Beacon {i+1}"
+            sid = chat(f"beacon-{i}", name, "clock", (2+i)*H, lambda c: plain(c, 1), bot=name, unseen=i%2==0)
+            folder = server / "bots" / sid
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder/"picture").write_bytes(png(256,256,(50+i*30,110,140),(140,180,80),16))
     if crowd:
         chat("fifty", "Fifty megabytes of it", "atlas", 0.35 * D, fifty)
         chat("messages", "Five thousand messages", "atlas", 0.36 * D, messages)

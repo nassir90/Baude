@@ -38,14 +38,16 @@ priv fn position(name: str, t: f32) -> Option<f32> {
     .Some(speed * (down - up))
 }
 
-pub fn Butter.advance(mut b: Butter, mut s: views.Model, ns: u64) -> bool {
+pub fn Butter.advance(mut b: Butter, mut s: views.Model, mut w: ui.Scene<views.Msg>, ns: u64) -> bool {
     if b.profile == "" || s.seats.len() == 0 { return false }
     let i = s.seat(views.At { pane: 1 })
-    if !s.seats[i].chat.on || s.seats[i].chat.page.rows.len() == 0 { return false }
+    let list = b.profile.starts_with("list-")
+    if list { if !views.sidebar.bench_ready(s) { return false } }
+    else if !s.seats[i].chat.on || s.seats[i].chat.page.rows.len() == 0 { return false }
     if b.ready == 0 { b.ready = ns + 300000000 }
     if ns < b.ready { return true }
     if b.start == 0 { b.start = ns }
-    let .Some(x) = position(b.profile, (ns - b.start).to_f32() / 1000000000.0) else {
+    let .Some(x) = position(if list { b.profile[5..b.profile.len] } else { b.profile }, (ns - b.start).to_f32() / 1000000000.0) else {
         let out = std.text.Builder.new()
         out.push_str("kind,t_ms,dt_ms,input_px,value,upper,page,start/total,layout_ms,paint_ms\n")
         for line in b.lines { out.push_str(line) }
@@ -53,19 +55,28 @@ pub fn Butter.advance(mut b: Butter, mut s: views.Model, ns: u64) -> bool {
         b.profile = ""
         return false
     }
-    s.seats[i].chat.page.scroll(x - b.input)
-    b.input = x
+    if list {
+        b.input = -x
+        views.sidebar.bench_move(s, mut w, b.input, ns)
+    } else {
+        s.seats[i].chat.page.scroll(x - b.input)
+        b.input = x
+    }
     true
 }
 
-pub fn Butter.sample(mut b: Butter, s: views.Model, now: u64, scale: f32, passes: u32, layout: u64 = 0, paint: u64 = 0, upload: u64 = 0) {
+pub fn Butter.sample(mut b: Butter, s: views.Model, w: ui.Scene<views.Msg>, now: u64, scale: f32, passes: u32, layout: u64 = 0, paint: u64 = 0, upload: u64 = 0) {
     if b.profile == "" || b.start == 0 || s.seats.len() == 0 { return }
-    let p = s.seats[s.seat(views.At { pane: 1 })].chat.page
     if b.first == 0 { b.first = now; b.last = now }
     let t = (now - b.first).to_f64() / 1000000.0
     let dt = (now - b.last).to_f64() / 1000000.0
     b.last = now
     b.lines.push("# passes=${passes} upload_ns=${upload} pictures=${s.kit.pictures.count_all()} decode_ns=${s.kit.pictures.decode_ns} decoded=${s.kit.pictures.decoded} film=${s.kit.pictures.movie_frames} gif=${s.kit.pictures.gif_frames} stopped=${s.kit.pictures.stopped}\n")
+    if b.profile.starts_with("list-") {
+        views.sidebar.bench_rows(s, w, mut b.lines, t, dt, b.input, scale, layout, paint)
+        return
+    }
+    let p = s.seats[s.seat(views.At { pane: 1 })].chat.page
     b.lines.push("F,${t},${dt},${b.input * scale},${p.offset() * scale.to_f64()},${p.tall() * scale.to_f64()},${p.h * scale},0/${p.rows.len()},${layout.to_f64() / 1000000.0},${paint.to_f64() / 1000000.0}\n")
     let i = p.row_at(0.0) ?? 0
     while i < p.rows.len() && p.top_of(i) < p.h {

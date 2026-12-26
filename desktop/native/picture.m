@@ -126,3 +126,47 @@ NSData *picture_round(NSData *any) {
     if (round) CGImageRelease(round);
     return out;
 }
+
+// Same little-endian request as the Android still-image worker. Only one
+// portrait at a time is in flight, owned by Pictures until SAY_PORTRAIT.
+void portrait(uint32_t window, NSData *job) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            const uint8_t *p = job.bytes;
+            uint32_t w = 0, h = 0;
+            if (job.length > 14) {
+                memcpy(&w, p + 5, 4);
+                memcpy(&h, p + 9, 4);
+            }
+            NSMutableData *out = nil;
+            if (w && h && (uint64_t)w * h <= 2000000) {
+                NSData *data = [job subdataWithRange:NSMakeRange(14, job.length - 14)];
+                CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)data, NULL);
+                CGImageRef image = src ? sized(src, 2 * MAX(w, h)) : NULL;
+                if (src) CFRelease(src);
+                if (image) {
+                    out = [NSMutableData dataWithLength:w * h * 4];
+                    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                    CGContextRef c = CGBitmapContextCreate(out.mutableBytes, w, h, 8, w * 4, rgb, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
+                    CGColorSpaceRelease(rgb);
+                    if (c) {
+                        double iw = CGImageGetWidth(image), ih = CGImageGetHeight(image);
+                        double k = MAX(w / iw, h / ih);
+                        CGRect rect = p[13] ? CGRectMake((w-iw*k)/2, (h-ih*k)/2, iw*k, ih*k) : CGRectMake(0, 0, w, h);
+                        CGContextDrawImage(c, rect, image);
+                        CGContextRelease(c);
+                        // The kit takes straight RGBA.
+                        uint8_t *rgba = out.mutableBytes;
+                        for (size_t i = 0; i < out.length; i += 4) {
+                            unsigned alpha = rgba[i+3];
+                            if (alpha && alpha < 255)
+                                for (int j = 0; j < 3; j++) rgba[i+j] = MIN(255u, rgba[i+j]*255u/alpha);
+                        }
+                    } else out = nil;
+                    CGImageRelease(image);
+                }
+            }
+            say_bytes(window, SAY_PORTRAIT, @"", out.bytes, out.length, NULL);
+        }
+    });
+}

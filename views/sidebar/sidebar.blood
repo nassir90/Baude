@@ -100,6 +100,10 @@ pub struct Seat {
     /// How far the list's scrolled, how far it was as it was last drawn, and that it has to be put back there.
     top: f32 = 0.0
     drawn: f32 = 0.0
+    // Keep host order stable through the drag, momentum and wheel notches.
+    rolling: u64 = 0
+    dots_at: u64 = 0
+    widths: Vec<f32> = []
     back: bool = false
     /// Where it was in the page before this one, till there are rows enough to be there again.
     was: f32 = 0.0
@@ -176,7 +180,7 @@ fn made_now(s: views.Model, at: views.At) -> Made {
     let cwd = if !unmade && here.id == "" && here.area is .Chat && !s.app.new_host.is_empty() { folder_of_new(s) } else { "" }
     Made {
         cwd, papers: s.look.skin.papers.sort()
-        listings: s.app.listings, rev: seat.rev, host: here.host.clone(), chat: if unmade { over } else { here.id.clone() }, aside: unmade || w.narrow() || (front.area is .Inbox | .Meta) || front.what == "shared"
+        listings: if rolling(s, seat) { seat.made.listings } else { s.app.listings }, rev: seat.rev, host: here.host.clone(), chat: if unmade { over } else { here.id.clone() }, aside: unmade || w.narrow() || (front.area is .Inbox | .Meta) || front.what == "shared"
         typed, sent, panes, hour: if s.app.prefs.grouping() is .Folder { 0 } else { s.app.now / 3600000 }, text: s.look.text, touch: s.look.touch
     }
 }
@@ -253,11 +257,40 @@ pub fn new_group(mut s: views.Model, from: views.At) -> str {
     group
 }
 
+fn rolling(s: views.Model, seat: Seat) -> bool {
+    seat.rolling > clock(s) && seat.rows.len() > 0 && seat.hand.loose < s.app.now
+}
+
+/// Host status can change without regrouping and moving the list under the finger.
+fn dots(mut s: views.Model, i: u64) {
+    if s.seats[i].sidebar.dots_at == s.app.listings { return }
+    let from = row_at(s.seats[i].sidebar.tops, s.seats[i].sidebar.top - OVER)
+    let to = std.num.min<u64>(s.seats[i].sidebar.rows.len(), row_at(s.seats[i].sidebar.tops, s.seats[i].sidebar.top + s.seats[i].sidebar.at.h + OVER) + 1)
+    for k in from..to {
+        let r = s.seats[i].sidebar.rows[k]
+        if r.chat == "" { continue }
+        if s.app.session(r.host, r.chat) is .Some(c) {
+            let dot = client.Dot.of(c, r.cloud)
+            s.seats[i].sidebar.rows[k].dot = dot
+        }
+    }
+    s.seats[i].sidebar.dots_at = s.app.listings
+}
+
 /// The rows as they are now, made again if they have to be. What's in sight is kept where it is: `by` is how far to scroll.
 fn fresh(mut s: views.Model, at: views.At) {
     let i = s.seat(at)
     let m = made_now(s, at)
-    if m == s.seats[i].sidebar.made && !(s.seats[i].sidebar.hand.waits && !holds(s, at)) { return }
+    if m == s.seats[i].sidebar.made {
+        if rolling(s, s.seats[i].sidebar) {
+            if s.app.listings != m.listings { dots(mut s, i); s.wake_at(s.app.now + 180) }
+            return
+        }
+        if !s.seats[i].sidebar.hand.waits || holds(s, at) { return }
+    }
+    s.seats[i].sidebar.rolling = 0
+    s.seats[i].sidebar.dots_at = s.app.listings
+    m.listings = s.app.listings
     starts_where_said(mut s)
     let own = s.app.now <= s.seats[i].sidebar.hand.loose
     let (rows, waits) = rows_for(s, at, m)
@@ -282,6 +315,8 @@ fn fresh(mut s: views.Model, at: views.At) {
     let old = std.mem.replace(mut s.seats[i].sidebar.rows, move rows)
     let old_tops = std.mem.replace(mut s.seats[i].sidebar.tops, move tops)
     if !same_places(old, s.seats[i].sidebar.rows) || old_tops != s.seats[i].sidebar.tops { laid(mut s.seats[i].sidebar.hand, move old, move old_tops) }
+    s.seats[i].sidebar.widths = Vec.filled<f32>(s.seats[i].sidebar.rows.len(), -1.0)
+    widths(mut s, i)
     s.seats[i].sidebar.made = move m
     s.seats[i].sidebar.by += by
     s.seats[i].sidebar.hand.waits = waits
@@ -684,6 +719,9 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     let all = if n == 0 { 0.0 } else { s.seats[i].sidebar.tops[n - 1] + BELOW }
     let most = std.num.max<f32>(all - r.h, 0.0)
     let was = w.scroll_of(list_id())
+    if was != s.seats[i].sidebar.top && !s.seats[i].sidebar.back {
+        s.seats[i].sidebar.rolling = clock(s) + 160
+    }
     let to = was + by
     if s.seats[i].sidebar.back { to = s.seats[i].sidebar.top + by; s.seats[i].sidebar.back = false }
     let before = s.seats[i].sidebar.was
@@ -716,6 +754,8 @@ pub fn after(mut s: views.Model, at: views.At, page: views.Page, mut w: ui.Scene
     // What's drawn goes some way past what's in sight: only a scroll nearly out of it draws again.
     if !turn && std.f32.abs(to - s.seats[i].sidebar.drawn) < OVER / 2.0 { return again }
     s.seats[i].sidebar.drawn = to
+    if s.seats[i].sidebar.made.listings != s.app.listings { s.seats[i].sidebar.dots_at = 0; dots(mut s, i) }
+    widths(mut s, i)
     true
 }
 

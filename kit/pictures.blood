@@ -22,6 +22,7 @@ pub struct Pictures {
     wants: Vec<Want> = []
     /// A phone decodes large stills on its own thread, one at a time.
     pub background: bool = false
+    pub background_bots: bool = false
     decoding: Option<Want> = .None
     asked: bool = false
     obsolete: bool = false
@@ -290,9 +291,10 @@ priv fn Pictures.make_shade(mut p: Pictures, size: f32, window: u64) {
 /// The native image decoder is only asked about stills big
 /// enough to stall scrolling. No second compressed file waits in Java.
 fn Pictures.off_thread(mut p: Pictures, w: Want) -> bool {
-    if !p.background || p.moves(w.key) || p.fallback.contains(w.key) { return false }
+    let bot = w.key.starts_with("bot:")
+    if !(p.background || (bot && p.background_bots)) || p.moves(w.key) || p.fallback.contains(w.key) { return false }
     let .Some(z) = p.size(w.key) else { return false }
-    if z.w * z.h < 120000.0 || w.w * w.h * p.scale * p.scale > 2000000.0 { return false }
+    if (!bot && z.w * z.h < 120000.0) || w.w * w.h * p.scale * p.scale > 2000000.0 { return false }
     if p.decoding is .None {
         p.decoding = .Some(Want { window: w.window, key: w.key.clone(), w: w.w, h: w.h, whole: w.whole })
         p.asked = false

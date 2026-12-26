@@ -4,10 +4,10 @@
 #import <WebKit/WebKit.h>
 
 // What a message is: views.told's numbers.
-enum { SAY_OPENED = 0, SAY_CLOSED = 1, SAY_LINE = 2, SAY_ANSWER = 8, SAY_ERROR = 9, SAY_SHELL = 10, SAY_HEARING = 11, SAY_PIXELS = 12 };
+enum { SAY_OPENED = 0, SAY_CLOSED = 1, SAY_LINE = 2, SAY_ANSWER = 8, SAY_ERROR = 9, SAY_SHELL = 10, SAY_HEARING = 11, SAY_PIXELS = 12, SAY_PORTRAIT = 111 };
 // client.Do's numbers (Do.at), after the connections'.
 enum {
-    DO_OPEN = 100, DO_CLOSE = 101, DO_SEND = 102,
+    DO_PORTRAIT = 111, DO_OPEN = 100, DO_CLOSE = 101, DO_SEND = 102,
     DO_URL = 0, DO_COPY, DO_PASTE, DO_PICK, DO_SAVE, DO_READ, DO_KEEP, DO_KEPT, DO_NOTIFY, DO_UNNOTIFY, DO_RUN,
     DO_REVEAL, DO_BADGE, DO_MIC, DO_PLAY, DO_WINDOW, DO_WEB, DO_LOOK, DO_CLIP, DO_SHOT, DO_FONT, DO_NOTES, DO_SPEECH, DO_SAVED = 24, DO_UPDATE, DO_FOLDERS = 28
 };
@@ -34,6 +34,7 @@ void note(NSString *line);
 #define AWAY(...) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ @autoreleasepool __VA_ARGS__ })
 
 NSDictionary *about_file(NSString *path);
+void portrait(uint32_t window, NSData *job);
 NSDictionary *picture_ready(NSData *any);
 NSData *picture_round(NSData *any);
 NSDictionary *file_ready(NSString *path);

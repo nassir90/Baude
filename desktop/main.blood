@@ -28,6 +28,7 @@ extern service Native {
     fn note(text: [u8]) = "native_note";
     fn on_screen(text: [u8]) = "native_on_screen";
     fn menus(json: [u8]) = "native_menus";
+    fn bench_wait(ns: u64) = "native_bench_wait";
     fn sleep(ms: u64, still: u32) = "native_sleep";
     fn turns() -> u64 = "native_turns";
     fn longest(work: u32) -> u64 = "native_longest";
@@ -226,6 +227,7 @@ priv fn hear(mut s: State, mut buf: Vec<u8>) -> bool needs { Native, std.sys.Clo
         let (what, window, split, len) = (head[0].to_u32(), head[1].to_u32(), head[2], head[3])
         if len > buf.len() { buf = Vec.filled<u8>(len * 5 / 4, 0) }
         Native.take(mut buf.view_of_mut())
+        if what == 111 { s.model.kit.pictures.received(buf.view_of()[0..len]); any = true; continue }
         if what == 12 { s.model.kit.pictures.frame(buf.view_of()[0..len]); any = true; continue }
         if split == 4 && buf[0] == 116 && buf[1] == 101 && buf[2] == 115 && buf[3] == 116 {
             s.told.push("${if what == 9 { "refused " } else { "" }}${std.text.from_utf8_lossy(buf.view_of()[4..len])}")
@@ -666,6 +668,15 @@ priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64, me
         if more is .Rebuild { .. } { anew = true }
         passes += 1
     }
+    if !s.linux {
+        let empty: Vec<u8> = []
+        let size = s.model.kit.pictures.decode_request(mut empty.view_of_mut())
+        if size > 0 {
+            let job = Vec.filled<u8>(size, 0)
+            let _ = s.model.kit.pictures.decode_request(mut job.view_of_mut())
+            Native.ask(n, 111, empty.view_of(), job.view_of())
+        }
+    }
     w.session.dirty = false
     let _ = w.sh.set_cursor(s.model.kit.pointer(w.session.scene))
     if s.room(n) is .Some(i) {
@@ -682,7 +693,7 @@ priv fn paint(mut s: State, mut w: ui.app.WindowSlot<Win, views.Msg>, t: u64, me
     let _ = w.sh.present(mut w.session.scene, kind, active)
     if measuring {
         let shown = std.perf.now_ns()
-        s.bench.sample(s.model, shown, scale, passes.to_u32() + 1, laid - began, shown - laid)
+        s.bench.sample(s.model, w.session.scene, shown, scale, passes.to_u32() + 1, laid - began, shown - laid)
     }
     let size = w.session.scene.vp()
     Native.drawn(n, (size.w * 16.0).to_u32(), (size.h * 16.0).to_u32())
@@ -806,7 +817,7 @@ priv fn rest(s: State, d: Drive, now: u64) -> u64 {
     if s.model.next_wake() != 0 { due = std.num.min<u64>(due, s.model.next_wake()) }
     if s.drawn != 0 { due = std.num.min<u64>(due, s.drawn + KEEP_MS + 1) }
     if now < s.began + 1500 { due = std.num.min<u64>(due, s.began + 1500) }
-    if s.bench_next != 0 { due = std.num.min<u64>(due, s.bench_next) }
+    if s.bench_next != 0 { return 0 }
     let driven = d.next(now)
     if driven != 0 { due = std.num.min<u64>(due, driven) }
     if due <= now { 1 } else { due - now }
@@ -911,6 +922,7 @@ pub fn main() -> u8 {
         if picked != "" { s.follows = false; s.dark = picked != "light" }
         s.model.set_dark(s.dark)
         if s.linux { s.model.set_mac(false); s.model.look.swaps = true }
+        s.model.kit.pictures.background_bots = !s.linux
         s.model.kit.pictures.plays = !s.linux
         s.model.look.beats = true
         s.model.areas.voice.here = true
@@ -1075,16 +1087,21 @@ priv fn settle_room(mut s: State, mut r: ui.app.Runner<Win, views.Msg>, i: u64, 
             w.session.invalidate()
         }
         let fresh = scenery(mut s, mut w, i, t)
-        // The offscreen runner has no display link. Use its 16 ms headless clock.
-        let bench = n == views.FIRST && s.bench.profile != "" && now_ms() >= s.bench_next
+        // A headless window has no display link. Pace its actual draws here,
+        // after routing events. An independent idle wait also lets intervening
+        // invalidations draw the old position between two scheduled samples.
+        let bench = n == views.FIRST && s.bench.profile != ""
         if bench {
-            if s.bench.advance(mut s.model, t) {
+            let before = std.perf.now_ns()
+            if s.bench_next > before {
+                Native.bench_wait(s.bench_next - before)
+            }
+            let now = std.perf.now_ns()
+            t += now - before
+            if s.bench.advance(mut s.model, mut w.session.scene, t) {
                 w.session.invalidate()
-                // Keep the simulated display on its own clock. Skip missed
-                // ticks without accumulating the wake-up delay on every frame.
-                let now = now_ms()
-                if s.bench_next == 0 { s.bench_next = now }
-                s.bench_next += ((now - s.bench_next) / 16 + 1) * 16
+                if s.bench_next <= 1 { s.bench_next = now }
+                s.bench_next += ((std.num.max<u64>(now, s.bench_next) - s.bench_next) / 16000000 + 1) * 16000000
             } else { s.bench_next = 0 }
         }
         let painted = paint(mut s, mut w, t, bench)

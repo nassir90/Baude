@@ -450,7 +450,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         // Apply pending chat travel to the known viewport before drawing, as on desktop.
         let started = if s.bench.profile != "" { std.perf.now_ns() } else { 0u64 }
         let upload = 0u64
-        if started != 0 && s.bench.advance(mut s.model, now_ns) { s.surface.inner.window.invalidate() }
+        if started != 0 && s.bench.advance(mut s.model, mut s.surface.inner.window, now_ns) { s.surface.inner.window.invalidate() }
         if views.ready(mut s.model, views.FIRST, now_ns) { s.surface.inner.window.invalidate() }
         faces(mut s, handle)
         if s.model.kit.pictures.pending() {
@@ -489,7 +489,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         s.surface.show(handle)
         if started != 0 {
             let shown = std.perf.now_ns()
-            s.bench.sample(s.model, shown, scale, passes, laid - started, shown - laid, upload)
+            s.bench.sample(s.model, s.surface.inner.window, shown, scale, passes, laid - started, shown - laid, upload)
         }
         views.sidebar.drawn(mut s.model, views.FIRST)
     }

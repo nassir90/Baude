@@ -15,7 +15,6 @@ use std::{
 
 use baude_wire::types as wire;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
 
 use crate::{
     server::{Host, Server},

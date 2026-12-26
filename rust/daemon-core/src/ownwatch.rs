@@ -400,10 +400,12 @@ pub(crate) struct Fixed {
     pub shared: Arc<crate::shared::Shared>,
     /// (their own state in it, kept apart from the lock's)
     pub terminals: Arc<crate::terminal::Terminals>,
+    pub tunnels: Arc<crate::tunnels::Tunnels>,
     /// What anything may say or read of the host at any time: Info to be made again, the host going.
     pub info_dirty: Arc<crate::flag::Flag>,
     pub stopped: Arc<crate::flag::Flag>,
     pub claude_lookup: Arc<tokio::sync::Notify>,
+    pub deleting: Arc<crate::server::Deleting>,
     /// (its own state in it, kept apart from the lock's)
     pub ahead: Arc<crate::server::Ahead>,
     /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
@@ -465,9 +467,11 @@ impl ServerLock {
             deciders: server.deciders.clone(),
             shared: server.shared.clone(),
             terminals: server.terminals.clone(),
+            tunnels: server.mesh.tunnels.clone(),
             info_dirty: server.info_dirty.clone(),
             stopped: server.stopped.clone(),
             claude_lookup: server.setup.claude_lookup.clone(),
+            deleting: server.deleting.clone(),
             ahead: server.ahead.clone(),
             peeked: Mutex::default(),
             chats: Default::default(),

@@ -14,12 +14,9 @@ use std::{
 
 use arc_swap::ArcSwap;
 use baude_wire::{Outgoing, Request, types as wire};
-use serde_json::Value;
 
 use crate::{
     meta::SessionMeta,
-    outbox::Answerer,
-    server::{Host, req_of},
     sessions::int,
     state::{Session, TranscriptFinder, os_text},
 };
@@ -63,27 +60,8 @@ impl Chats {
     }
 }
 
-/// A chat's transcript, its size or its subagents, asked for by one of this machine's own apps (whom every access rule
-/// lets read): read and answered with no lock taken. Whether it was; if not, it's the host's to answer (a chat it
-/// doesn't have, one listed only, another request).
-pub(crate) fn read(host: &Host, answerer: &Answerer, msg: &Value) -> bool {
-    if !matches!(msg["op"].as_str(), Some("transcript" | "chat_size" | "subagents")) {
-        return false;
-    }
-    let Ok(request) = Request::decode(msg) else { return false };
-    let Some(chat) = request.session().and_then(|sid| host.fixed.chats.get(sid)).filter(|chat| !chat.listed_only) else {
-        return false;
-    };
-    let Some(answer) = transcript_op(&chat, &host.fixed.dir, &request) else { return false };
-    let answerer = answerer.clone();
-    tokio::task::spawn_blocking(move || {
-        let _ = answerer.send(answer());
-    });
-    true
-}
-
-/// The answer to one of the requests that read a chat's transcript (transcript, chat_size, subagents), made as it's
-/// called: files read. None for another request.
+/// The answer to one of the requests that read a chat's transcript (transcript, chat_size, subagents) or who sent its
+/// messages (senders), made as it's called: files read. None for another request.
 pub(crate) fn transcript_op(chat: &SessionMeta, dir: &Path, request: &Request) -> Option<Box<dyn FnOnce() -> Outgoing + Send>> {
     let sid = chat.id.clone();
     let finder = TranscriptFinder::of(chat, dir);
@@ -137,8 +115,39 @@ pub(crate) fn transcript_op(chat: &SessionMeta, dir: &Path, request: &Request) -
                 out.into()
             })
         }
+        Request::SendersOp(_) => {
+            let (path, rev) = (crate::sessions::senders_path(dir, &sid), chat.senders);
+            Box::new(move || {
+                let Some(senders) = senders(&path) else {
+                    return crate::server::failed(req, "its sender store couldn't be read: see the host's log").into();
+                };
+                wire::SendersReply {
+                    req,
+                    session: sid,
+                    senders: Some(senders),
+                    rev: Some((rev as i64).into()),
+                    ..Default::default()
+                }
+                .into()
+            })
+        }
         _ => return None,
     })
+}
+
+/// Who sent a chat's messages, by the messages' ids, as its file has them (none, with no file); None if it can't be
+/// read. (One a host wrote that isn't a sender, or under no message's id, left out.)
+fn senders(path: &Path) -> Option<BTreeMap<String, wire::StoredSender>> {
+    if !path.exists() {
+        return Some(BTreeMap::new());
+    }
+    let kept: BTreeMap<String, crate::given::Lenient<Option<wire::StoredSender>>> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    Some(
+        kept.into_iter()
+            .filter(|(uuid, _)| crate::state::is_id(uuid))
+            .filter_map(|(uuid, s)| Some((uuid, s.0?)))
+            .collect(),
+    )
 }
 
 #[cfg(test)]

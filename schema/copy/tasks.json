@@ -74,6 +74,7 @@
     "handed_bot": "Handed to {$bot}",
     "host_stopped": "the host stopped",
     "missing": "fill in {$fields}",
+    "setter_lowered": "not run: {$name}, whose script it is, no longer has Host Write on {$host}. Save it to make it yours",
     "still_running": "skipped: its last run is still going",
     "inline_name": "Inline script",
     "ran_from": "Run from {$chat}",

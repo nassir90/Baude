@@ -97,12 +97,14 @@ object Telemetry {
 
     /** The chat on screen now, and the one in front: told if they've changed. */
     private fun look() {
+        val there = listOfNotNull(screen, other).filter { it.size >= 3 && it[0] == "chat" }
+        Presences.look(if (shown) there.map { it[1] to it[2] } else emptyList()) // (said to their hosts, telemetry on or off)
         if (!TelemetryStore.on) {
             opened = emptySet()
             front = emptySet()
             return
         }
-        val chats = listOfNotNull(screen, other).filter { it.size >= 3 && it[0] == "chat" }.map { hostOf(it[1]) to it[2] }.toSet()
+        val chats = there.map { hostOf(it[1]) to it[2] }.toSet()
         for (c in chats - opened) event("chat_opened", c)
         opened = chats
         val now = if (shown) chats else emptySet()

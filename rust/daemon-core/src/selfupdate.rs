@@ -14,6 +14,7 @@ use std::{
 };
 
 use baude_wire::types as wire;
+use crate::access::Level;
 use crate::server::{Host, Sender, Server};
 
 const CHECK_S: u64 = 30;
@@ -349,16 +350,16 @@ pub(crate) fn shown(server: &Server, conn: u64, all: Vec<wire::RestartBlocker>) 
         return all.into_iter().map(|b| unnamed(b.kind)).collect();
     };
     let sees = |b: &wire::RestartBlocker| match b.kind {
-        wire::RestartBlockerKind::Terminal => server.allowed(conn, "shell", None),
+        wire::RestartBlockerKind::Terminal => server.allowed(conn, Level::HostWrite, None),
         wire::RestartBlockerKind::Chat | wire::RestartBlockerKind::Task => {
             match b.session.as_ref().map(|s| server.sessions.get(s)) {
-                Some(Some(session)) => server.allowed(conn, "manage_read", Some(session)),
+                Some(Some(session)) => server.allowed(conn, Level::BaudeRead, Some(session)),
                 // (a chat gone since: its own rule went with it, so only this machine's heads are told)
                 Some(None) => connection.origin.is_none(),
-                None => server.allowed(conn, "manage_read", None),
+                None => server.allowed(conn, Level::BaudeRead, None),
             }
         }
-        wire::RestartBlockerKind::Agent => server.allowed(conn, "manage_read", None),
+        wire::RestartBlockerKind::Agent => server.allowed(conn, Level::BaudeRead, None),
     };
     all.into_iter()
         .map(|b| if sees(&b) { b } else { unnamed(b.kind) })
@@ -378,7 +379,7 @@ pub(crate) fn restart_shown(server: &Server, conn: u64, state: wire::RestartStat
 fn waiting_shown(server: &Server, conn: u64, all: Vec<wire::Running>) -> Vec<wire::Running> {
     let here = server.connections.get(&conn).is_some_and(|c| c.origin.is_none());
     waiting_seen(all, |r| {
-        here || server.sessions.get(&r.session).is_some_and(|s| server.allowed(conn, "manage_read", Some(s)))
+        here || server.sessions.get(&r.session).is_some_and(|s| server.allowed(conn, Level::BaudeRead, Some(s)))
     })
 }
 
@@ -391,6 +392,22 @@ fn waiting_seen(all: Vec<wire::Running>, sees: impl Fn(&wire::Running) -> bool) 
 /// The host's Info as conn may see it: what its update and its restart wait for, the rest is the same to everyone (and
 /// the same Info, uncopied, where nothing's left out).
 pub(crate) fn info_shown(server: &Server, conn: u64, info: &std::sync::Arc<wire::Info>) -> std::sync::Arc<wire::Info> {
+    // (somebody with no level here: which host it is and how it's spoken to; and one a chat's shared with, who's who)
+    if !server.allowed(conn, Level::BaudeRead, None) {
+        let people = info.mesh.as_ref().filter(|_| server.sees_people(conn));
+        return std::sync::Arc::new(wire::Info {
+            id: info.id.clone(),
+            name: info.name.clone(),
+            host: info.host.clone(),
+            operator: info.operator.clone(),
+            version: info.version.clone(),
+            traces: info.traces,
+            lists_changes: info.lists_changes,
+            takes_once: info.takes_once,
+            mesh: people.map(|m| wire::MeshView { operators: m.operators.clone(), ..Default::default() }),
+            ..Default::default()
+        });
+    }
     let restart = info.restart.clone().map(|r| r.map(|state| restart_shown(server, conn, state)));
     let update = info.update.clone().map(|u| {
         u.map(|u| wire::Update { waiting: u.waiting.map(|w| waiting_shown(server, conn, w)), ..u })
@@ -417,7 +434,7 @@ pub(crate) fn restart_status(server: &Server, conn: u64, req: crate::server::Req
         blockers: shown(server, conn, server.restart_blockers()),
         left: shown(server, conn, crate::terminal::left(server)),
         cuts: (cuts as i64).into(),
-        may_restart: server.allowed(conn, "access_write", None),
+        may_restart: server.allowed(conn, Level::HostWrite, None),
         ..Default::default()
     }
 }

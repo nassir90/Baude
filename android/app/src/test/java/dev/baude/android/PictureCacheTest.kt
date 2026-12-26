@@ -115,6 +115,16 @@ class PictureCacheTest {
         activity.finish()
     }
 
+    /** What's read or decoded on another thread, waited for: real time, and the main thread's. */
+    private fun wait(what: String, done: () -> Boolean) {
+        for (i in 0 until 500) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(32))
+            if (done()) return
+            Thread.sleep(10)
+        }
+        org.junit.Assert.fail(what)
+    }
+
     @Test fun composedOffscreenStripsWaitForVerticalScroll() {
         freshCompose()
         val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
@@ -153,9 +163,11 @@ class PictureCacheTest {
             settle()
         }
         move(320f)
+        wait("the first sent pictures read") { reads.size >= 3 }
         assertEquals(setOf(0, 1, 2), reads.toSet())
         assertTrue(fetched.isEmpty())
         move(500f)
+        wait("the linked pictures seen fetched") { fetched.size >= linked.layoutInfo.visibleItemsInfo.size }
         assertEquals(linked.layoutInfo.visibleItemsInfo.map { it.index }.toSet(), fetched.toSet())
         assertTrue(fetched.isNotEmpty())
         activity.finish()
@@ -189,7 +201,7 @@ class PictureCacheTest {
         val images = List(300) { HeldPicture(java.util.Base64.getEncoder().encodeToString("fixture-$it".toByteArray())) }
         val files = images.map { Sent("image", "image", "image/png", it) }
         val links = List(300) { LinkedFile(MediaKind.IMAGE, "fixture", null, "/$it.png", 100, "1") }
-        val reads = mutableSetOf<Int>()
+        val reads = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
         val fetched = java.util.concurrent.ConcurrentHashMap.newKeySet<Int>()
         val mixed = androidx.compose.runtime.mutableStateOf(false)
         var dp = 1f
@@ -203,7 +215,8 @@ class PictureCacheTest {
             }
         }
         settle()
-        assertEquals(setOf(0, 1, 2), reads)
+        wait("the first pictures read") { reads.size >= 3 }
+        assertEquals(setOf(0, 1, 2), reads.toSet())
         assertNotNull(ImageSpots.rects[links.first().key])
         assertNull(ImageSpots.rects["you:sample:0"])
         val linkedHeight = linked.layoutInfo.viewportSize.height
@@ -214,7 +227,8 @@ class PictureCacheTest {
         b.precompose()
         settle()
         fun throughLast(row: LazyListState) = (0..row.layoutInfo.visibleItemsInfo.last().index).toSet()
-        assertEquals(throughLast(sent), reads)
+        wait("each picture passed read") { reads.size >= throughLast(sent).size && fetched.size >= throughLast(linked).size }
+        assertEquals(throughLast(sent), reads.toSet())
         assertEquals(throughLast(linked), fetched.toSet())
         linked.dispatchRawDelta(600f * dp)
         settle()
@@ -236,14 +250,6 @@ class PictureCacheTest {
         var got: Decoded? = null
         freshCompose()
         val activity = org.robolectric.Robolectric.buildActivity(androidx.activity.ComponentActivity::class.java).setup().get()
-        fun wait(what: String, done: () -> Boolean) { // (decoded on another thread: real time, and the main thread's)
-            for (i in 0 until 500) {
-                org.robolectric.Shadows.shadowOf(activity.mainLooper).idleFor(java.time.Duration.ofMillis(32))
-                if (done()) return
-                Thread.sleep(10)
-            }
-            org.junit.Assert.fail(what)
-        }
         activity.setContent { got = drawnPicture(cache, key.value, 100, ::maxOf) { asked.add(key.value); if (key.value == "none") null else png(300, 200) } }
         wait("decoded") { got != null }
         assertEquals(100 to 67, got!!.picture!!.let { it.width to it.height })

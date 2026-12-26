@@ -90,7 +90,7 @@ impl Shell {
     /// The skin's presents dealt again over the pages shown when pages come or go
     /// (BaudeInternal#592).
     pub(super) fn deal_presents(&mut self) {
-        let pages = core::pages(self.current());
+        let pages = core::pages(self.current(), self.reads_host());
         if pages != self.skin_pages {
             if self.skin.look.shelf.is_some() {
                 self.skin = Rc::new(Skin::new(&self.package, &icons(&pages)));
@@ -319,8 +319,9 @@ impl Shell {
         {
             c.bot = Some(Some(client_core::wire::types::BotListing { name: "Release Bot".into(), since: None, picture: None }));
         }
-        let pages = core::pages(chat.as_ref());
-        let shown = core::page_for(chat.as_ref(), self.side.page);
+        let reads = self.reads_host();
+        let pages = core::pages(chat.as_ref(), reads);
+        let shown = core::page_for(chat.as_ref(), self.side.page, reads);
         if self.current().is_some() {
             // (a page asked for before the chat's in, --page memory, say, kept till it's known)
             self.side.page = shown;

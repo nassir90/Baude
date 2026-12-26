@@ -25,6 +25,7 @@ use tokio::{
 };
 
 use crate::{
+    access::Level,
     meshlink::{LinkOut, SILENT, read_within},
     server::{
         Host, Origin, PING, Server, behind, send, serve_channel,
@@ -55,6 +56,9 @@ const ANSWERS: Duration = Duration::from_secs(constants::PING_S as u64 + 1);
 const HOLDS: Duration = Duration::from_secs(3);
 /// A try at a link begun this lately goes on when there's news of the network: it's as good as a new one.
 const FRESH: Duration = Duration::from_secs(2);
+/// The operator a chat's tools act for where who started it has none: an id nobody's key makes, so no host lets it do
+/// anything.
+const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
 
 pub(crate) struct Mesh {
     key: Ed25519KeyPair,
@@ -81,7 +85,7 @@ pub(crate) struct Mesh {
     /// aren't dialed, it links to nothing and no member joins it, so a test host never joins the real mesh.
     pub isolated: bool,
     /// Where this host takes links straight from other members (tailnet.rs), as its record says.
-    addresses: Vec<String>,
+    pub(crate) addresses: Vec<String>,
     /// The tunnels over the links, with state of their own.
     pub tunnels: Arc<Tunnels>,
     started: Instant,
@@ -128,6 +132,8 @@ pub(crate) struct Me {
     pub endpoints: PathBuf,
     pub info_dirty: Arc<crate::flag::Flag>,
     pub stopped: Arc<crate::flag::Flag>,
+    /// Who each member acts for (its own state).
+    pub operators: Arc<crate::operators::Operators>,
 }
 
 /// What this host says of itself in its record that changes as it runs: each part set by whoever keeps it (Mesh::say).
@@ -136,6 +142,27 @@ pub(crate) struct Own {
     pub providers: Vec<wire::Provider>,
     pub deciders: Vec<wire::Decider>,
     pub heads: Vec<wire::Head>,
+}
+
+/// Who a chat's tools act for on another host, and the most they may do there.
+struct Acts {
+    /// (None: this machine's own operator)
+    acting: Option<String>,
+    most: Option<Level>,
+}
+
+impl Acts {
+    /// None: as this machine itself.
+    fn of(server: &Server, origin: &Origin) -> Option<Self> {
+        // (a chat's from a machine with no operator that may do it all here: as it may on this machine, so with this
+        // machine's name elsewhere. Else a machine of the owner's not yet said to be theirs has no mesh)
+        if origin.chat && origin.acting.is_none() && server.access.level(Some(origin)) == Level::HostWrite {
+            return None;
+        }
+        // (a chat's of somebody with no operator: nobody that a host elsewhere knows)
+        let acting = (!origin.ours).then(|| server.access.who(origin).unwrap_or(NOBODY).to_owned());
+        Some(Self { acting, most: origin.most })
+    }
 }
 
 struct Link {
@@ -264,6 +291,10 @@ pub(crate) struct HelloGiven {
     #[serde(deserialize_with = "crate::given::each")]
     addresses: Vec<String>,
     parts: Option<crate::given::Scalar>,
+    acts: Option<crate::given::Scalar>,
+    /// Its operator's card (checked by operators::take before it says anything).
+    #[serde(deserialize_with = "crate::given::lenient")]
+    operator: Option<wire::OperatorCard>,
 }
 
 /// A record's sequence as a number (a timestamp's, wider than 64 bits).
@@ -554,15 +585,18 @@ impl Mesh {
             let Some(host) = host.upgrade() else {
                 return;
             };
-            let mut mesh = host.fixed.mesh.state();
-            let mesh = &mut *mesh;
             if host.fixed.stopped.is_set() {
                 return;
             }
             let Some(change) = change else {
-                mesh.reroute();
+                let gone = host.fixed.mesh.state().reroute();
+                if !gone.is_empty() {
+                    Self::forget_gone(&mut host.lock().unwrap(), gone);
+                }
                 continue;
             };
+            let mut mesh = host.fixed.mesh.state();
+            let mesh = &mut *mesh;
             // (a link that doesn't answer went with the network it was on: not waited SILENT for)
             let was: Vec<_> = mesh
                 .links
@@ -635,9 +669,9 @@ impl Mesh {
 
     /// (once a minute) Records of members out of reach for an hour let go of; members linked
     /// to straight before kept while in reach (seen again, an hour at a time), let go of after KEEP_FOUND_S out of
-    /// it; and links straight to members no longer wanted told to look again. Pins of members gone for KEEP_FOUND_S forgotten
-    /// (forget_gone).
-    fn reroute(&mut self) {
+    /// it; and links straight to members no longer wanted told to look again. The members gone for KEEP_FOUND_S are what
+    /// it gives back (forget_gone).
+    fn reroute(&mut self) -> Vec<String> {
         let me = self.me.clone();
         let local = me.id.clone();
         let mesh = &mut *self;
@@ -661,8 +695,7 @@ impl Mesh {
         if old && let Err(issue) = mesh.save(&me.dir) {
             eprintln!("mesh: links.json: {issue}");
         }
-        let forgot = mesh.forget_gone(&me.dir, &routes, at);
-        old |= forgot;
+        let gone = mesh.gone(&me.dir, &routes, at);
         for (&token, out) in &mesh.configured {
             if out.direct && out.id.as_deref().filter(|m| crate::state::is_id(m)).is_none_or(|m| !mesh.wants(&local, m, Some(token))) {
                 out.wake.notify_one();
@@ -672,6 +705,33 @@ impl Mesh {
             me.info_dirty.set();
             mesh.changed();
         }
+        gone
+    }
+
+    /// Members gone too long forgotten, but those a level names or a chat's shared with: whoever came by the id next
+    /// would have it.
+    fn forget_gone(server: &mut Server, mut gone: Vec<String>) {
+        let mesh = server.mesh.clone();
+        let mut mesh = mesh.state();
+        let routes = mesh.routes(server.id());
+        gone.retain(|member| {
+            !routes.contains_key(member)
+                && !server.access.names(member)
+                && !server.sessions.values().any(|s| crate::access::lent_to(s, member))
+        });
+        if gone.is_empty() {
+            return;
+        }
+        mesh.forget(&server.dir, &gone);
+        Self::let_go(server, &mesh);
+        server.info_dirty.set();
+        mesh.changed();
+    }
+
+    /// Pins forgotten: with a member's key goes what was known of it by it, who it acts for.
+    fn let_go(server: &mut Server, mesh: &Mesh) {
+        server.operators.keep(|member| member == mesh.me.id || mesh.pins.contains_key(member));
+        crate::policy::hold(server);
     }
 
     /// Is a link straight to member still wanted: it's known (its record here, or it's been
@@ -755,6 +815,39 @@ impl Mesh {
                 tokio::time::sleep(Duration::from_secs(delay)).await;
                 Self::dial(host, token).await;
             });
+        }
+    }
+
+    /// A connection straight to a member, made by an invitation, taken as the link to it (as discover's are).
+    pub(crate) async fn take_link(
+        host: &Host,
+        read: tokio::net::tcp::OwnedReadHalf,
+        write: tokio::net::tcp::OwnedWriteHalf,
+        hello: wire::HostHello,
+    ) -> Result<(), String> {
+        let token = {
+            let mut mesh = host.fixed.mesh.state();
+            // (discover may have begun one of its own to it since: this one's in its place)
+            mesh.configured.retain(|_, out| !(out.direct && out.id.as_deref() == Some(hello.id.as_str())));
+            let token = mesh.token();
+            let mut out = Outgoing::new(Where::default(), Some(hello.id.clone()), hello.name.clone(), true);
+            out.direct = true;
+            mesh.configured.insert(token, out);
+            token
+        };
+        let host = host.clone();
+        let input: LineReader<BufReader<Box<dyn AsyncRead + Unpin + Send>>> = LineReader::new(BufReader::new(Box::new(read)));
+        let (linked, mut said) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let ended = Self::joined(&host, token, None, true, Box::new(write), input, HelloGiven::from(&hello)).await;
+            let _ = linked.send(ended.err().unwrap_or_default());
+            host.fixed.mesh.state().configured.remove(&token);
+            Self::discover(&host);
+        });
+        // (it says nothing while it holds: refused, it says so at once)
+        match timeout(HOLDS, said.recv()).await {
+            Ok(Some(why)) => Err(why),
+            _ => Ok(()),
         }
     }
 
@@ -876,10 +969,9 @@ impl Mesh {
         )
     }
 
-    /// Pinned members reached now marked seen (kept to the hour), and those not reached for KEEP_FOUND_S forgotten,
-    /// pin and all: a member that's gone (a test host, a machine wiped) isn't kept, and tried, for ever. A member a
-    /// link from here names is kept. Did it forget any?
-    fn forget_gone(&mut self, dir: &Path, routes: &BTreeMap<String, (usize, u64)>, at: f64) -> bool {
+    /// Pinned members reached now marked seen (kept to the hour): those not reached for KEEP_FOUND_S, to be forgotten.
+    /// A member a link from here names isn't one of them.
+    fn gone(&mut self, dir: &Path, routes: &BTreeMap<String, (usize, u64)>, at: f64) -> Vec<String> {
         let mut moved = false;
         for member in routes.keys() {
             if self.pins.contains_key(member) {
@@ -890,9 +982,11 @@ impl Mesh {
                 }
             }
         }
+        if moved {
+            self.save_seen(dir);
+        }
         let named: BTreeSet<&str> = self.configured.values().filter_map(|out| out.id.as_deref()).collect();
-        let gone: Vec<String> = self
-            .pins
+        self.pins
             .keys()
             .filter(|member| {
                 !routes.contains_key(*member)
@@ -900,25 +994,28 @@ impl Mesh {
                     && at - self.seen.get(*member).copied().unwrap_or(at) > KEEP_FOUND_S
             })
             .cloned()
-            .collect();
-        for member in &gone {
+            .collect()
+    }
+
+    /// Members forgotten, pin and all: one that's gone (a test host, a machine wiped) isn't kept, and tried, for ever.
+    fn forget(&mut self, dir: &Path, gone: &[String]) {
+        for member in gone {
             self.pins.remove(member);
             self.seen.remove(member);
             self.records.remove(member);
             self.lost.remove(member);
             self.backoffs.remove(member);
         }
-        if !gone.is_empty()
-            && let Err(issue) = write_json(&dir.join("mesh-pins.json"), &json!(self.pins))
-        {
+        if let Err(issue) = write_json(&dir.join("mesh-pins.json"), &json!(self.pins)) {
             eprintln!("mesh: mesh-pins.json: {issue}");
         }
-        if (moved || !gone.is_empty())
-            && let Err(issue) = write_json(&dir.join("mesh-seen.json"), &json!(self.seen))
-        {
+        self.save_seen(dir);
+    }
+
+    fn save_seen(&self, dir: &Path) {
+        if let Err(issue) = write_json(&dir.join("mesh-seen.json"), &json!(self.seen)) {
             eprintln!("mesh: mesh-seen.json: {issue}");
         }
-        !gone.is_empty()
     }
 
     fn pin(&mut self, dir: &Path, peer: &wire::HostHello) -> io::Result<bool> {
@@ -1157,6 +1254,7 @@ impl Mesh {
                     heads: Some(heads),
                     behind: behind_by(commit.as_deref()),
                     deciders: info.deciders,
+                    operator: Some(me.operators.of_member(id)),
                 }
             })
             .collect();
@@ -1205,7 +1303,48 @@ impl Mesh {
             inactive: Some(self.inactive.iter().cloned().collect()),
             gone: Some(gone),
             newest: Some(newest),
+            operators: Some(me.operators.roster()),
         }
+    }
+
+    /// The members whose keys are known here.
+    pub(crate) fn known(&self) -> Vec<String> {
+        self.pins.keys().cloned().collect()
+    }
+
+    /// The operator a member's card says it acts for, taken if it checks against the key it's known by.
+    fn meet_operator(&self, member: &str, card: Option<&wire::OperatorCard>) {
+        if let (Some(card), Some(key)) = (card, self.pinned(member))
+            && self.me.operators.take(member, key, card)
+        {
+            self.me.info_dirty.set();
+        }
+    }
+
+    /// An invitation used: the joiner's key pinned, and it's let link again if it was unlinked here once.
+    pub(crate) fn admit(&mut self, hello: &wire::HostHello) -> Result<(), String> {
+        let dir = self.me.dir.clone();
+        if !matches!(self.pin(&dir, hello), Ok(true)) {
+            return Err(wrong_key(hello));
+        }
+        self.unlinked.remove(&hello.id);
+        self.save(&dir).map_err(|e| e.to_string())?;
+        self.meet_operator(&hello.id, hello.operator.as_ref());
+        Ok(())
+    }
+
+    /// The host an invitation is to: known by the key the invitation gives, and linked to where it says it is.
+    pub(crate) fn invited_to(&mut self, id: &str, key: &str, name: Option<String>, addresses: &[String]) -> Result<(), String> {
+        let hello = wire::HostHello { id: id.to_owned(), key: Some(key.to_owned()), name: name.clone(), ..Default::default() };
+        let dir = self.me.dir.clone();
+        if !matches!(self.pin(&dir, &hello), Ok(true)) {
+            return Err(wrong_key(&hello));
+        }
+        self.unlinked.remove(id);
+        self.refused.remove(id);
+        self.found.retain(|f| f.id != id);
+        self.found.push(Found { id: id.to_owned(), name, seen: now(), names: Vec::new(), addresses: addresses.to_vec() });
+        self.save(&dir).map_err(|e| e.to_string())
     }
 
     /// The mesh has changed: what runs here told of other members' providers, if that's news:
@@ -1309,6 +1448,8 @@ impl Mesh {
             key: Some(self.public_key()),
             addresses: Some(self.addresses.clone()).filter(|a| !a.is_empty()),
             parts: Some(true),
+            acts: Some(true),
+            operator: self.me.operators.card(&self.me.id),
         }
     }
 
@@ -1320,7 +1461,7 @@ impl Mesh {
 
     /// This host's record made anew and said to every member: its hello, its providers, deciders and heads as they're
     /// passed on, and the members it's linked to.
-    fn publish(&mut self) {
+    pub(crate) fn publish(&mut self) {
         let me = self.me.clone();
         let local = me.id.clone();
         let hello = self.hello();
@@ -1334,11 +1475,13 @@ impl Mesh {
             dial: hello.dial,
             key: hello.key,
             addresses: hello.addresses,
+            acts: hello.acts,
             providers: Some(self.own.providers.clone()),
             deciders: Some(self.own.deciders.clone()),
             commit: Some(me.commit.clone()),
             made: Some(me.made.map(Into::into)),
             heads: Some(self.own.heads.clone()),
+            operator: hello.operator,
         };
         let mesh = self;
         mesh.seq = mesh.seq.saturating_add(1).max(timestamp());
@@ -1354,8 +1497,10 @@ impl Mesh {
     }
 
     /// link, unlink, activate and deactivate: what they change, answered.
-    pub fn change(host: &Host, request: &baude_wire::Request) -> baude_wire::Outgoing {
+    pub fn change(host: &Host, conn: u64, request: &baude_wire::Request) -> baude_wire::Outgoing {
         use baude_wire::Request as Q;
+        // (what a machine was let do here goes with it: the host's lock before the mesh's)
+        let mut server = matches!(request, Q::Unlink(_)).then(|| host.lock().unwrap());
         let mut mesh = host.fixed.mesh.state();
         let mesh = &mut *mesh;
         let dir = host.fixed.dir.clone();
@@ -1479,6 +1624,12 @@ impl Mesh {
                 let detail = format!("deactivated on {}", &host.fixed.name);
                 mesh.tunnels.close_with(&members, &detail);
             }
+            if let Some(server) = &mut server {
+                for member in &members {
+                    crate::access::unlinked(server, conn, member);
+                }
+                Self::let_go(server, mesh);
+            }
             let _ = mesh.save(&dir);
             mesh.publish();
             mesh.changed();
@@ -1490,7 +1641,8 @@ impl Mesh {
         }
     }
 
-    pub async fn join<R, W>(host: Host, input: LineReader<BufReader<R>>, mut writer: W, j: wire::Join)
+    /// (by_socket: on this host's own socket, not one straight from another member)
+    pub async fn join<R, W>(host: Host, input: LineReader<BufReader<R>>, mut writer: W, j: wire::Join, by_socket: bool)
     where
         R: AsyncRead + Unpin + Send + 'static,
         W: AsyncWrite + Unpin + Send + 'static,
@@ -1516,7 +1668,10 @@ impl Mesh {
                         Err(format!("unlinked on {}", &host.fixed.name))
                     } else {
                         match mesh.pin(&dir, peer) {
-                            Ok(true) => Ok(mesh.hello()),
+                            Ok(true) => {
+                                mesh.meet_operator(member, peer.operator.as_ref());
+                                Ok(mesh.hello())
+                            }
                             Ok(false) => Err(wrong_key(peer)),
                             Err(issue) => Err(issue.to_string()),
                         }
@@ -1526,6 +1681,10 @@ impl Mesh {
         };
         match result {
             Ok(hello) => {
+                // (it came to this host's own socket: by ssh, whose user has a shell here)
+                if let Some(peer) = peer.as_ref().filter(|_| by_socket) {
+                    host.lock().unwrap().access.has_shell(&peer.id);
+                }
                 let joined = encode(wire::Joined { req, host: Some(hello), ..Default::default() });
                 if send(&mut writer, &joined).await {
                     Self::run_link(host, input, writer, peer.unwrap(), None, straight).await;
@@ -1904,6 +2063,7 @@ impl Mesh {
             if !mesh.pin(&dir, &theirs).map_err(|e| e.to_string())? {
                 return Err(wrong_key(&theirs));
             }
+            mesh.meet_operator(&theirs.id, theirs.operator.as_ref());
             let out = mesh.configured.get_mut(&token).unwrap();
             if let Some(place) = place {
                 out.where_ = place.clone();
@@ -2081,8 +2241,14 @@ impl Mesh {
                     _ => None,
                 })
                 .collect();
-            let _ = mesh.pin(&me.dir, &hello);
+            // (another key than the one it's known by: somebody else's record under its id)
+            if !matches!(mesh.pin(&me.dir, &hello), Ok(true)) {
+                continue;
+            }
+            mesh.meet_operator(member, hello.operator.as_ref());
             let info = wire::MemberInfo {
+                // (the last card that checked, where the record came without one, or with one that doesn't)
+                operator: me.operators.card(member),
                 id: hello.id,
                 name: hello.name,
                 group: hello.group,
@@ -2092,6 +2258,7 @@ impl Mesh {
                 dial: hello.dial,
                 key: hello.key,
                 addresses: hello.addresses,
+                acts: hello.acts,
                 providers: Some(given.providers.into_iter().take(32).collect()),
                 deciders: Some(given.deciders.into_iter().take(32).collect()),
                 heads: Some(given.heads.into_iter().take(32).collect()),
@@ -2137,7 +2304,7 @@ impl Mesh {
         let local = host.fixed.id.clone();
         let name = self.me.name.clone();
         let mesh = self;
-        let member_name = |member| mesh.name(&local, &name, member);
+        let member_name = |member: &str| mesh.name(&local, &name, member);
         let Some(to) = frame.to.clone().filter(|t| crate::state::is_id(t)) else {
             mesh.tunnels.say(link, tunnel, Frame::close(Some(format!("{name} has no way to None"))));
             return;
@@ -2150,13 +2317,17 @@ impl Mesh {
                 mesh.opener(&local, &frame)
                     .ok_or_else(|| "not signed by the member it says it's from".into())
             };
-            let origin = match origin {
+            let (mut origin, card) = match origin {
                 Ok(origin) => origin,
                 Err(detail) => {
                     mesh.tunnels.say(link, tunnel, Frame::close(Some(detail)));
                     return;
                 }
             };
+            if origin.verified {
+                mesh.meet_operator(&origin.member, card.as_ref());
+                origin.operator = mesh.me.operators.of_member(&origin.member);
+            }
             let (mine, theirs) = tokio::io::duplex(64 * 1024);
             let (input, output) = tokio::io::split(theirs);
             let (tx, rx) = mpsc::unbounded_channel();
@@ -2196,19 +2367,20 @@ impl Mesh {
         mesh.tunnels.say(next, remote, Frame::Open(frame));
     }
 
-    fn opener(&mut self, local: &str, frame: &wire::Open) -> Option<Origin> {
+    /// Who a tunnel opened to here is from: the member whose key signed it, once and now. One not signed, or by a member
+    /// not known, is somebody not verified, who has nothing here (it can say hello, and that's all). None: refused.
+    fn opener(&mut self, local: &str, frame: &wire::Open) -> Option<(Origin, Option<wire::OperatorCard>)> {
         let member = frame.from.as_deref().filter(|f| crate::state::is_id(f))?;
         let key = self.pins.get(member);
-        let unverified = || Origin {
-            member: member.to_owned(),
-            verified: false,
-            sender: frame.sender.clone().map(|s| clean_sender(&SenderGiven::from(&s))),
+        let unverified = || {
+            let sender = frame.sender.clone().map(|s| clean_sender(&SenderGiven::from(&s)));
+            (Origin { member: member.to_owned(), sender, ..Default::default() }, None)
         };
         if frame.signed.is_none() && frame.sig.is_none() {
             return key.is_none().then(unverified);
         }
         let signed = frame.signed.as_deref()?;
-        let sig = STANDARD.decode(frame.sig.as_deref()?).ok()?;
+        let sig = frame.sig.as_deref()?;
         let body: Signed = serde_json::from_str(signed).ok()?;
         if body.from.as_deref() != Some(member) || body.to.as_deref() != Some(local) {
             return None;
@@ -2222,16 +2394,21 @@ impl Mesh {
         if (now - at as f64).abs() > constants::SIGNED_S as f64 || self.nonces.contains_key(nonce) {
             return None;
         }
-        UnparsedPublicKey::new(&ED25519, STANDARD.decode(key).ok()?)
-            .verify(signed.as_bytes(), &sig)
-            .ok()?;
+        if !signed_by(key, signed.as_bytes(), sig) {
+            return None;
+        }
         self.nonces.retain(|_, when| now - *when <= constants::SIGNED_S as f64);
         self.nonces.insert(nonce.to_owned(), now);
-        Some(Origin {
+        let origin = Origin {
             member: member.to_owned(),
             verified: true,
+            acting: body.acting.filter(|a| crate::state::is_id(a)),
+            // (a level this version doesn't know: none)
+            most: body.most.map(|most| most.0.unwrap_or_default()),
             sender: body.sender.as_ref().map(clean_sender),
-        })
+            ..Default::default()
+        };
+        Some((origin, body.card))
     }
 
     /// A tunnel opened from here to member to (its open frame sent, signed): (link, tunnel, its frames, to's name), or
@@ -2240,10 +2417,12 @@ impl Mesh {
         &mut self,
         to: Option<&str>,
         sender: Option<wire::Sender>,
+        acts: Option<&Acts>,
         avoid: &BTreeSet<u64>,
     ) -> Result<Opening, NotOpened> {
         let local = self.me.id.clone();
         let name = self.me.name.clone();
+        let card = self.me.operators.card(&local);
         let mesh = self;
         match to {
             None => Err(NotOpened::Never("no such host".to_owned())),
@@ -2264,6 +2443,12 @@ impl Mesh {
                         || mesh.started.elapsed() < JUST_LOST && mesh.pins.contains_key(to);
                     return Err(if soon { NotOpened::Yet(detail) } else { NotOpened::Never(detail) });
                 };
+                // (a host whose code is from before operators would take this chat's tools for this machine's own)
+                let told = mesh.records.get(to).is_some_and(|r| r.info.acts == Some(true))
+                    || mesh.links.get(&link).is_some_and(|l| l.peer.id == to && l.peer.acts == Some(true));
+                if acts.is_some() && !told {
+                    return Err(NotOpened::Never(say_with("access.host_older", &[("host", label.into())])));
+                }
                 let mut others = avoid.clone();
                 others.insert(link);
                 let another = mesh.routes_but(&local, &others).contains_key(to);
@@ -2278,6 +2463,9 @@ impl Mesh {
                     time: now() as i64,
                     nonce: new_id().replace('-', ""),
                     sender: sender.as_ref(),
+                    card,
+                    acting: acts.and_then(|a| a.acting.as_deref()),
+                    most: acts.and_then(|a| a.most),
                 };
                 let signed = serde_json::to_string(&body).unwrap_or_default();
                 let frame = wire::Open {
@@ -2301,15 +2489,18 @@ impl Mesh {
         host: &Host,
         to: Option<&str>,
         sender: Option<wire::Sender>,
+        acts: Option<&Origin>,
     ) -> Result<(u64, Tunnel, mpsc::UnboundedReceiver<Told>, String), String> {
         let began = Instant::now();
+        // (only for a chat's tools: what this machine's own user opens takes no lock of the host's)
+        let acts = acts.and_then(|a| Acts::of(&host.lock().unwrap(), a));
         let mut avoid = BTreeSet::new();
         let mut said = None;
         loop {
             let moved = host.fixed.tunnels.moved.notified();
             tokio::pin!(moved);
             moved.as_mut().enable();
-            let opening = host.fixed.mesh.state().open_tunnel(to, sender.clone(), &avoid);
+            let opening = host.fixed.mesh.state().open_tunnel(to, sender.clone(), acts.as_ref(), &avoid);
             let mut way = match opening {
                 Ok(way) => way,
                 Err(NotOpened::Never(why)) => return Err(said.unwrap_or(why)),
@@ -2355,7 +2546,7 @@ impl Mesh {
         msgs: &[M],
         wait: Duration,
     ) -> Result<Vec<Result<Answer, String>>, String> {
-        let (link, tunnel, mut rx, _) = Self::reach(host, Some(to), None).await?;
+        let (link, tunnel, mut rx, _) = Self::reach(host, Some(to), None, None).await?;
         let result = async {
             let hello = encode(wire::Hello {
                 client: Some("tool".into()),
@@ -2405,13 +2596,14 @@ impl Mesh {
         result
     }
 
-    pub async fn relay<R, W>(host: Host, input: LineReader<BufReader<R>>, mut writer: W, r: wire::Relay)
+    /// (acts: the chat whose tools ask it, where it acts for another than this machine's user, or for less)
+    pub async fn relay<R, W>(host: Host, input: LineReader<BufReader<R>>, mut writer: W, r: wire::Relay, acts: Option<Origin>)
     where
         R: AsyncRead + Unpin,
         W: AsyncWrite + Unpin,
     {
         let sender = relay_sender(&host.lock().unwrap(), r.r#as.as_deref(), r.as_meta == Some(true), r.as_agent.as_deref());
-        match Self::reach(&host, r.to.as_deref().filter(|t| crate::state::is_id(t)), sender).await {
+        match Self::reach(&host, r.to.as_deref().filter(|t| crate::state::is_id(t)), sender, acts.as_ref()).await {
             Ok((link, tunnel, rx, _)) => {
                 let relayed = encode(wire::Relayed { req: r.req.clone(), to: r.to.clone(), ..Default::default() });
                 if send(&mut writer, &relayed).await {
@@ -2568,6 +2760,9 @@ pub(crate) struct SenderGiven {
     pub run: Option<String>,
     #[serde(deserialize_with = "crate::given::string")]
     pub over: Option<String>,
+    /// (never as another member says it: its connection's own, put on here)
+    #[serde(skip)]
+    pub operator: Option<String>,
 }
 
 impl From<&wire::Sender> for SenderGiven {
@@ -2583,6 +2778,7 @@ impl From<&wire::Sender> for SenderGiven {
             task_name: s.task_name.clone(),
             run: s.run.clone(),
             over: s.over.map(|o| crate::state::tag(&o)),
+            operator: s.operator.clone().flatten(),
         }
     }
 }
@@ -2605,6 +2801,7 @@ pub(crate) fn clean_sender(s: &SenderGiven) -> wire::Sender {
         task_name: tidy(&s.task_name),
         run: tidy(&s.run),
         over: read(&s.over),
+        operator: s.operator.clone().map(Some),
     }
 }
 
@@ -2621,6 +2818,8 @@ impl From<&wire::HostHello> for HelloGiven {
             key: h.key.clone(),
             addresses: h.addresses.clone().unwrap_or_default(),
             parts: h.parts.map(crate::given::Scalar::Flag),
+            acts: h.acts.map(crate::given::Scalar::Flag),
+            operator: h.operator.clone(),
         }
     }
 }
@@ -2643,6 +2842,8 @@ fn peer_hello(value: &HelloGiven) -> Option<wire::HostHello> {
         addresses: Some(value.addresses.iter().filter(|a| crate::tailnet::valid(a).is_some()).take(4).cloned().collect::<Vec<_>>())
             .filter(|a| !a.is_empty()),
         parts: (value.parts == Some(crate::given::Scalar::Flag(true))).then_some(true),
+        acts: (value.acts == Some(crate::given::Scalar::Flag(true))).then_some(true),
+        operator: value.operator.clone(),
     })
 }
 
@@ -2659,6 +2860,12 @@ struct Signed {
     nonce: Option<String>,
     #[serde(default, deserialize_with = "crate::given::lenient")]
     sender: Option<SenderGiven>,
+    #[serde(default, deserialize_with = "crate::given::lenient")]
+    card: Option<wire::OperatorCard>,
+    #[serde(default, deserialize_with = "crate::given::string")]
+    acting: Option<String>,
+    #[serde(default)]
+    most: Option<crate::given::Lenient<Option<Level>>>,
 }
 
 /// A signed open's body, as this host writes it.
@@ -2670,6 +2877,12 @@ struct SignedOut<'a> {
     nonce: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     sender: Option<&'a wire::Sender>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    card: Option<wire::OperatorCard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    acting: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    most: Option<Level>,
 }
 
 /// Another host's answer, as a tunnel brings it: one of the wire's replies (any of them), read by its asker as the
@@ -3069,7 +3282,9 @@ mod gone_tests {
         let mut mesh = Mesh::load(dir.path(), false).unwrap();
         let later = now() + KEEP_FOUND_S + 60.0;
         let reached = BTreeMap::from([(C.to_owned(), (2, 0))]);
-        assert!(mesh.forget_gone(dir.path(), &reached, later));
+        let gone = mesh.gone(dir.path(), &reached, later);
+        assert_eq!(gone, [A]);
+        mesh.forget(dir.path(), &gone);
         assert_eq!(mesh.pins.keys().collect::<Vec<_>>(), [B, C]);
         let kept: BTreeMap<String, String> =
             serde_json::from_slice(&fs::read(dir.path().join("mesh-pins.json")).unwrap()).unwrap();
@@ -3081,7 +3296,8 @@ mod gone_tests {
         assert!(!seen.contains_key(A));
         // (reloaded: the times kept, not taken as new)
         let mut mesh = Mesh::load(dir.path(), false).unwrap();
-        assert!(mesh.forget_gone(dir.path(), &BTreeMap::new(), later + 2.0 * KEEP_FOUND_S));
+        let gone = mesh.gone(dir.path(), &BTreeMap::new(), later + 2.0 * KEEP_FOUND_S);
+        mesh.forget(dir.path(), &gone);
         assert_eq!(mesh.pins.keys().collect::<Vec<_>>(), [B]);
     }
 }

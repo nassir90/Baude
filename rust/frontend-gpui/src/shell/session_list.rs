@@ -22,8 +22,9 @@ use super::{
     row_menu::{ChatDrag, MoveBadge},
     sidebar_tree as tree,
     skin::{Skin, hsla},
-    view::{FRAME, Metrics, SIDEBAR, column, dress, row, session_highlight, tinted},
+    view::{FRAME, Metrics, SIDEBAR, column, dress, people_here, row, session_highlight, tinted},
 };
+use frontend_gpui::steps::mark;
 
 /// The room measured past what's in sight, each way.
 const BEYOND: f32 = 300.;
@@ -491,6 +492,7 @@ impl Shell {
             (colour, say(said, &[]))
         });
         let line = line
+            .children(mark(format!("chat:{}", chat.id), title.to_string()))
             .child(
                 // (cut where it's too long, faded out there, never "…")
                 div()
@@ -559,6 +561,10 @@ impl Shell {
                         }),
                 )
             })
+            // (who else is in it now)
+            .children(self.frame.here.get(chat).map(|here| {
+                people_here(SharedString::from(format!("here:{}:{}", chat.host, chat.id)), here, 16., theme.sidebar)
+            }))
             .children(dot.map(|(colour, tip)| {
                 let colour = if chat_row.asleep { dim } else { colour };
                 // (a working chat's pulsing: a view of its own, so its frames draw it
@@ -603,7 +609,8 @@ impl Shell {
             if pending {
                 return el.opacity(0.5);
             }
-            el.when_some(tip.clone(), |el, tip| {
+            // (its tooltip not over its own menu)
+            el.when_some(tip.clone().filter(|_| self.row_menu_open.is_none()), |el, tip| {
                 el.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(tip.clone()).build(window, cx))
             })
             .cursor_pointer()
@@ -750,6 +757,8 @@ impl Shell {
             .start_in
             .clone()
             .filter(|(host, folder)| self.frame.local.as_ref() != Some(host) || self.sidebar_dirs.exists(folder))
+            // (nor on a host where I may not start one)
+            .filter(|(host, _)| self.network.read(|app| client_core::access::has(app, host, client_core::access::Level::BaudeWrite)))
             .map(|(host, folder)| {
                 let mine = self.frame.local.as_ref() == Some(&host);
                 let tip = if mine {

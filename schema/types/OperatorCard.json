@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Which operator a member acts for, carried in its record: their profile and the member's certificate, each a JSON text signed with the operator's key, and the certificate signed by the member too (nobody makes another's machine theirs). An operator's id is made from their key, so a host the record passes through can't change who a machine is.",
+  "properties": {
+    "profile": {
+      "type": "string",
+      "description": "{operator, key, name, color, picture, at} as JSON text: the newest at wins."
+    },
+    "profile_sig": {
+      "type": "string",
+      "description": "The profile's signature, base64."
+    },
+    "cert": {
+      "type": "string",
+      "description": "{operator, member, key, at} as JSON text: this member, with this key, acts for the operator."
+    },
+    "cert_sig": {
+      "type": "string",
+      "description": "The certificate's signature, base64."
+    },
+    "taken": {
+      "type": "string",
+      "description": "The certificate's signature by the member's own key, base64: it takes the operator as its own. Added by the member as it's claimed; a card without it is nobody's."
+    }
+  },
+  "required": [
+    "profile",
+    "profile_sig",
+    "cert",
+    "cert_sig"
+  ],
+  "additionalProperties": false
+}

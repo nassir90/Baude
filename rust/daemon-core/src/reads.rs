@@ -23,7 +23,7 @@ pub(crate) fn answered(host: &Host, to: &Answerer, conn: u64, request: &Request)
                 let _ = to.send(crate::server::failed(req(), bad));
             }
         }
-        _ if crate::hostops::off_lock(request) => crate::hostops::answer(host, to.clone(), false, request.clone(), req()),
+        _ if crate::hostops::off_lock(request) => crate::hostops::answer(host, to.clone(), request.clone(), req()),
         Request::Deps(_) => crate::hostsetup::deps(to.clone(), req()),
         Request::Themes(_) | Request::ThemeFile(_) | Request::ThemeSave(_) | Request::ThemeRemove(_) => {
             crate::themes::answer(to.clone(), request.clone())

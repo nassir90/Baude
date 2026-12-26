@@ -216,6 +216,7 @@ fn event_of(e: &wire::TelemetryEvent, app: &str, ver: &Ver) -> Option<wire::Tele
         tokens_in: kept_count(e.tokens_in.clone()),
         commit: Some(ver.commit.clone()),
         wire: Some(ver.wire.clone()),
+        operator: None,
     })
 }
 
@@ -1020,6 +1021,19 @@ impl Turns {
         }
     }
 
+    fn day(self, day: String) -> wire::TelemetryDay {
+        wire::TelemetryDay {
+            day,
+            turns: self.turns.into(),
+            tokens: self.tokens.into(),
+            input: self.input.into(),
+            cache_write: self.cache_write.into(),
+            cache_read: self.cache_read.into(),
+            output: self.output.into(),
+            input_with_cache: self.input_with_cache.into(),
+        }
+    }
+
     fn model(self, model: String, effort: Option<String>) -> wire::TelemetryModel {
         wire::TelemetryModel {
             model,
@@ -1035,8 +1049,35 @@ impl Turns {
     }
 }
 
+/// How long before now a rate goes back.
+const RATE_S: f64 = 3600.0;
+
+/// A turn's tokens (its cache's reads left out) put to each minute of the last hour it took, evenly.
+fn spread(rate: &mut BTreeMap<(i64, Option<String>), (f64, f64)>, who: Option<String>, e: &wire::TelemetryEvent, now: f64) {
+    let ended = f(&e.at);
+    if ended < now - RATE_S || ended > now {
+        return;
+    }
+    let took = e.seconds.clone().flatten().map_or(0.0, |s| f(&s)).max(1.0);
+    let began = ended - took;
+    let mut t = Turns::default();
+    t.add(e);
+    let (tokens, output) = ((t.input + t.cache_write + t.output) as f64, t.output as f64);
+    // (one that began before the hour did: only the part of it in the hour)
+    let first = (began.max(now - RATE_S) / 60.0).floor() as i64;
+    for minute in first..=(ended / 60.0).floor() as i64 {
+        let (from, to) = (minute as f64 * 60.0, (minute + 1) as f64 * 60.0);
+        let share = ((to.min(ended) - from.max(began)) / took).max(0.0);
+        if share > 0.0 {
+            let had = rate.entry((minute, who.clone())).or_default();
+            had.0 += tokens * share;
+            had.1 += output * share;
+        }
+    }
+}
+
 /// The hosts' own turn_ended events added up (TelemetryUsage).
-pub(crate) fn usage(events: &[wire::TelemetryEvent]) -> wire::TelemetryUsage {
+pub(crate) fn usage(events: &[wire::TelemetryEvent], now: f64) -> wire::TelemetryUsage {
     // (each family's full model ids, as the turns that ran on them said, in time order)
     let mut sorted: Vec<&wire::TelemetryEvent> = events.iter().collect();
     sorted.sort_by(|a, b| f(&a.at).total_cmp(&f(&b.at)));
@@ -1072,6 +1113,8 @@ pub(crate) fn usage(events: &[wire::TelemetryEvent]) -> wire::TelemetryUsage {
     };
     let mut seen = HashSet::new();
     let mut days: BTreeMap<String, Turns> = BTreeMap::new();
+    let mut operators: BTreeMap<Option<String>, BTreeMap<String, Turns>> = BTreeMap::new();
+    let mut rate: BTreeMap<(i64, Option<String>), (f64, f64)> = BTreeMap::new();
     let (mut models, mut combos): (
         Vec<((String, Option<String>), Turns)>,
         Vec<((String, Option<String>), Turns)>,
@@ -1104,6 +1147,9 @@ pub(crate) fn usage(events: &[wire::TelemetryEvent]) -> wire::TelemetryUsage {
             continue;
         }
         days.entry(day_of(at)).or_default().add(e);
+        let who = e.operator.clone().flatten();
+        operators.entry(who.clone()).or_default().entry(day_of(at)).or_default().add(e);
+        spread(&mut rate, who, e, now);
         if let Some(model) = e.model.clone().flatten().filter(|m| !m.is_empty()) {
             let model = name(model, at);
             tally(&mut models, (model.clone(), None), e);
@@ -1122,20 +1168,24 @@ pub(crate) fn usage(events: &[wire::TelemetryEvent]) -> wire::TelemetryUsage {
         });
         table.into_iter().map(|((m, e), t)| t.model(m, e)).collect()
     };
+    let listed = |days: BTreeMap<String, Turns>| days.into_iter().map(|(day, t)| t.day(day)).collect();
+    let mut operators: Vec<(Option<String>, BTreeMap<String, Turns>)> = operators.into_iter().collect();
+    operators.sort_by_key(|(_, days)| std::cmp::Reverse(days.values().map(|t| t.tokens).sum::<i64>()));
     wire::TelemetryUsage {
-        days: days
-            .into_iter()
-            .map(|(day, t)| wire::TelemetryDay {
-                day,
-                turns: t.turns.into(),
-                tokens: t.tokens.into(),
-                input: t.input.into(),
-                cache_write: t.cache_write.into(),
-                cache_read: t.cache_read.into(),
-                output: t.output.into(),
-                input_with_cache: t.input_with_cache.into(),
-            })
-            .collect(),
+        operators: Some(
+            operators.into_iter().map(|(who, days)| wire::TelemetryOperator { operator: Some(who), days: listed(days) }).collect(),
+        ),
+        rate: Some(
+            rate.into_iter()
+                .map(|((minute, who), (tokens, output))| wire::TelemetryRate {
+                    at: (minute * 60).into(),
+                    operator: Some(who),
+                    tokens: (tokens.round() as i64).into(),
+                    output: Some((output.round() as i64).into()),
+                })
+                .collect(),
+        ),
+        days: listed(days),
         models: ranked(models),
         combos: ranked(combos),
     }
@@ -1886,7 +1936,7 @@ impl Telemetry {
     }
 
     /// The chats in front on this machine now (Info's front).
-    pub(crate) fn front(&self) -> Vec<wire::TelemetryFront> {
+    pub(crate) fn front(&self, own: Option<&str>) -> Vec<wire::TelemetryFront> {
         let inner = self.inner.lock().unwrap();
         let mut set: Vec<&(String, String)> = inner.fronts.iter().map(|(_, f)| f).collect();
         set.sort();
@@ -1895,6 +1945,7 @@ impl Telemetry {
             .map(|(h, s)| wire::TelemetryFront {
                 host: h.clone(),
                 session: s.clone(),
+                operator: Some(own.map(str::to_owned)),
             })
             .collect()
     }
@@ -2167,6 +2218,7 @@ impl Telemetry {
         model: Option<&str>,
         effort: Option<&str>,
         began: Option<f64>,
+        by: Option<String>,
     ) {
         if !self.inner.lock().unwrap().on {
             return;
@@ -2192,8 +2244,9 @@ impl Telemetry {
             tokens_out: Some(Some(out.into())),
             ..Default::default()
         };
+        // (whose turn it was is this host's to say: one an app tells has none)
         if let Some(e) = event_of(&e, "host", &self.ver) {
-            let _ = self.write("events", &[e]);
+            let _ = self.write("events", &[wire::TelemetryEvent { operator: Some(by), ..e }]);
         }
     }
 
@@ -2905,7 +2958,7 @@ impl Telemetry {
             )
         });
         if asked(What::Usage) {
-            reply.usage = Some(Some(usage(&self.rows("events", start, end, 0))));
+            reply.usage = Some(Some(usage(&self.rows("events", start, end, 0), crate::state::now())));
         }
         reply.errors = asked(What::Errors).then(|| {
             first(
@@ -3023,7 +3076,7 @@ mod tests {
             event(100.0, "opus", "a"),
             event(200.0, "claude-opus-5-5", "b"),
             event(300.0, "claude-opus-5-5", "b"),
-        ]);
+        ], 400.0);
         assert_eq!(got.models[0].model, "claude-opus-5-5");
         assert_eq!(got.models[0].turns.as_i64(), Some(2));
         assert_eq!(got.models[0].tokens.as_i64(), Some(30));
@@ -3034,6 +3087,39 @@ mod tests {
                 .sum::<i64>(),
             2
         );
+    }
+
+    /// Each person's turns are theirs, the most tokens first; and what's used a minute is a turn's tokens over the time it
+    /// took, only what fell in the last hour of it.
+    #[test]
+    fn usage_is_each_persons_and_by_the_minute() {
+        let now = 100_000.0 * 60.0;
+        let turn = |at: f64, who: Option<&str>, turn: &str, tokens: i64, seconds: f64| wire::TelemetryEvent {
+            operator: Some(who.map(str::to_owned)),
+            tokens_input: Some(Some(tokens.into())),
+            tokens_out: Some(Some(0.into())),
+            seconds: Some(Some(number(seconds))),
+            ..event(at, "claude-opus-5-5", turn)
+        };
+        let got = usage(
+            &[
+                turn(now - 60.0, Some("ada"), "a", 600, 120.0),
+                turn(now - 60.0, Some("sam"), "b", 1000, 60.0),
+                turn(now - RATE_S, None, "c", 7200, 7200.0),
+                turn(now - 2.0 * RATE_S, Some("ada"), "d", 100, 60.0),
+            ],
+            now,
+        );
+        let people: Vec<_> = got.operators.unwrap().into_iter().map(|o| o.operator.flatten()).collect();
+        assert_eq!(people, [None, Some("sam".to_owned()), Some("ada".to_owned())]);
+        let rate = got.rate.unwrap();
+        let of = |who: Option<&str>| -> Vec<(i64, i64)> {
+            let theirs = rate.iter().filter(|r| r.operator.clone().flatten().as_deref() == who);
+            theirs.map(|r| ((r.at.as_i64().unwrap() - now as i64) / 60, r.tokens.as_i64().unwrap())).collect()
+        };
+        assert_eq!(of(Some("ada")), [(-3, 300), (-2, 300)]);
+        assert_eq!(of(Some("sam")), [(-2, 1000)]);
+        assert_eq!(of(None), [], "over as the hour began");
     }
 
     #[test]

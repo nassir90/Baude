@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Who may do what on a host, or with a chat, and why; or, with set, what a change would do, without making it.",
+  "properties": {
+    "op": {
+      "const": "access_explain",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "trace": {
+      "$ref": "Trace.json",
+      "description": "Who it's from (sent only to a host whose hello says it takes it: Info's traces)."
+    },
+    "session": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "A chat of the host's (null: the host)."
+    },
+    "who": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Only this person."
+    },
+    "set": {
+      "$ref": "AccessTry.json",
+      "description": "A change to try: nothing's kept."
+    }
+  },
+  "required": [
+    "op"
+  ],
+  "additionalProperties": false
+}

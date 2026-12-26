@@ -15,7 +15,7 @@ use gpui_kit::{
     button::{Button, ButtonVariants},
 };
 
-use crate::words::words;
+use crate::{steps::mark, words::words};
 
 pub const DIALOG_RADIUS: f32 = 14.;
 /// The window left seen round a dialog.
@@ -202,6 +202,8 @@ pub fn greyed(el: Div, on: bool) -> Div {
 
 /// A switch, as libadwaita draws one.
 pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
+    let id = id.into();
+    let mark = mark(&id, if on { "on" } else { "off" });
     // (white, but on an accent all but white, as Claude's dark theme has it: in what's read on that)
     let knob = div()
         .size(px(20.))
@@ -224,6 +226,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
         .flex_row()
         .when(on, |d| d.justify_end())
         .child(knob)
+        .children(mark)
         .cursor_pointer();
     stop(track, look.fg)
 }
@@ -246,6 +249,8 @@ pub fn drop_face_arrow(
     arrow: bool,
     look: Look,
 ) -> Stateful<Div> {
+    let (id, value) = (id.into(), value.into());
+    let mark = mark(&id, value.clone());
     let face = row()
         .id(id)
         .gap(px(6.))
@@ -255,7 +260,8 @@ pub fn drop_face_arrow(
         .cursor_pointer()
         .hover(|s| s.bg(look.fg.opacity(0.06)))
         .children(prefix)
-        .child(value.into())
+        .child(value)
+        .children(mark)
         .when(arrow, |r| {
             r.child(icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
         });
@@ -290,6 +296,20 @@ pub fn option_row(
     picked: bool,
     look: Look,
 ) -> Stateful<Div> {
+    option_row_noted(id, label, None, prefix, picked, look)
+}
+
+/// An option with what it means under its label.
+pub fn option_row_noted(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    note: Option<String>,
+    prefix: Option<AnyElement>,
+    picked: bool,
+    look: Look,
+) -> Stateful<Div> {
+    let (id, label) = (id.into(), label.into());
+    let mark = mark(&id, label.clone());
     row()
         .id(id)
         .gap(px(8.))
@@ -299,12 +319,19 @@ pub fn option_row(
         .cursor_pointer()
         .hover(|s| s.bg(look.fg.opacity(0.08)))
         .children(prefix)
-        .child(div().flex_1().child(label.into()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(label)
+                .children(note.map(|n| div().text_size(px(12.)).text_color(look.dim).whitespace_normal().child(n))),
+        )
         .child(
             icon("adwaita/object-select-symbolic.svg", 16.)
                 .text_color(look.fg)
                 .when(!picked, |i| i.opacity(0.)),
         )
+        .children(mark)
 }
 
 /// A spin row's buttons around its value (Adw.SpinRow): − value +.
@@ -326,6 +353,13 @@ pub fn icon_button(id: impl Into<ElementId>, icon: &str, tip: String) -> Button 
     Button::new(id).icon(gpui_kit::Icon::empty().path(SharedString::from(icon.to_owned()))).small().ghost().tooltip(tip)
 }
 
+/// A button with words, marked for a run that's used as it goes.
+fn worded(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    let (id, label) = (id.into(), label.into());
+    let mark = mark(&id, label.clone());
+    Button::new(id).label(label).children(mark)
+}
+
 /// A dialog's own close, at its header's end.
 pub fn close_button(id: impl Into<ElementId>) -> Button {
     icon_button(id, "adwaita/window-close-symbolic.svg", client_core::copy::say("common.close", &[]))
@@ -334,22 +368,22 @@ pub fn close_button(id: impl Into<ElementId>) -> Button {
 /// A dialog's own button (its header's Cancel and Save, a form's answer, an action bar's): Adwaita's 34 tall, 12
 /// either side of its words, as kit::response's; text_button and suggested are the small ones a row holds.
 pub fn dialog_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id).label(label.into())
+    worded(id, label)
 }
 
 /// A dialog's own main button (dialog_button's size), in the accent.
 pub fn dialog_suggested(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id).label(label.into()).primary()
+    worded(id, label).primary()
 }
 
 /// A small button a row holds (Restart beside a setting, a toast's).
 pub fn text_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id).label(label.into()).small()
+    worded(id, label).small()
 }
 
 /// A small button a row holds, in the accent.
 pub fn suggested(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
-    Button::new(id).label(label.into()).small().primary()
+    worded(id, label).small().primary()
 }
 
 /// A page switcher across a dialog's header (Adw.ViewSwitcher, wide): each page its icon and name side by side,
@@ -680,7 +714,7 @@ pub fn response(
     label: impl Into<SharedString>,
     kind: Response,
 ) -> Button {
-    let b = Button::new(id).label(label.into());
+    let b = worded(id, label);
     let b = match kind {
         // (libadwaita's plain response: a grey pill, not a white one)
         Response::Plain => b.bg(gpui::hsla(0., 0., 0.5, 0.16)),

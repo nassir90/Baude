@@ -6,7 +6,8 @@
 //! it (subscribe's changes: a phone) is sent only what it hasn't been told, worked out as it's its turn to be written.
 
 use std::{
-    collections::{HashMap, HashSet},
+    borrow::Cow,
+    collections::HashMap,
     hash::{Hash, Hasher},
     sync::{Arc, Mutex, MutexGuard},
 };
@@ -21,22 +22,30 @@ pub(crate) struct Shown {
     pub info: Arc<wire::Info>,
     pub chats: Arc<Vec<wire::Session>>,
     pub archived: bool,
-    /// The chats it may see by id (a member's head's); None: every one.
-    pub visible: Option<HashSet<String>>,
+    /// The chats it may see by id, and each as it is for them (a member's head's); None: every one, as it's listed.
+    pub visible: Option<HashMap<String, View>>,
+}
+
+/// What of a chat's listing is its reader's own: what they may do with it, and what they've seen of it.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct View {
+    pub can: wire::SessionCan,
+    pub seen: Option<wire::TurnEnd>,
 }
 
 impl Shown {
-    fn seen(&self) -> impl Iterator<Item = &wire::Session> {
-        self.chats
-            .iter()
-            .filter(|s| self.archived || s.archived != Some(true))
-            .filter(|s| self.visible.as_ref().is_none_or(|v| v.contains(&s.id)))
+    fn seen(&self) -> impl Iterator<Item = Cow<'_, wire::Session>> {
+        self.chats.iter().filter(|s| self.archived || s.archived != Some(true)).filter_map(|s| {
+            let Some(visible) = &self.visible else { return Some(Cow::Borrowed(s)) };
+            let view = visible.get(&s.id)?;
+            Some(Cow::Owned(wire::Session { can: Some(view.can), seen: Some(view.seen.clone()), ..s.clone() }))
+        })
     }
 
     /// All of it.
     pub fn whole(&self) -> wire::Sessions {
         wire::Sessions {
-            sessions: Some(self.seen().cloned().collect()),
+            sessions: Some(self.seen().map(Cow::into_owned).collect()),
             server: Some(wire::Info::clone(&self.info)),
             ..Default::default()
         }
@@ -44,9 +53,10 @@ impl Shown {
 
     /// What of it one told was hasn't been: None if there's nothing.
     fn since(&self, was: &Self) -> Option<wire::Sessions> {
-        let mut had: HashMap<&str, &wire::Session> = was.seen().map(|s| (s.id.as_str(), s)).collect();
-        let changed: Vec<wire::Session> = self.seen().filter(|s| had.remove(s.id.as_str()) != Some(*s)).cloned().collect();
-        let gone: Vec<String> = had.into_keys().map(str::to_owned).collect();
+        let mut had: HashMap<String, Cow<wire::Session>> = was.seen().map(|s| (s.id.clone(), s)).collect();
+        let changed: Vec<wire::Session> =
+            self.seen().filter(|s| had.remove(&s.id).as_ref() != Some(s)).map(Cow::into_owned).collect();
+        let gone: Vec<String> = had.into_keys().collect();
         let server = (self.info != was.info).then(|| wire::Info::clone(&self.info));
         (!changed.is_empty() || !gone.is_empty() || server.is_some()).then(|| wire::Sessions {
             changed: (!changed.is_empty()).then_some(changed),
@@ -402,10 +412,18 @@ mod tests {
         let told = said(&mut outbox).unwrap();
         assert_eq!(told["server"]["name"], "barn");
         assert!(told.get("changed").is_none() && told.get("gone").is_none());
-        // (one it may no longer see is gone to it)
-        let hidden = Shown { visible: Some(["a".to_owned()].into()), ..shown("barn", &[("c", "Newer"), ("a", "One")]) };
-        tx.send_changes(hidden).unwrap();
-        assert_eq!(said(&mut outbox), Some(json!({"op": "sessions", "gone": ["c"]})));
+        // (one it may no longer see is gone to it, and what it may do with another is told)
+        let may = |can| {
+            let view = View { can, seen: None };
+            Shown { visible: Some([("a".to_owned(), view)].into()), ..shown("barn", &[("c", "Newer"), ("a", "One")]) }
+        };
+        tx.send_changes(may(wire::SessionCan::Read)).unwrap();
+        let told = said(&mut outbox).unwrap();
+        assert_eq!((&told["gone"], &told["changed"][0]["can"]), (&json!(["c"]), &json!("read")));
+        tx.send_changes(may(wire::SessionCan::Read)).unwrap();
+        assert_eq!(said(&mut outbox), None);
+        tx.send_changes(may(wire::SessionCan::Ask)).unwrap();
+        assert_eq!(said(&mut outbox).unwrap()["changed"][0]["can"], "ask");
     }
 
     /// (by hand: BAUDE_LISTING, a Sessions line of a real host's, sent 25 times as it changes to 3 heads reading none:

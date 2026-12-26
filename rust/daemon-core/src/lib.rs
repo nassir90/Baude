@@ -1,6 +1,10 @@
 //! Host daemon protocol handling and lifecycle.
 
 mod access;
+mod presence;
+mod policy;
+mod operators;
+mod needs;
 mod accounts;
 mod agent;
 mod agent_access;

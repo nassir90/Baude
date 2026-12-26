@@ -388,11 +388,21 @@ pub(crate) fn listing_snapshot(server: &Server, session: &Session) -> crate::sta
         bot_of,
         crate::agenttools::browser_as(server, session),
         crate::agent_access::delivery_hold(server, session),
+        (crate::policy::policy(server, session).wire(), crate::policy::state(server, session)),
     )
 }
 
 pub(crate) fn listing(server: &Server, session: &Session) -> wire::Session {
     listing_snapshot(server, session).into_session(&server.dir)
+}
+
+/// Its listing as it's told one connection: what they may do with it, and what they've seen of it.
+pub(crate) fn listing_to(server: &Server, conn: u64, session: &Session) -> wire::Session {
+    let listed = listing(server, session);
+    match server.view(conn, session) {
+        Some(view) => wire::Session { can: Some(view.can), seen: Some(view.seen), ..listed },
+        None => listed,
+    }
 }
 
 /// A memory's first `most` bytes, trimmed and cut at a line's end; and whether it was cut.

@@ -13,7 +13,7 @@ use std::{
 use baude_wire::{
     Message,
     types::{
-        Activate, ActivateOp, Deactivate, DeactivateOp, Link, LinkOp, Member, OutLink, ServerHost,
+        AccessReply, Activate, ActivateOp, Deactivate, DeactivateOp, Link, LinkOp, Member, OutLink, SendersOp, SendersReply, ServerHost,
         Unlink as UnlinkRequest, UnlinkOp, Where, WhereVia,
     },
 };
@@ -401,6 +401,10 @@ impl Network {
             Ask(Client),
             Away { why: String, off: bool },
         }
+        let mut request = request;
+        if self.read(|state| crate::access::held(state, key)) {
+            crate::access::hold(&mut request);
+        }
         let mut starting = Starting::new(request, uuid::Uuid::new_v4().to_string(), START_PATIENCE).any_account();
         let began = rt::Instant::now();
         // (asked again only on another connection than the one that lost its answer, its sessions listed there)
@@ -578,6 +582,23 @@ impl Network {
         left.open(item, &mut state.hosts);
     }
 
+    /// What I may do on every host reached, asked again: somebody may have changed it since.
+    pub fn read_levels(&self) {
+        let reached: Vec<_> = self.read(|app| app.hosts.remotes.values().filter_map(|r| Some((r.key.clone(), r.client.clone()?))).collect());
+        for (key, client) in reached {
+            self.shared.read_level(&key, client);
+        }
+    }
+
+    /// Something a host doesn't answer (presence_set), sent if it's there.
+    pub fn tell<Q: Message + Send + Sync + 'static>(&self, key: &str, request: Q) {
+        if let Some(client) = self.client(key) {
+            // (told from a window's own thread, as it's looked at and typed in)
+            let _inside = self.shared.home.enter();
+            send(client, request);
+        }
+    }
+
     /// A message this window sent a chat, shown at once (as the host tells its other windows, `_said`) till the
     /// chat's transcript has it; with the pictures (and documents) that went with it, as its transcript's copy (left
     /// out as it comes, being the same message) would show them. after: how long the transcript was as it was first
@@ -585,6 +606,7 @@ impl Network {
     pub fn said_with(&self, host: &str, session: &str, uuid: &str, text: &str, attachments: &[crate::inboxask::Attachment], after: u64) {
         let mut inner = self.shared.lock();
         if let Some(remote) = inner.state.hosts.remotes.get_mut(host) {
+            remote.senders.entry(session.to_owned()).or_default().sent.insert(uuid.to_owned());
             remote.transcripts.entry(session.to_owned()).or_default().push_sent(said_frame(uuid, text, attachments), after);
             self.shared.changed(&mut inner);
         }
@@ -821,6 +843,8 @@ impl Shared {
                 remote.seen = now();
                 remote.stopping = None;
                 remote.state.link = crate::state::LinkState::Connected;
+                remote.state.level = None;
+                self.read_level(&remote.key, client.clone());
                 remote.client = Some(client);
                 remote.by_mesh = by_mesh;
                 remote.dropped = false;
@@ -849,6 +873,7 @@ impl Shared {
                 let sessions = matches!(update, DesktopUpdate::Sessions(_));
                 let mine = remote.mine();
                 let _ = remote.state.apply(update, mine);
+                self.follow_senders(remote);
                 if sessions && mine {
                     let key = remote.key.clone();
                     self.meshed(&mut inner, &key);
@@ -862,6 +887,51 @@ impl Shared {
         } else {
             self.changed(&mut inner);
         }
+    }
+
+    /// The records of whose each message is, of the chats open here that have changed since they were read: asked for.
+    fn follow_senders(&self, remote: &mut crate::hosts::Remote) {
+        let Some(client) = remote.client.clone() else { return };
+        let state = &mut remote.state;
+        for chat in state.chats.iter().filter(|c| state.attached.contains_key(&c.id)) {
+            let rev = chat.senders.as_ref().and_then(baude_wire::Integer::as_i64).unwrap_or(0);
+            let book = state.senders.entry(chat.id.clone()).or_default();
+            if rev == 0 || rev == book.asked {
+                continue;
+            }
+            book.asked = rev;
+            let (weak, client, key, session) = (self.me.clone(), client.clone(), remote.key.clone(), chat.id.clone());
+            rt::detach(async move {
+                let ask = SendersOp { op: Default::default(), req: None, trace: None, session: session.clone() };
+                let reply = client.call::<_, SendersReply>(&ask).await;
+                let Some(shared) = weak.upgrade() else { return };
+                let mut inner = shared.lock();
+                let Some(book) = inner.state.hosts.remotes.get_mut(&key).and_then(|r| r.state.senders.get_mut(&session)) else { return };
+                let Ok(reply) = reply else {
+                    // (asked again as its host next lists it)
+                    book.asked = book.rev;
+                    return;
+                };
+                book.rev = reply.rev.as_ref().and_then(baude_wire::Integer::as_i64).unwrap_or(rev);
+                book.by = reply.senders.iter().flatten().map(|(uuid, s)| (uuid.clone(), s.into())).collect();
+                shared.changed(&mut inner);
+            });
+        }
+    }
+
+    /// What I may do on a host, asked of it: what the pages and menus offer there follows it.
+    fn read_level(&self, key: &str, client: Client) {
+        let (weak, key) = (self.me.clone(), key.to_owned());
+        rt::detach(async move {
+            let Ok(reply) = client.call::<_, AccessReply>(&crate::access::read_msg(None, false)).await else { return };
+            let Some(shared) = weak.upgrade() else { return };
+            let mut inner = shared.lock();
+            let level = Some(reply.state.level.into());
+            if let Some(remote) = inner.state.hosts.remotes.get_mut(&key).filter(|r| r.level != level) {
+                remote.level = level;
+                shared.changed(&mut inner);
+            }
+        });
     }
 
     /// Each host's way through the mesh said to what keeps it connected, as it is now.
@@ -1229,6 +1299,51 @@ mod save_tests {
         network.remove(&host);
         let ended = runtime.block_on(async { tokio::time::timeout(Duration::from_secs(5), waiting).await.expect("still waiting") }).unwrap();
         assert!(ended.is_err() && network.removed(&host) && !unanswered());
+        while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
+    }
+
+    /// What's in front of a window is told its host from the window's own thread.
+    // (the host is a stand-in on a Unix socket)
+    #[cfg(unix)]
+    #[test]
+    fn given_a_window_when_a_chat_comes_to_its_front_then_the_host_hears_so() {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _};
+        let _alone = SAVES.blocking_lock();
+        let home = tempfile::tempdir_in("/tmp").unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
+        let socket = home.path().join("host.sock");
+        let (heard, hears) = std::sync::mpsc::channel();
+        let _inside = runtime.enter();
+        let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+        runtime.spawn(async move {
+            while let Ok((stream, _)) = listener.accept().await {
+                let heard = heard.clone();
+                tokio::spawn(async move {
+                    let (read, mut write) = stream.into_split();
+                    let mut lines = tokio::io::BufReader::new(read).lines();
+                    while let Ok(Some(line)) = lines.next_line().await {
+                        if line.contains(r#""op":"hello""#) {
+                            let _ = write.write_all(b"{\"op\":\"hello\",\"server\":{\"id\":\"studio\"}}\n").await;
+                        } else if line.contains("presence_set") {
+                            let _ = heard.send(line);
+                        }
+                    }
+                });
+            }
+        });
+        let network = Network::start(NetworkOptions { home: Some(home.path().to_owned()), ..NetworkOptions::default() }).unwrap();
+        drop(_inside);
+        network.add(Where { via: WhereVia::Unix, path: Some(socket.to_string_lossy().into_owned()), ..Where::default() }, true).expect("added");
+        let there = || network.read(|app| app.hosts.remotes.values().find(|r| r.client.is_some()).map(|r| r.key.clone()));
+        let mut waited = 0;
+        while there().is_none() {
+            assert!(waited < 500, "never connected");
+            std::thread::sleep(Duration::from_millis(10));
+            waited += 1;
+        }
+        let msg = baude_wire::types::PresenceSet { op: Default::default(), req: None, session: Some(Some("plan".into())), typing: Some(true) };
+        network.tell(&there().unwrap(), msg);
+        assert!(hears.recv_timeout(Duration::from_secs(5)).expect("not told").contains("plan"));
         while network.shared.saving.lock().unwrap().running { std::thread::sleep(Duration::from_millis(10)); }
     }
 

@@ -248,7 +248,7 @@ fun MenuBack(label: String, onClick: () -> Unit) {
 
 /** The tick of a row picked (the room of one where it isn't). */
 @Composable
-private fun Tick(on: Boolean, enabled: Boolean = true) {
+fun Tick(on: Boolean, enabled: Boolean = true) {
     val c = LocalBaude.current
     if (on) Icon(Adwaita.ObjectSelect, null, tint = if (enabled) c.accent else c.dim, modifier = Modifier.size(16.dp.icon))
     else Spacer(Modifier.size(16.dp.icon))

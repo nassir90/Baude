@@ -112,9 +112,11 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
     val at = chat.hostId // (where it's reached now: a member's chat moves to a host of yours that's its machine)
     val session = Mesh.session(at, sid)
     val working = isWorking(chat)
+    val can = if (chat.sender == null) Levels.can(session) else ShareLevel.WRITE // (what you may do with it, as it's shared)
+    val asks = can == ShareLevel.ASK // (its box asks on the side: nothing written in it enters the chat)
     val readOnly = Settings.isReadOnly(sid) || isArchived(at, sid) || // (archived: till it's unarchived)
         session?.elsewhere == true || // (Claude Desktop's, Desktop writing it now: till it's done, ChatBanner says so)
-        !chat.chrome.writes.value // (its host lets this phone only read it)
+        !chat.chrome.writes.value && !asks // (its host lets this phone only read it)
     // (the chat's own, whatever host or session it's on now: one moved to another host keeps what's written, #815)
     var text by chat.box
     val files = chat.files
@@ -144,12 +146,15 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         // as the box empties)
         val markdown = toMarkdown(text)
         if (chat.sender != null || chat.reverting != null) return@LaunchedEffect
+        if (text.isBlank()) Presences.stopped(at, sid)
+        else if (chat.boxText.value == null && markdown != chat.putText && can == ShareLevel.WRITE) Presences.typed(at, sid) // (written, not put in)
         if (chat.boxText.value != null) return@LaunchedEffect // (its host's draft not in the box yet: what's there isn't it)
         chat.sync.typed(markdown) // (every box's rules: HostDraft)
     }
     androidx.compose.runtime.DisposableEffect(chat) {
         onDispose { // (left: saved now; Meta's is this phone's alone, and its chat's never let go of)
             Mesh.flushDraft(chat)
+            Presences.stopped(at, sid)
             if (chat.sender != null) Queue.save(chat)
         }
     }
@@ -180,7 +185,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         }
     } }
     var reverting by chat::reverting
-    val canRevert = own?.can?.invoke() ?: (takes(at, "control") && chat.sender == null)
+    val canRevert = own?.can?.invoke() ?: (takes(at, "control") && chat.sender == null && can == ShareLevel.WRITE && Levels.owns(at, session))
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(text,
         androidx.compose.ui.text.TextRange(text.length))) }
@@ -443,6 +448,10 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         if (chat.sender == null && exhausted(chat)) Text(Wording.ContextUsage.exhausted, style = Type.caption, color = c.dim,
             modifier = Modifier.padding(horizontal = Gap.chatH))
         overBox?.invoke()
+        if (chat.sender == null) TypingLine(chat)
+        if (can == ShareLevel.READ) Text(Wording.Operators.readOnly, style = Type.caption, color = c.dim, textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = Gap.chatH, vertical = 10.dp))
+        if (asks && !readOnly) Text(Wording.Operators.askInstead, style = Type.caption, color = c.dim, modifier = Modifier.padding(horizontal = Gap.chatH))
         val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
         // (the box's focus as the hold began: the keyboard given back after it if it was up, though the microphone's
         // prompt or the system took it meanwhile; never brought up if it wasn't)
@@ -454,7 +463,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
         }
         // the composer: rounded 12, a ring of the rule, its files over what's written, + and send/stop beside it; a
         // line tall, it's wrapped close round them (their inset above and below), and grows with what's written
-        if (!readOnly) Column(
+        if (!readOnly && can != ShareLevel.READ) Column(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp).onSizeChanged { composerWidth = it.width }
                 .clip(RoundedCornerShape(Gap.composerRadius)).background(c.card)
                 .border(1.dp, c.rule, RoundedCornerShape(Gap.composerRadius)).padding(Gap.composerInset),
@@ -477,7 +486,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             val paused = chat.sender == null && (exhausted(chat) || subscriptionOff(chat))
             val ready = (!chat.busy.value || chat.sender == null && chat.filing) && chat.taking.isEmpty() && !gone && !chat.chrome.missing.value &&
                 reverting?.asked != true
-            val sendable = ready || (chat.sender == null && isLocal(text)) ||
+            val sendable = ready || asks || (chat.sender == null && isLocal(text)) ||
                 Replying.of(chat) != null && reverting == null // (an ask answered while its chat's at work, #499)
             val reply = Replying.of(chat)
             val ordinary = host && reply == null && reverting == null
@@ -488,7 +497,7 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
                     return@send
                 }
                 if (!sendable || reply !== Replying.of(chat)) return@send
-                val typed = text.trim()
+                val typed = text.trim().let { if (asks && it.isNotEmpty() && !it.startsWith("/btw")) "/btw $it" else it }
                 val local = host && localCommand(chat, typed, busy, { Mesh.boxSent(chat); text = ""; marks.at = -1 }, openPage, open)
                 if (!local) {
                     val r = reverting
@@ -566,23 +575,23 @@ fun ChatPage(chat: Chat, name: String, attach: Boolean = true, stop: (() -> Unit
             // one, its microphone stopped before it's sent)
             @Composable fun actions() {
                 val empty = text.isBlank() && files.isEmpty()
-                val stopping = busy && stop != null && empty
+                val stopping = busy && stop != null && empty && !asks
                 val own = LocalSkin.current?.send
                 val sendInk = if (stopping) c.destructive else own?.ink ?: c.fg
                 val sendFill = if (stopping) c.destructive.copy(alpha = 0.14f) else own?.fill ?: c.fg.copy(alpha = 0.10f)
-                BoxButtons(if (attach) 2 else 1, { spill = it }) {
-                    if (attach && (dictation != null || (call != null && (stopping || !empty))))
+                BoxButtons(if (attach && !asks) 2 else 1, { spill = it }) {
+                    if (attach && !asks && (dictation != null || (call != null && (stopping || !empty))))
                         BoxButton(if (stopping) Adwaita.MediaPlaybackStop else Adwaita.Return,
                             if (stopping) Wording.Composer.stop else Wording.Common.send, sendInk, sendFill,
                             enabled = stopping || (sendable && !empty),
                             hold = if (stopping) null else Wording.HeldSend.sendNow to { voice.submit(true) }) {
                             if (stopping) stop() else voice.submit()
                         }
-                    else if (attach) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
+                    else if (attach && !asks) IconButton(Adwaita.ListAdd, Wording.Attachments.attachTip, side = Gap.composerButton) {
                         pick.launch(arrayOf("*/*"))
                     }
                     if (dictation != null) return@BoxButtons DictatingMic(dictation)
-                    val mic = call != null || (ordinary && empty && !stopping)
+                    val mic = call != null || (ordinary && empty && !stopping && !asks)
                     val ink = if (!mic) sendInk else if (call?.receiving == true) c.accent else c.dim
                     // (sent, its last words still to come: not again)
                     HoldSend(voice, enabled = voice.active?.sending != true && (stopping || mic || (sendable && !empty)),
@@ -813,7 +822,7 @@ fun AskButtons(chat: Chat, ask: Ask, name: String = "Claude") {
     val always = alwaysOffered(Mesh.session(chat.hostId, chat.sid)?.let { it.model.orEmpty() }, chat.hostId)
     val c = LocalBaude.current
     val questions = ask.input.optJSONArray("questions")
-    val writes = chat.chrome.writes.value // (its host lets this phone only read it: nothing to answer with)
+    val writes = Levels.writes(chat) // (its host lets this phone only read it: nothing to answer with)
     if (ask.tool == "AskUserQuestion" && questions != null) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Questions(questions, answer = { Mesh.answer(chat, ask, allow = true, answers = it) },
@@ -825,7 +834,7 @@ fun AskButtons(chat: Chat, ask: Ask, name: String = "Claude") {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(Wording.Common.allow, suggested = true, enabled = writes) { Mesh.answer(chat, ask, allow = true) }
             // (a plan's agreed to each time)
-            if (always && ask.tool != "ExitPlanMode") Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
+            if (always && ask.tool != "ExitPlanMode" && !Levels.held(chat.hostId)) Button(Wording.Asks.alwaysAllow(tool = toolTitle(McpNames.normalizeCall(ask.tool, ask.input).first)),
                 enabled = writes) {
                 Mesh.answer(chat, ask, allow = true, always = true)
             }
@@ -1053,6 +1062,9 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
          unacked: Boolean = false) {
     val c = LocalBaude.current
     when {
+        from?.kind == "operator" && from.operator != null -> if (Operators.isMe(from.operator, LocalChatPlace.current?.hostId))
+            SaidLine(line.copy(text = SAID_BY.replace(line.text, "").trim()), revert, unacked) // (yours, from any machine)
+            else OperatorBubble(People.of(from.operator, from.name), line)
         from != null -> AgentBubble(false, from.session?.ifBlank { null }?.let { sid ->
             from.host?.ifBlank { null }?.let { h -> (Mesh.connOfHost(h) ?: h).let { cid -> Mesh.session(cid, sid)
                 ?.takeIf { it.bot != null }?.let { Contact(cid, it) } } } },
@@ -1066,6 +1078,25 @@ fun Said(line: Line, from: Msg.StoredSender? = null, waits: Boolean = false, rev
             }
         }
         else -> SaidLine(line, revert, unacked)
+    }
+}
+
+/** Another operator's message: where yours are, tinted with their colour, their face and "From <name>" at its top. */
+@Composable
+private fun OperatorBubble(p: Person, line: Line) {
+    val c = LocalBaude.current
+    val ground = p.color.copy(alpha = if (c.dark) 0.24f else 0.14f)
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        Column(Modifier.padding(start = 48.dp).clip(RoundedCornerShape(Gap.bubbleRadius)).background(ground)
+            .padding(horizontal = Gap.bubbleH, vertical = Gap.bubbleV), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Face(p, 18.dp.icon)
+                Text(Wording.Operators.from(name = p.name), style = Type.caption, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+            if (line.files.isNotEmpty()) Attachments(line.files, line.uuid)
+            val shown = SAID_BY.replace(line.text, "").trim()
+            if (shown.isNotEmpty()) MessageBubbleMarkdown(shown, ground.compositeOver(c.inside))
+        }
     }
 }
 

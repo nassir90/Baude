@@ -103,8 +103,10 @@ object PhoneTools {
 
     fun names(s: PhoneSession): List<String> = tools(s).map { it.first }
 
-    private fun tools(s: PhoneSession) = TOOLS + (if (PhoneHost.botOf(s) == null) emptyList() else MESH) +
-        (if (PhoneHost.mode(s) == "plan") listOf(EXIT_PLAN) else emptyList())
+    /** (none for a side question of somebody who may only ask; the mesh's, which reach out as this phone, only in a chat
+     * this phone's own operator started) */
+    private fun tools(s: PhoneSession) = if (s.meta.optBoolean("no_tools")) emptyList() else TOOLS +
+        (if (PhoneHost.botOf(s) == null || s.meta.has("started_by") || PhoneAccess.starter(s.meta) != null) emptyList() else MESH) + (if (PhoneHost.mode(s) == "plan") listOf(EXIT_PLAN) else emptyList())
 
     /** A chat's tools, as OpenAI's API is given them (a Bot's mesh tools too, and ExitPlanMode in plan mode). */
     fun schemas(s: PhoneSession): JSONArray = JSONArray(tools(s).map { (name, about, params) ->

@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "An operator with a chat in front, on one of their apps.",
+  "properties": {
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Who (null: a machine with no operator)."
+    },
+    "member": {
+      "type": "string",
+      "description": "The machine their app is on."
+    },
+    "client": {
+      "type": "string",
+      "description": "The app (baude, baude-android, web)."
+    },
+    "session": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The chat in front (null: Baude's open, on no chat here)."
+    },
+    "typing": {
+      "type": "boolean",
+      "description": "They're writing in its box now."
+    },
+    "since": {
+      "type": "number",
+      "description": "Since when it's been in front, in seconds since the epoch."
+    },
+    "name": {
+      "type": "string",
+      "description": "Their name."
+    }
+  },
+  "required": [
+    "member"
+  ],
+  "additionalProperties": false
+}

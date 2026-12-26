@@ -1,6 +1,4 @@
-//! The mesh between real host processes: each a baude-daemon of its own state, socket and keys, linked by an ssh that
-//! goes through this test, which slows the way, stalls it, cuts it or refuses it. (BAUDE_TEST_DAEMON: another build's
-//! binary, to see how that one does; BAUDE_TEST_DAEMON_HOSTS: only for those of a test's hosts, a mesh being updated.)
+//! The mesh between real host processes (lab).
 #![cfg(unix)]
 
 mod lab;
@@ -364,7 +362,7 @@ fn another_hosts_restart_is_told_and_forced_only_as_its_rules_let() {
     lab.host("a", false);
     lab.host("b", false);
     lab.link("a", "b");
-    let (a, b) = (lab.id("a"), lab.id("b"));
+    let b = lab.id("b");
     // (a terminal someone's at on b)
     let mut terminal = UnixStream::connect(lab.socket("b")).unwrap();
     terminal.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
@@ -379,24 +377,21 @@ fn another_hosts_restart_is_told_and_forced_only_as_its_rules_let() {
         lab.ask(host, member, &json!({"op": "restart_status", "req": 3})).unwrap()
     };
     let force = || lab.ask("a", Some(&b), &json!({"op": "restart", "do": "now", "req": 4}));
-    let rule = |capability: &str, rule: Value| {
-        let got = lab.ask("b", None, &json!({"op": "access_set", "capability": capability, "rule": rule, "req": 5})).unwrap();
-        assert_ne!(got["op"], "error", "{got}");
-    };
+    let level = |level: &str| lab.lets("b", "a", level);
 
     let quiet = status(Some(&b));
     assert_eq!((&quiet["op"], &quiet["pending"]), (&json!("restart_status"), &json!(false)), "{quiet}");
     let pended = lab.ask("b", None, &json!({"op": "restart", "do": "free", "req": 2})).unwrap();
     assert_eq!(pended["op"], "restart_pending", "{pended}");
-    let (here, mut there) = (status(None), status(Some(&b)));
+    let (here, there) = (status(None), status(Some(&b)));
     println!("b says itself: {here}\nb says to a:   {there}");
     assert_eq!((&there["pending"], &there["blockers"][0]["name"]), (&json!(true), &json!("Release build")));
-    assert_eq!((&here["may_restart"], &there["may_restart"]), (&json!(true), &json!(false)));
-    there["may_restart"] = json!(true);
-    assert_eq!(here, there, "the same said to both, but whether it's theirs to restart");
+    // (a came by b's own ssh, so its user has a shell there: Host Write, till somebody says otherwise)
+    assert_eq!(here, there, "the same said to both");
 
     // (a member who may not see its terminals is told there's one, not which)
-    rule("shell", json!({"who": "nobody"}));
+    level("baude_read");
+    assert_eq!(status(Some(&b))["may_restart"], false);
     assert_eq!(status(Some(&b))["blockers"], json!([{"kind": "terminal", "name": ""}]));
     assert_eq!(status(None)["blockers"], here["blockers"]);
 
@@ -413,7 +408,7 @@ fn another_hosts_restart_is_told_and_forced_only_as_its_rules_let() {
     thread::sleep(Duration::from_secs(1));
     assert_eq!(status(None)["blockers"], here["blockers"], "what was running still is");
 
-    rule("access_write", json!({"who": "chosen", "members": [a]}));
+    level("host_write");
     assert_eq!(status(Some(&b))["may_restart"], true);
     let forced = force();
     println!("forced by a, let: {forced:?}");
@@ -447,14 +442,11 @@ fn what_holds_a_restart_is_named_only_to_who_may_see_it() {
             return (got["server"]["restart"].clone(), line);
         }
     };
-    let rule = |who: &str| {
-        let set = json!({"op": "access_set", "capability": "shell", "rule": {"who": who}, "req": 5});
-        assert_ne!(lab.ask("b", None, &set).unwrap()["op"], "error");
-    };
+    let level = |level: &str| lab.lets("b", "a", level);
     let mut terminal = open("b");
     tell(&mut terminal, json!({"op": "terminal", "req": 1, "title": SECRET[0], "argv": ["/bin/sleep", "612"]}));
     terminal.read_line(&mut String::new()).unwrap();
-    rule("nobody");
+    level("baude_read");
 
     // (a member's app and one on b itself, both listening as the restart's asked for)
     let (mut member, mut here) = (open("a"), open("b"));
@@ -497,7 +489,7 @@ fn what_holds_a_restart_is_named_only_to_who_may_see_it() {
     assert_eq!(status["blockers"], hidden, "the same as it's told when it asks");
 
     // (let see them after all: told at once, by name)
-    rule("everybody");
+    level("host_write");
     let named = |r: &Value| r["blockers"][0]["name"] == SECRET[0];
     restart(&mut member, &named);
     restart(&mut changes, &named);
@@ -518,8 +510,7 @@ fn a_members_ask_shows_no_file_of_the_host() {
     let file = lab.home("b").join("dot.png");
     fs::write(&file, b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x02\0\0\0\x03\x08\x06\0\0\0").unwrap();
     let b = lab.id("b");
-    let rule = json!({"op": "access_set", "capability": "manage_write", "rule": {"who": "chosen", "members": [lab.id("a")]}, "req": 5});
-    assert_ne!(lab.ask("b", None, &rule).unwrap()["op"], "error");
+    lab.lets("b", "a", "host_write");
     let raise = json!({"op": "inbox_raise", "req": 1, "session": chat, "body": "Which?", "buttons": [{"label": "OK"}]});
     // (by the chat's own tools, on b)
     let mut own = UnixStream::connect(lab.socket("b")).unwrap();
@@ -558,6 +549,10 @@ fn shared_docs_stay_to_be_read_while_the_host_that_keeps_them_is_gone() {
     assert_eq!(wrote["op"], "bot_docs", "{wrote}");
     lab.link("a", "attic");
     lab.link("a", "c");
+    // (one person's machines, each let do all on the others)
+    for (on, member) in [("a", "attic"), ("a", "c"), ("attic", "a"), ("c", "a")] {
+        lab.lets(on, member, "host_write");
+    }
     // (started again with its links known, it looks for the docs once they're up: with none, not for 5 min)
     lab.kill("a");
     lab.host("a", false);

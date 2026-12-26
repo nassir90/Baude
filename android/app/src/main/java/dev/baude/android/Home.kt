@@ -25,6 +25,7 @@ import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.DpOffset
 import kotlinx.coroutines.launch
 import androidx.compose.foundation.layout.Arrangement
@@ -407,6 +408,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     Mesh.tick.value // (a host's state changed: drawn again)
     var query by rememberSaveable { mutableStateOf("") }
     var adding by remember { mutableStateOf(false) }
+    var foldering by remember { mutableStateOf<String?>(null) } // (the host a new chat's folder is asked for on)
     val snack = remember { SnackbarHostState() }
     // New session, a folder's + and Open folder…: a new chat on host h (none: the one picked), a draft till it's written
     // in, opened at once (Baude's new_chat, start_in_folder): in folder, kept as the host's last; else in the one last
@@ -414,9 +416,10 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     fun newSession(h: String? = picked(), folder: String? = null) {
         val at = h ?: return
         hostState(at)?.let { toast(it); return }
-        val group = newGroup(at)
+        if (folder == null && HomePrefs.folder(ctx, at) == null && Levels.held(at)) { foldering = at; return } // (its home's
+        val group = newGroup(at)                                                                   // not for a held agent)
         val cwd = folder?.trim()?.ifBlank { "~" } ?: HomePrefs.folder(ctx, at) ?: "~"
-        val msg = Msg.Start(prompt = "", cwd = cwd, mode = "auto", group = group).json().put("draft", true)
+        val msg = Msg.Start(prompt = "", cwd = cwd, mode = Levels.mode(at), group = group).json().put("draft", true)
         Mesh.ask(at, msg) { r ->
             val id = Msg.Started.from(r).session?.id
             if (r.optString("op") == Op.STARTED && id != null) {
@@ -552,6 +555,7 @@ fun Home(open: (String, String) -> Unit, feedback: () -> Unit, phone: () -> Unit
     SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding())
     }
     if (adding) AddHost(done = { adding = false })
+    foldering?.let { h -> StartFolder(h, done = { foldering = null }) { newSession(h, it) } }
 }
 
 /** What's said over the chats of a host that isn't reached: a placeholder in the rule's
@@ -789,10 +793,10 @@ internal fun dim(item: Item): Boolean = dead(item.hostId) || off(item.hostId) ||
     item.s.botChildArchiveAt != null || item.greyed
 
 /** What's after a row's name, a Bot's and a chat's alike: a crossed-out cloud with its host gone, else whether
- * messages are held for it, and a zzz with its subscription disabled; its model, its tag; its status dot, none where
+ * messages are held for it, and a zzz with its subscription disabled; its model, its tag; who else is in it; its status dot, none where
  * its host isn't reached. */
 @Composable
-private fun RowEnd(item: Item, tag: String?, model: String?, mark: Mark?) {
+private fun RowEnd(item: Item, tag: String?, model: String?, mark: Mark?, faces: Dp = 16.dp.icon) {
     val c = LocalBaude.current
     val s = item.s
     val dead = dead(item.hostId)
@@ -802,6 +806,7 @@ private fun RowEnd(item: Item, tag: String?, model: String?, mark: Mark?) {
     if (asleep) Icon(Adwaita.Sleeping, Wording.Sidebar.subscriptionDisabled, tint = c.dim, modifier = Modifier.size(16.dp.icon))
     model?.let { ModelTag(s.model.orEmpty(), it) }
     tag?.let { RowTag(it) }
+    if (!dead && !off(item.hostId)) PresenceFaces(item.hostId, item.id, faces) // (who else is in it now)
     if (!dead && !off(item.hostId)) StatusDot(Mesh.dot(s), !s.asks.isNullOrEmpty(), muted = asleep)
     MarkNote(mark)
 }
@@ -878,7 +883,7 @@ internal fun BotRow(item: Item, kids: Boolean, tag: String? = null, model: Strin
             Box(Modifier.padding(end = Gap.avatarGap - Tokens.Rows.gap)) { Avatar(contact.name, Mesh.pictures[contact.pictureKey]) }
             val mark = metaMark(item.hostId, item.id)
             FadedLine(foundIn(markedName(contact.name, mark?.how, mark != null)), Type.bold, if (dim(item)) c.dim else c.fg, Modifier.weight(1f))
-            RowEnd(item, tag, model, mark)
+            RowEnd(item, tag, model, mark, faces = 18.dp.icon)
         }
         RowMenu(item, menu, pressed, height) { menu = false }
     }
@@ -963,8 +968,8 @@ private fun HostPick() {
     }
 }
 
-/** New session's hosts, as its picker lists them: every host known that takes chats, and the one picked, by the name it
- * had, while it isn't known. */
+/** New session's hosts, as its picker lists them: every host known that takes chats and where you may start one (Baude
+ * Write or more), and the one picked, by the name it had, while it isn't known. */
 fun newSessionHosts(): List<String> {
     val pick = picked()
     val known = knownHosts()
@@ -972,7 +977,7 @@ fun newSessionHosts(): List<String> {
 }
 
 private fun knownHosts() = (Mesh.hosts.map { it.id } + Mesh.sessions.keys + Mesh.members.keys.map { "mesh:$it" }).distinct()
-    .filter { takes(Mesh.conn(it)?.info, "subscribe") }
+    .filter { takes(Mesh.conn(it)?.info, "subscribe") && Levels.has(it, Level.BAUDE_WRITE) }
 
 /** A host's name as New session's picker says it (the one picked, while it isn't known, by the name it had). */
 fun hostName(): (String) -> String {

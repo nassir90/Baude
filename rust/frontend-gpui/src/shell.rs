@@ -437,9 +437,10 @@ fn snapshot_once_settled(
         let draw = |cx: &mut gpui::AsyncApp| {
             let _ = cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx));
         };
-        for _ in 0..240 {
+        // (one used as it goes needn't have a chat to show: whoever uses it waits for what's drawn)
+        for n in 0..240 {
             draw(cx);
-            if ready.exists() {
+            if ready.exists() || (n > 20 && frontend_gpui::steps::live()) {
                 break;
             }
             cx.background_executor()
@@ -465,6 +466,17 @@ fn snapshot_once_settled(
         #[cfg(feature = "snapshot")]
         let _ = cx.update_window(any, |_, window, cx| row_menu::snapshot_drag(window, cx));
         frontend_gpui::snapshot::pointer(any, cx).await;
+        #[cfg(feature = "snapshot")]
+        frontend_gpui::steps::run(
+            any,
+            |scene, window, cx| {
+                if let Ok(shell) = window.root::<Root>().flatten().ok_or(()).and_then(|root| root.read(cx).view().clone().downcast::<Shell>().map_err(|_| ())) {
+                    shell.update(cx, |shell, cx| shell.open_scene(scene, window, cx));
+                }
+            },
+            cx,
+        )
+        .await;
         draw(cx);
         let any = if frame_scene { cx.update(|cx| frames::snapshot_frame(cx)).unwrap_or(any) } else { any };
         // (the browser-window scene: the Bot's browser's own window, the other one, is the shot)
@@ -596,6 +608,8 @@ struct Frame {
     hosts: Vec<client_core::host_filter::HostChoice>,
     /// New session's picker (host_filter::host_list's Reached).
     new_hosts: Vec<client_core::host_filter::HostChoice>,
+    /// Who else is in each chat now.
+    here: std::collections::BTreeMap<client_core::state::HostItem, Vec<client_core::presence::Here>>,
     /// Each host's name and how its link is, when that's worth saying: the health menu's lines.
     host_lines: Vec<String>,
     all_groups: Vec<String>,
@@ -659,6 +673,8 @@ struct Shell {
     /// a telling last failed (the next tried a few seconds on, not every frame).
     seen_told: std::collections::HashMap<HostItem, String>,
     seen_failed: Option<std::time::Instant>,
+    /// What this window's said of where I am, to which host.
+    presence: client_core::presence::Teller,
     /// The calls asked to be moved to the background, not answered yet.
     backgrounding: BTreeSet<String>,
     /// The menu a press outside it just closed, and when: its own button's click that follows (the same press) isn't
@@ -854,6 +870,9 @@ struct Shell {
     /// What each block drawn keeps its views by (rekey).
     shown_keys: Rc<Vec<usize>>,
     revert_targets: Rc<std::collections::BTreeMap<usize, String>>,
+    /// Which of the messages drawn are somebody else's, by their blocks' keys (shown_keys), and what that was read from.
+    theirs: Rc<tool_cards::Theirs>,
+    whose: client_core::sender::Look,
     /// A right-click → New session being written: the chat it's under (its grey row's), and the title it last had.
     pending_parent: Option<HostItem>,
     pending_title: String,
@@ -1188,7 +1207,7 @@ impl Shell {
         .detach();
         let skin = Rc::new(skin::Skin::new(
             &package,
-            &side_panel::icons(&client_core::side_panel::pages(None)),
+            &side_panel::icons(&client_core::side_panel::pages(None, true)),
         ));
         let mut disclosed_scene = BTreeSet::new();
         let meta = meta_page::MetaPage::new(window, cx);
@@ -1206,7 +1225,7 @@ impl Shell {
                 cx.new(|_| side_panel::files::FilesPage::new(true).with_code()),
                 cx.new(|_| side_panel::git::GitPage::new(git_link, Some(git_jump))),
             ),
-            skin_pages: client_core::side_panel::pages(None),
+            skin_pages: client_core::side_panel::pages(None, true),
             sidebar: true,
             menu: None,
             cwd: launch.cwd.or_else(|| {
@@ -1231,6 +1250,7 @@ impl Shell {
             focus_box: launch.chat.is_some() && launch.open.is_none(),
             scene_queued_asleep: launch.scene.iter().any(|s| s.starts_with("queued-asleep:")),
             scene_voice_widget: launch.scene.iter().find_map(|s| s.strip_prefix("voice-widget:")).map(str::to_owned),
+            presence: Default::default(),
             seen_told: Default::default(),
             seen_failed: None,
             backgrounding: BTreeSet::new(),
@@ -1439,6 +1459,8 @@ impl Shell {
             title_gliding: std::rc::Rc::default(),
             shown_keys: Rc::default(),
             revert_targets: Rc::default(),
+            theirs: Rc::default(),
+            whose: Default::default(),
             pending_parent: None,
             // (pending:ID, a scene: a New session under the local chat ID, grey where it'll be)
             scene_pending: launch.scene.iter().find_map(|s| s.strip_prefix("pending:")).map(str::to_owned),
@@ -2218,7 +2240,8 @@ impl Shell {
                 row_tips,
                 groups,
                 hosts: host_filter::host_list(state, host_filter::Listed::WithChats),
-                new_hosts: host_filter::host_list(state, host_filter::Listed::Reached),
+                new_hosts: host_filter::host_list(state, host_filter::Listed::MayStart),
+                here: client_core::presence::everywhere(state),
                 host_lines,
                 // (and the groups made in settings, empty or not, as GTK's: desktop::filter_groups)
                 all_groups: desktop::filter_groups(state, &self.area.settings),
@@ -2321,6 +2344,7 @@ impl Shell {
         self.tell_desktop(cx);
         self.tell_usage_alerts(cx);
         self.fetch_bot_pictures(cx);
+        frontend_gpui::faces::fetch_people(&self.network, &self.runtime.handle().clone(), cx);
         if self.start_draft
             && let Some(local) = self.frame.local.clone()
             && self
@@ -2473,6 +2497,7 @@ impl Shell {
                 // (typing kept by the chat's host: a put of its own isn't typing; a send's emptying is the send's)
                 if matches!(event, InputEvent::Change) {
                     let value = input.read(cx).value().to_string();
+                    this.tell_typing(!value.trim().is_empty());
                     // Consume each committed edit, even if an IME commit leaves
                     // the visible text unchanged or a second key precedes paint.
                     let field = input.read(cx);
@@ -2502,6 +2527,7 @@ impl Shell {
     /// opened at its end, an earlier page come in kept in place, a reply growing in place. A well's own, with its state
     /// swapped in (wells.rs), as the window's.
     fn take_history(&mut self, well: client_core::wells::WellId, cx: &mut Context<Self>) {
+        self.follow_whose();
         let selected = self.view.selected_chat.clone().filter(|chat| !chat.host.is_empty());
         if let Some((chat, _)) = &self.reading_pages {
             if selected.as_ref() == Some(chat) {
@@ -2919,7 +2945,27 @@ impl Shell {
     /// every frame.
     fn rekey(&mut self) {
         self.shown_keys = Rc::new(frontend_gpui::talk_list::block_keys(&self.shown));
-        self.revert_targets = Rc::new(self.history.revert_targets(&self.shown));
+        self.read_theirs();
+    }
+
+    /// Whose the messages drawn are: read again as they are, or their host's record of it.
+    fn read_theirs(&mut self) {
+        let theirs = self.history.theirs(&self.whose, &self.shown);
+        self.revert_targets = Rc::new(self.history.revert_targets(&theirs, &self.shown));
+        self.theirs = Rc::new(
+            theirs.into_iter().filter_map(|(row, sender)| Some((*self.shown_keys.get(row)?, (self.whose.person(&sender), sender)))).collect(),
+        );
+    }
+
+    /// The open chat's record of whose its messages are, looked at again: the messages drawn told apart by it.
+    fn follow_whose(&mut self) {
+        let look = self.view.selected_chat.as_ref().map(|chat| self.network.read(|app| client_core::sender::Look::read(app, chat))).unwrap_or_default();
+        if look != self.whose {
+            self.whose = look;
+            self.read_theirs();
+            // (a heading over one, or none: its row's another height)
+            self.list.remeasure();
+        }
     }
 
     /// The blocks held as they're drawn, the list told only what changed (anew: all of it).
@@ -3273,7 +3319,7 @@ impl Shell {
             self.ask_views.borrow_mut().retain(|(host, id), _| !listed.contains(host) || live.iter().any(|a| &a.host == host && &a.ask.id == id));
             Rc::new(tool_cards::InChat { live, listed, by_call, views: self.ask_views.clone() })
         };
-        tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), cut: self.cut_tasks(), written: self.task_outputs.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent() }
+        tool_cards::Asks { publications: self.history.publications.clone(), chat: self.view.selected_chat.clone(), list, answered, agents: self.known_agents.clone(), cut: self.cut_tasks(), written: self.task_outputs.clone(), mesh: self.mesh_lines.clone(), questions: self.questions.clone(), trusted: self.trusted.clone(), background: self.offers_background(), moving: self.backgrounding.clone(), inbox, circumvent: self.offers_circumvent(), theirs: self.theirs.clone() }
     }
 
     /// Meta's chat's permission asks: what it'd run that Claude Code's Auto mode holds back.
@@ -3678,6 +3724,9 @@ impl Shell {
     /// A New session's is where it starts; a chat's moves there from its next message on (its host's set_cwd), the
     /// conversation kept; not at a turn. Another machine's (or a New session there) picked in Open a folder on <host>.
     pub(super) fn change_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.current_owned() {
+            return;
+        }
         // (another machine's chat, or New session there: its folders, browsed in the app)
         let host = self.view.selected_chat.as_ref().map(|i| i.host.clone()).or_else(|| self.host_for_new());
         let here = self.network.read(|app| app.hosts.remotes.values().find(|r| r.mine()).map(|r| r.key.clone()));
@@ -4037,9 +4086,12 @@ impl Shell {
     }
 
     /// Where a new chat on host starts, asked for cwd: on another machine, the folder picked there (Open a folder on
-    /// <host>), else its home; this machine's folder isn't one there.
+    /// <host>), else its home (one it takes, where agents are held in a sandbox: access::held_folder); this machine's
+    /// folder isn't one there.
     fn new_chat_cwd(&self, host: &str, cwd: Option<String>) -> Option<String> {
-        if !self.is_here(host) && (cwd.is_none() || cwd == self.cwd) { self.remote_cwd.get(host).cloned() } else { cwd }
+        if !self.is_here(host) && (cwd.is_none() || cwd == self.cwd) {
+            self.remote_cwd.get(host).cloned().or_else(|| self.network.read(|app| client_core::access::held_folder(app, host)))
+        } else { cwd }
     }
 
     /// A new chat's options as picked, its group the one picked or listed, its mode (none picked) its model's.
@@ -4947,14 +4999,36 @@ fn capture_native(window:&Window,path:&std::path::Path)->Option<()>{
 }
 
 impl Shell {
+    /// The open chat, while it's what's looked at: this window in front, the chat the page shown, nothing over it.
+    fn chat_in_front(&self) -> Option<HostItem> {
+        let item = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty())?;
+        ((self.window_active || frontend_gpui::steps::live()) && !self.view.inbox_open && self.aside.is_none() && self.area.overlays.is_empty()).then_some(item)
+    }
+
+    /// The chat I'm in told to its host as that changes, for whoever else is in it (presence_set).
+    fn tell_presence(&mut self) {
+        let front = self.chat_in_front().and_then(|item| {
+            let connection = self.network.read(|app| client_core::presence::takes(app, &item.host))?;
+            Some((item, connection))
+        });
+        for (host, msg) in self.presence.look(front.as_ref().map(|(item, connection)| (item, *connection))) {
+            self.network.tell(&host, msg);
+        }
+    }
+
+    /// The message box typed in (or emptied): told to the chat's host, as often as it's shown for.
+    fn tell_typing(&mut self, typing: bool) {
+        let told = if typing { self.presence.typed(client_core::when::now()) } else { self.presence.stopped() };
+        if let Some((host, msg)) = told {
+            self.network.tell(&host, msg);
+        }
+    }
+
     /// The open chat told seen to its host (the wire's seen, as the phone does: its blue unread dot cleared everywhere)
     /// once you're looking at its end: this window in front, the chat the page shown, scrolled to its newest. Told once
     /// a chat and end; a refusal forgotten, so the next look tells it again (client_core::desktop::seen_to_tell).
     fn tell_seen(&mut self, cx: &mut Context<Self>) {
-        let Some(item) = self.view.selected_chat.clone().filter(|c| !c.host.is_empty() && !c.id.is_empty()) else { return };
-        if !self.window_active || self.view.inbox_open || self.aside.is_some() || !self.area.overlays.is_empty() {
-            return;
-        }
+        let Some(item) = self.chat_in_front() else { return };
         // (at its end, or all of it in sight once it's laid out: not a chat just opened, its heights not known yet)
         match self.list.is_scrolled_to_end() {
             Some(true) => {}

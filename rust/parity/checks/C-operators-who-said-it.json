@@ -1,0 +1,8 @@
+{
+  "id": "C-operators-who-said-it",
+  "rows": [],
+  "feature": "A message says whose it is",
+  "check": "Given a chat used by more than one person, when somebody other than its owner writes in it, then every app shows their picture, name and colour at the top of the message, your own messages stay as they were, and the agent is told who wrote it and whose chat it is. A name can't be claimed: it's the one their machine's key proves.",
+  "gtk": "",
+  "gpui": "baude-daemon tests/operators.rs a_message_says_whose_it_is_and_the_agent_is_told; rust/scenes/operators.sh chat and read; client-core sender.rs tests"
+}

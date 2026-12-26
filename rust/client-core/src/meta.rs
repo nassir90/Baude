@@ -107,8 +107,8 @@ pub trait Env {
     fn highlight(&self, chats: &[HostItem]);
     /// UI under Meta's reply: a setting's row ("setting:<name>"), or chats as rows to click ("chats", items).
     fn show(&self, what: &str, items: &[HostItem]);
-    /// A capability's access rules' rows, one for each of these hosts, for the user to change.
-    fn show_access(&self, _capability: &str, _hosts: &[crate::host_filter::HostChoice], _now: Option<crate::access_rules::State>) {}
+    /// Who may do what on these hosts, for the user to change.
+    fn show_access(&self, _hosts: &[crate::host_filter::HostChoice]) {}
     /// One of the app's forms brought up under Meta's reply (open_form): its id, name and values as it opens, drawn
     /// for the user to finish and submit (crate::meta_forms).
     fn open_form(&self, _id: &str, _name: &str, _values: &crate::meta_forms::Values) -> Result<(), String> {
@@ -1080,11 +1080,11 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                 _ => text(crate::meta_forms::filled_said(problem.as_deref())),
             }
         }
-        "set_setting" if let Some(rule) = crate::meta_access::rule_named(&a.name) => {
+        "set_setting" if a.name.trim() == crate::meta_access::SETTING => {
             let value = a.value.as_str().map_or_else(|| a.value.to_string(), str::to_owned);
-            match crate::meta_access::narrow(network, rule, &value).await {
-                Ok((host, state, now)) => {
-                    env.show_access(crate::access_rules::capability(rule), &[host], Some(state));
+            match crate::meta_access::lower(network, &value).await {
+                Ok((host, now)) => {
+                    env.show_access(&[host]);
                     text(now)
                 }
                 Err(e) => error(e),
@@ -1146,11 +1146,8 @@ pub async fn call(journal: &Journal, env: &dyn Env, network: &Network, settings:
                 }
                 return text(say("meta_prompt.shown", &[]));
             }
-            if let Some(name) = what.strip_prefix("setting:").filter(|n| n.starts_with("access_")) {
-                let Some(rule) = crate::meta_access::rule_named(name) else {
-                    return error(say("meta_prompt.no_setting", &[("setting", name.into())]));
-                };
-                env.show_access(crate::access_rules::capability(rule), &network.read(crate::host_filter::hosts_here), None);
+            if what.strip_prefix("setting:") == Some(crate::meta_access::SETTING) {
+                env.show_access(&network.read(crate::host_filter::hosts_here));
                 return text(say("meta_prompt.shown", &[]));
             }
             if what == "changelog" {

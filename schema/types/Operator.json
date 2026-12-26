@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A person who uses Baude, as a host knows them: who their machines act for, and who a message, a chat or a rule is by.",
+  "properties": {
+    "id": {
+      "type": "string",
+      "description": "Their id, made from their key: the first 16 bytes of its SHA-256 as a UUID (version 8)."
+    },
+    "name": {
+      "type": "string",
+      "description": "Their name."
+    },
+    "color": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Their colour, #RRGGBB: their messages', their picture's where they've none. Null: one picked by their id."
+    },
+    "picture": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Their picture's SHA-256 in hex, or null for none (operator_picture gives it)."
+    },
+    "key": {
+      "type": "string",
+      "description": "Their key (Ed25519's public half, in base64): what signs their profile and their machines."
+    },
+    "machines": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The ids of the members that act for them, that this host knows of."
+    }
+  },
+  "required": [
+    "id",
+    "name"
+  ],
+  "additionalProperties": false
+}

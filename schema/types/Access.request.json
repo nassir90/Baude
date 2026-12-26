@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A host's access rules, and a chat's own if session's given (refused from a member access_read doesn't allow).",
+  "description": "A host's access, and a chat's if session's given (refused below baude_read).",
   "properties": {
     "op": {
       "const": "access",
@@ -23,7 +23,11 @@
         "string",
         "null"
       ],
-      "description": "A chat of the host's: its own rule for managing it too."
+      "description": "A chat of the host's: who it's shared with too."
+    },
+    "log": {
+      "type": "boolean",
+      "description": "true: its last 200 changes too, the latest first."
     }
   },
   "required": [

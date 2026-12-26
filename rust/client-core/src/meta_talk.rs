@@ -124,7 +124,7 @@ impl Conversation {
         }
         // (none while the first's shown as said only: the transcript hasn't it, so they don't line up)
         let mut own = match first_said {
-            None => self.history().map(|history| history.revert_targets(&blocks)).unwrap_or_default(),
+            None => self.history().map(|history| history.revert_targets(&BTreeMap::new(), &blocks)).unwrap_or_default(),
             Some(_) => BTreeMap::new(),
         };
         gone.take_if(|gone| !gone.leave_out(&mut blocks, &mut own));

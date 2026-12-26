@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "Who one chat or Bot is shared with, past what its host lets them do.",
+  "properties": {
+    "who": {
+      "type": "string",
+      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine whose operator isn't known), or \"operators\" (every operator admitted on this host: one invited or named here, never one only heard of through others)."
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "read",
+        "ask",
+        "write"
+      ],
+      "description": "read: all of it, live; ask: and ask it questions, answered on the side by a copy with no tools, nothing put in the chat; write: message it, answer it and stop it. Its agent then does for them whatever it may do for its owner."
+    },
+    "by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The operator who shared it."
+    },
+    "at": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "When, in seconds since the epoch."
+    }
+  },
+  "required": [
+    "who",
+    "level"
+  ],
+  "additionalProperties": false
+}

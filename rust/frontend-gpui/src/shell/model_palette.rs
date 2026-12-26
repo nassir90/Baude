@@ -41,6 +41,7 @@ impl Shell {
             self.model_value()
         };
         let own = client_core::models::runs_on(&own.unwrap_or_default());
+        let held = self.held();
         self.frame
             .models
             .models
@@ -51,7 +52,8 @@ impl Shell {
                 label: m.label.clone(),
                 slug: m.slug().to_owned(),
                 not_here: (going && client_core::models::runs_on(&m.value) != own)
-                    .then(|| say("host_errors.other_model", &[])),
+                    .then(|| say("host_errors.other_model", &[]))
+                    .or_else(|| held.then(|| client_core::access::model_barred(&m.value)).flatten()),
             })
             .collect()
     }

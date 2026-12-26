@@ -37,6 +37,22 @@ const NAME_MAX: usize = 150;
 /// A chat's transfers going on at once (its messages have at most 10 files each).
 const TRANSFERS_MAX: usize = 100;
 
+/// Where a chat's are kept: in the host's state, or, for a chat whose agent is contained, in a folder of their own beside
+/// it, as that agent may read nothing of the host's state (policy::secret_folders).
+pub(crate) fn place(dir: &Path, contained: bool) -> PathBuf {
+    if !contained {
+        return dir.to_owned();
+    }
+    let mut name = dir.file_name().unwrap_or_default().to_owned();
+    name.push("-files");
+    dir.with_file_name(name)
+}
+
+/// Both places a chat's may be: what contains it may have changed since.
+pub(crate) fn places(dir: &Path) -> [PathBuf; 2] {
+    [false, true].map(|contained| place(dir, contained))
+}
+
 /// The chats' folders of them.
 fn root(dir: &Path) -> PathBuf {
     dir.join("attachments")
@@ -50,7 +66,7 @@ pub(crate) fn folder(dir: &Path, sid: &str) -> PathBuf {
 /// A chat's folder made, if it isn't there; an error if something else is there (a link out of it, say).
 fn made(dir: &Path, sid: &str) -> io::Result<PathBuf> {
     let folder = folder(dir, sid);
-    for at in [root(dir), folder.clone()] {
+    for at in [dir.to_owned(), root(dir), folder.clone()] {
         match crate::platform::mkdir_mode(&at, false, 0o700) {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
@@ -140,7 +156,7 @@ pub(crate) fn asked(server: &Server, conn: u64, asked: &wire::AttachFile) -> Res
     let no = |why: String| Outgoing::from(failed(req.clone(), why));
     let session = server.sessions.get(&asked.session).ok_or_else(|| no(format!("no session {}", asked.session)))?;
     Writer::from_connection(server, conn).check(server, session, false)
-        .map_err(|cap| Outgoing::from(agent_access::refusal(req.clone(), cap)))?;
+        .map_err(|cap| Outgoing::from(agent_access::refusal(server, req.clone(), cap)))?;
     if session.deleting.is_some() {
         return Err(no(say_with("host_errors.being_deleted", &[("session", asked.session.as_str().into())])));
     }
@@ -153,7 +169,7 @@ pub(crate) fn asked(server: &Server, conn: u64, asked: &wire::AttachFile) -> Res
         return Err(no("a file's size is a number, and its data base64".into()));
     };
     Ok(Piece {
-        dir: server.dir.clone(),
+        dir: place(&server.dir, crate::policy::contained(server, session)),
         host: server.name().to_owned(),
         sid: asked.session.clone(),
         id: asked.id.clone(),

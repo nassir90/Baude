@@ -174,6 +174,7 @@ impl Set {
         let near = lab.link("here", "middle");
         let far = lab.link("far", "middle");
         lab.until(30, "here has far in its mesh", || lab.hops("here", "far") == Some(2));
+        lab.lets("far", "here", "host_write");
         let (here_id, far_id) = (lab.id("here"), lab.id("far"));
         // (one test at a time has these: the app's own folders and its machine's host)
         // SAFETY: set before this test starts any thread that reads the environment.

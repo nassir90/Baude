@@ -69,7 +69,7 @@ impl Shell {
 pub(super) fn said<'a>(block: &'a ChatBlock, disclosed: &std::collections::BTreeSet<(String, bool)>) -> Cow<'a, str> {
     let open = |key: String| disclosed.contains(&(key, false));
     match block {
-        ChatBlock::User(text) => Cow::Borrowed(client_core::sender::said_by(text).map_or(text.as_str(), |(_, said)| said)),
+        ChatBlock::User(text) => Cow::Borrowed(client_core::sender::words(text)),
         ChatBlock::Compaction(c) if c.summary.is_none() || !open(super::copied_text::compaction_key(c)) => Cow::Borrowed(""),
         ChatBlock::Fold { title, text } if !open(super::copied_text::fold_key(title, text)) => Cow::Borrowed(""),
         // (its first words, drawn bold, a text of their own)

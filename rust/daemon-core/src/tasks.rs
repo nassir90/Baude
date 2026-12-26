@@ -37,6 +37,7 @@ use runs::{Over, Turns, Wait};
 pub(crate) use runs::Held;
 pub(crate) use store::{Published, Store, publish_stores};
 
+use crate::access::Level;
 use crate::filelines::FileLines;
 use crate::forms::{self, answered, clean_field, coerce, field_said};
 
@@ -664,6 +665,7 @@ fn clean(task: GivenTask, old: Option<&KeptTask>) -> Result<(KeptTask, Option<St
             timeout_s: Some(timeout.clamp(10, TIMEOUT_MAX)),
             stop_on,
             paused: task.paused,
+            set_by: old.and_then(|o| o.set_by.clone()),
         },
         script,
     ))
@@ -916,7 +918,7 @@ fn from_routine(routine: &Routine) -> (KeptTask, String) {
 }
 
 fn git(repo: &str, args: &[&str]) -> Result<String, String> {
-    let out = std::process::Command::new("git")
+    let out = crate::gitread::git_reader()
         .arg("-C")
         .arg(repo)
         .args(args)
@@ -1146,6 +1148,10 @@ pub(crate) struct KeptTask {
     pub stop_on: Vec<String>,
     #[serde(default)]
     pub paused: bool,
+    /// Whose script it is, where that's not this machine's own user: whoever last changed it. It's run as this machine's
+    /// user, so by itself only while they may do that here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set_by: Option<crate::meta::StartedBy>,
 }
 
 /// What starts a task, as it's kept.
@@ -1407,17 +1413,7 @@ pub(crate) fn takes(request: &Request) -> bool {
     )
 }
 
-/// Does a chat's task request need a shell's worth of leave too: a task run, bound, or set is a script run on this host
-/// with its Bot's authority, each triggered run after it too (P537).
-pub(crate) fn needs_shell(request: &Request) -> bool {
-    match request {
-        Request::RunTask(_) | Request::TaskBind(_) => true,
-        Request::Tasks(t) => t.set.is_some(),
-        _ => false,
-    }
-}
-
-/// Is a chat's task request a read (manage_read), not a write?
+/// Does a chat's task request only read them?
 pub(crate) fn reads(request: &Request) -> bool {
     match request {
         Request::TaskGet(_) | Request::TaskRunGet(_) | Request::TaskChoices(_) => true,
@@ -1444,7 +1440,7 @@ pub(crate) fn session_op(server: &mut Server, conn: u64, request: &Request, s: &
                 .connections
                 .get(&conn)
                 .and_then(|c| c.origin.as_ref())
-                .map(|o| crate::meta::StartedBy { id: o.member.clone(), verified: o.verified });
+                .map(crate::meta::StartedBy::of);
             task_op(server, s, request, by, req.clone())
         }
     };
@@ -1492,7 +1488,16 @@ fn task_op(
                 if old.is_none() && st.tasks.len() >= TASKS_MAX {
                     return Err(copy("host_errors.task_limit"));
                 }
-                let (task, script) = clean(given, old.as_ref())?;
+                let (mut task, script) = clean(given, old.as_ref())?;
+                // (saved by this machine's own user, it's theirs, whoever wrote it)
+                let theirs = by.filter(|by| {
+                    let own = server.operators.own();
+                    !by.ours && (own.is_none() || server.access.who(&by.origin()) != own.as_deref())
+                });
+                if theirs.is_none() || old.as_ref().is_none_or(|o| o.version != task.version) {
+                    task.set_by = theirs;
+                }
+                let st = server.tasks.stores.get_mut(&sid).unwrap();
                 if let Some(script) = &script {
                     st.put_script(&task, script).map_err(|e| os_text(&e, None))?;
                 }
@@ -1658,7 +1663,15 @@ fn begin(
     stop_on: Vec<String>,
 ) -> Result<KeptRun, String> {
     let sid = s.session_id().to_owned();
-    let started_by = s.meta.started_by.clone();
+    // (one run by its trigger acts for whoever's script it is, and not at all once they've lost Host Write here)
+    let started_by = task.set_by.clone().or_else(|| s.meta.started_by.clone());
+    if kind != wire::TaskRunKind::Manual
+        && let Some(by) = task.set_by.as_ref().map(crate::meta::StartedBy::origin)
+        && server.access.level(Some(&by)) < crate::access::Level::HostWrite
+    {
+        let name = server.access.who(&by).map_or_else(|| server.mesh.state().name(server.id(), server.name(), &by.member), |id| server.operators.name(id));
+        return Err(say_with("tasks.setter_lowered", &[("name", name.into()), ("host", server.name().into())]));
+    }
     let dir = server.dir.clone();
     store(&mut server.tasks, &dir, s);
     let (inputs, missing) = if task.id == INLINE {
@@ -2322,7 +2335,7 @@ pub(crate) fn hello(
     conn: u64,
     task: &wire::HelloTask,
     req: Req,
-) -> Result<Option<crate::meta::StartedBy>, wire::Error> {
+) -> Result<(), wire::Error> {
     let Some(bot) = bot_of(server, &task.run, &task.token) else {
         return Err(crate::server::refusal(
             req,
@@ -2331,12 +2344,11 @@ pub(crate) fn hello(
             say("host_errors.no_task_token", &[]),
         ));
     };
-    let sid = bot.id.clone();
     if let Some(c) = server.connections.get_mut(&conn) {
+        c.acting = Some(bot.id.clone());
         c.task = Some(ScriptConn { run: task.run.clone(), bot });
-        c.acting = Some(sid.clone());
     }
-    Ok(server.sessions.get(&sid).and_then(|s| s.meta.started_by.clone()))
+    Ok(())
 }
 
 /// task_report and task_ask, a task's script's on this machine's socket (None: answered later, by itself).
@@ -2345,9 +2357,9 @@ pub(crate) fn script_op(server: &mut Server, conn: u64, request: &Request) -> Op
     if server
         .connections
         .get(&conn)
-        .is_some_and(|c| c.origin.is_some())
+        .is_some_and(|c| c.origin.as_ref().is_some_and(|o| !o.chat))
     {
-        return Some(crate::server::denied(req, "shell").into());
+        return Some(crate::server::denied(server, req, Level::HostWrite).into());
     }
     let ask = match request {
         Request::TaskReport(r) => {
@@ -3055,6 +3067,7 @@ async fn tell(host: &Host, cid: &str) {
                         task: Some(came.run.task.clone()),
                         task_name: Some(came.run.name.clone().unwrap_or_default()),
                         run: Some(came.run.run.clone()),
+                        operator: c.meta.operator.clone().map(Some),
                         over: Some(match report.over.as_str() {
                             "stopped" => wire::SenderOver::Stopped,
                             "failed" => wire::SenderOver::Failed,
@@ -3353,9 +3366,9 @@ pub(crate) fn task_output(server: &Server, conn: u64, o: &wire::TaskOutput) -> O
             .connections
             .get(&conn)
             .is_some_and(|c| c.origin.is_some())
-        && !server.allowed(conn, "manage_read", Some(s))
+        && !server.allowed(conn, Level::BaudeRead, Some(s))
     {
-        return Some(crate::server::denied(o.req.clone(), "manage_read").into());
+        return Some(crate::server::denied(server, o.req.clone(), Level::BaudeRead).into());
     }
     let finder = session.map(|s| s.transcript_finder(&server.dir));
     let tx = server.connections.get(&conn)?.tx.clone();
@@ -3561,21 +3574,6 @@ mod task_request {
         let again = serde_json::to_value(&run).unwrap();
         assert!(again.get("dry").is_none(), "{again}");
         assert!(serde_json::to_value(wire::TaskRun::default()).unwrap().get("dry").is_none(), "the wire has no dry mark");
-    }
-}
-
-#[cfg(test)]
-mod shell_leave {
-    use super::*;
-
-    #[test]
-    fn running_binding_or_setting_a_task_needs_shell() {
-        let op = |v: serde_json::Value| -> Request { Request::decode(&v).unwrap_or_else(|e| panic!("{v}: {e}")) };
-        assert!(needs_shell(&op(serde_json::json!({"op": "run_task", "session": "s", "id": "t1"}))));
-        assert!(needs_shell(&op(serde_json::json!({"op": "task_bind", "session": "s", "id": "t1", "name": "n"}))));
-        assert!(needs_shell(&op(serde_json::json!({"op": "tasks", "session": "s", "set": {"id": "t1", "name": "x"}}))));
-        assert!(!needs_shell(&op(serde_json::json!({"op": "tasks", "session": "s"}))), "a listing");
-        assert!(!needs_shell(&op(serde_json::json!({"op": "task", "session": "s", "id": "t1"}))));
     }
 }
 

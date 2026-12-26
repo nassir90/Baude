@@ -1,0 +1,8 @@
+{
+  "id": "C-operators-usage",
+  "rows": [],
+  "feature": "Usage by person",
+  "check": "Given turns begun by several people, when the Usage page is opened, then it shows how many tokens a minute are being used now over all agents, and each person's tokens over the week, month and year, the most first. A turn counts for whoever's message began it, on whoever's machine it ran.",
+  "gtk": "",
+  "gpui": "rust/scenes/operators.sh usage; client-core usage.rs tests; daemon-core telemetry usage_is_each_persons_and_by_the_minute"
+}

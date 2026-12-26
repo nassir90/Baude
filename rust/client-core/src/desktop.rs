@@ -405,6 +405,9 @@ pub fn row_tip(app: &AppState, view: &ViewState, row: &SidebarRow) -> String {
     let chat = &row.chat;
     let cwd = chat.cwd.as_ref().and_then(Option::as_deref).filter(|c| !c.is_empty());
     let mut tip = vec![chat_title(chat)];
+    // (another operator's: whose)
+    let theirs = chat.operator.as_ref().and_then(Option::as_deref).filter(|o| !crate::operators::mine(app, Some(o)));
+    tip.extend(theirs.map(|o| crate::operators::Roster::read(app).person(o).name));
     tip.extend(cwd.map(str::to_owned));
     let remote = app.hosts.remotes.get(&row.host);
     if let Some(r) = remote.filter(|r| !r.mine() && !r.is_local()) {

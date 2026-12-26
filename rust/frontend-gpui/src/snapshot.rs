@@ -148,7 +148,7 @@ pub fn once_settled(window: AnyWindowHandle, path: PathBuf, app: &'static str, c
 /// many clicks of a wheel),
 /// "type=Run+the+tests" (written, a + for each space), "wait=2000" (that many ms let go by), "with=cmd" or "with=shift" (held through the steps after it; "with=": none). Of a menu opened, dragged to an item and let go of: "left@80:20 120:90 up".
 pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
-    use gpui::{Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point, px};
     let steps = std::env::var("BAUDE_POINTER").unwrap_or_default();
     fn place(s: &str) -> Option<gpui::Point<gpui::Pixels>> {
         let (x, y) = s.split_once(':')?;
@@ -176,13 +176,8 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             let button = held.take().unwrap_or(MouseButton::Left);
             vec![PlatformInput::MouseUp(MouseUpEvent { button, position: at, modifiers, click_count: 1 })]
         } else if let Some(key) = step.strip_prefix("key=") {
-            let (platform, key) = key.strip_prefix("cmd-").map_or((false, key), |key| (true, key));
-            let (shift, key) = key.strip_prefix("shift-").map_or((false, key), |key| (true, key));
-            let key_char = (!platform && key.chars().count() == 1).then(|| key.to_owned());
-            let key = Keystroke { key: key.to_owned(), key_char, modifiers: Modifiers { platform, shift, ..modifiers } };
-            let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key.clone(), cx));
             // (let go of too: a button's pressed by Enter as it comes up)
-            vec![PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: key })]
+            vec![PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: self::key(window, key, cx) })]
         } else if let Some(by) = step.strip_prefix("wheel=").and_then(|by| by.parse().ok()) {
             let delta = gpui::ScrollDelta::Pixels(point(px(0.), px(by)));
             vec![PlatformInput::Scroll(gpui::ScrollEvent { position: at, delta, modifiers, ..Default::default() })]
@@ -190,10 +185,7 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             let delta = gpui::ScrollDelta::Lines(point(0., by));
             vec![PlatformInput::Scroll(gpui::ScrollEvent { position: at, delta, modifiers, ..Default::default() })]
         } else if let Some(words) = step.strip_prefix("type=") {
-            for c in words.replace('+', " ").chars() {
-                let key = Keystroke { key: c.to_lowercase().to_string(), key_char: Some(c.to_string()), modifiers };
-                let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
-            }
+            typed(window, &words.replace('+', " "), cx);
             vec![]
         } else if let Some(ms) = step.strip_prefix("wait=").and_then(|ms| ms.parse::<u64>().ok()) {
             for _ in 0..ms / 100 {
@@ -212,6 +204,26 @@ pub async fn pointer(window: AnyWindowHandle, cx: &mut AsyncApp) {
             cx.background_executor().timer(Duration::from_millis(100)).await;
             let _ = cx.update_window(window, drawn);
         }
+    }
+}
+
+/// A key pressed, as BAUDE_POINTER names it ("cmd-shift-z"), and which it was.
+pub(crate) fn key(window: AnyWindowHandle, key: &str, cx: &mut AsyncApp) -> gpui::Keystroke {
+    use gpui::{Keystroke, Modifiers};
+    let (platform, key) = key.strip_prefix("cmd-").map_or((false, key), |key| (true, key));
+    let (shift, key) = key.strip_prefix("shift-").map_or((false, key), |key| (true, key));
+    let key_char = (!platform && key.chars().count() == 1).then(|| key.to_owned());
+    let key = Keystroke { key: key.to_owned(), key_char, modifiers: Modifiers { platform, shift, ..Default::default() } };
+    let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key.clone(), cx));
+    key
+}
+
+/// Words written, a key for each letter.
+pub(crate) fn typed(window: AnyWindowHandle, words: &str, cx: &mut AsyncApp) {
+    for c in words.chars() {
+        let key = if c == ' ' { "space".to_owned() } else { c.to_lowercase().to_string() };
+        let key = gpui::Keystroke { key, key_char: Some(c.to_string()), modifiers: Default::default() };
+        let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(key, cx));
     }
 }
 

@@ -27,6 +27,8 @@ pub mod asked;
 #[cfg(feature = "gpui")]
 pub mod snapshot;
 #[cfg(feature = "gpui")]
+pub mod steps;
+#[cfg(feature = "gpui")]
 pub mod term;
 #[cfg(feature = "gpui")]
 pub mod term_bots;
@@ -110,6 +112,8 @@ pub mod model_palette;
 pub mod pick_list;
 /// Settings' host pages (Subscriptions, Dependencies, Telemetry, Access), Baude's and Record's.
 pub mod host_pages;
+/// Access, a chat's Share, Operator and Usage.
+pub mod operators_ui;
 /// What opening a long conversation in Meta costs, Baude's and Record's.
 #[cfg(feature = "snapshot")]
 pub mod opening_probe;

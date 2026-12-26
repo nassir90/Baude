@@ -161,6 +161,7 @@ pub struct DocsView {
     said: Option<String>,
     target: Option<DocsTarget>,
     alive: bool,
+    barred: Option<String>,
     round: u64,
     /// The page shown, None: Home (the memory).
     doc: Option<String>,
@@ -248,6 +249,15 @@ impl DocsView {
     /// The page and its changes, as the editor draws them.
     pub fn tracked(&self) -> &Tracked {
         &self.tracked
+    }
+
+    /// Why nothing in the notebook shown can be written or decided from here (access::docs_refused); None: it can.
+    pub fn set_barred(&mut self, why: Option<String>) {
+        self.barred = why;
+    }
+
+    pub fn barred(&self) -> Option<&str> {
+        self.barred.as_deref()
     }
 
     /// Whether the editor's to draw tracked() afresh (it changed other than by what's typed in it), once.
@@ -338,7 +348,7 @@ impl DocsView {
             self.tracked.proposals.len(),
             self.index,
             whole.map(|w| (w, from.as_deref())),
-            self.sensitive,
+            self.sensitive && self.barred.is_none(),
         )
     }
 
@@ -1430,7 +1440,7 @@ impl DocsView {
 
     /// The change highlighted accepted or rejected (all: every one on the page), and the next highlighted.
     pub fn decide(&mut self, accept: bool, all: bool, now: Instant) -> Vec<Ask> {
-        if !self.sensitive || self.bar().n == 0 {
+        if !self.sensitive || self.barred.is_some() || self.bar().n == 0 {
             return Vec::new();
         }
         if self.whole().is_some() {

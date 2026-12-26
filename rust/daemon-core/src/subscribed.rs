@@ -9,27 +9,29 @@ const REMADE: usize = 2;
 /// The answer to send, the lock it's to be sent under (as the look publishes under it), and whether the listing it's
 /// made of is one the look hasn't published.
 /// listing: as the subscribe read it; seen: the last published as it did; view: what else the answer's made of (the
-/// host's Info, the chats the app may see), as it was then. now: the last published and the view, as they are.
+/// host's Info, what the app may do with each chat listed), as it was then. now: the last published, and the view of
+/// a listing, as they are.
 /// A look that's published a newer listing since told this app among the others: that one's what it's answered with,
 /// never the older one after it. Made again off the lock where anything's newer, under it if it still is after REMADE.
 pub(crate) fn settled<S, G: Deref<Target = S>, L, V: PartialEq, A>(
     lock: impl Fn() -> G,
-    now: impl Fn(&S) -> (Arc<L>, V),
+    (last, view_of): (impl Fn(&S) -> Arc<L>, impl Fn(&S, &Arc<L>) -> V),
     (mut listing, mut seen, mut view): (Arc<L>, Arc<L>, V),
     make: impl Fn(&V, &Arc<L>) -> A,
 ) -> (A, G, bool) {
     for tries in 0.. {
         let answer = make(&view, &listing);
         let held = lock();
-        let (published, view_now) = now(&held);
+        let published = last(&held);
         let newer = !Arc::ptr_eq(&published, &seen);
-        if !newer && view_now == view {
-            let unpublished = !Arc::ptr_eq(&listing, &published);
-            return (answer, held, unpublished);
-        }
         if newer {
             listing = published.clone();
             seen = published.clone();
+        }
+        let view_now = view_of(&held, &listing);
+        if !newer && view_now == view {
+            let unpublished = !Arc::ptr_eq(&listing, &published);
+            return (answer, held, unpublished);
         }
         view = view_now;
         if tries == REMADE {
@@ -58,7 +60,7 @@ mod tests {
         let listing = if listing == *seen { seen.clone() } else { Arc::new(listing) };
         let (answer, held, unpublished) = settled(
             || host.lock().unwrap(),
-            |s: &State| s.clone(),
+            (|s: &State| s.0.clone(), |s: &State, _: &Arc<Vec<u32>>| s.1),
             (listing, seen, view),
             |view, listing| {
                 made.set(made.get() + 1);

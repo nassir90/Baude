@@ -43,11 +43,12 @@ pub struct Watch {
     seen: HashMap<HostItem, Dot>,
 }
 
-/// Whether a chat is in front on any machine of the mesh, as its hosts say (Info.front: each machine's apps' telemetry).
+/// Whether a chat is in front of me on any machine of the mesh, as its hosts say (Info.front: each machine's apps'
+/// telemetry). Somebody else looking at it isn't me having seen it.
 pub fn in_front(app: &AppState, item: &HostItem) -> bool {
     let Some(id) = app.hosts.remotes.get(&item.host).and_then(|r| r.id()) else { return false };
     app.hosts.remotes.values().filter_map(|r| r.info.as_ref()).any(|info| {
-        info.front.iter().flatten().any(|f| f.host == id && f.session == item.id)
+        info.front.iter().flatten().any(|f| f.host == id && f.session == item.id && crate::operators::mine(app, f.operator.as_ref().and_then(Option::as_deref)))
     })
 }
 

@@ -97,6 +97,27 @@ fun RenameSession(item: Item, done: () -> Unit) {
     )
 }
 
+/** The folder a new chat's to start in, where the host's home won't do: filled with one there's a chat of yours in. */
+@Composable
+fun StartFolder(hostId: String, done: () -> Unit, start: (String) -> Unit) {
+    val home = Mesh.conn(hostId)?.info?.home?.trimEnd('/')
+    var text by remember { mutableStateOf(Mesh.sessions[hostId].orEmpty().filter { Operators.isMe(it.operator, hostId) }
+        .firstNotNullOfOrNull { s -> s.cwd?.takeIf { it.isNotBlank() && it.trimEnd('/') != home } }.orEmpty()) }
+    fun go() {
+        if (text.isBlank()) return
+        done()
+        start(text)
+    }
+    AlertDialog(
+        onDismissRequest = done,
+        title = { Text(Wording.Sidebar.newSession) },
+        text = { NameField(text, { text = it }, Wording.Common.folder, ::go) },
+        confirmButton = { Button(Wording.NewSession.start, suggested = true, onClick = ::go) },
+        dismissButton = { Button(Wording.Common.cancel, onClick = done) },
+        containerColor = LocalBaude.current.dialog,
+    )
+}
+
 /** Move to Trash (Baude's ask_trash): where its transcript goes, then asked of its host. */
 @Composable
 fun MoveToTrash(item: Item, done: () -> Unit) {

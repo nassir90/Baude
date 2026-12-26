@@ -168,7 +168,7 @@ if [ "${SCENES:-}" = settings ]; then
     [ -n "${SEEN:-}" ] && { "$seed" --seen "$BAUDE_RUNTIME_DIR/host.sock" "$sandbox/server" || echo "no fixture usage"; }
     # (Settings, its pages, the dialogs ☰ opens and ☰ itself: BaudeInternal#594)
     settings_scenes=(settings settings:subscriptions settings:dependencies settings:telemetry settings:access
-                     changelog mesh feedback capture menu "bot-settings:$(id login)" "chat-access:$(id login)"
+                     changelog mesh feedback capture menu "bot-settings:$(id login)" "share:$(id login)" settings:operator settings:usage
                      waiting-for)
     # (ONLY: some of them; "{login}" there the seeded chat's id, as in "bot-settings:{login}")
     [ -n "${ONLY:-}" ] && read -r -a settings_scenes <<<"${ONLY//\{login\}/$(id login)}"

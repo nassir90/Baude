@@ -1,0 +1,28 @@
+{
+  "folders": {"garden": "garden", "home": ""},
+  "hosts": {
+    "studio": [
+      {"key": "seeds", "folder": "garden", "title": "Seed order", "prompts": ["What do we still need to order?"]},
+      {"key": "bed", "folder": "garden", "title": "Raised beds", "prompts": ["How much soil do four beds take?"]},
+      {"key": "fern", "folder": "garden", "title": "Fern", "bot": "Fern", "prompts": ["Tell us when it's time to water"]},
+      {"key": "plan", "folder": "garden", "title": "Garden plan", "prompts": ["Draw up a plan for the community garden"]}
+    ],
+    "desk": [
+      {"key": "rota", "folder": "garden", "title": "Watering rota", "prompts": ["Make a watering rota for three people"]}
+    ],
+    "loft": [
+      {"key": "notes", "folder": "home", "title": "Meeting notes", "prompts": ["Tidy up the notes from Tuesday"]}
+    ]
+  },
+  "answers": {
+    "What do we still need to order?": "Beans, chard and two kinds of lettuce. The tomatoes are already on the windowsill.",
+    "How much soil do four beds take?": "About **3.2 m³**: each bed is 2 × 1 m and 40 cm deep.",
+    "Tell us when it's time to water": "I'll check the forecast each morning and say so when it has been dry for two days.",
+    "Draw up a plan for the community garden": "Here's a first plan:\n\n- four raised beds along the path\n- the greenhouse on the **east** wall\n- a bench and the compost at the far end\n\nIt leaves room for a fifth bed next year.",
+    "Can the greenhouse go on the south wall instead?": "It can. The south wall gets about three more hours of sun in March, and the water tap is closer. The bench would move to the east wall.",
+    "What would that do to the budget?": "| | East wall | South wall |\n|---|---|---|\n| Greenhouse | 420 | 420 |\n| Pipe | 60 | 15 |\n| **Total** | **480** | **435** |\n\nThe south wall is 45 cheaper.",
+    "Go with the south wall": "Done: the plan now has the greenhouse on the south wall and the bench on the east one.",
+    "Make a watering rota for three people": "Ada has Monday and Thursday, Sam has Tuesday and Friday, Mina has Wednesday and the weekend.",
+    "Tidy up the notes from Tuesday": "Tidied: three decisions, two open questions and who's bringing the wheelbarrow."
+  }
+}

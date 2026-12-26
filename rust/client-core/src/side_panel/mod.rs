@@ -123,6 +123,11 @@ impl Page {
         matches!(self, Page::Memory | Page::Browser | Page::Tasks)
     }
 
+    /// It shows its host's files.
+    pub fn of_files(self) -> bool {
+        matches!(self, Page::Files | Page::Git)
+    }
+
     /// Whether the switcher shows it for chat: Memory for a Bot and its subchats (its Bot's
     /// memory: P687), Tasks for a Bot, Browser for every chat on a host (P666), the rest always.
     pub fn shown_for(self, chat: Option<&Session>) -> bool {
@@ -146,17 +151,18 @@ pub fn is_bot_chat(chat: Option<&Session>) -> bool {
 }
 
 /// The pages the switcher shows for chat, in order. (Meta isn't one: it opens in the main area, from its row under the
-/// Inbox: BaudeInternal#428.)
-pub fn pages(chat: Option<&Session>) -> Vec<Page> {
+/// Inbox: BaudeInternal#428.) reads: the files of its host may be read from here (Host Read): Files and Git otherwise
+/// aren't offered.
+pub fn pages(chat: Option<&Session>, reads: bool) -> Vec<Page> {
     Page::ALL
         .into_iter()
-        .filter(|page| page.shown_for(chat))
+        .filter(|page| page.shown_for(chat) && (reads || !page.of_files()))
         .collect()
 }
 
 /// The page shown after switching to chat: one the chat doesn't have falls back to Subagents (bot_changed).
-pub fn page_for(chat: Option<&Session>, shown: Page) -> Page {
-    if shown.shown_for(chat) {
+pub fn page_for(chat: Option<&Session>, shown: Page, reads: bool) -> Page {
+    if shown.shown_for(chat) && (reads || !shown.of_files()) {
         shown
     } else {
         Page::Subagents

@@ -359,6 +359,8 @@ pub(crate) struct Session {
     pub allowed: BTreeSet<String>,
     pub environment: BTreeMap<String, String>,
     pub process: Option<super::agent::Agent>,
+    /// How its agent running was contained as it was launched.
+    pub contained: Option<crate::policy::Sandbox>,
     /// The running adapter was launched with an older MCP server set.
     pub tools_changed: bool,
     pub busy: bool,
@@ -561,6 +563,7 @@ impl Session {
         bot_of: Option<wire::BotOf>,
         browser: wire::BotRef,
         delivery_hold: Option<String>,
+        contained: (wire::AgentPolicy, wire::SandboxState),
     ) -> ListingSnapshot {
         let working = self.busy && self.asks.is_empty();
         let state = if self.process.is_none() {
@@ -626,6 +629,7 @@ impl Session {
             bot_of,
             browser,
             delivery_hold,
+            contained,
         }
     }
 }
@@ -633,6 +637,8 @@ impl Session {
 /// Snapshot of a session's in-memory fields for building a wire::Session off the host lock.
 pub(crate) struct ListingSnapshot {
     delivery_hold: Option<String>,
+    /// Its agent's policy, and how it's really contained.
+    contained: (wire::AgentPolicy, wire::SandboxState),
     elsewhere: bool,
     meta: crate::meta::Shared,
     scan: TranscriptInfo,
@@ -738,6 +744,13 @@ impl ListingSnapshot {
             asks: Some(self.asks),
             ended: Some(meta.ended.clone()),
             seen: Some(meta.seen.clone()),
+            operator: Some(meta.operator.clone()),
+            shares: Some(crate::access::ChatAccess::wire_shares(meta)),
+            // (this machine's own user's; anybody else's, as they're told it: outbox::View)
+            can: Some(wire::SessionCan::Write),
+            profile: Some(meta.profile.clone()),
+            policy: Some(self.contained.0),
+            sandbox: Some(self.contained.1),
         }
     }
 }

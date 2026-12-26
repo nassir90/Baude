@@ -45,8 +45,18 @@
     "parts": {
       "type": "boolean",
       "description": "It takes a long frame in parts (part)."
+    },
+    "operator": {
+      "$ref": "OperatorCard.json",
+      "description": "Who it acts for."
+    },
+    "acts": {
+      "type": "boolean",
+      "description": "It goes by who a tunnel's opened for, and the most that may do there (an open's acting and most)."
     }
   },
-  "required": ["id"],
+  "required": [
+    "id"
+  ],
   "additionalProperties": false
 }

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "An operator, as they are now.",
+  "properties": {
+    "op": {
+      "const": "operator",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "operator": {
+      "$ref": "Operator.json",
+      "description": "Them."
+    },
+    "card": {
+      "$ref": "OperatorCard.json",
+      "description": "operator_claim's, for the member it named: signed by the operator, for that member to take (operator_claim's card, sent to it)."
+    }
+  },
+  "required": [
+    "op",
+    "operator"
+  ],
+  "additionalProperties": false
+}

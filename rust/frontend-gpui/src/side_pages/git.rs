@@ -667,20 +667,9 @@ pub fn avatar(name: &str, picture: Option<Arc<client_core::encoded::Encoded>>, s
 /// People's pictures, the first (the author) in front and the others (PICTURED of them) half behind, as GitHub has them;
 /// ground: what's under them, seen between one and the next. A click says who they are.
 fn faces_of(id: impl Into<gpui::ElementId>, state: &mut State, who: Vec<core::Who>, size_px: f32, ground: Hsla, cx: &mut Context<GitPage>) -> Stateful<Div> {
-    let (step, ring) = ((size_px * 0.6).round(), 1.5);
-    let shown = who.len().min(1 + core::PICTURED);
-    let mut faces: Vec<_> = who[..shown]
-        .iter()
-        .enumerate()
-        .map(|(n, w)| {
-            let face = avatar(&w.name, picture(state, &w.email), size_px);
-            let face = div().absolute().top(px(-ring)).left(px(n as f32 * step - ring)).p(px(ring)).rounded_full().child(div().size(px(size_px)).child(face));
-            face.when(shown > 1, |el| el.bg(ground))
-        })
-        .collect();
-    faces.reverse();
-    let at = div().id(id).relative().flex_none().h(px(size_px)).w(px(faces_wide(shown.saturating_sub(1), size_px)));
-    at.cursor_pointer().children(faces).opens_on_press(false, cx.listener(move |page, _, window, cx| {
+    let faces = who.iter().take(1 + core::PICTURED).map(|w| avatar(&w.name, picture(state, &w.email), size_px)).collect();
+    let at = crate::faces::stack(faces, size_px, ground).id(id);
+    at.cursor_pointer().opens_on_press(false, cx.listener(move |page, _, window, cx| {
         // (the row under it isn't opened)
         cx.stop_propagation();
         // (Escape closes it)
@@ -716,7 +705,7 @@ fn people_said(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Co
 }
 
 fn faces_wide(co: usize, size_px: f32) -> f32 {
-    size_px + co as f32 * (size_px * 0.6).round()
+    crate::faces::stack_width(1 + co, size_px)
 }
 
 /// Someone's picture's file, if it's been read.

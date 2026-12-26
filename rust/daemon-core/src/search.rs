@@ -6,6 +6,7 @@ use std::{fs, path::PathBuf};
 use baude_wire::types as wire;
 use serde_json::Value;
 
+use crate::access::Level;
 use crate::filelines::FileLines;
 use crate::{
     server::Server,
@@ -349,7 +350,7 @@ pub(crate) fn op(server: &Server, conn: u64, asked: &wire::SearchChats) -> Optio
         .sessions
         .values()
         .filter(|s| {
-            server.allowed(conn, "manage_read", Some(s)) && (s.meta.bot.is_some() || !bots)
+            server.allowed(conn, Level::BaudeRead, Some(s)) && (s.meta.bot.is_some() || !bots)
         })
         .map(|s| {
             let bot = s
@@ -367,7 +368,7 @@ pub(crate) fn op(server: &Server, conn: u64, asked: &wire::SearchChats) -> Optio
         .collect();
     // (and the chats this machine's Claude Code has that the host hasn't taken up (a terminal's, Claude Desktop's): every
     // chat searched, not only those taken up; not for Bots only)
-    let plain: Vec<(String, Option<String>, Option<String>, PathBuf)> = if bots || !server.allowed(conn, "manage_read", None) {
+    let plain: Vec<(String, Option<String>, Option<String>, PathBuf)> = if bots || !server.allowed(conn, Level::HostRead, None) {
         Vec::new()
     } else {
         crate::plain_chats::listed_all()

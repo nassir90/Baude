@@ -191,7 +191,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
     meta.rotating = true;
     meta.cli_id = cli_id;
     if meta.ended.is_some() {
-        meta.seen = meta.ended.clone();
+        meta.all_seen();
     }
     let mut thread = Session {
         meta,
@@ -212,6 +212,7 @@ fn rotate(server: &mut Server, session: &mut Session, anyway: bool) -> Result<St
         }
         let ended = session.meta.ended.clone();
         session.meta.clear_thread();
+        session.meta.seen_by.clear();
         session.meta.seen = ended;
         if !native(&session.meta) {
             session.meta.cli_id = Some(uuid::Uuid::new_v4().to_string());

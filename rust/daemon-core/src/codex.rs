@@ -255,6 +255,18 @@ enum SandboxPolicy {
 
 /// Manual and automatic review use the same workspace sandbox; writable: folders it may write besides its own
 /// (a Bot's memory's), a turn's (a thread's are its config's: writable_config).
+/// A mode as a contained chat may have it: Bypass Permissions has no sandbox.
+fn within(mode: String, forced: bool) -> String {
+    if forced && mode == "bypassPermissions" { "default".into() } else { mode }
+}
+
+impl Permissions {
+    /// A contained chat's: what its sandbox stops is stopped, not asked about (an approval would run it outside).
+    fn kept(self, forced: bool) -> Self {
+        Self { approval_policy: if forced { "never" } else { self.approval_policy }, ..self }
+    }
+}
+
 pub(crate) fn permission_params(
     mode: &str,
     turn: bool,
@@ -2529,6 +2541,8 @@ pub(crate) struct Start {
     pub ephemeral: bool,
     /// It only reads, whatever its mode: an app's Meta.
     pub reads: bool,
+    /// It's contained by its policy: its sandbox stays on whatever mode it's put in, and nothing's asked outside it.
+    pub forced: bool,
     /// Its account's catalog (catalog()'s).
     pub catalog: Vec<Choice>,
     pub mode: String,
@@ -2557,6 +2571,8 @@ pub(crate) struct CodexWire {
     read_only: bool,
     /// An app's Meta: what it asks to do beyond reading is declined, never put to the user.
     reads: bool,
+    /// Contained by its policy: its sandbox isn't left, whatever its mode or anybody allows.
+    forced: bool,
     mode: String,
     writable: Vec<String>,
     effort: Option<String>,
@@ -2647,7 +2663,7 @@ fn wire(start: Start) -> CodexWire {
     let params = ThreadParams {
         service_tier: service_tier(fast),
         cwd: start.cwd.clone(),
-        permissions: permission_params(&mode, false, read_only, &[]),
+        permissions: permission_params(&mode, false, read_only, &[]).kept(start.forced),
         model: (start.model != "codex/default")
             .then(|| start.model.trim_start_matches("codex/").to_owned()),
         thread_id: start.resume.clone(),
@@ -2663,6 +2679,7 @@ fn wire(start: Start) -> CodexWire {
         catalog,
         read_only,
         reads: start.reads,
+        forced: start.forced,
         mode,
         writable: start.writable,
         effort,
@@ -3085,7 +3102,7 @@ impl CodexWire {
                 client_user_message_id: msg.uuid(),
                 model,
                 effort: self.effort.clone().filter(|e| !e.is_empty()),
-                permissions: permission_params(&self.mode, true, self.read_only, &self.writable),
+                permissions: permission_params(&self.mode, true, self.read_only, &self.writable).kept(self.forced),
             };
             self.starting = true;
             self.forget(&["error", "raw"]); // (a turn's own: one that comes back on a later turn is said again)
@@ -3453,8 +3470,8 @@ impl CodexWire {
             });
         let mcp = params.meta.is_some();
         self.asks.insert(rid.key(), (rid.clone(), params));
-        if self.reads && !mcp {
-            // (allowed, it would run outside its read-only sandbox)
+        if (self.reads || self.forced) && !mcp {
+            // (allowed, it would run outside its sandbox)
             return self.decide(io, Some(&rid), false);
         }
         if self.mode == "bypassPermissions" && !self.read_only && accepts {
@@ -3577,6 +3594,7 @@ impl CodexWire {
                     .is_some_and(|m| MODES.contains(&m.as_str())) =>
             {
                 let mode = text_of(&request.mode).to_owned();
+                let mode = within(mode, self.forced);
                 let changed = mode != self.mode;
                 self.mode = mode;
                 self.reply(io, rid, Ok(Answer::Empty {}));
@@ -4009,6 +4027,7 @@ mod tests {
             fast: false,
             ephemeral: false,
             reads: false,
+            forced: false,
             catalog: catalog_of(&listed(&[
                 json!({"id": "gpt-5.5", "displayName": "GPT-5.5", "isDefault": true, "defaultReasoningEffort": "medium",
                     "supportedReasoningEfforts": [{"reasoningEffort": "low"}, {"reasoningEffort": "medium"}]}),

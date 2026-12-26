@@ -204,7 +204,7 @@ pub(crate) struct Keys {
     pub moved: bool,
     pub scroll: ScrollHandle,
     /// What has the keys with no search shown.
-    handle: FocusHandle,
+    pub handle: FocusHandle,
     state: Entity<Lit>,
     rows: Rc<Vec<(String, bool)>>,
 }

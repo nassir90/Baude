@@ -1,7 +1,7 @@
 //! Real host processes on one machine, each a baude-daemon of its own state, socket and keys, linked by an ssh that goes
 //! through the test, which slows the way, stalls it, cuts it or refuses it. (BAUDE_TEST_DAEMON: another build's binary,
 //! to see how that one does; BAUDE_TEST_DAEMON_HOSTS: only for those of a test's hosts, a mesh being updated.)
-#![allow(dead_code)]
+#![allow(dead_code)] // (each test file uses its own part of it)
 
 use std::{
     collections::HashMap,
@@ -186,6 +186,10 @@ impl Lab {
             .env("BAUDE_MESH_ADDRESS", if direct { "127.0.0.1" } else { "off" })
             .stdout(Stdio::piped())
             .stderr(log);
+        // (a stand-in for Claude Code, if the test put one there)
+        if home.join("claude").exists() {
+            cmd.env("BAUDE_CLAUDE", home.join("claude"));
+        }
         let mut child = cmd.spawn().unwrap();
         let mut banner = String::new();
         BufReader::new(child.stdout.take().unwrap()).read_line(&mut banner).unwrap();
@@ -240,6 +244,13 @@ impl Lab {
             .to_owned()
     }
 
+    /// What a member may do on a host set, as its own user sets it.
+    pub fn lets(&self, on: &str, member: &str, level: &str) {
+        let set = json!({"op": "access_set", "who": format!("machine:{}", self.id(member)), "level": level, "req": 5});
+        let got = self.ask(on, None, &set).unwrap();
+        assert_ne!(got["op"], "error", "{got}");
+    }
+
     pub fn mesh(&self, name: &str) -> Value {
         self.ask(name, None, &json!({"op": "hello", "client": "tool", "version": 57, "req": 1})).unwrap()["server"]["mesh"].take()
     }
@@ -260,19 +271,20 @@ impl Lab {
         out.set_read_timeout(Some(limit)).unwrap();
         let mut lines = BufReader::new(out.try_clone().unwrap());
         let mut say = |msg: &Value| writeln!(out, "{msg}").map_err(|e| e.to_string());
-        let mut answer = || loop {
+        // (its answer, by its number: what else the host says meanwhile isn't)
+        let mut answer = |req: &Value| loop {
             let mut line = String::new();
             if lines.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
                 return Err("the connection closed".to_owned());
             }
             let got: Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
-            if got["op"] != "ping" {
+            if got["op"] != "ping" && (req.is_null() || got["req"] == *req) {
                 return Ok(got);
             }
         };
         if let Some(member) = member {
             say(&json!({"op": "relay", "to": member, "req": 0}))?;
-            let got = answer()?;
+            let got = answer(&json!(0))?;
             if got["op"] != "relayed" {
                 return Err(got["error"].to_string());
             }
@@ -291,7 +303,7 @@ impl Lab {
                     }
                 }
             });
-            let got = answer();
+            let got = answer(&msg["req"]);
             done.store(true, Ordering::Relaxed);
             got
         })
@@ -333,4 +345,3 @@ impl Drop for Lab {
         }
     }
 }
-

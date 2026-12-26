@@ -5,6 +5,7 @@
 use std::{collections::BTreeMap, rc::Rc, time::Duration};
 
 use client_core::{
+    access,
     copy::say,
     desktop::{Dot, chat_title},
     side_panel::{
@@ -24,12 +25,14 @@ use gpui::{
 use gpui_kit::anchored;
 use gpui_kit::press::{OpensOnPress as _, PicksOnRelease as _};
 use gpui_kit::{
-    ActiveTheme, Selectable, Sizable,
+    ActiveTheme, Disableable, Selectable, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
     switch::Switch,
     text::TextView,
 };
+
+use frontend_gpui::ui;
 
 use super::{
     super::{
@@ -542,6 +545,18 @@ fn open_bind(
     cx.notify();
 }
 
+/// Why the Bot's tasks can't be made, changed or run from here: each is a script its machine runs as its own user.
+fn barred(shell: &Shell) -> Option<String> {
+    let host = &shell.side.tasks.view.target()?.0;
+    shell.network.read(|app| access::refused(app, host, access::Level::HostWrite))
+}
+
+/// Why none can be stopped or deleted from here: its Bot's only shared with me to read or ask.
+fn kept_back(shell: &Shell) -> Option<String> {
+    let (host, bot) = shell.side.tasks.view.target()?;
+    shell.network.read(|app| access::chat_refused(app, &HostItem { host: host.clone(), id: bot.clone() }))
+}
+
 fn list(
     shell: &mut Shell,
     skin: &Rc<Skin>,
@@ -549,6 +564,7 @@ fn list(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    let barred = barred(shell);
     let v = &shell.side.tasks.view;
     let mut card = widgets::boxed_list(skin, metrics, &theme);
     if v.tasks.is_empty() && v.inline_going().next().is_none() {
@@ -585,7 +601,8 @@ fn list(
                 .child(
                     Switch::new(SharedString::from(format!("on:{}", t.id)))
                         .checked(!t.paused.unwrap_or(false))
-                        .tooltip(say("tasks.turn_off", &[]))
+                        .disabled(barred.is_some())
+                        .tooltip(barred.clone().unwrap_or_else(|| say("tasks.turn_off", &[])))
                         .on_click(move |on, _, cx| {
                             let _ = w.update(cx, |shell, cx| {
                                 let asks = shell
@@ -598,8 +615,7 @@ fn list(
                         }),
                 )
                 .child(
-                    flat(SharedString::from(format!("run:{}", t.id)))
-                        .tooltip(say("tasks.run", &[]))
+                    ui::barred(flat(SharedString::from(format!("run:{}", t.id))).tooltip(say("tasks.run", &[])), &format!("run:{}", t.id), barred.as_deref())
                         .child(
                             icon("adwaita/media-playback-start-symbolic.svg")
                                 .text_color(theme.foreground),
@@ -745,6 +761,7 @@ fn task_page(
     cx: &mut Context<Shell>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    let (barred, kept_back) = (barred(shell), kept_back(shell));
     let v = &shell.side.tasks.view;
     let Some(t) = v.task.clone() else {
         return header(String::new(), say("tasks.title", &[]), Vec::new(), cx);
@@ -752,7 +769,8 @@ fn task_page(
     let weak = cx.entity().downgrade();
     let action = |id: &'static str, path: &'static str, tip: String, kind: &'static str| {
         let (w, task) = (weak.clone(), t.clone());
-        lists::icon_button(id, path, tip, &theme)
+        let why = if kind == "delete" { &kept_back } else { &barred };
+        ui::barred(lists::icon_button(id, path, tip, &theme), id, why.as_deref())
             .on_click(move |_, window, cx| {
                 let _ = w.update(cx, |shell, cx| {
                     if kind == "run" {
@@ -817,6 +835,8 @@ fn task_page(
                     .child(
                         Switch::new(SharedString::from(format!("sw:{key}")))
                             .checked(active)
+                            .disabled(barred.is_some())
+                            .when_some(barred.clone(), Switch::tooltip)
                             .on_click(move |on, _, cx| {
                                 let _ = w.update(cx, |shell, cx| {
                                     let change = if key == "notify_exit" {
@@ -889,11 +909,10 @@ fn task_page(
                             )
                     }))
                     .child(
-                        lists::icon_button(
-                            format!("rm:{}", tr.id),
-                            "adwaita/list-remove-symbolic.svg",
-                            say("tasks.remove_trigger", &[]),
-                            &theme,
+                        ui::barred(
+                            lists::icon_button(format!("rm:{}", tr.id), "adwaita/list-remove-symbolic.svg", say("tasks.remove_trigger", &[]), &theme),
+                            &format!("rm:{}", tr.id),
+                            barred.as_deref(),
                         )
                         .on_click(move |_, _, cx| {
                             let _ = w.update(cx, |shell, cx| {
@@ -921,11 +940,10 @@ fn task_page(
     body = body.child(group(
         say("tasks.triggers", &[]),
         Some(
-            lists::icon_button(
+            ui::barred(
+                lists::icon_button("add-trigger", "adwaita/list-add-symbolic.svg", say("tasks.add_trigger", &[]), &theme),
                 "add-trigger",
-                "adwaita/list-add-symbolic.svg",
-                say("tasks.add_trigger", &[]),
-                &theme,
+                barred.as_deref(),
             )
             .on_click(move |_, window, cx| {
                 let _ = w.update(cx, |shell, cx| {
@@ -960,11 +978,10 @@ fn task_page(
     body = body.child(group(
         say("signal_card.inputs", &[]),
         Some(
-            lists::icon_button(
+            ui::barred(
+                lists::icon_button("edit-inputs", "adwaita/document-edit-symbolic.svg", say("tasks.change", &[]), &theme),
                 "edit-inputs",
-                "adwaita/document-edit-symbolic.svg",
-                say("tasks.change", &[]),
-                &theme,
+                barred.as_deref(),
             )
             .on_click(move |_, window, cx| {
                 let _ = w.update(cx, |shell, cx| {
@@ -984,7 +1001,8 @@ fn task_page(
                 let b = t.binding(&var.name);
                 let (w, task, var2) = (weak.clone(), t.clone(), var.clone());
                 list_row(SharedString::from(format!("var:{}", var.name)), true)
-                    .cursor_pointer()
+                    .when(barred.is_none(), |row| row.cursor_pointer())
+                    .when_some(barred.clone(), |row, why| row.tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(why.clone()).build(window, cx)))
                     .child(div().flex_1().min_w_0().truncate().child(var.name.clone()))
                     .children(t.warning(&var.name).filter(|_| b.is_some()).map(|warning| {
                         let warning = warning.to_owned();
@@ -1006,11 +1024,11 @@ fn task_page(
                             .text_color(theme.muted_foreground)
                             .child(core::bound_text(b)),
                     )
-                    .on_click(move |_, window, cx| {
+                    .when(barred.is_none(), |row| row.on_click(move |_, window, cx| {
                         let _ = w.update(cx, |shell, cx| {
                             open_bind(shell, task.clone(), var2.clone(), window, cx)
                         });
-                    })
+                    }))
                     .into_any_element()
             })
             .collect();
@@ -1127,11 +1145,10 @@ fn run_page(
     if core::going(&r.status) {
         let run = r.clone();
         buttons.push(
-            lists::icon_button(
+            ui::barred(
+                lists::icon_button("run-stop", "adwaita/media-playback-stop-symbolic.svg", say("common.stop", &[]), &theme),
                 "run-stop",
-                "adwaita/media-playback-stop-symbolic.svg",
-                say("common.stop", &[]),
-                &theme,
+                kept_back(shell).as_deref(),
             )
             .on_click(cx.listener(move |shell, _, _, cx| {
                 let asks = shell.side.tasks.view.stop(&run);

@@ -18,7 +18,7 @@ use baude_wire::{
     Message,
     types::{
         AppsUpdate, Attached, ChatDraft, ChatQueue, Claude, DraftChanged, Exited, InboxAsk, InboxChanged,
-        InboxReply, Info, LoginState, QueueChanged, Session, SessionState, Sessions, ShowChat, Stopping, TaskRunReply, TasksReply,
+        InboxReply, Info, LoginState, PresenceNow, QueueChanged, Session, SessionState, Sessions, ShowChat, Stopping, TaskRunReply, TasksReply,
         TranscriptReply, TurnEnded,
     },
 };
@@ -89,6 +89,12 @@ pub struct HostState {
     /// Chats whose agent went without being told to, since they were last written in: why, for the message that
     /// starts it again to say.
     pub gone: BTreeMap<String, Gone>,
+    /// What this app may do on it, as it last said (None: not yet, or a host too old to say).
+    pub level: Option<crate::access::Level>,
+    /// Everyone at its chats now (presence.rs).
+    pub people: Vec<baude_wire::types::Presence>,
+    /// Whose each message of the chats open here is (sender.rs).
+    pub senders: BTreeMap<String, crate::sender::Book>,
     /// The chats open here with their agent running as the host's connection was lost.
     pub running_as_lost: BTreeSet<String>,
 }
@@ -139,6 +145,8 @@ pub enum DesktopUpdate {
     LoginState(Box<LoginState>),
     /// A line of a head's own tools (app_tools: Meta's), relayed by the host: for the app, not the state.
     AppTool(AppToolEvent),
+    /// Everyone at the host's chats now.
+    Presence(Box<PresenceNow>),
 }
 
 impl DesktopUpdate {
@@ -222,6 +230,7 @@ impl DesktopUpdate {
                 | TurnEnded::OP
                 | Exited::OP
                 | LoginState::OP
+                | PresenceNow::OP
         )
     }
 
@@ -244,6 +253,7 @@ impl DesktopUpdate {
             Self::Exited(_) => Exited::OP,
             Self::LoginState(_) => LoginState::OP,
             Self::AppTool(_) => "mcp",
+            Self::Presence(_) => PresenceNow::OP,
         }
     }
 
@@ -294,6 +304,7 @@ impl DesktopUpdate {
             TurnEnded::OP => Some(Self::TurnEnded(Box::new(frame.decode()?))),
             Exited::OP => Some(Self::Exited(Box::new(frame.decode()?))),
             LoginState::OP => Some(Self::LoginState(Box::new(frame.decode()?))),
+            PresenceNow::OP => Some(Self::Presence(Box::new(frame.decode()?))),
             "mcp_open" | "mcp" | "mcp_close" | "mcp_late" => {
                 let mut event: AppToolEvent = frame.decode_as()?;
                 event.kind = match frame.op.as_str() {
@@ -428,6 +439,7 @@ impl HostState {
                         self.chat_drafts.remove(*id);
                         self.queues.remove(*id);
                         self.attached.remove(*id);
+                        self.senders.remove(*id);
                         self.tasks.remove(*id);
                         self.turn_ended.remove(*id);
                     }
@@ -590,6 +602,7 @@ impl HostState {
                     attached.login = frame.login;
                 }
             }
+            DesktopUpdate::Presence(frame) => self.people = frame.people,
             // (the app's, handed to it by the network: nothing of the host's state)
             DesktopUpdate::AppTool(_) | DesktopUpdate::ShowChat(_) => {}
         }

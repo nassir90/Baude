@@ -121,6 +121,15 @@ pub(crate) struct Agent {
     pub initializing: bool,
 }
 
+/// What a contained agent has of the host's environment: what programs need to run, and nothing that signs in.
+fn plain_env(all: impl Iterator<Item = (std::ffi::OsString, std::ffi::OsString)>) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    const KEPT: [&str; 17] = [
+        "HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "TERM", "TMPDIR", "TZ", "SSL_CERT_FILE", "SSL_CERT_DIR", "NIX_SSL_CERT_FILE",
+        "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME",
+    ];
+    all.filter(|(name, _)| name.to_str().is_some_and(|n| KEPT.contains(&n) || n.starts_with("LC_"))).collect()
+}
+
 impl Agent {
     pub fn spawn(
         session: &Session,
@@ -129,6 +138,7 @@ impl Agent {
         bot_folder: Option<&std::path::Path>,
         events: mpsc::UnboundedSender<Event>,
         tools: Option<crate::agenttools::Tools>,
+        contained: Option<String>,
     ) -> io::Result<Self> {
         let program = crate::models::model_program(session.meta.model.as_deref());
         if matches!(program, "apple" | "pi") {
@@ -176,8 +186,18 @@ impl Agent {
         }
         // (Claude in Chrome, as claude --chrome: browser use, in the browser you're signed in to; off with
         // BAUDE_CHROME=0, and for a claude too old to know it)
-        if chrome_wanted(env::var("BAUDE_CHROME").ok().as_deref(), || has_flag(&exe, "--chrome")) {
+        if contained.is_none() && chrome_wanted(env::var("BAUDE_CHROME").ok().as_deref(), || has_flag(&exe, "--chrome")) {
             command.arg("--chrome");
+        }
+        // Contained: its sandbox and what it's kept from (policy::claude_settings). No settings but those: a list in them
+        // is added to the same list in the user's or a project's, which could let commands out; nor their hooks and MCP
+        // servers, which run outside it.
+        if let Some(settings) = &contained {
+            command.args(["--settings", settings, "--setting-sources", "", "--strict-mcp-config", "--no-chrome"]);
+        }
+        // (a copy that only answers: no tools at all)
+        if session.meta.asks {
+            command.args(["--tools", ""]);
         }
         let options = &session.meta.options;
         // (a Bot's memory folder its to edit, never asked about: its --add-dir and Edit/Write rules)
@@ -233,10 +253,13 @@ impl Agent {
         if !session.meta.app_tools.is_empty() {
             command.env("ENABLE_TOOL_SEARCH", "false");
         }
-        command
-            .current_dir(Some(session.meta.cwd.as_str()).unwrap_or("."))
-            .envs(&session.environment)
-            .envs(tools.as_ref().map(|t| t.shell_env(&session.environment)).unwrap_or_default());
+        if contained.is_some() {
+            // (its commands see its environment: none of the host's keys, nor a way to its tools' socket. Claude Code's own
+            // way to clear its commands' environment isn't used: it also puts Plan and Accept Edits back to Manual)
+            command.env_clear().envs(plain_env(env::vars_os()));
+        }
+        let shell = tools.as_ref().filter(|_| contained.is_none()).map(|t| t.shell_env(&session.environment)).unwrap_or_default();
+        command.current_dir(Some(session.meta.cwd.as_str()).unwrap_or(".")).envs(&session.environment).envs(shell);
         // (its Claude account's sign-in)
         let token = crate::accounts::claude_account(&session.meta, &mut command)?;
         let agent = Self::run(

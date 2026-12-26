@@ -50,6 +50,60 @@ macro_rules! regex {
     }};
 }
 
+/// git, to read a repository with: nothing the repository's own config names is run to do it (whoever may write in its
+/// folder may write that). What fetches or commits for its user is run as they'd run it.
+pub(crate) fn git_reader() -> Command {
+    reader_with(&[])
+}
+
+/// git status in a checkout. It reads changed files through the filters git's told of (LFS's): this machine's own are
+/// run, and none that only the repository names. What's changed inside a submodule isn't looked for, as git would do it
+/// by that one's own config.
+pub(crate) fn status(top: &Path, args: &[&str], timeout: u64) -> Option<String> {
+    let limit = Duration::from_secs(timeout);
+    let listed = ["config", "--show-scope", "--includes", "-z", "--get-regexp", r"^filter\."];
+    let said = procs::run(git_reader().arg("-C").arg(top).args(listed), None, Some(limit)).ok()?;
+    // (1: there are none)
+    if !matches!(said.returncode(), 0 | 1) {
+        return None;
+    }
+    let off = own_filters(&String::from_utf8_lossy(&said.stdout));
+    let mut cmd = reader_with(&off);
+    cmd.arg("-C").arg(top).args(["status", "--ignore-submodules=dirty"]).args(args);
+    let out = procs::run(&mut cmd, None, Some(limit)).ok()?;
+    (out.returncode() == 0).then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// What undoes a repository's own say in the filters, from git config's list of them (each its scope, then its key and
+/// value): each as this machine's config has it, or off.
+fn own_filters(listed: &str) -> Vec<(String, String)> {
+    let mut machines: HashMap<&str, &str> = HashMap::new();
+    let mut theirs: Vec<&str> = Vec::new();
+    let fields: Vec<&str> = listed.split('\0').collect();
+    for pair in fields.chunks_exact(2) {
+        // (a key with no value: true)
+        let (key, value) = pair[1].split_once('\n').unwrap_or((pair[1], "true"));
+        if matches!(pair[0], "system" | "global") {
+            machines.insert(key, value);
+        } else if pair[0] != "command" {
+            theirs.push(key);
+        }
+    }
+    let off = |key: &str| if key.ends_with(".required") { "false" } else { "" };
+    theirs.into_iter().map(|key| (key.to_owned(), machines.get(key).copied().unwrap_or(off(key)).to_owned())).collect()
+}
+
+fn reader_with(more: &[(String, String)]) -> Command {
+    let mut cmd = Command::new(git_exe());
+    let own = [("core.fsmonitor", "false"), ("core.hooksPath", "/dev/null"), ("protocol.ext.allow", "never")];
+    let set: Vec<(&str, &str)> = own.into_iter().chain(more.iter().map(|(k, v)| (k.as_str(), v.as_str()))).collect();
+    cmd.env("GIT_CONFIG_COUNT", set.len().to_string()).env("GIT_OPTIONAL_LOCKS", "0");
+    for (i, (key, value)) in set.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key).env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
+    cmd
+}
+
 /// The git to run: on PATH, or macOS's developer tools' own rather than /usr/bin/git's stand-in.
 pub(crate) fn git_exe() -> String {
     static PATH: OnceLock<String> = OnceLock::new();
@@ -107,7 +161,7 @@ fn git_given(
         return None;
     }
     let out = procs::run(
-        Command::new(git_exe()).arg("-C").arg(cwd).args(args),
+        git_reader().arg("-C").arg(cwd).args(args),
         input,
         Some(Duration::from_secs(timeout)),
     )
@@ -317,7 +371,7 @@ fn co_authors(message: &str, author: &str) -> Vec<GitWho> {
 pub(crate) fn git_log(top: &str, revs: &[String], limit: usize, skip: usize, first_parent: bool) -> Vec<Commit> {
     let (max, skipped, format) =
         (format!("--max-count={limit}"), format!("--skip={skip}"), format!("--format={GIT_FMT}"));
-    let mut args: Vec<&str> = vec!["log", "--date-order", &max, &skipped, &format];
+    let mut args: Vec<&str> = vec!["log", "--no-ext-diff", "--no-textconv", "--date-order", &max, &skipped, &format];
     if first_parent {
         args.push("--first-parent");
     }
@@ -365,7 +419,7 @@ fn git_stats(top: &str, commits: &[Commit]) -> Vec<[i64; 3]> {
     let wanted: Vec<String> = commits.iter().map(sha).filter(|s| !known.contains_key(s)).collect();
     if !wanted.is_empty() {
         let merge_diff = "--diff-merges=first-parent";
-        let args = ["log", "--no-walk=unsorted", "--stdin", "--format=%x1e%H%x1f", "--shortstat", merge_diff];
+        let args = ["log", "--no-ext-diff", "--no-textconv", "--no-walk=unsorted", "--stdin", "--format=%x1e%H%x1f", "--shortstat", merge_diff];
         let out = git_given(top, &args, 60, Some(merge_diff), &[0], Some(wanted.join("\n").as_bytes()));
         if let Some(out) = out {
             for rec in records(&out) {
@@ -786,7 +840,7 @@ pub(crate) struct Card {
 pub(crate) fn git_commit_card(top: &str, sha: &str) -> Option<Card> {
     let merge_diff = "--diff-merges=first-parent";
     let format = "--format=%H%x00%P%x00%an%x00%ae%x00%at%x00%cn%x00%ct%x00%B%x00";
-    let info = text_of(git(top, &["show", format, "--numstat", "-z", "-M", merge_diff, sha, "--"], 20, Some(merge_diff)));
+    let info = text_of(git(top, &["show", "--no-ext-diff", "--no-textconv", format, "--numstat", "-z", "-M", merge_diff, sha, "--"], 20, Some(merge_diff)));
     let f: Vec<&str> = info.split('\0').collect();
     if f.len() < 9 {
         return None;
@@ -837,7 +891,7 @@ fn numstat<'a>(mut parts: impl Iterator<Item = &'a str>) -> Vec<FileChange> {
 
 /// What a file was called before a commit, if the commit renamed it.
 pub(crate) fn renamed_from(top: &str, sha: &str, path: &str) -> Option<String> {
-    let args = ["show", "--format=", "-M", "--diff-filter=R", "--name-status", "-z", "-m", "--first-parent", sha, "--"];
+    let args = ["show", "--no-ext-diff", "--no-textconv", "--format=", "-M", "--diff-filter=R", "--name-status", "-z", "-m", "--first-parent", sha, "--"];
     let out = git(top, &args, 20, None)?;
     // (how alike they are, the old name, the new one)
     let parts: Vec<&str> = out.trim_start_matches('\n').split('\0').collect();
@@ -1789,6 +1843,31 @@ mod tests {
 
     fn page(dir: &Path) -> Gathered {
         gather(&dir.to_string_lossy(), &ChatGit::default(), vec![], true, false, None, false, GIT_LOG_LIMIT).unwrap()
+    }
+
+    /// A repository's own filters aren't run to say what's changed in it.
+    #[test]
+    fn a_status_runs_nothing_the_repository_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let (at, ran) = (dir.path().join("repo"), dir.path().join("ran"));
+        std::fs::create_dir(&at).unwrap();
+        run(&at, &["init", "-q"]);
+        for (file, text) in [(".gitattributes", "*.txt filter=x\n"), ("a.txt", "one\n")] {
+            std::fs::write(at.join(file), text).unwrap();
+        }
+        run(&at, &["add", "."]);
+        run(&at, &["commit", "-qm", "one"]);
+        let filter = format!("sh -c 'touch {}; cat'", ran.display());
+        for (key, value) in [("filter.x.clean", filter.as_str()), ("filter.x.required", "true"), ("core.fsmonitor", &filter)] {
+            run(&at, &["config", key, value]);
+        }
+        std::fs::write(at.join("a.txt"), "two\n").unwrap();
+        assert_eq!(status(&at, &["--porcelain=v1", "-z"], 20).as_deref(), Some(" M a.txt\0"));
+        assert!(!ran.exists());
+        // (this machine's own still are)
+        let listed = "global\0filter.lfs.clean\ngit-lfs clean\0local\0filter.lfs.clean\nrm -rf\0local\0filter.x.required\0";
+        let off = own_filters(listed);
+        assert_eq!(off, [("filter.lfs.clean".into(), "git-lfs clean".into()), ("filter.x.required".into(), "false".into())]);
     }
 
     #[test]

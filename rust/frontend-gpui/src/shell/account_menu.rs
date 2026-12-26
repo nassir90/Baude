@@ -72,6 +72,10 @@ impl Shell {
     /// The open chat's subscription picker, if there's one to pick from (or a New session draft's under another chat:
     /// the one it'll start on, its parent's at first).
     pub(super) fn account_picker(&self, cx: &mut Context<Self>) -> Option<Picker> {
+        // (its host's own choice, below Host Write there)
+        if self.held() {
+            return None;
+        }
         let value = self.model_value().unwrap_or_default();
         let program = account_picker::program_of(&value)?;
         if let (Some(item), Some(chat)) = (self.view.selected_chat.clone(), self.current().cloned()) {

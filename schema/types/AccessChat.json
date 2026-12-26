@@ -1,16 +1,22 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "A chat's own rules for managing it, each going before its host's of the same name; one not there is the host's. Checked as a pair: write lets in only those read does, whatever the host's rules are.",
+  "description": "Who a chat's shared with.",
   "properties": {
-    "manage_read": {
-      "$ref": "AccessRule.json",
-      "description": "Who may read it."
+    "shares": {
+      "type": "array",
+      "items": {
+        "$ref": "Share.json"
+      },
+      "description": "Those it's shared with."
     },
-    "manage_write": {
-      "$ref": "AccessRule.json",
-      "description": "Who may change it (and read it)."
+    "only": {
+      "type": "boolean",
+      "description": "Only they may read or write it, with whoever has host_read or more (the transcript is a file on its machine); else its host's levels count too."
     }
   },
+  "required": [
+    "shares"
+  ],
   "additionalProperties": false
 }

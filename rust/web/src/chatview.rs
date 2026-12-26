@@ -10,7 +10,9 @@ use std::{collections::HashMap, sync::Arc};
 use client_core::{
     copy::say,
     history::{ChatBlock, ChatHistory, Note, ToolCall, grouped},
+    operators::Person,
     resend::SentTo,
+    sender::{Look, Sender},
     state::HostItem,
 };
 use leptos::prelude::*;
@@ -28,6 +30,14 @@ use crate::{
 pub struct Drawn {
     pub key: u64,
     pub block: Arc<ChatBlock>,
+    from: Option<Arc<From>>,
+}
+
+/// Whose a message is, where it isn't yours: the person, where it's a person's.
+#[derive(PartialEq)]
+struct From {
+    person: Option<Person>,
+    sender: Sender,
 }
 
 impl PartialEq for Drawn {
@@ -83,6 +93,8 @@ struct Kept {
     shown: Vec<Arc<ChatBlock>>,
     items: Vec<Item>,
     next_key: u64,
+    /// Whose its messages are, as its host last said.
+    look: Look,
 }
 
 #[component]
@@ -109,7 +121,8 @@ pub fn ChatPane() -> impl IntoView {
                 let transcript = chat
                     .as_ref()
                     .and_then(|item| app.hosts.remotes.get(&item.host)?.transcripts.get(&item.id));
-                kept.try_update_value(|kept| take_in(kept, chat.as_ref(), transcript))
+                let look = chat.as_ref().map(|item| Look::read(app, item)).unwrap_or_default();
+                kept.try_update_value(|kept| take_in(kept, chat.as_ref(), transcript, look))
                     .unwrap_or(false)
             });
             if updated {
@@ -215,7 +228,7 @@ fn Run(run: usize, blocks: RwSignal<Vec<Item>>) -> impl IntoView {
     view! {
         <div class="run">
             <For each=move || part.get() key=Item::key children=|item| match item {
-                Item::One(drawn) => draw_block(&drawn.block),
+                Item::One(drawn) => draw_block(&drawn.block, drawn.from.as_deref()),
                 Item::Run { id, calls, .. } => view! { <RunCard id=id calls=calls/> }.into_any(),
             }/>
         </div>
@@ -231,6 +244,7 @@ fn take_in(
     kept: &mut Kept,
     chat: Option<&HostItem>,
     transcript: Option<&client_core::state::Transcript>,
+    look: Look,
 ) -> bool {
     if kept.chat.as_ref() != chat || transcript.is_none() {
         let had = !kept.drawn.is_empty();
@@ -246,7 +260,9 @@ fn take_in(
     let Some(transcript) = transcript else {
         return false;
     };
-    if !kept.history.update(transcript) && !kept.drawn.is_empty() {
+    let told = kept.look != look;
+    kept.look = look;
+    if !kept.history.update(transcript) && !kept.drawn.is_empty() && !told {
         return false;
     }
     let history = &kept.history;
@@ -258,7 +274,7 @@ fn take_in(
         .iter()
         .position(|d| matches!(d.block.as_ref(), ChatBlock::Tool(tool) if tool.output.is_none() || tool.in_background()))
         .unwrap_or(usize::MAX);
-    let keep = if history.rebuilds != kept.rebuilds {
+    let keep = if history.rebuilds != kept.rebuilds || told {
         0
     } else {
         kept.settled
@@ -271,11 +287,13 @@ fn take_in(
     kept.rebuilds = history.rebuilds;
     kept.settled = history.settled();
     let before = kept.drawn.split_off(keep);
-    for (n, block) in history.blocks[keep..].iter().enumerate() {
-        let same = before.get(n).filter(|was| was.block.as_ref() == block).cloned();
+    let mut theirs = client_core::history::theirs(&kept.look, &history.user_uuids(), &history.blocks);
+    for (n, (row, block)) in history.blocks.iter().enumerate().skip(keep).enumerate() {
+        let from = theirs.remove(&row).map(|sender| Arc::new(From { person: kept.look.person(&sender), sender }));
+        let same = before.get(n).filter(|was| was.block.as_ref() == block && was.from == from).cloned();
         kept.drawn.push(same.unwrap_or_else(|| {
             kept.next_key += 1;
-            Drawn { key: kept.next_key, block: Arc::new(block.clone()) }
+            Drawn { key: kept.next_key, block: Arc::new(block.clone()), from }
         }));
     }
     fold(kept);
@@ -374,7 +392,29 @@ fn NoteLine(note: Note) -> impl IntoView {
     .into_any()
 }
 
-fn draw_block(block: &ChatBlock) -> AnyView {
+fn draw_block(block: &ChatBlock, from: Option<&From>) -> AnyView {
+    match (block, from) {
+        (ChatBlock::User(text), Some(from)) => {
+            let said = client_core::sender::words(text).trim().to_owned();
+            let (line, tint) = match &from.person {
+                Some(p) => (say("operators.from", &[("name", p.name.as_str().into())]), format!("background-color:color-mix(in srgb,{} 15%,transparent)", p.color)),
+                None => (from.sender.from_line().join(" · "), "background-color:color-mix(in srgb,currentColor 8%,transparent)".to_owned()),
+            };
+            view! {
+                <div class="message user">
+                    <div class="user-bubble" style=tint>
+                        <div class="dim caption">{line}</div>
+                        <Markdown source=said/>
+                    </div>
+                </div>
+            }
+            .into_any()
+        }
+        _ => draw_own(block),
+    }
+}
+
+fn draw_own(block: &ChatBlock) -> AnyView {
     match block {
         ChatBlock::StartPrompt { text, images } => view! {
             <div class="message start-prompt">
@@ -386,7 +426,7 @@ fn draw_block(block: &ChatBlock) -> AnyView {
         }
         .into_any(),
         ChatBlock::User(text) => view! {
-            <div class="message user"><Markdown source=text.clone() class="user-bubble"/></div>
+            <div class="message user"><Markdown source=client_core::sender::words(text).to_owned() class="user-bubble"/></div>
         }
         .into_any(),
         ChatBlock::Reply(text) => view! {

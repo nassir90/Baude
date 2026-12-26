@@ -210,6 +210,7 @@ impl RenderOnce for HostList {
                 option(SharedString::from(format!("{id}-{}", item.key)), on, &theme)
                     .when(lit, |d| d.bg(lit_bg(on, &theme)))
                     .children(face)
+                    .children(crate::steps::mark(format!("{id}-{}", item.key), item.name.clone()))
                     .children(item.icon.map(|icon| {
                         svg()
                             .path(icon)

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "type": "object",
-  "description": "access_set's answer: the rules as they are now.",
+  "description": "A host's access as it is now.",
   "properties": {
     "op": {
       "const": "access_set",
@@ -16,14 +16,14 @@
     },
     "state": {
       "$ref": "AccessState.json",
-      "description": "The host's rules now."
+      "description": "The host's."
     },
     "session": {
       "type": [
         "string",
         "null"
       ],
-      "description": "The chat asked about."
+      "description": "The chat it was to."
     },
     "chat": {
       "anyOf": [
@@ -34,7 +34,11 @@
           "type": "null"
         }
       ],
-      "description": "That chat's own rules for managing it (null, or a side not there: the host's)."
+      "description": "Who that chat's shared with."
+    },
+    "change": {
+      "$ref": "AccessChange.json",
+      "description": "The change, as the log keeps it."
     }
   },
   "required": [

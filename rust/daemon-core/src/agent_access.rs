@@ -1,6 +1,7 @@
 //! Authorization follows the member who supplied a message. The sender
 //! displayed in the chat and the connection doing a later delivery can differ.
 use crate::{
+    access::Level,
     meta::StartedBy,
     server::{Origin, Req, Server, denied},
     state::Session,
@@ -20,63 +21,36 @@ impl Writer {
     pub fn from_connection(server: &Server, conn: u64) -> Self {
         match server.connections.get(&conn) {
             Some(connection) => match &connection.origin {
-                Some(origin) => Self::Member(StartedBy {
-                    id: origin.member.clone(),
-                    verified: origin.verified,
-                }),
+                Some(origin) => Self::Member(StartedBy::of(origin)),
                 None => Self::Host,
             },
             None => Self::Unknown,
         }
     }
 
-    /// Check the current destination and rules on every delivery.
-    pub fn check(
-        &self,
-        server: &Server,
-        session: &Session,
-        needs_shell: bool,
-    ) -> Result<(), &'static str> {
+    /// Check the current destination and rules on every delivery. Whoever may write to a chat has its agent do what it
+    /// may (that's what sharing Write lends); configuring what contains it takes the host's own say.
+    pub fn check(&self, server: &Server, session: &Session, configures: bool) -> Result<(), Level> {
         let origin = match self {
             Self::Host => return Ok(()),
-            Self::Member(member) => Origin {
-                member: member.id.clone(),
-                verified: member.verified,
-                sender: None,
-            },
-            Self::Unknown => Origin {
-                member: String::new(),
-                verified: false,
-                sender: None,
-            },
+            Self::Member(member) => member.origin(),
+            Self::Unknown => Origin::default(),
         };
-        let allowed = |cap| server.access.allows(Some(&origin), cap, Some(session));
-        if !allowed("manage_write") {
-            return Err("manage_write");
+        if !server.access.allows(Some(&origin), Level::BaudeWrite, Some(session)) {
+            return Err(server.access.lacking(Some(&origin), Level::BaudeWrite, Some(session)));
         }
-        if (needs_shell || crate::sessions::unsafe_session(session))
-            && (matches!(self, Self::Unknown) || !allowed("shell"))
-        {
-            return Err("shell");
-        }
-        if session.meta.bot.is_some() && !allowed("browser_write") {
-            return Err("browser_write");
+        if configures && server.access.level(Some(&origin)) < Level::HostWrite {
+            return Err(Level::HostWrite);
         }
         Ok(())
     }
 }
 
-pub(crate) fn reason(cap: &str) -> String {
-    match cap {
-        "browser_write" => say("agent_access.browser", &[]),
-        _ => say_with(
-            "agent_access.required",
-            &[("name", crate::access::label(cap).into())],
-        ),
-    }
+pub(crate) fn reason(needs: Level) -> String {
+    say_with("agent_access.required", &[("name", needs.label().into())])
 }
 
-fn held_reason(key: &str, cap: &str) -> String {
+fn held_reason(key: &str, cap: Level) -> String {
     say_with(key, &[("why", reason(cap).into())])
 }
 
@@ -84,7 +58,7 @@ pub(crate) fn queue_access(
     server: &Server,
     session: &Session,
     id: &str,
-) -> Result<(), &'static str> {
+) -> Result<(), Level> {
     session
         .meta
         .queue_writers
@@ -93,8 +67,8 @@ pub(crate) fn queue_access(
         .check(server, session, false)
 }
 
-pub(crate) fn refusal(req: Req, cap: &str) -> baude_wire::types::Error {
-    let mut reply = denied(req, cap);
+pub(crate) fn refusal(server: &Server, req: Req, cap: Level) -> baude_wire::types::Error {
+    let mut reply = denied(server, req, cap);
     reply.error = reason(cap);
     reply.detail = None;
     reply
@@ -102,7 +76,7 @@ pub(crate) fn refusal(req: Req, cap: &str) -> baude_wire::types::Error {
 
 /// Quote peer-supplied names and distinguish colliding or departed members.
 fn inbox_hold(
-    writers: &[(&Writer, &'static str)], mesh: &crate::mesh::Mesh, own: &str, name: &str,
+    writers: &[(&Writer, Level)], mesh: &crate::mesh::Mesh, own: &str, name: &str,
 ) -> Option<String> {
     let &(first, cap) = writers.first()?;
     let label = |writer: &Writer| {
@@ -193,19 +167,19 @@ mod tests {
             ]}).to_string(),
         ).unwrap();
         let mesh = crate::mesh::Mesh::load(dir.path(), false).unwrap();
-        let writer = Writer::Member(StartedBy { id: id.into(), verified: true });
+        let writer = Writer::Member(StartedBy { id: id.into(), verified: true, ..Default::default() });
         assert_eq!(
-            inbox_hold(&[(&writer, "shell")], &mesh, "local", "Here").unwrap(),
-            "Inbox reply from “Studio Laptop” on hold. Shell access is required"
+            inbox_hold(&[(&writer, Level::HostWrite)], &mesh, "local", "Here").unwrap(),
+            "Inbox reply from “Studio Laptop” on hold. Host Write access is required"
         );
         assert_eq!(
-            inbox_hold(&[(&Writer::Unknown, "shell")], &mesh, "local", "Here").unwrap(),
-            "Inbox reply on hold. Shell access is required"
+            inbox_hold(&[(&Writer::Unknown, Level::HostWrite)], &mesh, "local", "Here").unwrap(),
+            "Inbox reply on hold. Host Write access is required"
         );
-        let peer = |id: &str| Writer::Member(StartedBy { id: id.into(), verified: true });
-        let two = |a, b| inbox_hold(&[(&peer(a), "shell"), (&peer(b), "shell")], &mesh, "local", "Here").unwrap();
+        let peer = |id: &str| Writer::Member(StartedBy { id: id.into(), verified: true, ..Default::default() });
+        let two = |a, b| inbox_hold(&[(&peer(a), Level::HostWrite), (&peer(b), Level::HostWrite)], &mesh, "local", "Here").unwrap();
         assert_eq!(two("33333333", "44444444"),
-            "Inbox replies from “Here” (33333333) and “Tablet” (44444444) on hold. Shell access is required");
+            "Inbox replies from “Here” (33333333) and “Tablet” (44444444) on hold. Host Write access is required");
         assert!(two("55555555", "66666666").contains("“Tablet” (55555555) and “Laptop. Approved”"));
         assert!(two("77777777", id).contains("a member no longer in the mesh (77777777)"));
     }
@@ -244,13 +218,13 @@ mod tests {
             assert!(ambiguous, "{i}: {label}");
             if matches!(i, 0..=2 | 7) { assert_eq!(label, "Studio"); }
         }
-        let peer = |i| Writer::Member(StartedBy { id: format!("{i:08}"), verified: true });
-        let two = [(&peer(10), "shell"), (&peer(11), "browser_write")];
+        let peer = |i| Writer::Member(StartedBy { id: format!("{i:08}"), verified: true, ..Default::default() });
+        let two = [(&peer(10), Level::HostWrite), (&peer(11), Level::BaudeWrite)];
         let line = inbox_hold(&two, &mesh, "local", "Studio").unwrap();
         assert_eq!(line.matches('…').count(), 2, "{line}");
         assert!(!line.contains("0000001"));
         assert!(line.ends_with("The senders need different permissions"), "{line}");
-        let writers = [two[0], two[1], (&peer(3), "shell"), (&peer(4), "shell")];
+        let writers = [two[0], two[1], (&peer(3), Level::HostWrite), (&peer(4), Level::HostWrite)];
         let more = inbox_hold(&writers, &mesh, "local", "Studio").unwrap();
         assert!(more.contains("and 2 others") && !more.contains("00000004"), "{more}");
     }

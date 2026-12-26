@@ -998,22 +998,6 @@ impl Record {
                         })
                         .detach();
                     }
-                    // (group-editor: Settings → Access, then a new host group's editor once its host's answered)
-                    "group-editor" => {
-                        use frontend_gpui::host_pages::HostPagesOps as _;
-                        this.settings(window, cx);
-                        this.host_pages.go_to(frontend_gpui::host_pages::Page::Access);
-                        this.page_shown(window, cx);
-                        cx.spawn_in(window, async move |this, cx| {
-                            cx.background_executor().timer(Duration::from_secs(2)).await;
-                            let _ = this.update_in(cx, |this, window, cx| {
-                                if let Some(host) = this.host_pages.access_listed.first().cloned() {
-                                    this.edit_group(&host, None, window, cx);
-                                }
-                            });
-                        })
-                        .detach();
-                    }
                     // (add-subscription, add-account[:PROVIDER]: Settings → Subscriptions, then Add Subscription, or its
                     // account form, the provider's (claude unless given), once the host's answered)
                     act if act == "add-subscription" || act.starts_with("add-account") => {
@@ -4424,14 +4408,14 @@ impl Render for Record {
             let look = frontend_gpui::prefs_kit::Look::of(cx);
             frontend_gpui::palette::PaletteOps::palette_view(self, look, cx)
         });
-        // (the host pages' dialogs over Settings (frontend_gpui::host_pages, Baude's): Access's host group editor,
+        // (the host pages' dialogs over Settings (Baude's): Access's and Operator's (frontend_gpui::operators_ui),
         // Subscriptions' Add Subscription, account forms and Remove)
-        let group_editor = self
+        let page_dialog = self
             .settings_open
             .then(|| {
-                use frontend_gpui::host_pages::HostPagesOps;
+                use frontend_gpui::{host_pages::HostPagesOps, operators_ui::OperatorsOps};
                 let look = frontend_gpui::prefs_kit::Look::of(cx);
-                self.group_view(look, cx).or_else(|| self.sub_dialog_view(look, cx))
+                self.operators_dialog(look, cx).or_else(|| self.sub_dialog_view(look, cx))
             })
             .flatten();
         // (☰ → Kubernetes and Databases, Baude's views, over the window while they're open)
@@ -4931,7 +4915,7 @@ impl Render for Record {
             .children(link_menu)
             // (Settings over the window, drawn as Baude's)
             .children(settings.map(|el| hold(el, Over::Settings)))
-            .children(group_editor.map(|el| hold(el, Over::Page)))
+            .children(page_dialog.map(|el| hold(el, Over::Page)))
             .children(palette.map(|el| hold(el.into_any_element(), Over::Palette)))
             .children(capture_bar)
             .children(feedback.map(|el| hold(el.into_any_element(), Over::Feedback)))
@@ -5481,8 +5465,8 @@ impl Record {
         if frontend_gpui::settings_ui::drop_closed(self, window, cx) {
             return;
         }
-        let pages = &mut self.host_pages;
-        if pages.group_editor.take().is_none() && pages.sub_dialog.take().is_none() {
+        use frontend_gpui::operators_ui::OperatorsOps as _;
+        if !self.close_dialog(cx) && self.host_pages.sub_dialog.take().is_none() {
             self.settings_open = false;
         }
         cx.notify();
@@ -5493,7 +5477,7 @@ impl Record {
         let pages = &self.host_pages;
         [
             (Over::Settings, self.settings_open),
-            (Over::Page, self.settings_open && (pages.group_editor.is_some() || pages.sub_dialog.is_some())),
+            (Over::Page, self.settings_open && (pages.operators.dialog.is_some() || pages.sub_dialog.is_some())),
             (Over::Palette, self.palette.is_some()),
             (Over::Feedback, self.feedback_shown.is_some()),
             (Over::App, self.app_dialog.is_some()),

@@ -287,6 +287,7 @@ impl Remote {
         self.state.chats_listed = false;
         self.state.listing = None;
         self.state.lose_running();
+        self.state.people.clear();
         self.state.attached.clear();
         self.state.mode_requests = Default::default();
         for transcript in self.state.transcripts.values_mut() {
@@ -1018,6 +1019,7 @@ impl HostBook {
                     health: None,
                     usage_alerts: None,
                     tool_names: None,
+                    operator: member.operator.clone(),
                 });
                 self.remotes.insert(member.id.clone(), remote);
                 out.changed = true;

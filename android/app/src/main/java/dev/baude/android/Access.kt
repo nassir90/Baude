@@ -1,32 +1,18 @@
 package dev.baude.android
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.foundation.layout.ime
-import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.relocation.bringIntoViewRequester
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,309 +24,297 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
-import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.SolidColor
-import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.input.key.KeyEventType
-import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onPreviewKeyEvent
-import androidx.compose.ui.input.key.type
-import androidx.compose.ui.layout.Placeable
-import androidx.compose.ui.layout.SubcomposeLayout
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import org.json.JSONObject
 
-/** Who in the mesh may use what of a host's (the same rows): a capability's name, then its rule's field
- * as an email's To (ToField): who may as pills, each with ×, Everybody one pill, none Nobody; typing lists who may be
- * added. One split into read and write (PhoneAccess.SPLIT) has a line for each, Read and Write, each with its rule's
- * field. Sent at once (set: the rule's name and the rule, null for Same as Host); the host's answer is what's shown.
- * own: a chat's own rules (AccessChat's), by name. A host without all of cap's rules shows nothing of it. */
+/** A host's access as a page shows it (and a chat's, sid): its rules, its changes, and the change being tried, with
+ * what the host says it would do. The host decides all of it; nothing's changed till Apply. */
+class AccessModel(val conn: String, val sid: String? = null) {
+    /** Somebody on the page: person null, a machine's or everyone's name only. */
+    class Entry(val who: String, val name: String, val person: Person?, val level: String?)
+    /** A change picked but not made: who it's to ("" for the only-shared switch), what they'd have, and what it'd do in
+     * words (null: asked). */
+    class Trying(val who: String, val set: Msg.AccessSet, val said: List<String>?)
+
+    var state by mutableStateOf<Msg.AccessState?>(null)
+    var chat by mutableStateOf<Msg.AccessChat?>(null)
+    var log by mutableStateOf<List<Msg.AccessChange>>(emptyList())
+    var why by mutableStateOf<String?>(null) // (why the host didn't say)
+    var trying by mutableStateOf<Trying?>(null)
+
+    val known: List<Msg.Operator> get() = state?.operators.orEmpty()
+    val editable: Boolean get() = state?.editable == true || sid != null
+    private fun grant(who: String) = state?.grants.orEmpty().firstOrNull { it.who == who }?.level
+
+    fun load() = Mesh.ask(conn, Msg.Access(session = sid, log = true).json()) { r ->
+        if (r.optString("op") == Op.ERROR) { why = Msg.Error.from(r).said.orEmpty(); return@ask }
+        val a = Msg.AccessReply.from(r)
+        why = null
+        state = a.state
+        chat = a.chat
+        log = a.log.orEmpty()
+    }
+
+    fun nameOf(who: String): String = when {
+        who == PhoneAccess.EVERY -> Wording.Access.everyOperator
+        who.startsWith("operator:") -> People.of(who.substringAfter(":"), known = known).name
+        else -> state?.machines.orEmpty().firstOrNull { it.id == who.substringAfter(":") }?.name ?: People.machine(who.substringAfter(":"))
+    }
+
+    private fun person(id: String) = People.of(id, known = known)
+    private fun entry(id: String, level: String?) = person(id).let { Entry(PhoneAccess.operator(id), it.named, it, level) }
+
+    val owner: Entry? get() = state?.owner?.let { entry(it, Level.HOST_WRITE.wire) }
+
+    /** The operators with a level set here, by name; then what every operator invited here has. */
+    val operators: List<Entry> get() = state?.grants.orEmpty().mapNotNull { g -> g.who?.takeIf { it.startsWith("operator:") }
+        ?.substringAfter(":")?.takeIf { it != state?.owner }?.let { entry(it, g.level) } }.sortedBy { it.name.lowercase() } +
+        Entry(PhoneAccess.EVERY, Wording.Access.everyOperator, null, grant(PhoneAccess.EVERY))
+
+    /** Those known here with no level set: who Add an Operator offers. */
+    val addable: List<Entry> get() = known.mapNotNull { it.id }.filter { it != state?.owner && grant(PhoneAccess.operator(it)) == null }
+        .map { entry(it, null) }.sortedBy { it.name.lowercase() }
+
+    val machines: List<Entry> get() = state?.machines.orEmpty().map { m -> PhoneAccess.machine(m.id.orEmpty()).let {
+        Entry(it, m.name.orEmpty(), null, grant(it)) } }.sortedBy { it.name.lowercase() }
+
+    /** Those a chat's shared with or could be, by name: every operator known but its host's own, and each machine it's
+     * shared with. */
+    val sharers: List<Entry> get() {
+        val shares = chat?.shares.orEmpty().associate { it.who.orEmpty() to it.level }
+        val ids = (known.mapNotNull { it.id } + shares.keys.filter { it.startsWith("operator:") }.map { it.substringAfter(":") }).distinct()
+        return ids.filter { it != state?.owner && !Operators.isMe(it, conn) }.map { entry(it, shares[PhoneAccess.operator(it)]) }.sortedBy { it.name.lowercase() } +
+            shares.filter { it.key == PhoneAccess.EVERY || it.key.startsWith("machine:") }.map { Entry(it.key, nameOf(it.key), null, it.value) }
+    }
+
+    /** A change picked: the host asked what it'd do. lends: what else to say of it here. */
+    fun pick(set: Msg.AccessSet, lends: String? = null) {
+        val t = Trying(set.who.orEmpty(), set, null)
+        trying = t
+        val ask = Msg.AccessExplain(session = sid, set = Msg.AccessTry(session = sid, who = set.who, level = set.level, share = set.share, only = set.only)).json()
+        Mesh.ask(conn, ask) { r ->
+            if (trying !== t) return@ask
+            val said = if (r.optString("op") == Op.ERROR) listOf(Msg.Error.from(r).said.orEmpty())
+                else does(Msg.AccessExplained.from(r), lends)
+            trying = Trying(t.who, set, said)
+        }
+    }
+
+    /** What a change would do: a line for each person it gives something or takes something from, then what else to
+     * know (what it lends, in place of the host's own word of the same). */
+    private fun does(a: Msg.AccessExplained, lends: String?): List<String> {
+        val changes = a.changes.orEmpty().flatMap { d -> listOfNotNull(
+            d.gains.orEmpty().takeIf { it.isNotEmpty() }?.let { Wording.Access.gains(name = d.name.orEmpty(), what = it.joinToString(", ")) },
+            d.loses.orEmpty().takeIf { it.isNotEmpty() }?.let { Wording.Access.loses(name = d.name.orEmpty(), what = it.joinToString(", ")) }) }
+        return changes.ifEmpty { listOf(Wording.Access.noChange) } + (lends?.let(::listOf) ?: a.warnings.orEmpty())
+    }
+
+    fun apply() = trying?.let { send(it.set) } ?: Unit
+    fun undo(change: Msg.AccessChange) = send(Msg.AccessSet(undo = change.id))
+
+    private fun send(set: Msg.AccessSet) {
+        Mesh.ask(conn, set.json()) { r ->
+            if (r.optString("op") == Op.ERROR) return@ask toast(Wording.Access.failed(why = Msg.Error.from(r).said.orEmpty()))
+            val a = Msg.AccessSetReply.from(r)
+            trying = null
+            a.state?.let { state = it }
+            if (sid != null) chat = a.chat
+            if (a.change != null) log = listOf(a.change) + log
+        }
+    }
+
+    /** A change as its row says it, and whether it can be undone: not one that undid another, or has been. */
+    fun changeSaid(x: Msg.AccessChange): String {
+        val by = x.by?.let { person(it).name } ?: Wording.Operators.noOperator
+        if (x.only == true) return if (x.now != null) Wording.Access.changedOnly(by = by) else Wording.Access.changedOpen(by = by)
+        val who = nameOf(x.who.orEmpty())
+        fun level(l: String?) = if (l == null) Wording.Access.levelNone else Level.of(l)?.said ?: ShareLevel.of(l)?.said ?: l
+        return if (x.was == null) Wording.Access.changed(by = by, who = who, level = level(x.now))
+            else Wording.Access.changedFrom(by = by, who = who, was = level(x.was), level = level(x.now))
+    }
+    fun undone(x: Msg.AccessChange) = log.any { it.undoes == x.id }
+}
+
+/** What somebody may be given: its wire word (null: taken away), its name, and what it lets them do. */
+private class Rung(val wire: String?, val name: String, val means: String?)
+
+private val RUNGS get() = Level.entries.map { Rung(it.wire, it.said, it.means) }
+private val SHARES get() = listOf(Rung(null, Wording.Access.notShared, null)) + ShareLevel.entries.map { Rung(it.wire, it.said, it.means) }
+
+/** Somebody's row: their face and name, and their level, a list of the levels with what each means under it. A level
+ * picked isn't given yet: what it'd do shows under the row, with Apply. */
 @Composable
-fun AccessRule(cap: String, own: JSONObject?, state: JSONObject, chat: Boolean = false, title: String? = null,
-               set: (String, JSONObject?) -> Unit) {
+private fun LevelRow(m: AccessModel, e: AccessModel.Entry, rungs: List<Rung>, owner: Boolean = false, pick: (Rung) -> Unit) {
     val c = LocalBaude.current
-    val names = PhoneAccess.rulesOf(cap)
-    val rules = state.optJSONObject("rules")
-    if (names.any { rules?.optJSONObject(it) == null }) return
-    val host = names.associateWith { rules!!.getJSONObject(it) }
-    val checked = if (!chat) host else PhoneAccess.chatRules( // (a chat's: as it's checked, its write within its read)
-        names.filter { own?.optJSONObject(it) != null }.associateWith { own!!.getJSONObject(it) }, host)
-    fun ruleNamed(name: String): JSONObject? = if (chat && own?.optJSONObject(name) == null) null else checked[name]
-    val editable = state.optBoolean("editable")
-    val members = state.optJSONArray("members")?.let { m -> (0 until m.length()).map { m.getJSONObject(it) } }.orEmpty()
-    val groups = state.optJSONObject("groups") // (its groups of hosts, offered as a rule's members too: BaudeInternal#319)
-    val known = members.associate { it.optString("id") to it.optString("name") } +
-        (groups?.keys()?.asSequence()?.associate { "group:$it" to it }.orEmpty())
-    Column(Modifier.fillMaxWidth().alpha(if (editable) 1f else 0.5f).padding(start = 12.dp, end = 12.dp, top = 10.dp, bottom = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title ?: PhoneAccess.named(cap), style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        for (n in names) Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (names.size > 1) Text(if (n.endsWith("_read")) Wording.Access.read else Wording.Access.write, style = Type.body,
-                color = c.dim, maxLines = 1, modifier = Modifier.widthIn(min = 44.dp))
-            ToField(PhoneAccess.named(n), keysOf(ruleNamed(n), chat), state, known, chat, editable, Modifier.weight(1f)) { set(n, ruleOf(it)) }
-        }
-    }
-}
-
-private const val EVERYBODY = "*everybody" // (a field's pills' keys beside the members' ids: Everybody, Same as Host)
-private const val SAME = "*same"
-
-/** A rule as its field's pills: Everybody's, none for nobody, the members' ids for chosen ones; a chat's Same as Host
- * (null, chat): its. */
-private fun keysOf(rule: JSONObject?, chat: Boolean): List<String> = when {
-    rule == null && chat -> listOf(SAME)
-    else -> when (rule?.optString("who") ?: "everybody") {
-        "everybody" -> listOf(EVERYBODY)
-        "chosen" -> rule?.optJSONArray("members")?.let { m -> (0 until m.length()).map { m.optString(it) } }.orEmpty()
-        else -> emptyList()
-    }
-}
-
-/** The rule for a field's pills (keysOf's): null for Same as Host. */
-private fun ruleOf(keys: List<String>): JSONObject? = when {
-    SAME in keys -> null
-    EVERYBODY in keys -> Msg.AccessRule(who = "everybody").json()
-    keys.isEmpty() -> Msg.AccessRule(who = "nobody").json()
-    else -> Msg.AccessRule(who = "chosen", members = keys).json()
-}
-
-/** The names (key to name) typed picks out, in order: those starting with it, then those with it in them. */
-private fun matches(typed: String, names: Map<String, String>): List<String> {
-    val t = typed.trim().lowercase()
-    val first = names.filter { it.value.lowercase().startsWith(t) }.keys.toList()
-    return first + names.filter { it.key !in first && t in it.value.lowercase() }.keys
-}
-
-/** One rule's field (label: the rule's name, as it's told apart), as an email's To: who it lets
- * in as pills, one line of them, as many as fit, and "<n> more" for the rest (desktop's, C-657), which opens it out to
- * every one, wrapped (and takes typing, where it's editable); none is Nobody, said in it. Tapped, it takes typing, and lists who may be added under it (Same as Host for a chat's, Everybody, then
- * the members, but those it has), matched as it's typed: a tap, or the keyboard's Done once something is typed, adds one (Everybody or Same as
- * Host in place of the rest, a member in place of either); × takes one out. change(the pills) as they're changed;
- * what it shows stays as changed till the host answers (host: its reply's state; a refusal brings back what it has). */
-@Composable
-private fun ToField(label: String, keys: List<String>, host: Any, known: Map<String, String>, chat: Boolean, editable: Boolean,
-                    modifier: Modifier = Modifier, change: (List<String>) -> Unit) {
-    val c = LocalBaude.current
-    var shown by remember(keys, host) { mutableStateOf(keys) }
-    var typing by remember { mutableStateOf(false) }
-    var typed by remember { mutableStateOf("") }
-    var open by remember { mutableStateOf(false) }
-    val focus = remember { FocusRequester() }
-    val keyboard = LocalSoftwareKeyboardController.current
-    fun named(k: String) = when (k) { EVERYBODY -> Wording.Access.everybody; SAME -> Wording.Access.sameAsHost; else -> known[k] ?: k.take(8) }
-    fun changed(next: List<String>) { shown = next; change(next) }
-    fun add(k: String) { typed = ""; changed(if (k == EVERYBODY || k == SAME) listOf(k) else shown.filter { it != EVERYBODY && it != SAME } + k) }
-    val offered = (if (chat) listOf(SAME) else emptyList()) + EVERYBODY + known.keys
-    val found = matches(typed, offered.filter { it !in shown }.associateWith { named(it) })
-    LaunchedEffect(typing) { if (typing) runCatching { focus.requestFocus() } }
-    val sight = remember { BringIntoViewRequester() }
-    val ime = WindowInsets.ime.getBottom(LocalDensity.current)
-    LaunchedEffect(typing, ime) { // (the keyboard up: the field over it, its list with it: BaudeInternal#315)
-        if (typing) {
-            withFrameNanos {} // (the page laid out over the keyboard as it is now: else its last step is missed)
-            sight.bringIntoView()
-        }
-    }
-    Box(modifier.bringIntoViewRequester(sight)) {
-        val shape = RoundedCornerShape(8.dp)
-        Box(Modifier.fillMaxWidth().clip(shape).background(c.fg.copy(alpha = 0.08f))
-            .then(if (typing) Modifier.border(2.dp, c.accent.copy(alpha = 0.5f), shape) else Modifier)
-            .then(if (editable) Modifier.clickable(onClickLabel = label) { typing = true }.semantics { contentDescription = label } else Modifier)
-            .padding(horizontal = 4.dp, vertical = 4.dp).heightIn(min = 28.dp), contentAlignment = Alignment.CenterStart) {
-            PillFlow(if (open || typing) Int.MAX_VALUE else 1, shown.map { k -> { Pill(k, named(k), if (editable) ({ changed(shown - k) }) else null) } },
-                more = { n -> MorePill(n) { open = true; if (editable) typing = true } },
-                typing = if (typing) ({
-                    BasicTextField(typed, { typed = it }, singleLine = true, textStyle = Type.body.copy(color = c.fg),
-                        cursorBrush = SolidColor(c.accent),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { if (typed.isNotBlank()) found.firstOrNull()?.let { add(it) } else keyboard?.hide() }),
-                        modifier = Modifier.focusRequester(focus).onPreviewKeyEvent { e ->
-                                if (e.type == KeyEventType.KeyDown && e.key == Key.Backspace && typed.isEmpty() && shown.isNotEmpty()) {
-                                    changed(shown.dropLast(1)); true
-                                } else false
-                            }.padding(horizontal = 4.dp, vertical = 4.dp),
-                        decorationBox = { inner ->
-                            Box { if (typed.isEmpty() && shown.isEmpty()) Text(Wording.Access.nobody, style = Type.body, color = c.dim); inner() }
-                        })
-                }) else null,
-                empty = { Text(Wording.Access.nobody, style = Type.body, color = c.dim, modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)) })
-        }
-        if (typing) PopupAt(DpOffset.Zero, { typing = false; typed = ""; open = false }, focusable = false) { most ->
-            val pop = RoundedCornerShape(Popups.radius)
-            Column(Modifier.widthIn(min = 220.dp, max = most.width).heightIn(max = minOf(most.height, 300.dp)).shadow(8.dp, pop).clip(pop)
-                .background(c.dialog).verticalScroll(rememberScrollState()).padding(vertical = Popups.pad).width(IntrinsicSize.Max)) {
-                if (found.isEmpty() && known.isEmpty()) Text(Wording.Access.noMembers, style = Type.body, color = c.dim,
-                    modifier = Modifier.padding(horizontal = Popups.inset, vertical = 6.dp))
-                for ((i, k) in found.withIndex()) MenuLine(label = named(k), onClick = { add(k) }) {
-                    Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
-                        when (k) {
-                            EVERYBODY -> Icon(Adwaita.SystemUsers, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
-                            SAME -> Icon(Adwaita.NetworkServer, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
-                            else -> Avatar(named(k), null, 24.dp)
+    val trying = m.trying?.takeIf { it.who == e.who }
+    val now = if (trying != null) (trying.set.level ?: trying.set.share) as? String else e.level
+    val rung = rungs.firstOrNull { it.wire == now } ?: rungs.first()
+    var open by remember(e.who) { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth()) {
+        ActionRow(e.name, null, titleLines = 2, onClick = if (owner || !m.editable) null else ({ open = true }), prefix = { Mark(e) }, suffix = {
+            if (owner) Text(Wording.Access.owner, style = Type.body, color = c.dim, maxLines = 1)
+            else Box {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(rung.name, style = Type.body, color = if (trying != null) c.accent else if (rung.wire == null || rung.wire == Level.NONE.wire) c.dim else c.fg,
+                        maxLines = 1)
+                    if (m.editable) Icon(Adwaita.PanDown, null, tint = c.fg, modifier = Modifier.size(16.dp.icon))
+                }
+                Popover(open, { open = false }, ticks = Ticks.END, width = 300.dp) {
+                    for (r in rungs) MenuLine(label = r.name, onClick = { open = false; pick(r) }) {
+                        Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                            Text(r.name, style = Type.body, color = c.fg)
+                            r.means?.let { Text(it, style = Type.caption, color = c.dim) }
                         }
+                        Tick(r.wire == rung.wire, true)
                     }
-                    Text(named(k), style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        fontWeight = if (i == 0 && typed.isNotEmpty()) FontWeight.SemiBold else null)
                 }
             }
-        }
+        })
+        if (trying != null) Tried(m, trying)
     }
 }
 
-/** One of a field's pills: a member's picture (its initials), or Everybody's or Same as Host's icon, the name, and ×
- * taking it out (remove; null: none). */
 @Composable
-private fun Pill(key: String, name: String, remove: (() -> Unit)?) {
+private fun Mark(e: AccessModel.Entry) {
     val c = LocalBaude.current
-    val all = key == EVERYBODY || key == SAME
-    Row(Modifier.clip(RoundedCornerShape(99.dp)).background(if (all) c.accentBg.copy(alpha = 0.22f) else c.fg.copy(alpha = 0.10f))
-        .padding(start = if (all) 8.dp else 3.dp, end = if (remove != null) 2.dp else 10.dp).heightIn(min = 26.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        when (key) {
-            EVERYBODY -> Icon(Adwaita.SystemUsers, null, tint = c.accent, modifier = Modifier.size(14.dp.icon))
-            SAME -> Icon(Adwaita.NetworkServer, null, tint = c.accent, modifier = Modifier.size(14.dp.icon))
-            else -> Avatar(name, null, 20.dp)
-        }
-        Text(name, style = Type.body, color = if (all) c.accent else c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.widthIn(max = 180.dp))
-        if (remove != null) Box(Modifier.size(24.dp).clip(CircleShape).clickable(onClickLabel = Wording.Common.remove, onClick = remove)
-            .semantics { contentDescription = "${Wording.Common.remove} $name" }, contentAlignment = Alignment.Center) {
-            Icon(Adwaita.WindowClose, null, tint = if (all) c.accent else c.dim, modifier = Modifier.size(10.dp.icon))
-        }
+    if (e.person != null) Face(e.person, 28.dp)
+    else Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) {
+        Icon(if (e.who == PhoneAccess.EVERY) Adwaita.SystemUsers else Adwaita.NetworkServer, null, tint = c.dim, modifier = Modifier.size(18.dp.icon))
     }
 }
 
-/** "<n> more": the pills a field has past what it shows, opening it out to every one. */
+/** What a change picked would do, as the host says, with Cancel and Apply. */
 @Composable
-private fun MorePill(n: Int, onClick: () -> Unit) {
+private fun Tried(m: AccessModel, t: AccessModel.Trying) {
     val c = LocalBaude.current
-    val label = Wording.Access.nMore(n = n)
-    Box(Modifier.clip(RoundedCornerShape(99.dp)).border(1.dp, c.fg.copy(alpha = 0.15f), RoundedCornerShape(99.dp))
-        .background(c.fg.copy(alpha = 0.06f)).clickable(onClickLabel = label, onClick = onClick)
-        .padding(horizontal = 10.dp).heightIn(min = 26.dp), contentAlignment = Alignment.Center) {
-        Text(label, style = Type.bold, color = c.fg, maxLines = 1)
-    }
-}
-
-/** Pills wrapped onto lines, at most lines of them, then where typing goes (typing, the rest of its line, wide enough
- * for a few letters), or empty with no pills and no typing; past lines, as many as fit with more(the count of the rest)
- * after them. */
-@Composable
-private fun PillFlow(lines: Int, pills: List<@Composable () -> Unit>, more: @Composable (Int) -> Unit,
-                     typing: (@Composable () -> Unit)?, empty: @Composable () -> Unit) {
-    SubcomposeLayout { cs ->
-        val width = cs.maxWidth
-        val gap = 4.dp.roundToPx()
-        val least = if (typing != null) 64.dp.roundToPx() else 0
-        val loose = Constraints(maxWidth = width)
-        val ps = pills.mapIndexed { i, p -> subcompose("p$i", p).first().measure(loose) }
-        /** [(x, line)] for those widths, and where on its line the next thing (typing) goes. */
-        fun lay(ws: List<Int>): Triple<List<Pair<Int, Int>>, Int, Int> {
-            var x = 0; var line = 0
-            val at = ws.map { w -> if (x > 0 && x + w > width) { x = 0; line++ }; (x to line).also { x += w + gap } }
-            if (least > 0 && x > 0 && x + least > width) { x = 0; line++ }
-            return Triple(at, x, line)
-        }
-        var shownPills = ps
-        var morePl: Placeable? = null
-        var placed = lay(ps.map { it.width })
-        if (placed.third + 1 > lines) {
-            for (k in ps.size - 1 downTo 0) {
-                val m = subcompose("m${ps.size - k}") { more(ps.size - k) }.first().measure(loose)
-                val trial = lay(ps.take(k).map { it.width } + m.width)
-                if (trial.third + 1 <= lines || k == 0) { shownPills = ps.take(k); morePl = m; placed = trial; break }
-            }
-        }
-        val items = shownPills + listOfNotNull(morePl)
-        val (at, tx, tline) = placed
-        val typer = typing?.let { subcompose("t", it).first().measure(Constraints.fixedWidth(maxOf(least, width - tx)).copy(minHeight = 0)) }
-        val blank = if (typing == null && items.isEmpty()) subcompose("e", empty).first().measure(loose) else null
-        val count = maxOf(if (typer != null) tline + 1 else 0, (at.maxOfOrNull { it.second } ?: -1) + 1, if (blank != null) 1 else 0)
-        val lineH = (items.map { it.height } + listOfNotNull(typer?.height, blank?.height)).maxOrNull() ?: 0
-        val h = count * lineH + maxOf(0, count - 1) * gap
-        layout(width, h) {
-            items.forEachIndexed { i, p -> p.place(at[i].first, at[i].second * (lineH + gap) + (lineH - p.height) / 2) }
-            typer?.place(tx, tline * (lineH + gap) + (lineH - typer.height) / 2)
-            blank?.place(0, (lineH - blank.height) / 2)
+    Column(Modifier.fillMaxWidth().padding(start = 52.dp, end = 12.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        if (t.said == null) Text(Wording.Access.asking(host = Mesh.label(m.conn)), style = Type.caption, color = c.dim) else for (line in t.said) Text(line, style = Type.caption, color = c.dim)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            Button(Wording.Common.cancel) { m.trying = null }
+            Button(Wording.Access.apply, suggested = true, enabled = t.said != null) { m.apply() }
         }
     }
 }
 
-/** A reply to access or access_set: taken if it's the host's rules, else said in a toast and the last kept. */
-private fun took(reply: JSONObject, last: JSONObject?): JSONObject? {
-    if (reply.optString("op") != Op.ERROR) return reply
-    toast(Wording.Access.failed(why = Msg.Error.from(reply).said.orEmpty()))
-    return last?.let { JSONObject(it.toString()) } ?: reply
-}
-
-/** Settings → Access: the host picked beside New session, then each capability's rule. */
+/** Settings → Access: each host picked, with who may do what on it. */
 @Composable
 fun AccessPage() {
     val c = LocalBaude.current
     Mesh.tick.value
-    val all = listOf("phone") + subscriptionHosts() // (the phone's own rules too: it's a host)
+    val all = listOf("phone") + subscriptionHosts() // (the phone's own too: it's a host)
     Column(Modifier.fillMaxSize().background(c.frame).verticalScroll(rememberScrollState())) {
         val shown = HostsFilter("access_hosts", all, picked() ?: "phone")
         for (h in shown) androidx.compose.runtime.key(h) { HostAccess(h, named = shown.size > 1) }
     }
 }
 
-/** A host's access rules: under its name (named), a row for each capability. */
+/** A host's access: its owner, each operator's level, the machines with no operator, and every change with Undo.
+ * brief: the levels only (Meta's, under a reply). */
 @Composable
-private fun HostAccess(hostId: String, named: Boolean) {
+fun HostAccess(hostId: String, named: Boolean, brief: Boolean = false) {
     val c = LocalBaude.current
-    var reply by remember(hostId) { mutableStateOf<JSONObject?>(null) }
-    LaunchedEffect(hostId) { Mesh.ask(hostId, Msg.Access().json()) { reply = it } }
+    val m = remember(hostId) { AccessModel(hostId) }
+    LaunchedEffect(hostId, Mesh.conn(hostId)?.state == "up") { m.load() }
     if (named) Text(Mesh.label(hostId), style = Type.title, color = c.fg,
         modifier = Modifier.padding(start = 14.dp, end = 10.dp, top = 14.dp, bottom = 2.dp))
-    val r = reply ?: return
-    if (r.optString("op") == Op.ERROR) {
-        BoxedList(listOf(Msg.Error.from(r).said.orEmpty()), "") { ActionRow(it, null) }
-        return
+    m.why?.let { why -> BoxedList(listOf(why), "") { ActionRow(it, null, titleLines = 3) }; return }
+    if (m.state == null) return
+    fun level(e: AccessModel.Entry, r: Rung) {
+        val was = e.level ?: Level.NONE.wire
+        if (r.wire == was) m.trying = null
+        else m.pick(Msg.AccessSet(who = e.who, level = r.wire?.takeIf { it != Level.NONE.wire } ?: NULL))
     }
-    val state = r.optJSONObject("state") ?: return
-    val rules = state.optJSONObject("rules")
-    BoxedList(PhoneAccess.CAPABILITIES.filter { cap -> PhoneAccess.rulesOf(cap).all { rules?.optJSONObject(it) != null } }, "") { cap ->
-        AccessRule(cap, null, state) { name, rule ->
-            Mesh.ask(hostId, Msg.AccessSet(capability = name, rule = null).json().put("rule", rule)) { reply = took(it, reply) }
+    // (somebody added, not given a level yet: a row of their own till it's applied)
+    val adding = m.trying?.who?.let { w -> m.addable.firstOrNull { it.who == w } }
+    BoxedList<@Composable () -> Unit>(listOfNotNull(
+        m.owner?.let { e -> { LevelRow(m, e, RUNGS, owner = true) {} } },
+        *(m.operators.dropLast(1) + listOfNotNull(adding) + m.operators.takeLast(1)).map<AccessModel.Entry, @Composable () -> Unit> { e ->
+            { LevelRow(m, e, RUNGS) { level(e, it) } } }.toTypedArray(),
+        if (brief || !m.editable || m.addable.isEmpty()) null else ({ AddRow(m) }),
+    ), "") { it() }
+    if (m.machines.isNotEmpty()) {
+        Heading(Wording.Access.unclaimed)
+        BoxedList(m.machines, "") { e -> LevelRow(m, e, RUNGS) { level(e, it) } }
+    }
+    if (!brief) Changes(m)
+}
+
+/** Add an Operator: those the host knows with no level, to pick one of. */
+@Composable
+private fun AddRow(m: AccessModel) {
+    val c = LocalBaude.current
+    var open by remember { mutableStateOf(false) }
+    Box {
+        ActionRow(Wording.Access.addOperator, null, onClick = { open = true }, prefix = {
+            Box(Modifier.size(28.dp), contentAlignment = Alignment.Center) { Icon(Adwaita.ListAdd, null, tint = c.fg, modifier = Modifier.size(16.dp.icon)) } })
+        Popover(open, { open = false }) {
+            for (e in m.addable) MenuLine(label = e.name, onClick = {
+                open = false
+                m.pick(Msg.AccessSet(who = e.who, level = Level.BAUDE_READ.wire))
+            }) {
+                Mark(e)
+                Text(e.name, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }
 
-/** A chat's Access…: its own rules for who in the mesh may read and write it, on its host. */
+/** Every change made, the latest first, each with Undo. */
+@Composable
+private fun Changes(m: AccessModel, inset: Dp = 10.dp) {
+    if (m.log.isEmpty()) return
+    val c = LocalBaude.current
+    var all by remember { mutableStateOf(false) }
+    Heading(Wording.Meta.toolChanges)
+    BoxedList(if (all) m.log else m.log.take(CHANGES), "", inset = inset) { x ->
+        ActionRow(m.changeSaid(x), listOfNotNull(x.title?.ifBlank { null }?.takeIf { m.sid == null }, x.at?.let { ago(it.toLong()) }).joinToString(" · "),
+            titleLines = 2, suffix = {
+                if (m.undone(x)) Text(Wording.Access.undone, style = Type.caption, color = c.dim)
+                else if (x.undoes == null && m.editable) Button(Wording.Common.undo) { m.undo(x) }
+            })
+    }
+    if (!all && m.log.size > CHANGES) Box(Modifier.fillMaxWidth().padding(bottom = 10.dp), contentAlignment = Alignment.Center) {
+        Button(Wording.Git.showMore) { all = true }
+    }
+}
+
+private const val CHANGES = 8
+private val NULL get() = org.json.JSONObject.NULL // (a level or a share taken away: null on the wire, not left out)
+
+/** A chat's or a Bot's Share…: how far it's shared with each operator, and whether anyone else on its host may read it. */
 @Composable
 fun ChatAccess(item: Item, done: () -> Unit) {
     val c = LocalBaude.current
-    val h = item.hostId
-    val sid = item.s.id.orEmpty()
-    var reply by remember(h, sid) { mutableStateOf<JSONObject?>(null) }
-    LaunchedEffect(h, sid) { Mesh.ask(h, Msg.Access(session = sid).json()) { reply = it } }
+    val m = remember(item.hostId, item.s.id) { AccessModel(item.hostId, item.s.id.orEmpty()) }
+    LaunchedEffect(m) { m.load() }
+    val lends = if (item.s.sandbox?.on == true) Wording.Access.lendsSandbox else Wording.Access.lendsHost(host = Mesh.label(item.hostId))
     AlertDialog(
         onDismissRequest = done,
-        title = { Text(Wording.Access.chatAccess) },
+        title = { Text(Wording.FileView.share) },
         text = {
-            Column {
-                Text(item.s.bot?.name ?: item.s.title.orEmpty(), style = Type.body, color = c.dim)
-                val r = reply
-                val state = r?.optJSONObject("state")
-                if (r != null && r.optString("op") == Op.ERROR) Text(Msg.Error.from(r).said.orEmpty(), style = Type.body, color = c.fg)
-                else if (state != null) BoxedList(listOf(Unit), "") {
-                    AccessRule("manage", r.optJSONObject("chat"), state, chat = true) { name, rule ->
-                        Mesh.ask(h, Msg.AccessSet(session = sid, capability = name, rule = null).json()
-                            .put("rule", rule ?: JSONObject.NULL)) { reply = took(it, reply) }
+            Column(Modifier.widthIn(min = 280.dp).verticalScroll(rememberScrollState())) {
+                Text(item.s.bot?.name ?: chatName(item.s) ?: Wording.Common.untitled, style = Type.body, color = c.dim, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(bottom = 10.dp))
+                m.why?.let { Text(it, style = Type.body, color = c.fg) }
+                if (m.why == null && m.state != null) {
+                    BoxedList(m.sharers, Wording.Access.notShared, inset = 0.dp) { e ->
+                        LevelRow(m, e, SHARES) { r ->
+                            if (r.wire == e.level) m.trying = null
+                            else m.pick(Msg.AccessSet(session = m.sid, who = e.who, share = r.wire ?: NULL), lends.takeIf { r.wire == ShareLevel.WRITE.wire })
+                        }
                     }
+                    val only = m.trying?.set?.only ?: (m.chat?.only == true)
+                    Box(Modifier.padding(top = 10.dp)) { BoxedList(listOf(Unit), "", inset = 0.dp) {
+                        Column {
+                            SwitchRow(Wording.Access.onlyShared, Wording.Access.onlySharedNote, only, titleLines = 2) { on ->
+                                if (on == (m.chat?.only == true)) m.trying = null
+                                else m.pick(Msg.AccessSet(session = m.sid, only = on))
+                            }
+                            m.trying?.takeIf { it.set.only != null }?.let { Tried(m, it) }
+                        }
+                    } }
+                    Changes(m, inset = 0.dp)
                 }
             }
         },

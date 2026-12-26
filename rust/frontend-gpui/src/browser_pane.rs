@@ -535,20 +535,23 @@ impl Render for BrowserPane {
         let has = self.pane.whose.is_some();
         let loading = self.pane.loading();
         let read_only = self.pane.read_only;
+        // (another's machine's: watched, and each control says why it's no more)
+        let barred = self.pane.barred();
+        let tip = |key: &str| barred.clone().unwrap_or_else(|| say(key, &[]));
         let accent = theme.primary;
 
         // ---- the bar
         let back = flat_icon(
             "b-back",
             "adwaita/go-previous-symbolic.svg",
-            say("browser.back", &[]),
+            tip("browser.back"),
         )
         .disabled(!drives)
         .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Pane::back, cx)));
         let fwd = flat_icon(
             "b-fwd",
             "adwaita/go-next-symbolic.svg",
-            say("browser.forward", &[]),
+            tip("browser.forward"),
         )
         .disabled(!drives)
         .on_click(cx.listener(|this, _, _, cx| this.act(Pane::forward, cx)));
@@ -559,7 +562,7 @@ impl Render for BrowserPane {
             } else {
                 "adwaita/view-refresh-symbolic.svg"
             },
-            say("browser.reload", &[]),
+            tip("browser.reload"),
         )
         .disabled(!drives)
         .on_click(cx.listener(|this, _, _, cx| this.act(Pane::reload, cx)));
@@ -572,17 +575,18 @@ impl Render for BrowserPane {
         let new = flat_icon(
             "b-new",
             "adwaita/tab-new-symbolic.svg",
-            say("browser.new_tab", &[]),
+            tip("browser.new_tab"),
         )
         .disabled(!drives)
         .cursor_pointer().on_click(cx.listener(|this, _, _, cx| this.act(Pane::new_tab, cx)));
         let lock = flat_icon(
             "b-ro",
             "adwaita/changes-prevent-symbolic.svg",
-            say("bot_browser.read_only", &[]),
+            tip("bot_browser.read_only"),
         )
-        .selected(read_only)
-        .disabled(self.pane.phoned)
+        .children(crate::steps::mark("browser-barred", barred.clone().unwrap_or_default()))
+        .selected(read_only || barred.is_some())
+        .disabled(self.pane.phoned || barred.is_some())
         .on_click(cx.listener(move |this, _, _, cx| this.act(|p| p.set_read_only(!read_only), cx)));
         let host_pick = (!out && self.pane.hosts.len() > 1).then(|| {
             let hosts = self.pane.hosts.clone();
@@ -618,7 +622,7 @@ impl Render for BrowserPane {
             let owner = cx.entity().downgrade();
             crate::host_list::picker(
                 "remote-exit",
-                Button::new("remote-exit-button").ghost().label(self.pane.exit_label()).disabled(read_only),
+                Button::new("remote-exit-button").ghost().label(self.pane.exit_label()).disabled(read_only || barred.is_some()),
                 &self.exit_search,
                 move || (items.clone(),selected.clone()),
                 move |key,_,cx| if let Some(owner)=owner.upgrade(){
@@ -659,7 +663,7 @@ impl Render for BrowserPane {
                 .child({
                     let me = cx.entity().downgrade();
                     flat_icon("b-menu", "adwaita/open-menu-symbolic.svg", say("chat_header.menu", &[]))
-                        .disabled(self.pane.phoned)
+                        .disabled(self.pane.phoned || barred.is_some())
                         .dropdown_menu(move |menu, _, _| {
                             let me = me.clone();
                             menu.item(gpui_kit::menu::PopupMenuItem::new(say("browser.save_pdf", &[])).on_click(move |_, _, cx| {
@@ -747,7 +751,7 @@ impl Render for BrowserPane {
                                     .ghost()
                                     .xsmall()
                                     .icon(Icon::empty().path("adwaita/window-close-symbolic.svg"))
-                                    .tooltip(say("bot_browser.close_tab", &[]))
+                                    .tooltip(tip("bot_browser.close_tab"))
                                     .disabled(!drives)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let id = close_id.clone();

@@ -1,7 +1,7 @@
 //! The pictures and videos asks and tasks' output show, taken as they're given (BaudeInternal#771): by their bytes, or
 //! as a file on this host, copied whatever its size, a part at a time, off the host's lock and before the request that
-//! names it is taken (copied). Only a program on the host itself may name one: it could read the file anyway; another
-//! host's couldn't. And sent a part at a time (part).
+//! names it is taken (copied). Only a program on the host itself may name one: it could read the file anyway, but for an
+//! agent's in a sandbox (kept); another host's couldn't. And sent a part at a time (part).
 
 use std::{
     collections::BTreeMap,
@@ -102,23 +102,50 @@ pub(crate) async fn copied(host: &Host, conn: u64, request: &Request) {
     if given.is_empty() || pictures.is_some_and(|p| p.len() > most) {
         return;
     }
-    let (into, name) = {
+    let (dir, name, kept) = {
         let server = host.lock().unwrap();
         // (a chat's own tools are on this host, whoever started the chat)
         if !server.connections.contains_key(&conn) || crate::inbox::tunneled(&server, conn) {
             return;
         }
-        (folder(&server.dir), server.name().to_owned())
+        (server.dir.clone(), server.name().to_owned(), kept(&server, conn))
     };
     let copies = tokio::task::spawn_blocking(move || {
+        let into = folder(&dir);
         given.into_iter().map(|(path, called)| {
-            let copy = copy(Path::new(&path), &called, &into, &name, crate::health::disk_free);
+            // (where it is, not a link to it: what's looked at is what's copied)
+            let at = crate::state::real(Path::new(&path));
+            let copy = match &kept {
+                Some(kept) if crate::policy::secret(&dir, &at) && !kept.own.as_ref().is_some_and(|own| at.starts_with(own)) => {
+                    Err(format!("{called}: {}", kept.why))
+                }
+                Some(_) if Path::new(&path).is_absolute() => copy(&at, &called, &into, &name, crate::health::disk_free),
+                _ => copy(Path::new(&path), &called, &into, &name, crate::health::disk_free),
+            };
             (path, copy)
         }).collect::<Copied>()
     });
     if let Ok(copies) = copies.await {
         host.fixed.ahead.copy(conn, copies);
     }
+}
+
+/// What a connection below Host Write isn't given of this host's files: its private folders (policy::secret), which an
+/// agent's sandbox keeps from it too.
+struct Kept {
+    /// The one in them it may read: a Bot's own docs.
+    own: Option<PathBuf>,
+    why: String,
+}
+
+fn kept(server: &crate::server::Server, conn: u64) -> Option<Kept> {
+    let needs = crate::access::Level::HostWrite;
+    if server.allowed(conn, needs, None) {
+        return None;
+    }
+    let acting = server.connections[&conn].acting.as_ref().and_then(|id| server.sessions.get(id));
+    let own = acting.filter(|s| s.meta.bot.is_some()).map(|s| crate::state::real(&crate::state::bot_dir(&server.dir, &s.meta).join("docs")));
+    Some(Kept { own, why: crate::access::denied(server, None, needs).detail.unwrap_or_default() })
 }
 
 /// Where they're copied to, till what's asked is done.

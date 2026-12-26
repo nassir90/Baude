@@ -110,6 +110,8 @@ abstract class Screens(private val theme: String) {
             dev.baude.android.ThemeScene.skin.value = null
         }
         PhoneHost.id = ""
+        dev.baude.android.Presences.heard("h1", Msg.PresenceNow())
+        Mesh.members.clear()
         dev.baude.android.HomePrefs.host.value = ""
         dev.baude.android.HomePrefs.groups.clear()
         dev.baude.android.HomePrefs.noGroups.value = false
@@ -768,179 +770,213 @@ abstract class Screens(private val theme: String) {
         }.positionInRoot.y // (unclipped: boundsInRoot is cut to what shows)
     }
 
-    // (Settings → Access on a host: each capability's rule, Chosen Members with a switch for each member it knows of)
+    // ---- operators: Ada (you), Sam and Mina, made up
+
+    private val ada = "11111111-1111-8111-8111-111111111111"
+    private val sam = "22222222-2222-8222-8222-222222222222"
+    private val mina = "33333333-3333-8333-8333-333333333333"
+
+    /** workshop in a mesh of three operators, you Ada (its machine's); it answers access, access_explain and usage as a
+     * host with the ladder does. */
+    private fun operatorsFixture(answer: (org.json.JSONObject) -> org.json.JSONObject? = { null }) {
+        val pictures = mapOf("a".repeat(64) to Pictures.portrait(0xFFBFD9F2.toInt(), 0xFFF1C9A5.toInt(), 0xFF2F5D8C.toInt(), 0xFF5A3825.toInt()),
+            "b".repeat(64) to Pictures.portrait(0xFFF6D3B3.toInt(), 0xFF9A6B4B.toInt(), 0xFFB5521F.toInt(), 0xFF1E1A18.toInt()),
+            "c".repeat(64) to Pictures.portrait(0xFFC9EADF.toInt(), 0xFFE2B48F.toInt(), 0xFF1F7F6C.toInt(), 0xFF2B2140.toInt()))
+        for ((hash, p) in pictures) dev.baude.android.Operators.putPicture(hash, p)
+        val people = listOf(
+            Msg.Operator(id = ada, name = "Ada", color = "#257DE0", picture = "a".repeat(64), machines = listOf("h1")),
+            Msg.Operator(id = sam, name = "Sam", color = "#F47230", picture = "b".repeat(64), machines = listOf("m2")),
+            Msg.Operator(id = mina, name = "Mina", color = "#00B894", picture = "c".repeat(64), machines = listOf("m3")))
+        val c = FixtureConnection.up(activity, Mesh.hosts.first(), answer = answer)
+        val had = c.info!!
+        c.info = Msg.Info(id = had.id, name = had.name, home = had.home, init = had.init, operator = ada, mesh = Msg.MeshView(operators = people))
+        for ((id, name) in listOf("m2" to "orchard", "m3" to "harbour")) Mesh.members[id] = Msg.Member(id = id, name = name) to null
+        Mesh.tick.value++
+    }
+
+    private fun present(vararg who: Triple<String, String, Boolean>) = dev.baude.android.Presences.heard("h1",
+        Msg.PresenceNow(people = who.mapIndexed { i, (id, sid, typing) -> Msg.Presence(operator = id, member = "m$i", client = "baude",
+            session = sid, typing = typing, since = 1000 + i) }))
+
+    private fun from(id: String, name: String) = Msg.StoredSender.from(org.json.JSONObject().put("kind", "operator").put("operator", id).put("name", name))
+
+    /** A chat three people write in. */
+    private fun shared(sid: String = "a"): Chat {
+        // (no other scene's chat, nor what was left in its box)
+        Mesh.opened.removeAll { it.sid == sid }
+        Mesh.drafts.remove("h1/$sid")
+        val chat = Mesh.openChat("h1", sid)
+        chat.lines.clear()
+        chat.draft.value = null
+        chat.lines.addAll(listOf(
+            Line("you", "Tidy the release notes for 0.9: group them by area and drop the internal ones.", uuid = "u1"),
+            Line("bot", "Grouped by area, without the three internal refactors:\n\n**Sync**\n- Uploads resume after a dropped connection\n- Faster first sync on large folders\n\n**Settings**\n- A larger default size on phones"),
+            Line("you", "Put the upload fix first. It's what people asked for.", uuid = "u2"),
+            Line("bot", "Moved it to the top of **Sync**."),
+            Line("you", "Could you link each item to its PR too?", uuid = "u3"),
+            Line("bot", "Each item now links to its pull request. Two had none, so I left those as they were."),
+            Line("you", "Great, write it to `CHANGELOG.md`.", uuid = "u4"),
+        ))
+        chat.senders["u1"] = from(ada, "Ada")
+        chat.senders["u2"] = from(sam, "Sam")
+        chat.senders["u3"] = from(mina, "Mina")
+        chat.senders["u4"] = from(ada, "Ada")
+        chat.loaded.value = true
+        return chat
+    }
+
+    @Test fun operatorsChat() {
+        operatorsFixture()
+        shared()
+        present(Triple(sam, "a", true), Triple(mina, "a", false), Triple(ada, "a", false))
+        render("60a-operators-chat") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
+    private fun can(level: String, sid: String = "a") { Mesh.sessions["h1"] = Mesh.sessions["h1"].orEmpty().map {
+        if (it.id == sid) Msg.Session.from(it.json().put("can", level).put("state", "idle")) else it } }
+
+    @Test fun operatorsReadOnly() {
+        operatorsFixture()
+        can("read")
+        shared()
+        render("60b-operators-read-only") { ChatShell("h1", "a", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
+    @Test fun operatorsAsk() {
+        operatorsFixture()
+        can("ask", "b") // (a chat of its own: what's written stays in its box)
+        shared("b").draft.value = "Which PR fixed the uploads?"
+        render("60c-operators-ask") { ChatShell("h1", "b", back = {}, open = { _, _ -> }, feedback = {}, first = "chat") }
+    }
+
+    @Test fun operatorsHome() {
+        operatorsFixture()
+        present(Triple(sam, "a", false), Triple(mina, "a", false), Triple(mina, "c", false), Triple(sam, "d", false))
+        render("60d-operators-home") { HomeScreen() }
+    }
+
+    private fun state(vararg grants: Pair<String, String>) = org.json.JSONObject().put("host", "workshop").put("owner", ada)
+        .put("grants", org.json.JSONArray(grants.map { (w, l) -> org.json.JSONObject().put("who", w).put("level", l) }))
+        .put("operators", org.json.JSONArray(listOf(ada to "Ada", sam to "Sam", mina to "Mina").map { (id, n) -> org.json.JSONObject().put("id", id).put("name", n) }))
+        .put("machines", org.json.JSONArray(listOf(org.json.JSONObject().put("id", "m9").put("name", "den"))))
+        .put("level", "host_write").put("editable", true)
+
+    /** Its answers: Sam has Baude Read; a change tried says what it'd give them. */
+    private fun ladder(m: org.json.JSONObject): org.json.JSONObject? {
+        val now = System.currentTimeMillis() / 1000.0
+        fun change(id: String, who: String, was: String?, to: String?, ago: Double, undoes: String? = null, session: String? = null) =
+            org.json.JSONObject().put("id", id).put("at", now - ago).put("by", ada).put("who", who).put("was", was ?: org.json.JSONObject.NULL)
+                .put("now", to ?: org.json.JSONObject.NULL).apply { undoes?.let { put("undoes", it) }; session?.let { put("session", it).put("title", "Tidy the release notes") } }
+        val chat = m.str("session")
+        return when (m.optString("op")) {
+            "access" -> org.json.JSONObject().put("op", "access").put("state", state("operator:$sam" to "baude_read", "operators" to "none")).apply {
+                if (chat != null) put("session", chat).put("chat", org.json.JSONObject().put("only", false)
+                    .put("shares", org.json.JSONArray(listOf(org.json.JSONObject().put("who", "operator:$sam").put("level", "ask")))))
+                    .put("log", org.json.JSONArray(listOf(change("c4", "operator:$sam", null, "ask", 7_200.0, session = "a"))))
+                else put("log", org.json.JSONArray(listOf(change("c3", "operator:$mina", "host_write", null, 1_800.0, undoes = "c2"),
+                    change("c2", "operator:$mina", null, "host_write", 2_400.0), change("c1", "operator:$sam", null, "baude_read", 90_000.0))))
+            }
+            "access_explain" -> org.json.JSONObject().put("op", "access_explained").put("host", "workshop").put("people", org.json.JSONArray())
+                .put("changes", org.json.JSONArray(listOf(org.json.JSONObject().put("who", "operator:$sam").put("name", "Sam")
+                    .put("was", "baude_read").put("now", "baude_write").put("gains", org.json.JSONArray(
+                        if (chat != null) listOf(dev.baude.android.Wording.Access.canShareWrite)
+                        else listOf(dev.baude.android.Wording.Access.canHostRead, dev.baude.android.Wording.Access.canBaudeWrite)))
+                    .put("loses", org.json.JSONArray()))))
+                .put("warnings", org.json.JSONArray(listOf(dev.baude.android.Wording.Access.warnPayer(owner = "Ada"))))
+            else -> null
+        }
+    }
+    private fun org.json.JSONObject.str(k: String) = if (isNull(k)) null else optString(k)
+
     @Test fun access() {
-        accessFixture()
+        operatorsFixture(::ladder)
         show { SettingsScreen({}, {}, page = 4) }
         laidOut()
         screen("40g-access")
     }
 
-    // (a chat's Access: its own rules for managing it, Read its own, Write the host's)
-    @Test fun chatAccess() {
-        accessFixture()
-        show { dev.baude.android.ChatAccess(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
-        laidOut()
-        screen("40h-chat-access")
-    }
-
-    // (a capability's field tapped, nothing typed: who may be added listed under it, Everybody first)
+    // (Sam's level opened: the five, each with what it means)
     @Test fun accessOpen() {
-        accessFixture()
+        operatorsFixture(::ladder)
         show { SettingsScreen({}, {}, page = 4) }
         laidOut()
-        tap(dev.baude.android.PhoneAccess.named("model_files"))
+        tap("Sam")
         layOut()
         screen("40g-access-open")
     }
 
-    // (the page with 25 members: each field's pills on one line, as many as fit, "<n> more" for the rest: C-669)
-    @Test fun accessMany() {
-        accessFixture(many = true)
+    // (Sam's level picked, not applied: what it'd do under their row)
+    @Test fun accessTried() {
+        operatorsFixture(::ladder)
         show { SettingsScreen({}, {}, page = 4) }
         laidOut()
-        screen("40g-access-many")
-    }
-
-    // (the page's foot with 25 members: Kubernetes, Docker, Databases, Subscriptions, Access Rules)
-    @Test fun accessFoot() {
-        accessFixture(many = true)
-        show {
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()
-                .wrapContentHeight(androidx.compose.ui.Alignment.Bottom, unbounded = true).requiredHeight(1380.dp)) {
-                dev.baude.android.AccessPage()
-            }
-        }
-        laidOut()
-        screen("40g-access-foot")
-    }
-
-    // (25 members, Shell's field typed into: the members matching listed under it)
-    @Test fun accessTyping() {
-        accessFixture(many = true)
-        show { SettingsScreen({}, {}, page = 4) }
-        laidOut()
-        tap(dev.baude.android.PhoneAccess.named("shell"))
+        tap("Sam")
         layOut()
-        typeIn("c")
+        tap(dev.baude.android.Wording.Access.levelBaudeWrite)
         laidOut()
+        screen("40g-access-tried")
+    }
+
+    @Test fun chatAccess() {
+        operatorsFixture(::ladder)
+        show { dev.baude.android.ChatAccess(Item("h1", Mesh.sessions.getValue("h1")[0], 0)) {} }
+        laidOut()
+        screen("40h-chat-share")
+    }
+
+    // (Write picked for Sam: what it lends, before it's applied)
+    @Test fun chatAccessTried() {
+        operatorsFixture(::ladder)
+        show { dev.baude.android.ChatAccess(Item("h1", Mesh.sessions.getValue("h1")[0], 0)) {} }
+        laidOut()
+        tap("Sam")
         layOut()
-        screen("40g-access-typing")
+        tap(dev.baude.android.Wording.Access.shareWrite)
+        laidOut()
+        screen("40h-chat-share-tried")
     }
 
-    // (25 members, a field's "<n> more" tapped: every pill, wrapped)
-    @Test fun accessMore() {
-        accessFixture(many = true)
-        show { SettingsScreen({}, {}, page = 4) }
-        laidOut()
-        tapEnding(" more")
-        laidOut()
-        screen("40g-access-more")
-    }
-
-    // (a chat's own Read (pixel-9), its Write the host's, the host's Write widened to everybody: Write opened, as
-    // it's checked, pixel-9 only)
-    @Test fun chatAccessWriteWidened() {
-        accessFixture(write = "everybody")
-        show { dev.baude.android.ChatAccess(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
-        laidOut()
-        tap(dev.baude.android.Wording.Access.sameAsHost)
-        layOut()
-        screen("40m-chat-access-write-widened")
-    }
-
-    // (a chat's Read opened: Same as Host over its members)
-    @Test fun chatAccessOpen() {
-        accessFixture()
-        show { dev.baude.android.ChatAccess(Item("h1", Mesh.sessions.getValue("h1")[1], 0)) {} }
-        laidOut()
-        tap("pixel-9")
-        layOut()
-        screen("40h-chat-access-open")
-    }
-
-    // (Meta's row for a capability of the host it runs on, as show setting:access_providers draws it under a reply)
+    // (Meta's row for who may do what, as show setting:access draws it under a reply)
     @Test fun metaAccess() {
-        accessFixture()
+        operatorsFixture(::ladder)
         dev.baude.android.Meta.host.value = Mesh.hosts.first().id
-        show { dev.baude.android.MetaBoxed(listOf(Unit)) { dev.baude.android.MetaSet.ALL.getValue("access_providers").row(null, null) } }
+        show { dev.baude.android.MetaBoxed(listOf(Unit)) { dev.baude.android.MetaSet.ALL.getValue("access").row(null, null) } }
         laidOut()
         screen("40i-meta-access")
     }
 
-    // (Meta's row for one side of a split capability, as show setting:access_kube_write draws it: Read and Write both)
-    @Test fun metaAccessSplit() {
-        accessFixture()
-        dev.baude.android.Meta.host.value = Mesh.hosts.first().id
-        show { dev.baude.android.MetaBoxed(listOf(Unit)) { dev.baude.android.MetaSet.ALL.getValue("access_kube_write").row(null, null) } }
+    @Test fun operatorPage() {
+        operatorsFixture()
+        show { SettingsScreen({}, {}, page = 5) }
         laidOut()
-        screen("40l-meta-access-split")
+        screen("60e-operator")
+        tap(dev.baude.android.Wording.BotMemory.edit)
+        laidOut()
+        screen("60f-operator-edit")
     }
 
-    // (Meta's set_setting narrowing one host's rule, of two: that host's row alone under the reply)
-    @Test fun metaAccessSet() {
-        accessFixture(spawn = "nobody")
-        val studio = Host(id = "7d3f2a90-1c4e-4b6a-9e8d-5f0a2b3c4d5e", name = "studio", user = "dev", address = "studio.example")
-        Mesh.hosts.add(studio)
-        accessFixture(studio, "studio")
-        dev.baude.android.Meta.host.value = Mesh.hosts.first().id
-        val spec = org.json.JSONObject().put("setting", "access_spawn")
-            .put("hosts", org.json.JSONArray(listOf(Mesh.hosts.first().id)))
-        show { dev.baude.android.MetaSettingBox(dev.baude.android.MetaSet.ALL.getValue("access_spawn"), emptyList(), spec) }
-        laidOut()
-        screen("40j-meta-access-set")
-    }
-
-    // (Meta's value naming a host whose rule isn't known yet, "studio: unknown": that host's row, not an empty box)
-    @Test fun metaAccessUnknown() {
-        val studio = Host(id = "7d3f2a90-1c4e-4b6a-9e8d-5f0a2b3c4d5e", name = "studio", user = "dev", address = "studio.example")
-        Mesh.hosts.add(studio)
-        accessFixture(studio, "studio")
-        dev.baude.android.Meta.host.value = Mesh.hosts.first().id
-        val s = dev.baude.android.MetaSet.ALL.getValue("access_spawn")
-        val spec = org.json.JSONObject().put("setting", "access_spawn")
-            .put("hosts", org.json.JSONArray(s.changed?.invoke("studio: unknown").orEmpty()))
-        show { dev.baude.android.MetaSettingBox(s, emptyList(), spec) }
-        laidOut()
-        screen("40k-meta-access-unknown")
-    }
-
-    /** A host answering access and access_set as one with members studio and pixel-9 would. */
-    private fun accessFixture(host: Host = Mesh.hosts.first(), name: String = "workshop", spawn: String = "everybody",
-                              write: String = "nobody", many: Boolean = false) {
-        val studio = "5b168c62-bc6e-4150-8d6f-de1c2fade4f3"
-        val pixel = "9c0e7a11-4f2d-4b8e-a3c5-2d7e9f1b6a40"
-        fun rule(who: String, vararg m: String) = org.json.JSONObject().put("who", who)
-            .apply { if (who == "chosen") put("members", org.json.JSONArray(m.toList())) }
-        val more = if (!many) emptyList() else listOf("nas", "laptop", "anna-mbp", "ben-thinkpad", "ci-runner-1", "ci-runner-2",
-            "ci-runner-3", "ci-runner-4", "build-mac", "cara-desktop", "dev-vm", "dina-phone", "eli-mbp", "gpu-box", "hall-tv",
-            "ivan-laptop", "kiosk", "lab-pi", "media-server", "nora-ipad", "office-mini", "test-phone", "zoe-air")
-        val ids = more.associateWith { java.util.UUID.nameUUIDFromBytes(it.toByteArray()).toString() }
-        fun ms(vararg n: String) = n.map { ids.getValue(it) }.toTypedArray()
-        val rules = org.json.JSONObject().put("shell", rule("nobody")).put("browser_read", rule("chosen", studio))
-            .put("browser_write", rule("nobody")).put("providers", rule("everybody"))
-            .put("model_files", rule("chosen", studio, pixel)).put("spawn", rule(spawn))
-            .put("manage_read", rule(if (write == "everybody") "everybody" else "chosen", studio)).put("manage_write", rule(write)).put("kube_read", rule("everybody"))
-            .put("kube_write", rule("nobody")).put("databases", rule("everybody")).put("subscriptions_read", rule("everybody"))
-            .put("subscriptions_write", rule("everybody")).put("access_read", rule("everybody")).put("access_write", rule("nobody"))
-        rules.put("docker_read", rule("everybody")).put("docker_write", rule("nobody"))
-        if (many) rules.put("shell", rule("chosen", studio, *ms("laptop", "build-mac")))
-            .put("browser_write", rule("chosen", studio, pixel, *ms("nas", "laptop", "hall-tv", "media-server")))
-            .put("manage_read", rule("chosen", studio, pixel, *ms("nas", "laptop", "hall-tv", "media-server", "anna-mbp",
-                "ben-thinkpad", "cara-desktop", "dina-phone", "eli-mbp", "ivan-laptop", "nora-ipad", "zoe-air")))
-            .put("manage_write", rule("chosen", studio, pixel, *ms("nas", "laptop")))
-            .put("kube_write", rule("chosen", *ms("ci-runner-1", "dev-vm")))
-            .put("databases", rule("chosen", *ms("anna-mbp", "ben-thinkpad", "cara-desktop", "dina-phone", "eli-mbp")))
-        val state = org.json.JSONObject().put("host", name).put("rules", rules).put("editable", true)
-            .put("members", org.json.JSONArray(listOf(org.json.JSONObject().put("id", pixel).put("name", "pixel-9"),
-                org.json.JSONObject().put("id", studio).put("name", "studio")) +
-                more.map { org.json.JSONObject().put("id", ids.getValue(it)).put("name", it) }))
-        FixtureConnection.up(activity, host) { m ->
-            if (m.optString("op") != "access") return@up null
-            org.json.JSONObject().put("op", "access").put("req", m.opt("req")).put("state", state)
-                .apply { if (m.has("session")) put("session", m.get("session"))
-                    .put("chat", org.json.JSONObject().put("manage_read", rule("chosen", pixel))) }
+    @Test fun usage() {
+        operatorsFixture { m ->
+            if (m.optString("op") != "telemetry_read") return@operatorsFixture null
+            val rng = java.util.Random(11)
+            val today = java.time.LocalDate.now()
+            val minute = System.currentTimeMillis() / 60_000 * 60
+            fun day(back: Long, n: Int) = org.json.JSONObject().put("day", today.minusDays(back).toString()).put("turns", 3).put("tokens", n * 9L).put("cache_read", n * 8L)
+            fun days(scale: Int) = org.json.JSONArray((0L until 300L).filter { rng.nextDouble() < 0.7 }.map { day(it, scale / 2 + rng.nextInt(scale)) })
+            val rate = (0 until 60).flatMap { i -> listOf(ada to 9_000, sam to 6_000, mina to 3_500).mapNotNull { (who, scale) ->
+                val going = when (who) { ada -> i % 23 < 15; sam -> i in 12..44; else -> i > 30 }
+                if (!going) null else org.json.JSONObject().put("at", minute - (59 - i) * 60).put("operator", who).put("tokens", scale / 3 + rng.nextInt(scale)) } }
+            org.json.JSONObject().put("op", "telemetry_read").put("host", "h1").put("usage", org.json.JSONObject()
+                .put("days", org.json.JSONArray()).put("models", org.json.JSONArray()).put("combos", org.json.JSONArray())
+                .put("operators", org.json.JSONArray(listOf(ada to 420_000, sam to 510_000, mina to 160_000).map { (who, scale) ->
+                    org.json.JSONObject().put("operator", who).put("days", days(scale)) }))
+                .put("rate", org.json.JSONArray(rate)))
         }
+        show { SettingsScreen({}, {}, page = 6) }
+        laidOut()
+        assert(nodes().any { n -> n.config.getOrElse(androidx.compose.ui.semantics.SemanticsProperties.Text) { emptyList() }.any { it.text == "Mina" } }) {
+            "the figures aren't drawn" } // (an error while it's composed isn't the test's: only its picture would show it)
+        screen("60g-usage")
     }
 
     private fun telemetryFixture(memory: Boolean = false) {

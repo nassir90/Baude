@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What an operator may do on a host. The levels are a ladder: each has all of those before it, because it can reach it anyway.",
+  "properties": {
+    "who": {
+      "type": "string",
+      "description": "Who: \"operator:<id>\", \"machine:<member id>\" (a machine whose operator isn't known), or \"operators\" (every operator admitted on this host: one invited or named here, never one only heard of through others)."
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "none",
+        "baude_read",
+        "host_read",
+        "baude_write",
+        "host_write"
+      ],
+      "description": "none; baude_read: its chats, their transcripts, its Bots' browsers watched, its usage; host_read: its files, clusters, containers and databases read too (the transcripts are among its files); baude_write: chats started, whose agents run in a sandbox, and its models and subscriptions used, at its owner's cost (an agent reads the machine for whoever it works for); host_write: everything its user can do: a shell, any agent, these rules."
+    },
+    "by": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The operator who set it."
+    },
+    "at": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "When, in seconds since the epoch."
+    }
+  },
+  "required": [
+    "who",
+    "level"
+  ],
+  "additionalProperties": false
+}

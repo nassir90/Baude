@@ -286,7 +286,8 @@ fun meshModels(h: String?, shown: String? = null): List<ModelChoice> {
         out.add(ModelChoice(lead.value, nameOf(lead), if (lead.m.thinking == true) listOf("off", "low", "medium", "high") else emptyList(),
             lead.m.id?.ifBlank { null }))
     }
-    return out.map { m -> listed.firstOrNull { it.value == m.value }?.let { m.copy(name = toldApart(it, listed)) } ?: m }
+    return out.filter { it.value == shown || Levels.runs(h, it.value) }
+        .map { m -> listed.firstOrNull { it.value == m.value }?.let { m.copy(name = toldApart(it, listed)) } ?: m }
 }
 
 private fun nameOf(c: Copy) = c.m.displayName?.ifBlank { null } ?: c.value
@@ -478,6 +479,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
                  modelSet: (String) -> Unit = {}, inBar: Boolean = false, chrome: Chrome = remember { Chrome() }) {
     Mesh.tick.value
     val s = Mesh.session(hostId, sid) ?: return
+    val may = Levels.can(s) == ShareLevel.WRITE // (one you may only read or ask: what it's on, not to be changed)
     val asked = remember(hostId, sid) { mutableStateMapOf<String, String>() } // (what's been picked, till it's listed)
     fun listed(k: String) = when (k) { // (what its host lists of it)
         "model" -> s.model
@@ -517,7 +519,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
         val subs = (if (cli) listOf(Wording.Subscriptions.cliDefault to "") else emptyList()) +
             mine.map { it.name.orEmpty() to it.id.orEmpty() } +
             if (gone) listOf(Wording.Subscriptions.removedAccount to GONE_ACCOUNT) else emptyList()
-        if (copies.isEmpty() && prog in SUBSCRIBED && subs.size > 1 && s.takenUp != false) { // (its
+        if (copies.isEmpty() && prog in SUBSCRIBED && subs.size > 1 && s.takenUp != false && !Levels.held(hostId)) { // (its
             // host's subscriptions for its model's provider, the CLI's own sign-in first where available: each a
             // provider, by its name alone, as Baude's sync_accounts lists them; not for a Claude Desktop chat its host
             // only lists: nothing of it runs there)
@@ -532,7 +534,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             }
             fun named(id: String) = subs.firstOrNull { it.second == id }?.first
                 ?: if (cli) Wording.Subscriptions.cliDefault else Wording.Subscriptions.account
-            Picker(middleCut(named(on)), Wording.Subscriptions.accountTip, subs, on, muted = muted) { v ->
+            Picker(middleCut(named(on)), Wording.Subscriptions.accountTip, subs, on, enabled = may, muted = muted) { v ->
                 if (v == on || v == GONE_ACCOUNT) return@Picker
                 asked["account"] = v
                 Mesh.ask(hostId, Msg.Accounts(what = "use", session = sid, id = v).json()) { r ->
@@ -547,7 +549,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             val face = copies.firstOrNull { it.value == model }?.let { "${it.host} / ${it.provider}" }?.let(::middleCut)
                 ?: Wording.MetaSettings.provider
             Picker(face, if (copies.size > 1) Wording.ChatHeader.providerTip else Wording.ChatHeader.providerTipOnly,
-                copies.map { "${it.host} / ${it.provider}" to it.value }, model, enabled = copies.size > 1) { v ->
+                copies.map { "${it.host} / ${it.provider}" to it.value }, model, enabled = may && copies.size > 1) { v ->
                 Moves.cancel(hostId, sid)
                 if (v == listed("model")) { asked.remove("model"); return@Picker } // (the one it's on: no move)
                 if (s.state.orEmpty() in setOf("working", "waiting")) { // (at a turn: moved once it's over)
@@ -559,7 +561,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             }
         }
         ModelPicker((now?.name ?: modelName(model, choices) ?: Wording.Common.model).let { if (it.length > 30) it.take(29) + "…" else it },
-            choices, now?.value ?: model) { v ->
+            choices, now?.value ?: model, enabled = may) { v ->
             pickModel(hostId, sid, s, v, choices, asked, said, open, modelSet)
         }
         val efforts = now?.efforts.orEmpty()
@@ -569,7 +571,7 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             enabled = false) {}
         } else Picker(EFFORT_LABELS[effort?.takeIf { it in efforts } ?: now?.defaultEffort?.takeIf { it in efforts }]
             ?: Wording.MetaSettings.effort, Wording.ChatHeader.effortTip, efforts.map { (EFFORT_LABELS[it] ?: it) to it },
-            effort) { v ->
+            effort, enabled = may) { v ->
             asked["effort"] = v
             said(Wording.ChatHeader.effortNote(label = EFFORT_LABELS[v] ?: v))
             control(hostId, sid, JSONObject().put("subtype", "apply_flag_settings")
@@ -581,12 +583,12 @@ fun ChatControls(hostId: String, sid: String, said: (String) -> Unit, open: (Str
             // claude's modes whatever the program: a phone's agents)
             val modes = programModes(prog)
             val mode = programMode(prog, listed("mode") ?: "default")
-            Picker(modes.firstOrNull { it.first == mode }?.second ?: mode, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
-                mode) { v ->
+            Picker(modes.firstOrNull { it.first == mode }?.second ?: mode, Wording.ChatHeader.modeTip,
+                Levels.modes(hostId, modes).map { it.second to it.first }, mode, enabled = may) { v ->
                 ModePick(v, mode, prog).send(chrome, hostId, sid, said)
             }
         }
-        if (takes(hostId, "signal_names")) SignalButton(hostId, sid)
+        if (may && takes(hostId, "signal_names")) SignalButton(hostId, sid)
     }
     // (what's listed now is what was picked: no longer held here)
     androidx.compose.runtime.SideEffect { for (k in asked.keys.toList()) if (listed(k) == asked[k]) asked.remove(k) }
@@ -619,7 +621,7 @@ internal fun pickModel(hostId: String, sid: String, s: Msg.Session, v: String, c
         // the same Bot if it's a Bot's new chat, at its effort if the one picked takes it)
         val effort = (asked["effort"] ?: s.effort?.ifBlank { null })?.takeIf { it in chosen(choices, v)?.efforts.orEmpty() }
         val msg = Msg.Start(prompt = "", cwd = s.cwd.orEmpty().ifBlank { "~" }, model = v, effort = effort,
-            mode = if (program(v) == "codex") "default" else "auto", draft = true, group = s.group,
+            mode = Levels.mode(hostId, if (program(v) == "codex") "default" else "auto"), draft = true, group = s.group,
             spawnedBy = s.spawnedBy?.ifBlank { null }).json()
         asked["model"] = v
         Mesh.startInstead(hostId, sid, msg, open) { why ->
@@ -715,7 +717,7 @@ private val MODEL_LIST_MOST = 420.dp
  * button and down to the bottom bar at most, scrolling; elsewhere (a dialog, Settings) in a menu under it. */
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-fun ModelPicker(face: String, choices: List<ModelChoice>, picked: String?, pick: (String) -> Unit) {
+fun ModelPicker(face: String, choices: List<ModelChoice>, picked: String?, enabled: Boolean = true, pick: (String) -> Unit) {
     val c = LocalBaude.current
     var open by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
@@ -724,9 +726,9 @@ fun ModelPicker(face: String, choices: List<ModelChoice>, picked: String?, pick:
     val logo = picked?.let { modelLogo(it, now?.name ?: face) }
     Box(Modifier.onGloballyPositioned { anchor = it.boundsInWindow() }) {
         val ctx = androidx.compose.ui.platform.LocalContext.current
-        Row(Modifier.clip(RoundedCornerShape(6.dp)).combinedClickable(enabled = choices.isNotEmpty(),
+        Row(Modifier.clip(RoundedCornerShape(6.dp)).combinedClickable(enabled = enabled && choices.isNotEmpty(),
             onLongClick = picked?.let { v -> { showSlug(ctx, now?.resolved ?: v) } }) { open = true; query = "" }
-            .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            .padding(start = 8.dp, end = 4.dp, top = 6.dp, bottom = 6.dp).alpha(if (enabled) 1f else 0.5f), verticalAlignment = Alignment.CenterVertically) {
             if (logo != null) Icon(logo, null, tint = c.fg, modifier = Modifier.padding(end = 6.dp).size(16.dp.icon))
             Text(face, style = Type.body, color = c.fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.widthIn(max = 180.dp))
@@ -825,8 +827,8 @@ fun StartPickers(hostId: String?, model: String?, effort: String?, mode: String,
         }
         val prog = program(now?.value ?: model)
         val modes = programModes(prog)
-        val shown = programMode(prog, mode)
-        Picker(modes.firstOrNull { it.first == shown }?.second ?: shown, Wording.ChatHeader.modeTip, modes.map { it.second to it.first },
-            shown) { set(model, effort, it) }
+        val shown = programMode(prog, Levels.mode(hostId, mode))
+        Picker(modes.firstOrNull { it.first == shown }?.second ?: shown, Wording.ChatHeader.modeTip,
+            Levels.modes(hostId, modes).map { it.second to it.first }, shown) { set(model, effort, it) }
     }
 }

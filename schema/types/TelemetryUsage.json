@@ -23,6 +23,20 @@
         "$ref": "TelemetryModel.json"
       },
       "description": "Each model and effort together, the most turns first."
+    },
+    "operators": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryOperator.json"
+      },
+      "description": "Each operator's, the most tokens first."
+    },
+    "rate": {
+      "type": "array",
+      "items": {
+        "$ref": "TelemetryRate.json"
+      },
+      "description": "The last hour's, by minute and operator, the earliest first."
     }
   },
   "required": [

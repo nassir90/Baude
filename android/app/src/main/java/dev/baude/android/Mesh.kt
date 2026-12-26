@@ -411,6 +411,7 @@ object Mesh {
     fun removeHost(host: Host) {
         val machine = conns[host.id]?.info?.id?.takeIf(::isId) ?: HostStore.machine(app, host)
         if (machine != null) HostStore.setRemoved(app, machine, true) // (nor reached again as a member another host lists)
+        if (machine != null) PhoneLink.forget(machine)
         hosts.removeAll { it.id == host.id }
         HostStore.save(app, hosts)
         if (hosts.none { it.address == host.address && it.port == host.port }) HostStore.forget(app, host)
@@ -460,6 +461,7 @@ object Mesh {
         if (h != null) return removeHost(h)
         val member = id.removePrefix("mesh:")
         HostStore.setRemoved(app, member, true)
+        PhoneLink.forget(member)
         conns["mesh:$member"]?.let { drop(it) }
         members.remove(member)
         tick.value++
@@ -479,7 +481,10 @@ object Mesh {
 
     /** Where a connection's id is, as you'd say it: this phone's own host, local (as Baude names its own machine's); a
      * host's name, or a member's (the one it's given here, if it's been renamed). */
-    fun label(id: String): String {
+    fun label(id: String): String = labelled(id) ?: "a host"
+
+    /** What label says, or null for one it knows nothing of. */
+    fun labelled(id: String): String? {
         if (id == "phone") return Wording.Senders.local
         (hosts.firstOrNull { it.id == id } ?: conns[id]?.host)?.let { h ->
             return h.name.ifBlank { null } ?: infos[id]?.name?.ifBlank { null }
@@ -487,7 +492,7 @@ object Mesh {
         }
         HostStore.alias(app, id.removePrefix("mesh:"))?.let { return it }
         val m = members[id.removePrefix("mesh:")]?.first
-        return m?.name?.ifBlank { null } ?: conns[id]?.info?.name?.ifBlank { null } ?: "a host"
+        return m?.name?.ifBlank { null } ?: conns[id]?.info?.name?.ifBlank { null }
     }
 
     /** (a host's info changed, or whether it's up) Each member of its mesh reached through it, as Baude reaches each
@@ -588,6 +593,8 @@ object Mesh {
         if (c.state != "up") main.postDelayed({ tick.value++ }, LEEWAY_MS + 100) // (said plainly once it's been gone
                                                                                  // that long)
         PhoneBrowser.changed(c)
+        Presences.changed(c)
+        Levels.changed(c)
         if (c.state == "up") {
             c.host?.let { h ->
                 c.info?.id?.takeIf(::isId)?.let {
@@ -746,6 +753,7 @@ object Mesh {
                     }
                 }
                 Op.TURN_ENDED -> ended(c, msg)
+                Op.PRESENCE -> Presences.heard(c.id, Msg.PresenceNow.from(msg))
                 Op.INBOX_CHANGED -> Inbox.changed(c.id, Msg.InboxChanged.from(msg), msg)
                 Op.LOGIN_STATE -> { // (an open chat's sign-in, as its host has it: its card, as on every head)
                     val said = Msg.LoginState.from(msg)
@@ -1778,10 +1786,11 @@ object Mesh {
     }
 
     /** Is a chat (its connection's id, its session's) in front of you on any machine of the mesh, this phone too, as
-     * each host says of its own machine's apps (Info's front, from their telemetry)? */
+     * each host says of its own machine's apps (Info's front, from their telemetry)? Somebody else's front isn't yours. */
     fun inFront(connId: String, sid: String): Boolean {
         val host = hostIdOf(connId) ?: return false
-        return conns.values.any { c -> c.state == "up" && c.info?.front.orEmpty().any { it.host == host && it.session == sid } }
+        return conns.values.any { c -> c.state == "up" && c.info?.front.orEmpty().any { it.host == host && it.session == sid &&
+            (it.operator == null || Operators.isMe(it.operator, connId)) } }
     }
 
     /** The machine a connection's to (its id, as the mesh knows it), if it's known: this phone's agents, none. */

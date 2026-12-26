@@ -22,6 +22,13 @@
       ],
       "description": "A Bot's name, if a Bot answered it (sent to it, or the asking task's); none: a person."
     },
+    "operator": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The id of the operator who answered it; none: a Bot (by), or a person with none."
+    },
     "at": {
       "type": "number",
       "description": "When (seconds since the epoch)."

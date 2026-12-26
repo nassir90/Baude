@@ -7,7 +7,6 @@ use std::{
 };
 
 use client_core::{
-    access_rules,
     connection::Client,
     feedback,
     host_filter::{self, HostChoice},
@@ -63,13 +62,6 @@ pub enum Overlay {
         picked: Option<Vec<u8>>,
         is_bot: bool,
     },
-    ChatAccess {
-        request: std::sync::Arc<()>,
-        host: String,
-        session: String,
-        title: String,
-        state: Option<access_rules::State>,
-    },
     /// Add Subscription's kind chooser: the host picked (index into hosts_here).
     /// Subscriptions' dialog (frontend_gpui::host_pages keeps it: Add Subscription's, OpenRouter's, an account's
     /// form, Remove's ask).
@@ -94,8 +86,8 @@ pub enum Overlay {
         choices: Vec<Choice>,
         action: AlertAction,
     },
-    /// A host group's editor (Access's: frontend_gpui::host_pages keeps it).
-    GroupEditor,
+    /// A dialog of Access's or Operator's, or a chat's Share (frontend_gpui::operators_ui keeps it).
+    Operators,
     /// A chat's row's Rename…: its chat, whether it's a Bot's name, the entry.
     RowRename {
         item: client_core::state::HostItem,
@@ -455,7 +447,10 @@ impl Shell {
             Some(Overlay::TranscriptSearch) => self.transcript_search = None,
             // (host_pages' dialogs: their state let go with them, an Escape's too)
             Some(Overlay::SubDialog) => self.area.pages.sub_dialog = None,
-            Some(Overlay::GroupEditor) => self.area.pages.group_editor = None,
+            Some(Overlay::Operators) => {
+                self.area.pages.operators.dialog = None;
+                self.area.pages.operators.trying = None;
+            }
             _ => {}
         }
         self.area.drop = None;

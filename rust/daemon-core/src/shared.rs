@@ -26,6 +26,7 @@ use baude_wire::types as wire;
 use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
+use crate::access::Level;
 use crate::{
     docs,
     mesh::Mesh,
@@ -476,12 +477,14 @@ async fn find(host: &Host, known: Option<&str>) -> (Option<Keeper>, bool) {
         return (Some(Keeper { id: me, name: host.fixed.name.clone() }), true);
     }
     let (me, members, sure) = {
-        let crate::ownwatch::Fixed { id: own, name, mesh, .. } = &host.fixed;
-        let mesh = mesh.state();
-        let members: Vec<Keeper> = mesh.nearest(own).into_iter()
-            .map(|id| Keeper { name: mesh.name(own, name, &id), id })
-            .collect();
-        let sure = !members.is_empty() || !mesh.has_outs();
+        // (whom this host trusts is by its access rules: its lock, before the mesh's)
+        let server = host.lock().unwrap();
+        let crate::ownwatch::Fixed { id: own, name, .. } = &host.fixed;
+        let near = server.mesh.state().nearest(own);
+        let trusted: Vec<String> = near.iter().filter(|id| server.trusts(id)).cloned().collect();
+        let mesh = server.mesh.state();
+        let members: Vec<Keeper> = trusted.into_iter().map(|id| Keeper { name: mesh.name(own, name, &id), id }).collect();
+        let sure = !near.is_empty() || !mesh.has_outs();
         let sure = sure && known.is_none_or(|k| k == own || members.iter().any(|m| m.id == k));
         (own.clone(), members, sure)
     };
@@ -558,6 +561,8 @@ async fn refresh(host: &Host, look: bool) -> Option<Duration> {
         let kept = shared.kept.load();
         kept.at.clone().map(|id| Keeper { id, name: kept.name.clone() })
     };
+    // (one that's no longer trusted with everything here isn't read from, nor its copy kept)
+    let known = known.filter(|k| host.lock().unwrap().trusts(&k.id));
     let mut found = known.clone().filter(|_| !look);
     let mut entries = None;
     if let Some(at) = &found {
@@ -653,12 +658,13 @@ pub(crate) fn op(server: &mut Server, conn: u64, request: &baude_wire::Request) 
     use baude_wire::{Request, types::BotDocsAction};
     let (write, req) = match request {
         Request::Memory(m) => (m.text.is_some() || m.seen.is_some(), m.req.clone()),
-        Request::BotDocs(d) => (d.action == BotDocsAction::Write, d.req.clone()),
+        Request::BotDocs(d) => (matches!(d.action, BotDocsAction::Write | BotDocsAction::Review), d.req.clone()),
         _ => return None,
     };
-    let cap = if write { "manage_write" } else { "manage_read" };
-    if !server.allowed(conn, cap, None) {
-        return Some(crate::server::denied(req, cap).into());
+    // (every agent on every host is told what's in them: writing there steers agents with more than the writer)
+    let level = if write { Level::HostWrite } else { Level::BaudeRead };
+    if !server.allowed(conn, level, None) {
+        return Some(crate::server::denied(server, req, level).into());
     }
     let (shared, dir, me) = (server.shared.clone(), server.dir.clone(), server.id().to_owned());
     let (written, request) = (docs::writes(request), request.clone());

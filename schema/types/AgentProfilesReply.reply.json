@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "A host's agent profiles.",
+  "properties": {
+    "op": {
+      "const": "agent_profiles",
+      "description": "What it is."
+    },
+    "req": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The request's number, the client's pick: its answers carry it back."
+    },
+    "profiles": {
+      "type": "array",
+      "items": {
+        "$ref": "AgentProfile.json"
+      },
+      "description": "The built-in ones first."
+    }
+  },
+  "required": [
+    "op",
+    "profiles"
+  ],
+  "additionalProperties": false
+}

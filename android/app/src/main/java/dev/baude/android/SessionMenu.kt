@@ -96,7 +96,7 @@ fun newChildSession(h: String, s: Msg.Session, open: (String, String) -> Unit) {
     val group = s.group.orEmpty()
     val cwd = s.cwd?.ifBlank { null } ?: HomePrefs.folder(Mesh.app, h) ?: Mesh.conn(h)?.info?.home?.ifBlank { null } ?: "~"
     val msg = Msg.Start(prompt = "", cwd = cwd, model = s.model?.ifBlank { null }, effort = s.effort?.ifBlank { null },
-        mode = "auto", draft = true, group = group.ifBlank { null }, spawnedBy = s.id).json()
+        mode = Levels.mode(h), draft = true, group = group.ifBlank { null }, spawnedBy = s.id).json()
     Mesh.ask(h, msg) { r ->
         val id = Msg.Started.from(r).session?.id
         if (r.optString("op") == Op.STARTED && id != null) {
@@ -132,7 +132,10 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
     val top = item.depth == 0 && s.forkFrom.isNullOrBlank()
     val active = !dead(h) && s.state in listOf("working", "waiting")
     val archived = s.archived == true
-    val canBot = alive && takes(h, "bot") && (s.bot != null || program(s.model) in listOf("claude", "pi", "codex")) // (a Bot on
+    val writes = Levels.can(s) == ShareLevel.WRITE // (one shared with you to read or ask: nothing of it changed)
+    val owns = Levels.owns(h, s)
+    val starts = Levels.has(h, Level.BAUDE_WRITE)
+    val canBot = alive && takes(h, "bot") && Levels.has(h, Level.HOST_WRITE) && (s.bot != null || program(s.model) in listOf("claude", "pi", "codex")) // (a Bot on
     // any model: its settings)
     Popover(open, dismiss, offset = at, ticks = if (page == "groups") Ticks.END else Ticks.NONE) {
         if (page == "groups") {
@@ -152,16 +155,16 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
             MenuChoice(Wording.Sidebar.changePhoto, false) { dismiss(); botting = true }
             return@Popover
         }
-        val canRotate = !gone && s.bot != null && takes(h, "rotate")
+        val canRotate = !gone && writes && s.bot != null && takes(h, "rotate")
         fun rotate(demote: Boolean = false) {
             dismiss()
             rotateBot(h, sid, demote, false) { what -> anyway = demote to what }
         }
         // (in groups, as the desktop's bot_menu: what it is; its conversation; where it's kept; it gone)
         if (s.bot != null && !gone) {
-            MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newChildSession(h, s, openChat) }
+            if (starts) MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newChildSession(h, s, openChat) }
             if (canBot) MenuChoice(Wording.BotSettings.settings, false) { dismiss(); botting = true }
-            if (canBot) MenuRow(Wording.BotMemory.edit) { page = "edit" } else
+            if (canBot) MenuRow(Wording.BotMemory.edit) { page = "edit" } else if (writes)
                 MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
             if (canBot) MenuChoice(Wording.Sidebar.unbot, false) {
                 dismiss()
@@ -175,8 +178,8 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
                 MenuChoice(Wording.Sidebar.rotate, false, enabled = !active) { rotate() }
             }
         } else {
-            if (!gone) MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
-            if (!gone) MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newChildSession(h, s, openChat) }
+            if (!gone && writes) MenuChoice(Wording.Common.rename, false) { dismiss(); renaming = true }
+            if (!gone && starts) MenuChoice(Wording.Sidebar.newSession, false) { dismiss(); newChildSession(h, s, openChat) }
             if (!gone && canBot && (top || s.botOf?.id != null && !archived)) // (a Bot's chat promoted: a sub-Bot, under it: #451)
                 MenuChoice(Wording.BotSettings.promote, false) { dismiss(); botting = true }
         }
@@ -186,31 +189,32 @@ fun SessionMenu(item: Item, open: Boolean, at: DpOffset, dismiss: () -> Unit) {
             dismiss()
             HomePrefs.hide(h, s, dead(h) || off(h))
         } else {
-            if (s.takenUp != false) MenuChoice(Wording.Access.title, false) { dismiss(); accessing = true } // (a
+            if (s.takenUp != false && takes(h, Op.ACCESS_EXPLAIN) && owns)
+                MenuChoice(Wording.FileView.share, false) { dismiss(); accessing = true } // (a
             // Claude Desktop chat only listed: the host's rule, till it's written in)
-            if (active) MenuChoice(Wording.Common.stop, false) {
+            if (active && writes) MenuChoice(Wording.Common.stop, false) {
                 dismiss()
                 Mesh.conn(h)?.request(Msg.Stop(session = sid).json()) {}
             }
-            MenuDivider()
-            if (s.botChildArchiveAt != null) MenuChoice(Wording.Sidebar.persist, false) { // (a Bot's finished chat kept:
+            if (writes) MenuDivider()
+            if (writes && s.botChildArchiveAt != null) MenuChoice(Wording.Sidebar.persist, false) { // (a Bot's finished chat kept:
                 dismiss()                                                                     // off its archive clock, #566)
                 Mesh.ask(h, Msg.Persist(session = sid).json()) { r ->
                     if (r.optString("op") == Op.ERROR) toast(Msg.Error.from(r).said.orEmpty())
                 }
             }
-            if (archived) MenuChoice(Wording.Sidebar.unarchive, false) {
+            if (archived && writes) MenuChoice(Wording.Sidebar.unarchive, false) {
                 dismiss()
                 Mesh.ask(h, Msg.Unarchive(session = sid).json()) { r ->
                     if (r.optString("op") != "unarchived") toast(Wording.Trash.hostRefused(host = Mesh.label(h), op = "unarchive", why = said(r)))
                 }
-            } else MenuChoice(Wording.Sidebar.archive, false, enabled = !active) {
+            } else if (writes) MenuChoice(Wording.Sidebar.archive, false, enabled = !active) {
                 dismiss()
                 Mesh.ask(h, Msg.Archive(session = sid).json()) { r ->
                     if (r.optString("op") != "archived") toast(Wording.Trash.hostRefused(host = Mesh.label(h), op = "archive", why = said(r)))
                 }
             }
-            MenuChoice(Wording.Trash.move, false) { dismiss(); trashing = true }
+            if (owns) MenuChoice(Wording.Trash.move, false) { dismiss(); trashing = true }
         }
     }
     if (renaming) RenameSession(item) { renaming = false }

@@ -12,6 +12,12 @@ fn or_default<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(d
     Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
+/// A chat's older rules (some that can't be read: nobody's).
+fn old_rules<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<crate::access::old::ChatRules>, D::Error> {
+    let given = Value::deserialize(d)?;
+    Ok((!given.is_null()).then(|| serde_json::from_value(given).unwrap_or(crate::access::old::ChatRules::One(crate::access::old::Rule::Nobody))))
+}
+
 fn is_false(b: &bool) -> bool {
     !*b
 }
@@ -91,6 +97,26 @@ pub(crate) struct SessionMeta {
     pub fast: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<StartedBy>,
+    /// The operator it was started for: whose chat it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
+    /// The operator whose message began the turn going on, or the last one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_by: Option<String>,
+    /// Its agent's profile, or a policy of its own (policy.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<String>,
+    #[serde(default, deserialize_with = "crate::policy::kept", skip_serializing_if = "Option::is_none")]
+    pub policy: Option<crate::policy::Policy>,
+    /// A copy of another chat that only answers questions about it: no tools, whoever asks.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub asks: bool,
+    /// What each operator but this machine's own has seen of it (seen, that one's).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub seen_by: BTreeMap<String, TurnEnd>,
+    /// And their drafts in its box (composer, that one's).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub drafts: BTreeMap<String, ChatDraft>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task_run: Option<TaskRunKept>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -186,9 +212,15 @@ pub(crate) struct SessionMeta {
     pub autofix: Option<crate::autofix::Kept>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autofix_note: Option<String>,
-    /// Who may see and use it, past the host's own rules.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub access: Option<crate::access::KeptChatRules>,
+    /// Who may see and use it, past the host's own levels.
+    #[serde(default, deserialize_with = "crate::given::each", skip_serializing_if = "Vec::is_empty")]
+    pub shares: Vec<crate::access::Share>,
+    /// Only they, and whoever may read the host's files.
+    #[serde(default, deserialize_with = "or_default", skip_serializing_if = "is_false")]
+    pub only: bool,
+    /// The rules an older host kept of it, made shares once (access::shares_of_old_rules) and left as they were.
+    #[serde(default, rename = "access", deserialize_with = "old_rules", skip_serializing_if = "Option::is_none")]
+    pub old_access: Option<crate::access::old::ChatRules>,
     /// The browser profile, by name, its browser tools drive (start's browser_profile), not its Bot's or the
     /// chats' shared one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -204,6 +236,51 @@ pub(crate) struct SessionMeta {
 }
 
 impl SessionMeta {
+    /// What an operator has seen of it (None, or this machine's own: seen).
+    pub fn seen_of(&self, who: Option<&str>) -> Option<TurnEnd> {
+        match who {
+            Some(who) => self.seen_by.get(who).cloned(),
+            None => self.seen.clone(),
+        }
+    }
+
+    pub fn set_seen(&mut self, who: Option<&str>, seen: Option<TurnEnd>) {
+        match who {
+            Some(who) => {
+                if let Some(seen) = seen {
+                    self.seen_by.insert(who.to_owned(), seen);
+                }
+            }
+            None => self.seen = seen,
+        }
+    }
+
+    /// A turn's end every operator has seen (it was carried on, or put away).
+    pub fn all_seen(&mut self) {
+        self.seen = self.ended.clone();
+        match &self.ended {
+            Some(ended) => self.seen_by.values_mut().for_each(|seen| seen.clone_from(ended)),
+            None => self.seen_by.clear(),
+        }
+    }
+
+    pub fn set_draft(&mut self, who: Option<&str>, draft: ChatDraft) {
+        match who {
+            Some(who) => {
+                self.drafts.insert(who.to_owned(), draft);
+            }
+            None => self.composer = Some(draft),
+        }
+    }
+
+    /// An operator's draft in its box.
+    pub fn draft_of(&self, who: Option<&str>) -> Option<&ChatDraft> {
+        match who {
+            Some(who) => self.drafts.get(who),
+            None => self.composer.as_ref(),
+        }
+    }
+
     /// A rotated Bot's conversation's own (what the Bot doesn't keep once it's carried on afresh).
     pub fn clear_thread(&mut self) {
         self.path = None;
@@ -281,8 +358,53 @@ pub(crate) struct StartOptions {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub(crate) struct StartedBy {
     pub id: String,
-    #[serde(default, deserialize_with = "or_default")]
+    #[serde(default)]
     pub verified: bool,
+    /// The operator it acted for then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operator: Option<String>,
+    /// The operator the chat it was acted for, and the most its tools might do (Origin's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acting: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub most: Option<crate::access::Level>,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub chat: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub ours: bool,
+    /// That chat: it may always write in itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
+
+impl StartedBy {
+    pub fn of(origin: &crate::server::Origin) -> Self {
+        Self {
+            id: origin.member.clone(),
+            verified: origin.verified,
+            operator: origin.operator.clone(),
+            acting: origin.acting.clone(),
+            most: origin.most,
+            chat: origin.chat,
+            ours: origin.ours,
+            session: origin.session.clone(),
+        }
+    }
+
+    /// As a connection of theirs would come now.
+    pub fn origin(&self) -> crate::server::Origin {
+        crate::server::Origin {
+            member: self.id.clone(),
+            verified: self.verified,
+            operator: self.operator.clone(),
+            acting: self.acting.clone(),
+            most: self.most,
+            chat: self.chat,
+            ours: self.ours,
+            session: self.session.clone(),
+            ..Default::default()
+        }
+    }
 }
 
 /// The task's run that started a chat, and what it's still to tell its Bot.
@@ -411,6 +533,29 @@ mod tests {
 
     fn empty(v: &Value) -> bool {
         v.as_object().is_some_and(|o| o.is_empty()) || v.as_array().is_some_and(|a| a.is_empty())
+    }
+
+    /// What each operator wrote and read is their own, and the machine's own operator's is where a host from before
+    /// operators looks for it.
+    #[test]
+    fn drafts_and_whats_read_are_each_operators() {
+        let draft = |text: &str| -> ChatDraft { serde_json::from_value(serde_json::json!({"rev": 1, "text": text})).unwrap() };
+        let text = |m: &SessionMeta, who| m.draft_of(who).map(|d| serde_json::json!(d)["text"].clone());
+        let mut meta = SessionMeta::default();
+        meta.set_draft(None, draft("mine"));
+        meta.set_draft(Some("sam"), draft("theirs"));
+        assert_eq!(text(&meta, None), Some("mine".into()));
+        assert_eq!(text(&meta, Some("sam")), Some("theirs".into()));
+        assert_eq!(text(&meta, Some("mina")), None);
+        assert_eq!(serde_json::json!(meta.composer)["text"], "mine");
+        // (a machine with no operator: its user's own)
+        assert_eq!(text(&meta, None), Some("mine".into()));
+
+        let end = |uuid: &str| -> TurnEnd { serde_json::from_value(serde_json::json!({"uuid": uuid, "size": 1})).unwrap() };
+        meta.ended = Some(end("one"));
+        meta.set_seen(Some("sam"), Some(end("one")));
+        assert!(meta.seen_of(None).is_none());
+        assert_eq!(meta.seen_of(Some("sam")), meta.ended);
     }
 
     /// Every chat file this machine's host has kept loads, and saved again says all it said (but fields no host

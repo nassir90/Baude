@@ -11,6 +11,7 @@ use baude_wire::types as wire;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::access::Level;
 use crate::{given, server::Server, wording::say};
 
 pub(crate) const TYPES: [&str; 10] = [
@@ -346,11 +347,9 @@ fn list_of(kind: &str) -> Option<&'static str> {
 }
 
 /// What one asking must be allowed to read what a variable of kind is of (⌘K's catalogue holds them back too).
-pub(crate) fn needs(kind: &str) -> Option<&'static str> {
+pub(crate) fn needs(kind: &str) -> Option<Level> {
     match kind {
-        "kube_context" | "pod" => Some("kube_read"),
-        "container" => Some("docker_read"),
-        "database" => Some("databases"),
+        "kube_context" | "pod" | "container" | "database" => Some(Level::HostRead),
         _ => None,
     }
 }

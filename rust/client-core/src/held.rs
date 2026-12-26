@@ -33,6 +33,7 @@ pub fn sender_of(w: &WireSender) -> Sender {
         task_name: w.task_name.clone(),
         run: w.run.clone(),
         over: w.over.as_ref().and_then(|o| serde_json::to_value(o).ok()).and_then(word),
+        operator: w.operator.clone().flatten(),
     }
 }
 

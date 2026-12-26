@@ -1,8 +1,7 @@
 //! Baude's protocol client and shared application and view state, for every frontend: the desktop ones
 //! natively, and the web one in WebAssembly.
 
-#[cfg(not(target_arch = "wasm32"))]
-pub mod access_rules;
+pub mod access;
 pub mod account_picker;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod app_list;
@@ -145,7 +144,9 @@ pub mod models;
 pub mod provider_picker;
 pub mod network;
 pub mod prefs;
+pub mod operators;
 pub mod outbox;
+pub mod presence;
 pub mod panes;
 pub mod queue;
 pub mod held;
@@ -154,6 +155,7 @@ pub mod reader;
 pub mod resend;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod unsent;
+pub mod usage;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod record_launch;
 pub mod resources;

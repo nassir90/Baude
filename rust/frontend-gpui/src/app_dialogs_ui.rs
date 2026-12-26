@@ -267,9 +267,39 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
     match got {
         None => groups.push(kit::dim(say("mesh_versions.none", &[]), look).into_any_element()),
         Some((newest, machines)) => {
-            update_all = machines.iter().any(mesh_versions::Machine::can_update);
-            for m in machines {
+            update_all = machines.iter().any(|m| m.mine && m.can_update());
+            let grouped = this.res_network().read(|app| mesh_versions::grouped(app, machines));
+            // (whose they are, said once anybody's an operator)
+            let told_apart = grouped.iter().any(|(person, _)| person.is_some());
+            let rows = grouped.into_iter().flat_map(|(person, machines)| {
+                let mut heading = told_apart.then_some(person);
+                machines.into_iter().map(move |m| (heading.take(), m))
+            });
+            for (heading, m) in rows {
+                if let Some(person) = heading {
+                    groups.push(match &person {
+                        Some(p) => kit::row().gap(px(8.)).child(crate::faces::person(p, 24.)).child(div().text_size(px(17.)).font_weight(gpui::FontWeight::BOLD).child(client_core::operators::named(p))).into_any_element(),
+                        None => div().text_size(px(17.)).font_weight(gpui::FontWeight::BOLD).child(say("operators.no_operator", &[])).into_any_element(),
+                    });
+                }
                 let mut suffix = kit::row().gap(px(6.));
+                // (what I may do on another's)
+                if let Some(level) = m.level.filter(|_| !m.mine) {
+                    suffix = suffix.child(
+                        div()
+                            .id(SharedString::from(format!("level-{}", m.id)))
+                            .text_color(look.dim)
+                            .child(level.named())
+                            .tooltip(move |window, cx| gpui_kit::tooltip::Tooltip::new(level.means()).build(window, cx)),
+                    );
+                }
+                if m.claimable {
+                    let id = m.id.clone();
+                    suffix = suffix.child(
+                        kit::text_button(SharedString::from(format!("claim-{id}")), say("operators.claim", &[]))
+                            .on_click(cx.listener(move |this, _, _, cx| crate::operators_ui::claim(this, id.clone(), cx))),
+                    );
+                }
                 if m.can_update() {
                     let m2 = m.clone();
                     suffix = suffix.child(
@@ -313,7 +343,7 @@ pub fn mesh_body<H: AppDialogsHost>(this: &mut H, look: Look, cx: &mut Context<H
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     if let Some((_, machines)) = this.res_network().read(mesh_versions::machines) {
-                        for m in machines.iter().filter(|m| m.can_update()) {
+                        for m in machines.iter().filter(|m| m.mine && m.can_update()) {
                             mesh_update(this, m, cx);
                         }
                     }

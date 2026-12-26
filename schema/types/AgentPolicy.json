@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "description": "What an agent may do on its own account, whoever's words it acts on: how its commands are contained, and what its mesh tools may do. Never more than the operator it works for may.",
+  "properties": {
+    "sandbox": {
+      "type": "string",
+      "enum": [
+        "none",
+        "workspace",
+        "read_only"
+      ],
+      "description": "none: its commands run as the host's user, which is host_write on this machine whatever level says; workspace: they write only in its folder and reach neither the host's socket nor its keys; read_only: they write nothing."
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "none",
+        "baude_read",
+        "host_read",
+        "baude_write",
+        "host_write"
+      ],
+      "description": "The most its mesh tools may do, here and on other hosts."
+    }
+  },
+  "required": [
+    "sandbox",
+    "level"
+  ],
+  "additionalProperties": false
+}

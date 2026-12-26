@@ -258,7 +258,7 @@ impl Keys {
             }
         };
         let (up, down, page_up, page_down) = (step(-1), step(1), step(-PAGE), step(PAGE));
-        let lit = self.lit;
+        let (lit, state) = (self.lit, self.state);
         list.capture_action(move |_: &MoveUp, _, cx| up(cx))
             .capture_action(move |_: &MoveDown, _, cx| down(cx))
             .capture_action(move |_: &MovePageUp, _, cx| page_up(cx))
@@ -267,6 +267,8 @@ impl Keys {
                 cx.stop_propagation();
                 if let Some(key) = &lit {
                     on_pick(key, enter.secondary, window, cx);
+                    // (still open, what's picked put first: it's gone to where it is now)
+                    state.update(cx, |s, _| s.reveal = true);
                 }
             })
     }

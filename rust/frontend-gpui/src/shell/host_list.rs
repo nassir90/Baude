@@ -22,12 +22,13 @@ impl Shell {
         frontend_gpui::host_list::opened(&self.host_search, placeholder, window, cx);
     }
 
-    /// A host list closed: what's typed goes back to the box, not to the search no longer shown.
+    /// A host list closed: what's typed goes back to the box (the window, where that isn't shown), not to the search no
+    /// longer there.
     pub(super) fn host_list_closed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let search = gpui::Focusable::focus_handle(self.host_search.read(cx), cx);
         if search.is_focused(window) {
-            let composer = gpui::Focusable::focus_handle(self.composer.read(cx), cx);
-            window.focus(&composer, cx);
+            let to = if self.box_shown() { gpui::Focusable::focus_handle(self.composer.read(cx), cx) } else { self.root_focus.clone() };
+            window.focus(&to, cx);
         }
     }
 

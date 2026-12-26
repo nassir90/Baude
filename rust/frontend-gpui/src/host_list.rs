@@ -184,6 +184,7 @@ impl RenderOnce for HostList {
         let items: Vec<_> = items.into_iter().filter(|(i, ..)| found(&i.name, &typed)).collect();
         // (nothing lit as it opens: those picked are shaded already)
         let keys = Keys::of(&id, Some(&search), typed, items.iter().map(|(i, ..)| (i.key.clone(), true)).collect(), Starts { quiet: true, ..Default::default() }, window, cx);
+        let (inside, round) = gpui_kit::inner_scroll::wheel(&keys.scroll);
         let mut rows = div().id(SharedString::from(format!("{id}-rows"))).flex().flex_col().gap(px(2.)).max_h(px(ROWS)).overflow_y_scroll().track_scroll(&keys.scroll);
         let (mut previous_on, mut at) = (false, 0);
         for (item, on, face) in items {
@@ -230,7 +231,8 @@ impl RenderOnce for HostList {
         let list = div().id(id).flex().flex_col().flex_shrink_0().gap(px(6.)).text_size(px(TEXT));
         keys.bind(list, move |key, more, window, cx| on_pick(key.to_owned(), several && more, window, cx))
             .child(crate::fields::search_field(Input::new(&search), cx))
-            .child(rows)
+            // (in the Groups filter's menu, which scrolls too: one or the other)
+            .child(div().relative().on_scroll(round).child(rows).child(div().absolute().inset_0().on_scroll(inside)))
     }
 }
 

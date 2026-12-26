@@ -1550,7 +1550,7 @@ fn press(server: &mut Server, conn: u64, p: &wire::InboxPress) -> Action<String>
         let said = if values.is_empty() {
             label
         } else {
-            format!("{label} {}", crate::text::json_str(&json!(values)))
+            format!("{label} {}", crate::text::json_str(&values))
         };
         run_log(server, &ask, wire::TaskLogLineKind::Answer, &said, Some(&values).filter(|v| !v.is_empty()));
     }

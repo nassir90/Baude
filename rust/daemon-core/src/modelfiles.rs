@@ -29,7 +29,7 @@ use crate::{
     given::{self, Lenient, Object},
     models::{hf_hub, hub_snapshot},
     server::Sender,
-    state::{expand, os_text, read_json, xdg},
+    state::{expand, os_text, read_kept, xdg},
 };
 
 /// Where in its folder Ollama keeps its own registry's manifests (<namespace>/<model>/<tag>): what it writes now, then
@@ -132,14 +132,14 @@ fn ollama_dirs() -> Vec<PathBuf> {
     {
         out.push(dir);
     }
-    let settings = read_json(&xdg("XDG_CONFIG_HOME", ".config").join("baude/settings.json"));
-    if let Some(dir) = settings
-        .as_ref()
-        .and_then(|s| s["ollama_models"].as_str())
-        .filter(|d| !d.is_empty())
-    {
-        out.push(dir.to_owned());
+    /// The one of the settings read here.
+    #[derive(Deserialize)]
+    struct Settings {
+        #[serde(default, deserialize_with = "given::text")]
+        ollama_models: Option<String>,
     }
+    let settings = read_kept::<given::Object<Settings>>(&xdg("XDG_CONFIG_HOME", ".config").join("baude/settings.json"));
+    out.extend(settings.and_then(|given::Object(s)| s.ollama_models));
     out.extend(
         [
             "~/.ollama/models",
@@ -357,6 +357,19 @@ fn json_body(status: u16, value: &impl Serialize) -> Served {
     (status, h, Body::Bytes(body))
 }
 
+/// What a request it can't serve is answered: Ollama's own registry's shape, and its API's.
+#[derive(Serialize)]
+struct Refused<'a> {
+    errors: [RefusedError<'a>; 1],
+    error: &'a str,
+}
+
+#[derive(Serialize)]
+struct RefusedError<'a> {
+    code: &'static str,
+    message: &'a str,
+}
+
 fn error_body(status: u16, text: &str) -> Served {
     let code = if status == 404 {
         "NOT_FOUND"
@@ -365,7 +378,7 @@ fn error_body(status: u16, text: &str) -> Served {
     };
     json_body(
         status,
-        &json!({"errors": [{"code": code, "message": text}], "error": text}),
+        &Refused { errors: [RefusedError { code, message: text }], error: text },
     )
 }
 
@@ -373,10 +386,8 @@ fn error_body(status: u16, text: &str) -> Served {
 fn named(d: &Path, ns: &str, model: &str, digest: &str) -> bool {
     let tags = MANIFESTS.iter().filter_map(|m| fs::read_dir(d.join(m).join(ns).join(model)).ok()).flatten();
     tags.filter_map(Result::ok).any(|tag| {
-        read_json(&tag.path()).is_some_and(|m| {
-            std::iter::once(m.get("config").cloned().unwrap_or(json!({})))
-                .chain(m["layers"].as_array().cloned().unwrap_or_default())
-                .any(|x| x["digest"] == digest)
+        read_kept::<Object<Manifest>>(&tag.path()).is_some_and(|Object(m)| {
+            std::iter::once(m.config).chain(m.layers.into_iter().map(|l| l.0)).any(|l| l.digest.as_deref() == Some(digest))
         })
     })
 }

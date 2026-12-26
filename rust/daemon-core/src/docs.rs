@@ -529,13 +529,7 @@ impl Review {
         } else {
             None
         };
-        let encoded = crate::text::json_str(&json!([
-            name,
-            text,
-            seen,
-            source,
-            self.moved_from.contains(name)
-        ]));
+        let encoded = crate::text::json_str(&(name, &text, &seen, &source, self.moved_from.contains(name)));
         let revision =
             hex::encode(ring::digest::digest(&ring::digest::SHA256, encoded.as_bytes()).as_ref());
         Ok(wire::BotDocsReply {

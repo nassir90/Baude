@@ -13,7 +13,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-use crate::phones::Free;
+use crate::{given, phones::Free};
 
 use crate::state::{os_text, own_dir, runtime_dir, uid};
 
@@ -58,6 +58,13 @@ fn say(e: &io::Error) -> String {
     }
 }
 
+/// An answer that's an error: what it says.
+#[derive(Deserialize)]
+struct Refused {
+    #[serde(default, deserialize_with = "given::truthy_as")]
+    error: Option<given::Said>,
+}
+
 /// A line of JSON to a process listening at path, its answer read (an object, its error said as one).
 pub(crate) fn line_call<A: DeserializeOwned>(
     path: &Path,
@@ -79,11 +86,9 @@ pub(crate) fn line_call<A: DeserializeOwned>(
     if !got.is_object() {
         return Err(Failed::Value(what.to_owned()));
     }
-    if crate::state::truthy(&got["error"]) {
-        return Err(Failed::Value(match &got["error"] {
-            Value::String(s) => s.clone(),
-            other => other.to_string(),
-        }));
+    let refused = Refused::deserialize(&got).map_err(|e| Failed::Value(e.to_string()))?;
+    if let Some(given::Said(why)) = refused.error {
+        return Err(Failed::Value(why));
     }
     A::deserialize(got).map_err(|e| Failed::Value(e.to_string()))
 }

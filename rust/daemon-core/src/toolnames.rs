@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use baude_toolnames::{SERVERS, TITLES, describe, key, server_title};
 
+use crate::given;
 
 /// What a host says of the tools' names: Baude's own servers and the ones its claude said it has.
 pub(crate) fn table<'a>(servers: impl Iterator<Item = &'a str>) -> wire::ToolNames {
@@ -210,23 +211,20 @@ fn step_status(s: &str) -> &'static str {
 /// agy's update_steps list ([{status, title}]) as TodoWrite's todos, or None for anything else.
 /// (a tool call's input: any JSON, each tool's own shape)
 fn steps_todos(steps: &Value) -> Option<Value> {
-    let steps = steps.as_array().filter(|s| !s.is_empty())?;
-    if !steps.iter().all(|s| s["title"].is_string()) {
-        return None;
+    #[derive(serde::Deserialize)]
+    struct Step {
+        title: String,
+        #[serde(default, deserialize_with = "given::string")]
+        status: Option<String>,
     }
-    Some(Value::Array(
-        steps
-            .iter()
-            .map(|s| {
-                let status = if crate::state::truthy(&s["status"]) {
-                    crate::text::str_of(&s["status"])
-                } else {
-                    String::new()
-                };
-                json!({"content": s["title"], "status": step_status(&status)})
-            })
-            .collect(),
-    ))
+    #[derive(serde::Serialize)]
+    struct Todo {
+        content: String,
+        status: &'static str,
+    }
+    let steps: Vec<given::Object<Step>> = given::read_as(steps).ok().filter(|s: &Vec<_>| !s.is_empty())?;
+    let todo = |given::Object(s): given::Object<Step>| Todo { content: s.title, status: step_status(s.status.as_deref().unwrap_or_default()) };
+    serde_json::to_value(steps.into_iter().map(todo).collect::<Vec<_>>()).ok()
 }
 
 /// An MCP tool Antigravity called (its arguments {ServerName, ToolName, Arguments}; its title "MCP Tool <name>"): named

@@ -15,9 +15,9 @@ use std::{
 
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::{
+    given,
     hostkube::kubeconfig::{KubeContext, kube_contexts},
     lookupgit::output,
     patterns::re,
@@ -627,6 +627,12 @@ fn made_clusters() -> HashMap<u16, (String, String)> {
         .collect::<Vec<_>>()
         .join("\t")
         + "\t{{json .HostConfig.PortBindings}}";
+    /// A port of a container's, bound here.
+    #[derive(serde::Deserialize)]
+    struct Binding {
+        #[serde(rename = "HostPort", default, deserialize_with = "given::string")]
+        host_port: Option<String>,
+    }
     if let Ok(ids) = docker(&["ps", "-aq"], 10) {
         let ids: Vec<&str> = ids.split_whitespace().collect();
         if !ids.is_empty() {
@@ -637,15 +643,15 @@ fn made_clusters() -> HashMap<u16, (String, String)> {
                 let Some((bindings, names)) = parts.split_last() else {
                     continue;
                 };
-                let Ok(bindings) = serde_json::from_str::<Value>(bindings) else {
+                let Ok(bindings) = serde_json::from_str::<HashMap<String, given::Each<Binding>>>(bindings) else {
                     continue;
                 };
                 for ((tool, _, port), name) in MADE_BY.iter().zip(names) {
                     if name.is_empty() {
                         continue;
                     }
-                    for b in bindings[*port].as_array().into_iter().flatten() {
-                        if let Some(p) = b["HostPort"].as_str().and_then(|p| p.parse::<u16>().ok())
+                    for b in bindings.get(*port).into_iter().flat_map(|b| b.iter()) {
+                        if let Some(p) = b.host_port.as_deref().and_then(|p| p.parse::<u16>().ok())
                         {
                             ports.insert(p, ((*tool).to_owned(), (*name).to_owned()));
                         }

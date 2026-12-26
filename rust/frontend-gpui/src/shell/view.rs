@@ -176,7 +176,7 @@ impl Shell {
             return;
         }
         let meta_here = self.voice.drawer && self.voice.drawer_frame.is_none();
-        let chat_here = self.aside.is_none() && !self.view.inbox_open && self.area.overlays.is_empty();
+        let chat_here = self.box_shown() && self.area.overlays.is_empty();
         // (Meta's box where its shell's open here; the chat's where it's drawn; else the window's root, always drawn,
         // its keys (Esc, ⌘/, ⌘K) reached again)
         let (to, which) = if let Some(focus) = self.lightbox_focus(window).filter(|_| self.area.overlays.is_empty()) {
@@ -203,7 +203,10 @@ impl Shell {
             return true;
         }
         if !self.area.overlays.is_empty() {
-            self.close_overlay(cx);
+            // (a list open in one first, then what it's in)
+            if !frontend_gpui::settings_ui::drop_closed(self, window, cx) {
+                self.close_overlay(cx);
+            }
             return true;
         }
         if frontend_gpui::signal_ui::dismiss_popover(self) {
@@ -216,7 +219,11 @@ impl Shell {
             self.escape_viewer(window, cx);
             return true;
         }
-        if self.menu.take().is_some() || std::mem::take(&mut self.voice.menu)
+        if self.menu.take().is_some() {
+            self.host_list_closed(window, cx);
+            return true;
+        }
+        if std::mem::take(&mut self.voice.menu)
             || self.at_list.take().is_some() || self.slash_list.take().is_some()
         {
             return true;
@@ -334,7 +341,7 @@ impl Render for Shell {
                 window.focus(&had, cx);
             } else if let Some(focus) = self.lightbox_focus(window) {
                 window.focus(focus, cx);
-            } else if !self.view.inbox_open && self.aside.is_none() {
+            } else if self.box_shown() {
                 self.composer.update(cx, |s, cx| s.focus(window, cx));
             }
         }

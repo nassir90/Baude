@@ -405,12 +405,15 @@ pub(crate) struct Fixed {
     pub info_dirty: Arc<crate::flag::Flag>,
     pub stopped: Arc<crate::flag::Flag>,
     pub claude_lookup: Arc<tokio::sync::Notify>,
+    pub deleting: Arc<crate::server::Deleting>,
     /// (its own state in it, kept apart from the lock's)
     pub ahead: Arc<crate::server::Ahead>,
     /// peek's, by chat: shared by every head that asks within PEEK_FRESH, one fetch at a time (sessions::peek_cached).
     pub peeked: Mutex<HashMap<String, crate::sessions::Peeked>>,
     /// The chats, as they were when the lock was last let go of.
     pub chats: crate::chats::Chats,
+    /// The Inbox's asks, as they were then or when a change to one was last told.
+    pub asks: Arc<crate::asks::Published>,
 }
 
 /// The host's runtime entered, on a thread that's in none (its own threads are in it already).
@@ -470,11 +473,14 @@ impl ServerLock {
             info_dirty: server.info_dirty.clone(),
             stopped: server.stopped.clone(),
             claude_lookup: server.setup.claude_lookup.clone(),
+            deleting: server.deleting.clone(),
             ahead: server.ahead.clone(),
             peeked: Mutex::default(),
             chats: Default::default(),
+            asks: server.inbox.asks.published.clone(),
         };
         fixed.chats.publish(&server.sessions);
+        server.inbox.asks.publish();
         Self { server: Mutex::new(server), runtime: Handle::try_current().ok(), fixed }
     }
 
@@ -527,6 +533,7 @@ impl Drop for Held<'_> {
     fn drop(&mut self) {
         // (while it's held: whoever holds it next publishes over this, never the other way round)
         self.chats.publish(&self.guard.sessions);
+        self.guard.inbox.asks.publish();
         let held = self.since.elapsed();
         // SAFETY: the guard is dropped once, here, and never used after.
         unsafe { ManuallyDrop::drop(&mut self.guard) };

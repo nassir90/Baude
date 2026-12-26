@@ -65,3 +65,122 @@ fn an_app_reads_what_a_chats_own_tools_do() {
     assert_ne!(deleted["op"], "error", "{deleted}");
     assert_eq!(app(json!({"op": "transcript", "session": CHATS[0]}))["op"], "error");
 }
+
+/// The same for what else is read: files, folders, Git, a Bot's docs, themes. (Each asked of a chat, a Bot, and one
+/// that isn't there.)
+#[test]
+fn an_app_reads_files_and_docs_as_a_chats_own_tools_do() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("run/host.sock");
+    let (state, work) = (home.path().join("state"), home.path().join("work"));
+    let sessions = state.join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    std::fs::create_dir_all(work.join("inner")).unwrap();
+    std::fs::write(work.join("tea.txt"), "Assam\n").unwrap();
+    std::fs::write(home.path().join("linked.txt"), "Oolong\n").unwrap();
+    std::fs::write(home.path().join("private.txt"), "no one's\n").unwrap();
+    let transcript = home.path().join("t.jsonl");
+    let linked = home.path().join("linked.txt");
+    let line = json!({"type": "assistant", "uuid": "1", "message": {"role": "assistant", "content": [{"type": "text", "text": format!("See [it]({})", linked.display())}]}});
+    std::fs::write(&transcript, format!("{line}\n")).unwrap();
+    let [bot, chat] = CHATS;
+    for (id, name) in [(bot, Some("Brewer")), (chat, None)] {
+        let mut meta = json!({"id": id, "cwd": work, "title": "Tea", "created": 1, "path": transcript});
+        if let Some(name) = name {
+            meta["bot"] = json!({"name": name});
+        }
+        std::fs::write(sessions.join(format!("{id}.json")), meta.to_string()).unwrap();
+    }
+    let _daemon = serve(home, &socket);
+    let mut app = open(&socket, json!({"op": "hello", "client": "baude", "here": true}));
+    let mut tools = open(&socket, json!({"op": "hello", "as": chat}));
+    let written = app(json!({"op": "bot_docs", "session": bot, "action": "write", "path": "Home.md", "text": "# Leaves"}));
+    assert_eq!(written["op"], "bot_docs", "{written}");
+    let file = |path: &Path| json!({"op": "read_file", "session": chat, "path": path});
+    let gone = "00000000-0000-4000-8000-000000000009";
+    let mut same = |asked: Value| {
+        let (to_app, to_tools) = (app(asked.clone()), tools(asked.clone()));
+        assert_eq!(to_app, to_tools, "{asked}");
+        to_app
+    };
+    // (a file in a chat's folder, one its transcript links, and neither)
+    assert_eq!(same(file(&work.join("tea.txt")))["data"], "QXNzYW0K");
+    assert_eq!(same(file(&linked))["data"], "T29sb25nCg==");
+    for refused in [linked.with_file_name("private.txt"), work.join("inner"), work.join("none"), "tea.txt".into()] {
+        let said = same(file(&refused));
+        assert!(said["error"].is_string() && said["data"].is_null(), "{said}");
+    }
+    for asked in [
+        json!({"op": "list_dir", "path": work}),
+        json!({"op": "git", "cwd": work, "session": chat, "what": "status"}),
+        json!({"op": "themes"}),
+        json!({"op": "bot_docs", "session": "shared", "action": "list"}),
+        json!({"op": "memory", "session": "shared"}),
+    ] {
+        same(asked);
+    }
+    for id in [bot, chat, gone] {
+        for asked in [
+            json!({"op": "memory", "session": id}),
+            json!({"op": "bot_docs", "session": id, "action": "list"}),
+            json!({"op": "bot_docs", "session": id, "action": "read", "path": "Home.md"}),
+            json!({"op": "bookmarks", "session": id}),
+            json!({"op": "senders", "session": id}),
+        ] {
+            let said = same(asked);
+            assert!(id != gone || said["op"] == "error", "{said}");
+        }
+    }
+    assert_eq!(same(json!({"op": "memory", "session": bot}))["text"], "# Leaves");
+    // (a Bot deleted: no request after it brings its docs' folder back)
+    let folders = || std::fs::read_dir(state.join("bots")).unwrap().filter(|entry| entry.as_ref().unwrap().path().is_dir()).count();
+    assert_eq!(folders(), 1);
+    assert_eq!(same(json!({"op": "bot_docs", "session": bot, "action": "list"}))["op"], "bot_docs");
+    assert_ne!(tools(json!({"op": "delete", "session": bot}))["op"], "error");
+    assert_eq!(app(json!({"op": "memory", "session": bot}))["op"], "error");
+    assert_eq!(folders(), 0);
+}
+
+/// The same for the Inbox: its list and an ask's picture, as they are once each change to an ask is answered.
+#[test]
+fn an_app_reads_the_inbox_as_a_chats_own_tools_do() {
+    let home = tempfile::tempdir().unwrap();
+    let socket = home.path().join("run/host.sock");
+    let sessions = home.path().join("state/sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let chat = CHATS[0];
+    let meta = json!({"id": chat, "cwd": home.path(), "title": "Tea", "created": 1});
+    std::fs::write(sessions.join(format!("{chat}.json")), meta.to_string()).unwrap();
+    let _daemon = serve(home, &socket);
+    let mut app = open(&socket, json!({"op": "hello", "client": "baude", "here": true}));
+    let mut tools = open(&socket, json!({"op": "hello", "as": chat}));
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+    let mut raised = |body: &str| {
+        let ask = json!({"op": "inbox_raise", "session": chat, "body": body, "buttons": [{"label": "OK"}],
+            "pictures": [{"name": "leaf.png", "data": png}]});
+        let said = tools(ask);
+        said["ask"].as_str().unwrap_or_else(|| panic!("{said}")).to_owned()
+    };
+    let (first, second) = (raised("Which tea?"), raised("How strong?"));
+    let mut same = |asked: Value| {
+        let (to_app, to_tools) = (app(asked.clone()), tools(asked.clone()));
+        assert_eq!(to_app, to_tools, "{asked}");
+        to_app
+    };
+    let listed = |said: &Value| said["asks"].as_array().unwrap().iter().map(|ask| ask["id"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+    assert_eq!(listed(&same(json!({"op": "inbox"}))), [first.clone(), second.clone()]);
+    let picture = |ask: &str, version: i64, name: &str| json!({"op": "inbox_picture", "ask": ask, "version": version, "name": name});
+    let shown = same(picture(&first, 1, "leaf.png"));
+    assert_eq!(shown["data"], png, "{shown}");
+    for none in [picture("none", 1, "leaf.png"), picture(&first, 2, "leaf.png"), picture(&first, 1, "none.png")] {
+        assert_eq!(same(none)["op"], "error");
+    }
+    let revised = tools(json!({"op": "inbox_revise", "ask": first, "body": "Which leaves?"}));
+    assert_ne!(revised["op"], "error", "{revised}");
+    let withdrawn = tools(json!({"op": "inbox_withdraw", "ask": second, "session": chat}));
+    assert_ne!(withdrawn["op"], "error", "{withdrawn}");
+    let now = app(json!({"op": "inbox"}));
+    assert_eq!(listed(&now), [first, second]);
+    assert_eq!(now["asks"][0]["versions"].as_array().unwrap().len(), 2, "{now}");
+    assert_eq!(now["asks"][1]["status"], "withdrawn", "{now}");
+}

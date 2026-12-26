@@ -23,12 +23,15 @@ use tokio::sync::{mpsc, watch};
 
 use crate::{
     outbox::Answerer,
-    server::{Host, Req, Server},
+    server::{Req, Server},
     state::{expand, home},
 };
 
 const KEEP: Duration = Duration::from_secs(constants::TERMINAL_KEEP_S as u64);
 const KEPT: usize = constants::TERMINAL_KEPT_BYTES as usize;
+/// How long a program has to end once its console's closed.
+#[cfg(not(unix))]
+const ENDS_WITHIN: Duration = Duration::from_secs(5);
 const REAP_EVERY: Duration = Duration::from_secs(60);
 
 /// A connection attached to a terminal: the req of its terminal request, which its answers carry, and where they go.
@@ -51,15 +54,16 @@ struct Terminal {
     status: Option<i32>,
     left: Instant,
     pid: i32,
-    master: Box<dyn MasterPty + Send>,
+    /// None once it's closed (Windows: as its program ends, or to end it), and for one that couldn't start.
+    master: Option<Box<dyn MasterPty + Send>>,
     /// What's typed, carried to the program asynchronously (never under a lock).
     input: Option<mpsc::UnboundedSender<Vec<u8>>>,
     /// Notifies the clear-screen filter when the terminal is resized.
     resized: Option<watch::Sender<(usize, usize)>>,
     _child: Option<Box<dyn portable_pty::Child + Send + Sync>>,
-    /// (Windows: no process group to hang up, so its killer)
+    /// Its program ended by force, one that a closed console doesn't end (a window of its own).
     #[cfg(not(unix))]
-    killer: Option<std::sync::Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>>,
+    killer: Option<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
 }
 
 impl Terminal {
@@ -80,14 +84,16 @@ impl Terminal {
         self.columns = columns;
         self.rows = rows;
         if self.status.is_none() {
-            let _ = self.master.resize(size(columns, rows));
+            if let Some(master) = &self.master {
+                let _ = master.resize(size(columns, rows));
+            }
             if let Some(tx) = &self.resized {
                 let _ = tx.send((rows.max(1) as usize, columns.max(1) as usize));
             }
         }
     }
 
-    fn hang_up(&self) {
+    fn hang_up(&mut self) {
         if self.status.is_none() {
             #[cfg(unix)]
             {
@@ -96,11 +102,14 @@ impl Terminal {
                     unsafe { libc::kill(self.pid, libc::SIGHUP) };
                 }
             }
+            // (no process group to hang up there: every program in a console ends as it's closed, which may wait for them)
             #[cfg(not(unix))]
-            if let Some(killer) = self.killer.as_ref()
-                && let Ok(mut k) = killer.lock()
-            {
-                let _ = k.kill();
+            if let (Some(master), Some(mut killer)) = (self.master.take(), self.killer.take()) {
+                std::thread::spawn(move || {
+                    drop(master);
+                    std::thread::sleep(ENDS_WITHIN);
+                    let _ = killer.kill();
+                });
             }
         }
     }
@@ -248,23 +257,6 @@ fn which(name: &str) -> Option<PathBuf> {
     which::which(name).ok()
 }
 
-/// A terminal request of one of this machine's own apps (whom every access rule lets), taken without the host's lock.
-/// Whether it was one.
-pub(crate) fn own(host: &Host, to: &Answerer, conn: u64, msg: &serde_json::Value) -> bool {
-    if !msg["op"].as_str().is_some_and(|op| op.starts_with("terminal")) {
-        return false;
-    }
-    let Ok(request) = baude_wire::Request::decode(msg) else { return false };
-    // (the host going: dispatch takes nothing more)
-    if !takes(&request) || host.fixed.stopped.is_set() {
-        return false;
-    }
-    if let Some(bad) = take(&host.fixed.terminals, &host.fixed.stopped, to, conn, &request) {
-        let _ = to.send(crate::server::failed(Some(request.req().cloned()), bad));
-    }
-    true
-}
-
 /// Is a request one of the terminals'?
 pub(crate) fn takes(request: &baude_wire::Request) -> bool {
     use baude_wire::Request;
@@ -391,15 +383,7 @@ fn started(
     columns: Option<i64>,
     rows: Option<i64>,
 ) -> Result<(Terminal, Option<Pump>), String> {
-    let mut argv = argv.unwrap_or_else(|| {
-        vec![
-            env::var("SHELL")
-                .ok()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| "/bin/sh".to_owned()),
-            "-l".to_owned(),
-        ]
-    });
+    let mut argv = argv.unwrap_or_else(baude_children::shell::login);
     if matches!(argv[0].as_str(), "kubectl" | "helm") {
         let tool = env::var(format!("BAUDE_{}", argv[0].to_uppercase()))
             .ok()
@@ -423,6 +407,8 @@ fn started(
         .map_err(|e| e.to_string())?;
     // (one that can't be run: its child says why and ends with 127)
     let missing = match which(&argv[0]) {
+        // (Windows has no such child: starting it says so below)
+        None if cfg!(windows) => None,
         Some(_) => None,
         None if argv[0].contains('/') && Path::new(&argv[0]).exists() => Some("Permission denied"),
         None => Some("No such file or directory"),
@@ -442,6 +428,8 @@ fn started(
     command.env("TERM", "xterm-256color");
     command.env("COLORTERM", "truecolor");
     command.env("TERM_PROGRAM", "Multiplex");
+    #[cfg(windows)]
+    baude_children::shell::hear_ctrl_c();
     let child = match pair.slave.spawn_command(command) {
         Ok(child) => child,
         Err(e) => {
@@ -451,13 +439,14 @@ fn started(
                 argv[0],
                 e.to_string().rsplit(": ").next().unwrap_or_default()
             );
-            return Ok((couldnt_start(argv, cwd, title, columns, rows, said, pair), None));
+            drop(pair);
+            return Ok((couldnt_start(argv, cwd, title, columns, rows, said), None));
         }
     };
     drop(pair.slave);
     let pid = child.process_id().unwrap_or(0) as i32;
     #[cfg(not(unix))]
-    let killer = Some(std::sync::Mutex::new(child.clone_killer()));
+    let killer = Some(child.clone_killer());
     // (Unix keeps the child and waits on its pid; Windows hands the child to the pump to wait on)
     #[cfg(unix)]
     let (kept_child, waited) = (Some(child), None);
@@ -491,7 +480,7 @@ fn started(
         status: None,
         left: Instant::now(),
         pid,
-        master: pair.master,
+        master: Some(pair.master),
         input: Some(input),
         resized: Some(resized_tx),
         _child: kept_child,
@@ -517,9 +506,7 @@ fn couldnt_start(
     columns: i64,
     rows: i64,
     said: String,
-    pair: portable_pty::PtyPair,
 ) -> Terminal {
-    drop(pair.slave);
     let tid = uuid::Uuid::new_v4().simple().to_string()[..12].to_owned();
     Terminal {
         id: tid,
@@ -533,7 +520,7 @@ fn couldnt_start(
         status: Some(127),
         left: Instant::now(),
         pid: 0,
-        master: pair.master,
+        master: None,
         input: None,
         resized: None,
         _child: None,
@@ -598,6 +585,17 @@ impl Pump {
                 }
             }
         });
+        // (Windows: what's read ends only once the console's closed, not with the program in it)
+        #[cfg(not(unix))]
+        let waited = waited.map(|mut child| {
+            let (terminals, tid) = (terminals.clone(), tid.clone());
+            tokio::task::spawn_blocking(move || {
+                let status = child.wait();
+                let console = terminals.open().get(&tid).and_then(|term| term.master.take());
+                drop(console);
+                status
+            })
+        });
         let mut clears = Clears::new(rows, columns);
         let mut sizing = true;
         loop {
@@ -655,19 +653,18 @@ impl Pump {
                 }
             }
         }
-        let code = tokio::task::spawn_blocking(move || {
-            #[cfg(not(unix))]
-            {
-                let _ = pid;
-                return waited
-                    .and_then(|mut c| c.wait().ok())
-                    .map_or(-1, |s| s.exit_code() as i32);
+        #[cfg(not(unix))]
+        let code = {
+            let _ = pid;
+            match waited {
+                Some(waited) => waited.await.ok().and_then(Result::ok).map_or(-1, |status| status.exit_code() as i32),
+                None => -1,
             }
-            #[cfg(unix)]
+        };
+        #[cfg(unix)]
+        let code = tokio::task::spawn_blocking(move || {
             let _ = waited;
-            #[cfg(unix)]
             let mut status = 0;
-            #[cfg(unix)]
             if pid > 0 && unsafe { libc::waitpid(pid, &mut status, 0) } == pid {
                 if libc::WIFEXITED(status) {
                     libc::WEXITSTATUS(status)

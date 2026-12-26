@@ -1,0 +1,7 @@
+{
+ "id": "832-terminals-on-windows",
+ "rows": [],
+ "feature": "A Bot's terminal tools and Multiplex's own terminals work on Windows (BaudeInternal#832)",
+ "check": "Given a Windows machine with no Multiplex running, when a Bot opens a terminal there, then Multiplex starts with a tab of PowerShell (pwsh where it's installed), and the Bot can list it, type in it, press keys, wait for what it draws, read it and close it. When a Bot opens another, or Multiplex is started again, then it's a tab in the window that's open. When a terminal's program ends, then the terminal says so with its exit status, its last words on the screen; closing a terminal ends its program and what that started; and with the last one closed Multiplex goes. A terminal opened on a Windows host from another machine (☰ → Terminal) starts that machine's PowerShell and ends with it too.",
+ "gpui": ".github/workflows/windows-check.yml (cargo test -p baude-daemon --test bots_terminals, with BAUDE_TEST_MULTIPLEX the built Multiplex); cargo test -p client-core --lib -- terminal::"
+}

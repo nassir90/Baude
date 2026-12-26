@@ -8,6 +8,7 @@ use std::path::Path;
 use baude_wire::{Outgoing, Request, types as wire};
 
 use crate::{
+    outbox::Answerer,
     server::{Host, Req, Sender, denied, failed},
     state::{expand, real, tag},
 };
@@ -184,7 +185,31 @@ pub(crate) fn handle(
         }
         _ => {}
     }
-    let (host, request) = (host.clone(), request.clone());
+    answer(host, tx.answerer(), member, request.clone(), req);
+    None
+}
+
+/// Is a request one of those answered here with nothing the host's lock is over?
+pub(crate) fn off_lock(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::ListDir(_)
+            | Request::Git(_)
+            | Request::SignalNames(_)
+            | Request::Kube(_)
+            | Request::Docker(_)
+            | Request::Databases(_)
+            | Request::McpServers(_)
+            | Request::McpCall(_)
+            | Request::EndpointAdd(_)
+            | Request::EndpointRemove(_)
+            | Request::ModelSetup(_)
+    )
+}
+
+/// One of those (off_lock), let: answered from a blocking thread. member: it came from another machine.
+pub(crate) fn answer(host: &Host, to: Answerer, member: bool, request: Request, req: Req) {
+    let host = host.clone();
     tokio::task::spawn_blocking(move || {
         let answered: Result<Outgoing, Failure> = match request {
             Request::ListDir(asked) => {
@@ -227,9 +252,8 @@ pub(crate) fn handle(
             }
             other => Err(Failure(format!("{} isn't one of these", other.op()))),
         };
-        crate::server::send_on(&tx, answered.unwrap_or_else(|Failure(said)| failed(req, said).into()));
+        let _ = to.send(answered.unwrap_or_else(|Failure(said)| failed(req, said).into()));
     });
-    None
 }
 
 #[cfg(test)]

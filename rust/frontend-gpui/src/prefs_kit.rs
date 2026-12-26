@@ -9,7 +9,7 @@ use gpui::{
     SharedString, Stateful, StatefulInteractiveElement, Styled, div, prelude::FluentBuilder, px,
     svg,
 };
-use gpui_kit::press::PicksOnRelease as _;
+use gpui_kit::{in_sight::stop, press::PicksOnRelease as _};
 use gpui_kit::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
@@ -190,6 +190,11 @@ pub fn action_row_el(
         .children(suffix)
 }
 
+/// A row pressed whole (Send Feedback, a group's): a stop of Tab's.
+pub fn row_button(row: Div, id: impl Into<ElementId>, look: Look) -> Stateful<Div> {
+    stop(row.id(id).cursor_pointer().rounded(px(CARD_RADIUS)), look.ring)
+}
+
 /// A row greyed (insensitive): drawn at half strength.
 pub fn greyed(el: Div, on: bool) -> Div {
     el.when(on, |e| e.opacity(0.5))
@@ -203,7 +208,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
         .rounded_full()
         .bg(if on && look.accent.l > 0.85 { look.accent_fg } else { gpui::white() })
         .shadow_sm();
-    div()
+    let track = div()
         .id(id)
         .flex_shrink_0()
         .w(px(48.))
@@ -219,7 +224,8 @@ pub fn switch(id: impl Into<ElementId>, on: bool, look: Look) -> Stateful<Div> {
         .flex_row()
         .when(on, |d| d.justify_end())
         .child(knob)
-        .cursor_pointer()
+        .cursor_pointer();
+    stop(track, look.fg)
 }
 
 /// A drop-down's face: its value, an arrow (a ComboRow's suffix).
@@ -240,7 +246,7 @@ pub fn drop_face_arrow(
     arrow: bool,
     look: Look,
 ) -> Stateful<Div> {
-    row()
+    let face = row()
         .id(id)
         .gap(px(6.))
         .px(px(8.))
@@ -252,7 +258,9 @@ pub fn drop_face_arrow(
         .child(value.into())
         .when(arrow, |r| {
             r.child(icon("adwaita/pan-down-symbolic.svg", 14.).text_color(look.fg))
-        })
+        });
+    // (nothing to choose, nothing to stop at)
+    stop(face, look.ring).tab_stop(arrow)
 }
 
 /// A drop-down's list (open under its face): each option, the picked one ticked; scrolled where it's a long one.
@@ -353,7 +361,7 @@ pub fn switcher_button(
     on: bool,
     look: Look,
 ) -> Stateful<Div> {
-    row()
+    let tab = row()
         .id(id)
         .gap(px(6.))
         .px(px(12.))
@@ -363,7 +371,8 @@ pub fn switcher_button(
         .when(on, |d| d.bg(look.fg.opacity(0.1)))
         .hover(|s| s.bg(look.fg.opacity(0.07)))
         .child(icon(icon_path, 16.).text_color(look.fg))
-        .child(div().font_weight(FontWeight::BOLD).child(label.into()))
+        .child(div().font_weight(FontWeight::BOLD).child(label.into()));
+    stop(tab, look.ring)
 }
 
 /// The same switcher along a narrow dialog's foot (Adw.ViewSwitcherBar): each page its icon over its name.
@@ -374,7 +383,7 @@ pub fn foot_switcher_button(
     on: bool,
     look: Look,
 ) -> Stateful<Div> {
-    column()
+    let tab = column()
         .id(id)
         .flex_1()
         .min_w_0()
@@ -387,7 +396,8 @@ pub fn foot_switcher_button(
         .when(on, |d| d.bg(look.fg.opacity(0.1)))
         .hover(|s| s.bg(look.fg.opacity(0.07)))
         .child(icon(icon_path, 16.).text_color(look.fg))
-        .child(div().max_w_full().truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).child(label.into()))
+        .child(div().max_w_full().truncate().text_size(px(11.)).font_weight(FontWeight::BOLD).child(label.into()));
+    stop(tab, look.ring)
 }
 
 /// How wide words are at a size and weight.
@@ -545,14 +555,60 @@ impl DrawnFocus {
         let lost = focused.is_none() || !root.contains_focused(window, cx);
         let was = std::mem::replace(&mut self.unseen, lost.then(|| focused.clone()));
         if !lost {
+            // (what has it may go in this very draw, a menu's search as it closes: looked at again once that's done)
+            let root = root.clone();
+            window.defer(cx, move |window, cx| {
+                if !root.contains_focused(window, cx) {
+                    window.refresh();
+                }
+            });
             return false;
         }
         if was.as_ref() != Some(&focused) {
-            window.refresh();
+            // (asked for as it's drawn, a refresh is nothing: once it's done)
+            window.defer(cx, |window, _| window.refresh());
             return false;
         }
         self.unseen = None;
         true
+    }
+}
+
+/// The keys kept to a dialog opened over another: Enter pressed again is its own, not what's under it.
+#[derive(Default)]
+pub struct TopDialog {
+    /// Which was on top at the last draw.
+    top: Option<&'static str>,
+    /// What it took them from.
+    had: Option<gpui::FocusHandle>,
+}
+
+impl TopDialog {
+    /// Asked once a draw while a dialog's open, top the one that takes them, drawn in dialog's focus: from what's drawn
+    /// under it (root the window's), given back as it closes. A box of its own focused as it opened keeps them: that
+    /// isn't drawn yet.
+    pub fn keep(&mut self, top: Option<&'static str>, root: &gpui::FocusHandle, dialog: &gpui::FocusHandle, window: &mut Window, cx: &mut App) {
+        if std::mem::replace(&mut self.top, top) != top {
+            if let Some(had) = self.had.take() {
+                window.focus(&had, cx);
+            }
+            // (the frame last drawn hasn't it: looked at again in the next)
+            return window.defer(cx, |window, _| window.refresh());
+        }
+        if top.is_some() && root.contains_focused(window, cx) && !dialog.contains_focused(window, cx) {
+            self.had = window.focused(cx);
+            window.focus(dialog, cx);
+        }
+    }
+}
+
+/// The next of a drop-down's count for ↑ or ↓ with its face focused, at the one it's on (none: another key, or at its
+/// end).
+pub fn arrows(key: &str, at: usize, count: usize) -> Option<usize> {
+    match key {
+        "down" => Some(at + 1).filter(|at| *at < count),
+        "up" => at.checked_sub(1),
+        _ => None,
     }
 }
 
@@ -670,4 +726,45 @@ pub fn meter(fraction: f64, text: impl Into<SharedString>, look: Look) -> Div {
                 .text_color(if frac > 0.12 { look.accent_fg } else { look.fg })
                 .child(text),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Context, FocusHandle, IntoElement, Render, TestAppContext};
+
+    /// A window with a menu's search open over it, which goes with nothing else redrawn.
+    struct Holder {
+        root: FocusHandle,
+        search: Option<FocusHandle>,
+        drawn: DrawnFocus,
+    }
+
+    impl Render for Holder {
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if self.drawn.lost(&self.root, window, cx) {
+                window.focus(&self.root, cx);
+            }
+            div().size_full().track_focus(&self.root).children(self.search.as_ref().map(|s| div().track_focus(s)))
+        }
+    }
+
+    /// Given a menu's search with the keys, when the menu closes and nothing more happens, then the window has them again.
+    #[gpui::test]
+    fn what_closes_with_the_keys_gives_them_back(cx: &mut TestAppContext) {
+        let (holder, cx) = cx.add_window_view(|window, cx| {
+            let search = cx.focus_handle();
+            window.focus(&search, cx);
+            Holder { root: cx.focus_handle(), search: Some(search), drawn: DrawnFocus::default() }
+        });
+        cx.run_until_parked();
+        let (root, search) = holder.read_with(cx, |h, _| (h.root.clone(), h.search.clone().unwrap()));
+        assert!(cx.update(|window, _| search.is_focused(window)));
+        holder.update(cx, |h, cx| {
+            h.search = None;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|window, _| root.is_focused(window)));
+    }
 }

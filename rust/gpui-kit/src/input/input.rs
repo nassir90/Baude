@@ -419,6 +419,7 @@ impl RenderOnce for Input {
                 }
             })
             .children(prefix)
+            .when(focused, |this| this.child(crate::in_sight::here()))
             .when(state.mode.is_multi_line(), |mut this| {
                 let paddings = this.style().padding.clone();
                 // (the placeholder's one line, not wrapped round the controls: it ends where they start)

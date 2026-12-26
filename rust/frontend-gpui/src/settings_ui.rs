@@ -38,10 +38,8 @@ pub trait SettingsHost: Sized + 'static {
     fn meta_offered(&self) -> Vec<client_core::meta_settings::MetaModel>;
     /// The model palette's search (typed into as it opens).
     fn model_search(&self) -> &gpui::Entity<gpui_kit::input::InputState>;
-    /// What has the keys once Model's list closes (None: the window sees to it).
-    fn settings_focus(&self) -> Option<gpui::FocusHandle> {
-        None
-    }
+    /// What had the keys as a list with a search in it opened: given them back as that closes.
+    fn settings_had(&mut self) -> &mut Option<gpui::FocusHandle>;
     /// The theme package the window draws with: its options' rows under Theme (None: no rows).
     fn theme_package(&self) -> Option<&baude_theme::Theme> {
         None
@@ -62,7 +60,7 @@ pub fn switch_row<H: SettingsHost>(
     look: Look,
     cx: &mut Context<H>,
 ) -> AnyElement {
-    let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).when(enabled, |s| {
+    let sw = kit::switch(SharedString::from(format!("sw-{id}")), on, look).tab_stop(enabled).when(enabled, |s| {
         s.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
             this.save_settings(|s| key.set(s, !on));
             cx.notify();
@@ -141,11 +139,29 @@ pub fn drop_row_by<H: SettingsHost>(
     .children(gpui_kit::scene::named(format!("drop-{id}")))
     .opens_on_press(open, cx.listener({
         let id = id.clone();
-        move |this, _, _, cx| {
-        let open = this.settings_drop().as_deref() == Some(id.as_ref());
-        *this.settings_drop() = if open { None } else { Some(id.to_string()) };
-        cx.notify();
-    }}));
+        move |this, _, window, cx| {
+            drop_pressed(this, &id, window, cx);
+        }
+    }));
+    // (↑ and ↓ pick the one before or after, its list open or not, as Windows' and KDE's do)
+    let (at, values) = (options.iter().position(|o| o.2).unwrap_or(0), options.iter().map(|o| o.3.clone()).collect::<Vec<_>>());
+    let (step, themed) = (save.clone(), id == "theme");
+    let face = face.when(choice, |face| {
+        face.on_key_down(cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+            let key = ev.keystroke.key.as_str();
+            if let Some(to) = kit::arrows(key, at, values.len()) {
+                let (step, value) = (step.clone(), values[to].clone());
+                this.save_settings(move |s| step(s, value));
+                if themed {
+                    crate::theme::preview(None, None, cx);
+                }
+            } else if !matches!(key, "up" | "down") {
+                return;
+            }
+            cx.stop_propagation();
+            cx.notify();
+        }))
+    });
     let list = open.then(|| {
         let rows: Vec<AnyElement> = options
             .into_iter()
@@ -243,13 +259,28 @@ fn spin_row<H: SettingsHost>(
     .into_any_element()
 }
 
-/// Model's list put away, the keys back to the window: its search isn't drawn to have them.
-fn model_list_closed<H: SettingsHost>(host: &mut H, window: &mut gpui::Window, cx: &mut Context<H>) {
-    *host.settings_drop() = None;
-    if let Some(focus) = host.settings_focus() {
-        window.focus(&focus, cx);
+/// A drop-down's face pressed: its list put away if it's open (false), else opened, any other's put away first.
+pub fn drop_pressed<H: SettingsHost>(host: &mut H, id: &str, window: &mut gpui::Window, cx: &mut Context<H>) -> bool {
+    let open = host.settings_drop().as_deref() != Some(id);
+    drop_closed(host, window, cx);
+    if open {
+        *host.settings_had() = None;
+        *host.settings_drop() = Some(id.to_owned());
+        cx.notify();
+    }
+    open
+}
+
+/// The list open in Settings put away, the keys back to what had them if its search took them (false: none's open).
+pub fn drop_closed<H: SettingsHost>(host: &mut H, window: &mut gpui::Window, cx: &mut Context<H>) -> bool {
+    if host.settings_drop().take().is_none() {
+        return false;
+    }
+    if let Some(had) = host.settings_had().take() {
+        window.focus(&had, cx);
     }
     cx.notify();
+    true
 }
 
 /// Settings → Meta (Baude's and Record's): Model (the model palette), Provider, Effort, Run
@@ -273,18 +304,27 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
         look,
     )
     .opens_on_press(open, cx.listener(|this, _, window, cx| {
-        *this.settings_drop() = if this.settings_drop().as_deref() == Some("meta-model") {
-            None
-        } else {
-            // (the header's palette: its search emptied and typed into at once)
-            this.model_search().clone().update(cx, |input, cx| {
-                input.set_value("", window, cx);
-                input.focus(window, cx);
-            });
-            Some("meta-model".to_owned())
-        };
-        cx.notify();
-    }));
+        if !drop_pressed(this, "meta-model", window, cx) {
+            return;
+        }
+        *this.settings_had() = window.focused(cx);
+        // (the header's palette: its search emptied and typed into at once)
+        this.model_search().clone().update(cx, |input, cx| {
+            input.set_value("", window, cx);
+            input.focus(window, cx);
+        });
+    }))
+    .on_key_down({
+        // (↑ and ↓ as another drop-down's: drop_row_by)
+        let (at, values) = (listed.iter().position(|m| Some(&m.value) == picked.as_ref().map(|p| &p.value)), listed.iter().map(|m| m.value.clone()).collect::<Vec<_>>());
+        cx.listener(move |this, ev: &gpui::KeyDownEvent, _, cx| {
+            let Some(to) = at.and_then(|at| kit::arrows(&ev.keystroke.key, at, values.len())) else { return };
+            let value = values[to].clone();
+            this.save_settings(|s| s.meta_model = Some(value));
+            cx.stop_propagation();
+            cx.notify();
+        })
+    });
     let list = open.then(|| {
         let entries: Vec<model_palette::Entry> = listed
             .iter()
@@ -297,14 +337,14 @@ pub fn meta_group<H: SettingsHost>(host: &mut H, look: Look, cx: &mut Context<H>
             .collect();
         let ink = model_palette::Ink { fg: look.fg, dim: look.dim };
         let pick: model_palette::Pick<H> = std::rc::Rc::new(|this: &mut H, value, window, cx| {
-            model_list_closed(this, window, cx);
+            drop_closed(this, window, cx);
             this.save_settings(|s| s.meta_model = Some(value));
             cx.notify();
         });
         let body = model_palette::palette(host.model_search(), "meta", &entries, picked.as_ref().map(|p| p.value.as_str()), ink, pick, cx).on_close({
             let host = cx.entity().downgrade();
             move |window, cx| {
-                let _ = host.update(cx, |this, cx| model_list_closed(this, window, cx));
+                let _ = host.update(cx, |this, cx| drop_closed(this, window, cx));
             }
         });
         deferred(anchored().snap_to_window_with_margin(px(8.)).child(kit::drop_panel(vec![body.into_any_element()], look, 300.)))

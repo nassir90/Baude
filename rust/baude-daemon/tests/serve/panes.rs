@@ -37,20 +37,24 @@ impl App {
 
     /// The next message with op.
     fn next(&mut self, op: &str) -> Value {
+        let end = std::time::Instant::now() + Duration::from_secs(30);
         loop {
+            assert!(std::time::Instant::now() < end, "no {op}");
             let mut line = String::new();
             assert!(self.from.read_line(&mut line).unwrap() > 0, "the host's gone, waiting for {op}");
             let said: Value = serde_json::from_str(&line).unwrap();
             if said["op"] == op {
                 return said;
             }
+            assert_ne!(said["op"], "error", "waiting for {op}: {said}");
         }
     }
 }
 
 fn host() -> (Daemon, std::path::PathBuf, std::path::PathBuf) {
     let home = tempfile::tempdir().unwrap();
-    let at = home.path().canonicalize().unwrap();
+    // (as the host is given it: a profile's socket is named after its folder's path)
+    let at = home.path().to_owned();
     let socket = home.path().join("run/host.sock");
     let sessions = at.join("state/sessions");
     std::fs::create_dir_all(&sessions).unwrap();
@@ -78,7 +82,7 @@ fn a_bots_browser_on_a_phone_is_asked_there() {
     other.next("hello");
     phone.say(json!({"op": "emission_answer", "id": second["id"], "result": {"tabs": "second"}}));
     phone.say(json!({"op": "emission_answer", "id": first["id"], "result": {"tabs": "first"}}));
-    let mut answers = [tools.next("emission_reply"), tools.next("emission_reply")];
+    let mut answers = [tools.next("emission"), tools.next("emission")];
     answers.sort_by_key(|said| said["req"].as_i64());
     assert_eq!(answers.map(|said| said["result"]["tabs"].clone()), [json!("first"), json!("second")]);
     // (another phone shows it: the first's told, and what was asked of it fails)
@@ -99,8 +103,7 @@ fn a_pane_is_shown_a_bots_browser_and_says_it_has_each_frame() {
     let (_daemon, socket, home) = host();
     // (a stand-in for its Emission: it answers info, then a watch with a frame for each one the pane says it has)
     let key = baude_pipe::profile_key(&home.join("data/baude/emission"), PROFILE);
-    let path = baude_pipe::profile_socket(&home.join("run"), &key).unwrap();
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let path = baude_pipe::profile_socket(&home.join("run").canonicalize().unwrap(), &key).unwrap();
     let browser = UnixListener::bind(&path).unwrap();
     let (over, watch_over) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -125,15 +128,20 @@ fn a_pane_is_shown_a_bots_browser_and_says_it_has_each_frame() {
     let mut pane = App::new(&socket);
     pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 1}));
     pane.next("emission_watching");
-    // (a second on the same connection: refused)
-    pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 2}));
-    assert_eq!(pane.next("error")["req"], 2);
     for frame in 1..=20 {
         let shown = pane.next("emission_frame");
         assert_eq!(shown["frame"], frame, "{shown}");
+        if frame == 1 {
+            // (a second watch on the same connection: refused, the first going on)
+            pane.say(json!({"op": "emission_watch", "bot": {"id": BOT}, "req": 2}));
+            assert_eq!(pane.next("error")["req"], 2);
+        }
         pane.say(json!({"op": "emission_watch_say", "line": {"ack": frame}}));
     }
     drop(pane);
     // (its pane gone: the browser's told, as its line closes)
-    assert!(watch_over.recv_timeout(Duration::from_secs(20)).unwrap() >= 20);
+    let shown = watch_over.recv_timeout(Duration::from_secs(20));
+    // (a long folder's socket is in /tmp, not in it)
+    std::fs::remove_file(&path).unwrap();
+    assert!(shown.unwrap() >= 20);
 }

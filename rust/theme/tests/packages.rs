@@ -26,7 +26,7 @@ fn resolver_preserves_aliases_and_gtk_css() {
         assert!(theme.gtk_stylesheet(mode).ends_with(css));
     }
     assert_eq!(
-        theme.gpui_theme_set()["themes"][1]["colors"]["list.background"],
+        theme.gpui_theme_set().themes[1].colors["list.background"],
         "#445566"
     );
     assert_eq!(Color::from_skin("#80332211").unwrap().css(), "#33221180");
@@ -56,9 +56,9 @@ fn a_theme_with_one_ground_is_drawn_in_its_mode() {
 #[test]
 fn an_off_switch_is_seen_on_its_ground() {
     let theme = Theme::from_files("Default", None, None).unwrap();
-    for half in theme.gpui_theme_set()["themes"].as_array().unwrap() {
-        let track = &half["colors"]["switch.background"];
-        assert!(track.is_string() && track != &half["colors"]["background"], "{track}");
+    for half in theme.gpui_theme_set().themes {
+        let track = &half.colors["switch.background"];
+        assert!(track != &half.colors["background"], "{track}");
     }
 }
 
@@ -122,7 +122,7 @@ fn format_three_preserves_scaled_and_selected_skin_images() {
     assert_eq!(selected.art, b"selected");
     assert_eq!(selected.middle2x, Some(b"middle".as_slice()));
     assert_eq!(selected.ink.unwrap().css(), "#33221180");
-    assert_eq!(theme.gpui_theme_set()["themes"][0]["radius"], 2);
+    assert_eq!(theme.gpui_theme_set().themes[0].radius, Some(2));
 }
 
 fn check_package(path: &Path) {
@@ -285,4 +285,48 @@ fn look_reads_the_layout_skin_keys() {
     assert_eq!(load(r#"{"status":"quiet"}"#).status.as_deref(), Some("quiet"));
     let plain = load(r#"{"status":"hidden","gutters":true,"sidebar":{"height":"half"}}"#);
     assert!(!plain.gutterless && !plain.sidebar_full && !plain.search_row && plain.status.is_none());
+}
+
+/// A skin somebody wrote with mistakes in it: each is as if it weren't given, and the rest is drawn.
+#[test]
+fn a_skins_mistakes_are_left_out_one_at_a_time() {
+    use std::io::Write;
+    use zip::{ZipWriter, write::SimpleFileOptions};
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut zip = ZipWriter::new(file.reopen().unwrap());
+    for (name, data) in [
+        ("manifest.json", r#"{"name":"Odd", "format":1, "skin":"skin.json"}"#),
+        ("skin/box.png", "box"),
+        (
+            "skin.json",
+            r##"{"header":{"ink":5,"shadow":"#000000","height":"tall"},"gold":["#ffd36b"],"glass":"yes",
+            "foil":{"from":"red-ish","to":"#5e0b11"},"blob":{"fill":["#010203",4],"tints":["#040506",null,"x"]},
+            "shelf":{"presents":["skin/box.png",7],"faces":[{"plate":[[0,1]]},
+                {"plate":[[0,0],[1,0],[1,1],[0,1]],"out":"far"}]},
+            "surfaces":{"inbox":"foil","search":2},"cards":["note"],"sidebar":"full","gutters":"no",
+            "shapes":{"control":"round","card":-2,"composer":3},"welcome":true,"buttons":{"primary":"red"}}"##,
+        ),
+    ] {
+        zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        zip.write_all(data.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
+    let theme = Theme::load(file.path(), 60).unwrap();
+    let look = theme.look();
+    assert_eq!((look.header_ink, look.header_shadow), (None, Some(Color([0, 0, 0, 255]))));
+    assert_eq!(theme.artwork().unwrap().skin.as_ref().unwrap().header_height(), None);
+    assert!(look.gold.is_none() && look.glass.is_some_and(|glass| glass.radius == 14.));
+    assert_eq!(look.foil.map(|foil| (foil.from.css(), foil.to.css())), Some(("#a3141c".into(), "#5e0b11".into())));
+    let blob = look.blob.as_ref().unwrap();
+    assert_eq!((blob.fill[0].css(), blob.tints.len()), ("#010203".into(), 1));
+    let shelf = look.shelf.as_ref().unwrap();
+    assert_eq!((shelf.presents.len(), shelf.faces[0].is_some()), (1, false));
+    assert_eq!(shelf.faces[1].unwrap().out, [0., 0.]);
+    assert!(look.dressed() && look.surfaces.len() == 1 && look.cards.is_empty());
+    assert!(!look.sidebar_full && !look.gutterless && !look.greets);
+    assert_eq!(look.shapes.iter().collect::<Vec<_>>(), [(&"composer".to_owned(), &3.)]);
+    let half = &theme.gpui_theme_set().themes[0];
+    assert_eq!((half.radius, half.radius_lg), (None, None));
+    assert!(!half.colors.contains_key("primary.hover.background"));
 }

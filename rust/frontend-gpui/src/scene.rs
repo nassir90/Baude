@@ -92,23 +92,13 @@ pub fn dress(theme: &baude_theme::Theme, path: Option<&std::path::Path>, cx: &mu
     {
         eprintln!("baude: the theme's fonts: {error}");
     }
-    let ink = artwork
-        .skin
-        .as_ref()
-        .and_then(|s| s.properties.get("header"))
-        .and_then(|h| h.get("ink"))
-        .and_then(|i| i.as_str())
-        .and_then(baude_theme::Color::from_skin)
-        .map(|c| {
-            let [r, g, b, a] = c.0;
-            gpui::Hsla::from(gpui::Rgba { r: f32::from(r) / 255., g: f32::from(g) / 255., b: f32::from(b) / 255., a: f32::from(a) / 255. })
-        });
+    let look = theme.look();
     let scene = artwork.scene_for_window().and(path).map(std::path::Path::to_path_buf);
     Dress {
         title_font: scene.as_ref().and(artwork.font("title")).and_then(|f| f.families.first().cloned()).map(Into::into),
-        header_ink: scene.as_ref().and(ink),
-        header_shadow: scene.as_ref().and(theme.look().header_shadow).map(crate::skin::hsla),
-        glass: scene.as_ref().and(theme.look().glass),
+        header_ink: scene.as_ref().and(look.header_ink).map(crate::skin::hsla),
+        header_shadow: scene.as_ref().and(look.header_shadow).map(crate::skin::hsla),
+        glass: scene.as_ref().and(look.glass),
         address: crate::art::address(theme),
         tabs: crate::art::tabs(theme),
         scene,

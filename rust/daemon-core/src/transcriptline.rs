@@ -12,6 +12,8 @@ use crate::given::{self, Object};
 pub(crate) struct Line {
     #[serde(rename = "type", deserialize_with = "given::string")]
     pub kind: Option<String>,
+    #[serde(deserialize_with = "given::string")]
+    pub uuid: Option<String>,
     #[serde(deserialize_with = "given::object")]
     pub message: Message,
     #[serde(deserialize_with = "given::string")]
@@ -46,6 +48,8 @@ pub(crate) struct Line {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub(crate) struct Message {
+    #[serde(deserialize_with = "given::text")]
+    pub id: Option<String>,
     pub content: Content,
 }
 
@@ -121,7 +125,12 @@ impl Line {
 
     /// Whether it's a user's in the chat itself, not a subagent's or one Claude Code wrote.
     pub(crate) fn users(&self) -> bool {
-        self.is("user") && !(self.meta || self.companion || self.sidechain || self.compact_summary)
+        self.is("user") && !(self.sidechain || self.claudes_own())
+    }
+
+    /// Whether Claude Code wrote it itself, not its model or a person.
+    pub(crate) fn claudes_own(&self) -> bool {
+        self.meta || self.companion || self.compact_summary
     }
 }
 

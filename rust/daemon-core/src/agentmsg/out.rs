@@ -82,6 +82,9 @@ pub(crate) enum Out {
         // (the user's message in Claude Code's own stream-json, any JSON, as a head sent it)
         message: Value,
     },
+    /// Something the host did for the chat, said in it.
+    #[serde(rename = "_note")]
+    Note { text: String },
     /// Background tasks gone with the agent that ran them.
     #[serde(rename = "_tasks_ended")]
     TasksEnded { task_ids: Vec<String> },

@@ -12,9 +12,10 @@ use std::{
     time::Duration,
 };
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::{
+    agentmsg::out::Out,
     lookup::tilde,
     procs,
     state::{expand, real},
@@ -261,8 +262,7 @@ pub(crate) fn restore(path: &str, transcript: Option<&Path>) -> Result<Option<St
 }
 
 /// The note a session's watchers get when its worktree was made again.
-/// (Claude Code's stream-json: a note as the chat's agent would say it, passed on unread)
-pub(crate) fn note(path: &str, branch: &str) -> Value {
+pub(crate) fn note(path: &str, branch: &str) -> Out {
     let name = split(&realpath(path)).map_or_else(
         || {
             PathBuf::from(path)
@@ -273,7 +273,7 @@ pub(crate) fn note(path: &str, branch: &str) -> Value {
         },
         |(_, n)| n,
     );
-    json!({"type": "_note", "text": format!("Worktree {name} was removed: made again from its branch {branch}")})
+    Out::Note { text: format!("Worktree {name} was removed: made again from its branch {branch}") }
 }
 
 /// The error a request whose chat's folder is gone is answered with: what to do, said as it is, and why and where.

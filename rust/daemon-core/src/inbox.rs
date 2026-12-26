@@ -24,10 +24,12 @@ use serde_json::{Map, Value, json};
 use tokio::sync::Notify;
 
 use crate::{
+    asks::{Asks, ById, Published},
     agentmsg::{input::{ToAgent, Wanted}, out::{Decision, Out, RpcId}},
     agent_access::{self, Writer},
     forms,
     given::{self, Scalar},
+    outbox::Answerer,
     pictures::{self, Copied},
     server::{Host, Server, denied},
     state::{now, number, truthy},
@@ -49,8 +51,6 @@ const TAKEN_MOST: usize = 64;
 const WAIT_MAX_S: f64 = 600.0;
 const DONE_KEEP_S: f64 = 7.0 * 86400.0;
 const DISMISSED_S: f64 = 2.0 * 86400.0;
-
-type Asks = BTreeMap<String, KeptAsk>;
 
 fn is_false(b: &bool) -> bool {
     !*b
@@ -341,7 +341,7 @@ impl KeptAsk {
 #[derive(Default)]
 pub(crate) struct Inbox {
     folder: PathBuf,
-    asks: Asks,
+    pub asks: Asks,
     /// Pending answers by destination, so listing one chat never scans the whole Inbox.
     pending: BTreeMap<String, Vec<String>>,
     /// Pictures just kept and not yet in an ask: sha -> when, so save() leaves them.
@@ -645,7 +645,7 @@ impl Inbox {
             asks: Vec<KeptAsk>,
         }
         let folder = dir.join("inbox");
-        let mut asks = Asks::new();
+        let mut asks = Asks::default();
         let kept: Kept = fs::read(folder.join("asks.json"))
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
@@ -729,8 +729,10 @@ impl Inbox {
 
     fn save(&mut self) {
         self.index_pending();
+        // (before the pictures no ask has any more go)
+        self.asks.publish();
         let path = self.folder.join("asks.json");
-        let all: Vec<&KeptAsk> = self.asks.values().collect();
+        let all: Vec<&KeptAsk> = self.asks.values().map(|a| &**a).collect();
         let _ = crate::state::write_json_indented(&path, &json!({"asks": all}));
         self.fresh.retain(|_, t| t.elapsed() < FRESH);
         let mut used: std::collections::BTreeSet<String> = self.fresh.keys().cloned().collect();
@@ -853,8 +855,13 @@ impl Inbox {
         })
     }
 
+    /// The ids of the asks that are so: found before any's written to, as one written to is copied.
+    fn which(&self, so: impl Fn(&KeptAsk) -> bool) -> Vec<String> {
+        self.asks.iter().filter(|(_, a)| so(a)).map(|(aid, _)| aid.clone()).collect()
+    }
+
     fn get(&self, aid: &str) -> Option<&KeptAsk> {
-        self.asks.get(aid)
+        self.asks.get(aid).map(|a| &**a)
     }
 }
 
@@ -911,6 +918,7 @@ fn tell(server: &Server, aid: &str, removed: bool) {
 fn tell_ask(server: &Server, ask: &KeptAsk, removed: bool) {
     server.inbox.changed.notify_waiters();
     let session = server.sessions.get(&ask.session);
+    let _telling = server.inbox.asks.telling();
     for (&conn, c) in &server.connections {
         if !c.subscribed || !server.allowed(conn, "manage_read", session) {
             continue;
@@ -924,21 +932,36 @@ fn tell_ask(server: &Server, ask: &KeptAsk, removed: bool) {
 }
 
 fn listing(server: &Server, conn: u64) -> Vec<wire::InboxAsk> {
-    let mut asks: Vec<&KeptAsk> = server
-        .inbox
-        .asks
+    listed(&server.inbox.asks, |a| {
+        let session = server.sessions.get(&a.session);
+        server
+            .allowed(conn, "manage_read", session)
+            .then(|| a.shown(server.allowed(conn, "manage_write", session)))
+    })
+}
+
+/// The asks the Inbox lists, oldest first, as shown has each (None: one that who asks may not see).
+fn listed(asks: &ById, shown: impl Fn(&KeptAsk) -> Option<wire::InboxAsk>) -> Vec<wire::InboxAsk> {
+    let mut asks: Vec<&KeptAsk> = asks
         .values()
+        .map(|a| &**a)
         .filter(|a| matches!(a.status, Status::Waiting | Status::Stopped) || a.dismissed())
         .collect();
     asks.sort_by(|a, b| a.at.total_cmp(&b.at));
-    asks.into_iter()
-        .filter_map(|a| {
-            let session = server.sessions.get(&a.session);
-            server
-                .allowed(conn, "manage_read", session)
-                .then(|| a.shown(server.allowed(conn, "manage_write", session)))
-        })
-        .collect()
+    asks.into_iter().filter_map(shown).collect()
+}
+
+/// The Inbox's list, for one of this machine's own apps.
+pub(crate) fn list(asks: Arc<Published>, to: Answerer, req: Req) {
+    tokio::task::spawn_blocking(move || {
+        let reply = |asks: &ById| {
+            let asks = listed(asks, |a| Some(a.shown(true)));
+            Outgoing::from(wire::InboxReply { req: req.clone(), asks, ..Default::default() }).to_json()
+        };
+        asks.send(reply, |reply| {
+            let _ = to.queue(reply);
+        });
+    });
 }
 
 fn acting(server: &Server, conn: u64) -> Option<&str> {
@@ -1181,12 +1204,8 @@ fn run_log(server: &Server, ask: &KeptAsk, kind: wire::TaskLogLineKind, said: &s
 pub(crate) fn run_over(server: &mut Server, rid: &str) {
     let mut changed = Vec::new();
     let mut dropped = false;
-    let ids: Vec<String> = server.inbox.asks.keys().cloned().collect();
-    for aid in ids {
-        let a = server.inbox.asks.get_mut(&aid).unwrap();
-        if a.run.as_deref() != Some(rid) {
-            continue;
-        }
+    for aid in server.inbox.which(|a| a.run.as_deref() == Some(rid)) {
+        let a = mut_ask(server, &aid);
         if a.status == Status::Waiting {
             a.status = Status::Stopped;
             a.proposal = None;
@@ -2154,7 +2173,7 @@ fn deliver_one(server: &mut Server, aid: &str, force: bool, specific: Option<&st
         json!(blocks)
     };
     let sender = wire::Sender { session: Some(sid.clone()), ..server.sender(wire::SenderKind::Host, say("inbox.title", &[])) };
-    let given = json!({"type": "user", "uuid": said_id, "message": {"role": "user", "content": content}});
+    let given = ToAgent::user(said_id, content).line();
     if let Err(issue) = crate::sessions::take_input(server, &sid, given, Some(sender)) {
         if force {
             return Err(issue.into());
@@ -2238,12 +2257,8 @@ pub(crate) fn deliver(server: &mut Server) {
 pub(crate) fn chat_gone(server: &mut Server, sid: &str, deleted: bool) {
     let mut changed = Vec::new();
     let mut dropped = Vec::new();
-    let ids: Vec<String> = server.inbox.asks.keys().cloned().collect();
-    for aid in ids {
-        let a = server.inbox.asks.get_mut(&aid).unwrap();
-        if a.session != sid || !a.is_chats() {
-            continue;
-        }
+    for aid in server.inbox.which(|a| a.session == sid && a.is_chats()) {
+        let a = mut_ask(server, &aid);
         if a.status == Status::Waiting || a.status == Status::Answered && a.tell {
             a.tell = false;
             a.status = Status::Stopped;
@@ -2325,20 +2340,14 @@ pub(crate) fn question_closed(server: &mut Server, sid: &str, rid: &str, answere
 
 /// Comments taken into the asking chat's turn, as its messages are taken or its turn ends.
 pub(crate) fn delivered(server: &mut Server, sid: &str, ids: Option<&[String]>, before: Option<f64>) {
-    let mut changed = Vec::new();
-    for (aid, ask) in server.inbox.asks.iter_mut() {
-        if ask.session != sid || ask.tell {
-            continue;
-        }
-        for c in &mut ask.comments {
-            let taken = ids.is_some_and(|ids| ids.contains(&c.id))
-                || before.is_some_and(|b| c.at.as_f64().unwrap_or(0.0) < b);
-            if c.pending && taken {
-                c.pending = false;
-                if !changed.contains(aid) {
-                    changed.push(aid.clone());
-                }
-            }
+    let taken = |c: &wire::InboxAskCommentsItem| {
+        c.pending
+            && (ids.is_some_and(|ids| ids.contains(&c.id)) || before.is_some_and(|b| c.at.as_f64().unwrap_or(0.0) < b))
+    };
+    let changed = server.inbox.which(|ask| ask.session == sid && !ask.tell && ask.comments.iter().any(taken));
+    for aid in &changed {
+        for c in mut_ask(server, aid).comments.iter_mut().filter(|c| taken(c)) {
+            c.pending = false;
         }
     }
     if !changed.is_empty() {
@@ -2408,6 +2417,7 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
                 server.inbox.save();
                 let session = server.sessions.get(&server.inbox.get(&aid).unwrap().session);
                 let changed = wire::DraftChanged { ask: Some(aid.clone()), draft: kept, ..Default::default() };
+                let _telling = server.inbox.asks.telling();
                 for (&other, c) in &server.connections {
                     if other != conn && c.subscribed && server.allowed(other, "manage_write", session) {
                         server.send(other, changed.clone());
@@ -2427,7 +2437,11 @@ fn save_draft(server: &mut Server, conn: u64, d: &wire::DraftSave, req: Req) -> 
 
 fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -> Result<()> {
     let aid = find(server, conn, &p.ask, None, false)?;
-    let ask = server.inbox.get(&aid).unwrap();
+    picture(server.inbox.get(&aid).unwrap(), &server.inbox.folder, server.connections[&conn].tx.answerer(), p, req)
+}
+
+/// A picture of one of ask's versions, read from the Inbox's folder and sent.
+fn picture(ask: &KeptAsk, folder: &Path, to: Answerer, p: &wire::InboxPictureGet, req: Req) -> Result<()> {
     let n = p.version.as_i64().filter(|n| (1..=ask.versions.len() as i64).contains(n));
     let Some(n) = n else {
         return Err(format!("no version {}", crate::text::str_of(&json!(p.version))));
@@ -2436,10 +2450,9 @@ fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -
         return Err(format!("no picture {}", p.name));
     };
     // (read off the lock: a video's part, or a picture, from a disk)
-    let (path, name, mime) = (server.inbox.folder.join("pictures").join(&picture.sha), picture.name.clone(), picture.mime.clone());
+    let (path, name, mime) = (folder.join("pictures").join(&picture.sha), picture.name.clone(), picture.mime.clone());
     let count = |n: &Option<baude_wire::Integer>| n.as_ref().and_then(|n| u64::try_from(n.as_i64()?).ok());
     let (offset, limit) = (count(&p.offset).unwrap_or(0), count(&p.limit));
-    let tx = server.connections[&conn].tx.clone();
     tokio::task::spawn_blocking(move || {
         let answer = match pictures::part(&path, &name, offset, limit) {
             Ok((data, size)) => wire::InboxPictureReply {
@@ -2452,9 +2465,14 @@ fn picture_op(server: &Server, conn: u64, p: &wire::InboxPictureGet, req: Req) -
             .into(),
             Err(why) => error_req(req, why),
         };
-        crate::server::send_on(&tx, answer);
+        let _ = to.send(answer);
     });
     Ok(())
+}
+
+/// The same, for one of this machine's own apps. False if it's the host's to answer: an ask or a picture there isn't.
+pub(crate) fn picture_read(asks: &Published, dir: &Path, to: &Answerer, p: &wire::InboxPictureGet, req: Req) -> bool {
+    asks.load().get(&p.ask).is_some_and(|ask| picture(ask, &dir.join("inbox"), to.clone(), p, req).is_ok())
 }
 
 /// A chat's model waiting on its ask (inbox_wait with its session): answered as it isn't waiting, or the time's up,

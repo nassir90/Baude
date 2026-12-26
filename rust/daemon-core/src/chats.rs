@@ -14,7 +14,6 @@ use std::{
 
 use arc_swap::ArcSwap;
 use baude_wire::{Outgoing, Request, types as wire};
-use serde_json::Value;
 
 use crate::{
     meta::SessionMeta,
@@ -142,11 +141,11 @@ fn senders(path: &Path) -> Option<BTreeMap<String, wire::StoredSender>> {
     if !path.exists() {
         return Some(BTreeMap::new());
     }
-    let kept: BTreeMap<String, Value> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let kept: BTreeMap<String, crate::given::Lenient<Option<wire::StoredSender>>> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     Some(
         kept.into_iter()
             .filter(|(uuid, _)| crate::state::is_id(uuid))
-            .filter_map(|(uuid, s)| Some((uuid, serde_json::from_value(s).ok()?)))
+            .filter_map(|(uuid, s)| Some((uuid, s.0?)))
             .collect(),
     )
 }

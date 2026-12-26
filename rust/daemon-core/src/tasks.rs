@@ -2698,7 +2698,7 @@ fn waiting(server: &mut Server, rid: &str, on: bool) {
     let sid = h.sid.clone();
     if (if on { n == 1 } else { n == 0 })
         && let Some(st) = server.tasks.stores.get_mut(&sid)
-        && st.runs.get(rid).is_some_and(KeptRun::going)
+        && st.runs.get(rid).is_some_and(|r| r.going())
     {
         st.update(rid, |r| {
             r.status = if on { wire::TaskRunStatus::Asking } else { wire::TaskRunStatus::Running };
@@ -2741,7 +2741,7 @@ async fn ask_turn(
         if live {
             st.update(rid, |r| r.asks = Some(r.asks.unwrap_or(0) + 1));
         }
-        let run = st.runs.get(rid).cloned().unwrap_or_else(|| KeptRun { id: rid.to_owned(), ..Default::default() });
+        let run = st.runs.get(rid).cloned().unwrap_or_else(|| Arc::new(KeptRun { id: rid.to_owned(), ..Default::default() }));
         let mut said = format!(
             "{}\n\n{text}",
             asked_head(name, tid, &run, if error { "error" } else { "" })
@@ -3710,9 +3710,8 @@ mod task_request {
         let path = st.script_path(&task);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "echo hi\n").unwrap();
-        let tasks = Tasks::default();
-        assert_eq!(shown(&tasks, &st, &task, true).script, Some(Some("echo hi\n".into())));
-        assert_eq!(shown(&tasks, &st, &task, false).script, None, "a listing doesn't carry scripts");
+        assert_eq!(st.shown(&task, true).script, Some(Some("echo hi\n".into())));
+        assert_eq!(st.shown(&task, false).script, None, "a listing doesn't carry scripts");
     }
 
     #[test]

@@ -129,7 +129,7 @@ impl Seen {
     }
 
     /// A task as the wire shows it: its warnings, its last run, when it's next due, and its script if asked for.
-    fn shown(&self, task: &KeptTask, script: bool) -> wire::Task {
+    pub(super) fn shown(&self, task: &KeptTask, script: bool) -> wire::Task {
         // (the kept task has the wire's field names: retyped, then what's worked out added)
         let mut out: wire::Task = from_json(task);
         out.fallback = Some(Some(task.notify_failure));

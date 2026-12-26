@@ -77,7 +77,7 @@ pub(super) enum In {
     Internal,
 }
 
-/// A page opened: this machine's as its file:// address; a host's served here through it first (its folder and below,
+/// A page opened: this machine's by its path, or in Emission as its file:// address; a host's served here through it first (its folder and below,
 /// client_core::html_links::serve). Emission's opening blocks, so it's off the window's thread; why not, said.
 pub(super) fn open_page(shell: &mut super::Shell, linked: Linked, how: In, cx: &mut gpui::Context<super::Shell>) {
     if let (In::Yours, Linked::Here { path, .. }) = (how, &linked) {
@@ -637,6 +637,10 @@ impl super::Shell {
                 ("html_links.open_in_your_browser", In::Yours),
                 ("html_links.open_in_internal_browser", In::Internal),
             ] {
+                // (Windows opens a file by its kind, whatever it's asked with: a script would be run, not shown)
+                if cfg!(windows) && here && matches!(how, In::Yours) && !client_core::html_links::is_html(&path) {
+                    continue;
+                }
                 let linked = linked.clone();
                 items.push(item(say(word, &[]), Box::new(move |this, cx| {
                     open_page(this, linked.clone(), how, cx);

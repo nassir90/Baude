@@ -18,6 +18,8 @@ on:
       - rust/frontend-gpui/src/emission/**
       - rust/frontend-gpui/src/term_bots.rs
       - rust/client-core/src/emission/**
+      # (what opens them is GPUI's: its version's there)
+      - rust/Cargo.toml
       - rust/frontend-gpui/src/outside.rs
       - rust/frontend-gpui/tests/opened_outside.rs
       - rust/client-core/src/lines.rs

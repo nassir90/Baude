@@ -48,13 +48,15 @@ mod windows {
 
     impl Registered {
         fn new(to: &Path) -> Self {
+            // (there before the first's written, so that one's taken away too if the next can't be)
+            let registered = Self;
             let command = format!("\"{}\" --opened \"{}\" \"%1\"", std::env::current_exe().unwrap().display(), to.display());
             reg(&["add", &class(".baudetest"), "/ve", "/d", FILE, "/f"]);
             for kind in [FILE, ADDRESS] {
                 reg(&["add", &format!(r"{}\shell\open\command", class(kind)), "/ve", "/d", &command, "/f"]);
             }
             reg(&["add", &class(ADDRESS), "/v", "URL Protocol", "/d", "", "/f"]);
-            Self
+            registered
         }
     }
 
@@ -69,7 +71,7 @@ mod windows {
     /// Explorer's windows: each one's folder, then what's selected in it.
     fn explorer(then: &str) -> String {
         let script = format!(
-            "foreach ($w in (New-Object -ComObject Shell.Application).Windows()) {{ \
+            "foreach ($w in @((New-Object -ComObject Shell.Application).Windows())) {{ \
              $w.Document.Folder.Self.Path + ' | ' + (($w.Document.SelectedItems() | % {{ $_.Path }}) -join ', '); {then} }}"
         );
         let ran = Command::new("powershell").args(["-NoProfile", "-Command", &script]).output().unwrap();
@@ -83,8 +85,10 @@ mod windows {
         let home = home.to_string_lossy().trim_start_matches(r"\\?\").to_owned();
         let folder = Path::new(&home).join("a folder");
         let shown = Path::new(&home).join("another");
-        std::fs::create_dir(&folder).unwrap();
-        std::fs::create_dir(&shown).unwrap();
+        let (whole, left) = (Path::new(&home).join("a whole path"), Path::new(&home).join("one left"));
+        for made in [&folder, &shown, &whole, &left] {
+            std::fs::create_dir(made).unwrap();
+        }
         let (file, picked) = (folder.join("a file.baudetest"), shown.join("picked.txt"));
         std::fs::write(&file, "").unwrap();
         std::fs::write(&picked, "").unwrap();
@@ -95,11 +99,16 @@ mod windows {
         // (Files writes them with /)
         let written = |path: &Path| path.to_string_lossy().replace('\\', "/");
         let (open, reveal, folder_too) = (written(&file), written(&picked), written(&folder));
+        // (as canonicalize gives a chat's folder; and a file that's gone since it was listed)
+        let (as_canonical, gone) = (whole.canonicalize().unwrap().to_string_lossy().into_owned(), written(&left.join("gone.txt")));
+        assert!(as_canonical.starts_with(r"\\?\"), "{as_canonical}");
         frontend_gpui::app_window::application().run(move |cx| {
             frontend_gpui::outside::open(&open, cx);
             frontend_gpui::outside::page("baudetest:hello", cx);
             frontend_gpui::outside::reveal(&reveal, cx);
             frontend_gpui::outside::reveal(&folder_too, cx);
+            frontend_gpui::outside::reveal(&as_canonical, cx);
+            frontend_gpui::outside::reveal(&gone, cx);
             cx.spawn(async move |cx| {
                 cx.background_executor().timer(Duration::from_secs(10)).await;
                 cx.update(|cx| cx.quit());
@@ -108,7 +117,8 @@ mod windows {
         });
 
         let wanted = [file.display().to_string(), "baudetest:hello".to_owned()];
-        let windows = [format!("{} | {}", shown.display(), picked.display()), format!("{} | ", folder.display())];
+        let mut windows = vec![format!("{} | {}", shown.display(), picked.display())];
+        windows.extend([&folder, &whole, &left].map(|opened| format!("{} | ", opened.display())));
         let until = Instant::now() + Duration::from_secs(40);
         loop {
             let opened = std::fs::read_to_string(&said).unwrap_or_default();
@@ -117,8 +127,9 @@ mod windows {
                 && windows.iter().all(|w| explored.lines().any(|line| line.trim_end() == w.trim_end()));
             if all || Instant::now() > until {
                 println!("opened:\n{opened}\nExplorer's windows:\n{explored}");
-                // (only the two this opened)
-                explorer(&format!("if (@('{}', '{}') -contains $w.Document.Folder.Self.Path) {{ $w.Quit() }}", shown.display(), folder.display()));
+                // (only those this opened)
+                let ours = [&shown, &folder, &whole, &left].map(|f| format!("'{}'", f.display())).join(", ");
+                explorer(&format!("if (@({ours}) -contains $w.Document.Folder.Self.Path) {{ $w.Quit() }}"));
                 assert!(all, "wanted {wanted:?} opened and {windows:?} in Explorer");
                 return;
             }

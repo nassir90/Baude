@@ -5,6 +5,10 @@
 use std::path::{Path, PathBuf};
 
 #[cfg(any(unix, windows))]
+mod apps;
+#[cfg(any(unix, windows))]
+pub use apps::*;
+#[cfg(any(unix, windows))]
 mod local;
 #[cfg(any(unix, windows))]
 pub use local::*;
@@ -87,34 +91,6 @@ fn own_name(what: &str) -> std::io::Result<String> {
     })
 }
 
-/// Which of Emission's profiles one is, in its socket's name (and its pipe's): data is Emission's own folder.
-pub fn profile_key(data: &Path, pid: &str) -> String {
-    // (spelled one way: Windows takes both \ and /)
-    #[cfg(windows)]
-    let data: PathBuf = data.components().collect();
-    let mut sha = sha1_smol::Sha1::new();
-    sha.update(format!("{}\0{pid}", data.display()).as_bytes());
-    sha.digest().to_string()[..20].to_owned()
-}
-
-/// The pipe the Emission that has a profile (its profile_key) listens on.
-#[cfg(windows)]
-pub fn profile_pipe(key: &str) -> std::io::Result<PathBuf> {
-    own_name(&format!("emission-{key}")).map(PathBuf::from)
-}
-
-/// Every Emission's pipe there is now, of this user's.
-#[cfg(windows)]
-pub fn profile_pipes() -> std::io::Result<Vec<PathBuf>> {
-    let ours = own_name("emission-")?;
-    Ok(std::fs::read_dir(r"\\.\pipe\")?
-        .flatten()
-        .map(|pipe| format!(r"\\.\pipe\{}", pipe.file_name().to_string_lossy()))
-        .filter(|pipe| pipe.starts_with(&ours))
-        .map(PathBuf::from)
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -126,16 +102,5 @@ mod tests {
         let p = pipe_name_for(Path::new("/tmp/host.sock"));
         assert!(p.to_string_lossy().starts_with(r"\\.\pipe\baude-path-"));
         assert_eq!(pipe_name_for(&p), p);
-    }
-
-    #[test]
-    fn a_profile_is_named_alike_by_the_daemon_and_emission() {
-        let data = Path::new("/home/a/.local/share");
-        let key = profile_key(&data.join("baude/emission"), "home");
-        assert_eq!(key, profile_key(&data.join("baude").join("emission"), "home"));
-        assert_ne!(key, profile_key(&data.join("baude/emission"), "other"));
-        // (what older versions' sockets are called)
-        #[cfg(unix)]
-        assert_eq!(key, "e11bf76d49e0f454d10d");
     }
 }

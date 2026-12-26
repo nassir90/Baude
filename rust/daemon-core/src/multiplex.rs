@@ -1,12 +1,12 @@
 //! Multiplex's terminals on this machine: a Bot's terminal tools' requests (the wire's
 //! multiplex op) taken to the process that has the terminal asked about, or to Multiplex's window (started,
-//! if it isn't running) for a new one. Each such process listens on a Unix socket of its own (its pid's), for
-//! a line of JSON each, its answer a line of JSON; a terminal's id is its process's pid and its number there.
+//! if it isn't running) for a new one. Each such process listens on a socket of its own (its pid's:
+//! baude_pipe::terminals_socket), for a line of JSON each, its answer a line of JSON; a terminal's id is its process's
+//! pid and its number there.
 
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
     time::{Duration, Instant},
 };
 
@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use crate::{given, phones::Free};
 
-use crate::state::{os_text, own_dir, runtime_dir, uid};
+use crate::state::os_text;
 
 const START: Duration = Duration::from_secs(20);
 const OPS: [&str; 7] = ["list", "open", "read", "type", "key", "wait", "close"];
@@ -35,19 +35,6 @@ impl Failed {
             Failed::Os(s) | Failed::Value(s) => s,
         }
     }
-}
-
-/// Where the processes' sockets are: beside the host's own, or one in /tmp of this user's own where that's too long
-/// a path for a socket.
-fn folder() -> Result<PathBuf, Failed> {
-    let mut base = crate::state::real(&runtime_dir().join("multiplex"));
-    if base.join("4194304.sock").as_os_str().len() > 100 {
-        base = PathBuf::from(format!("/tmp/multiplex-{}", uid()));
-    } else {
-        own_dir(&runtime_dir()).map_err(|e| Failed::Os(say(&e)))?;
-    }
-    own_dir(&base).map_err(|e| Failed::Os(say(&e)))?;
-    Ok(base)
 }
 
 fn say(e: &io::Error) -> String {
@@ -137,23 +124,12 @@ struct Op {
 
 /// [(path, its info)] for each process listening here; a socket whose process is gone is removed.
 fn processes() -> Vec<(PathBuf, Info)> {
-    let Ok(base) = folder() else {
-        return Vec::new();
-    };
-    let mut names: Vec<String> = fs::read_dir(&base)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| e.file_name().to_string_lossy().into_owned())
-        .filter(|n| n.ends_with(".sock"))
-        .collect();
-    names.sort();
     let mut out = Vec::new();
-    for name in names {
-        let path = base.join(&name);
+    for (_, path) in baude_pipe::terminals_sockets(&crate::state::apps_runtime()).unwrap_or_default() {
         match ask(&path, &Op { op: "info" }, Duration::from_secs(3)) {
             Ok(info) => out.push((path, info)),
-            Err(Failed::Gone(_)) => {
+            // (a pipe goes with its process: nothing's left of it)
+            Err(Failed::Gone(_)) if cfg!(unix) => {
                 let _ = fs::remove_file(&path);
             }
             Err(_) => {}
@@ -168,71 +144,60 @@ pub(crate) fn call(
     bot: Option<&baude_wire::types::BotRef>,
     checkout: &Path,
 ) -> Result<Free, String> {
-    #[cfg(not(unix))]
-    {
-        let _ = (msg, bot, checkout);
-        return Err("Multiplex isn't on Windows yet".into());
+    let asked_op = msg.get("op").unwrap_or(&Value::Null);
+    let op = asked_op.as_str().unwrap_or_default();
+    if !OPS.contains(&op) {
+        return Err(format!(
+            "multiplex takes {}, not {}",
+            OPS.join(", "),
+            crate::text::json_str(asked_op)
+        ));
     }
-    #[cfg(unix)]
-    {
-        let asked_op = msg.get("op").unwrap_or(&Value::Null);
-        let op = asked_op.as_str().unwrap_or_default();
-        if !OPS.contains(&op) {
-            return Err(format!(
-                "multiplex takes {}, not {}",
-                OPS.join(", "),
-                crate::text::json_str(asked_op)
-            ));
-        }
-        let mut msg = msg.clone();
-        if let Some(bot) = bot {
-            msg.insert("bot".into(), serde_json::to_value(bot).unwrap_or_default());
-        }
-        if op == "list" {
-            let mut terminals = Vec::new();
-            for (path, _) in processes() {
-                if let Ok(got) = ask::<Listed>(&path, &msg, Duration::from_secs(30)) {
-                    terminals.extend(got.terminals.into_iter().map(|t| Value::Object(t.into_iter().collect())));
-                }
+    let mut msg = msg.clone();
+    if let Some(bot) = bot {
+        msg.insert("bot".into(), serde_json::to_value(bot).unwrap_or_default());
+    }
+    if op == "list" {
+        let mut terminals = Vec::new();
+        for (path, _) in processes() {
+            if let Ok(got) = ask::<Listed>(&path, &msg, Duration::from_secs(30)) {
+                terminals.extend(got.terminals.into_iter().map(|t| Value::Object(t.into_iter().collect())));
             }
-            return Ok(Free::from([("terminals".to_owned(), Value::Array(terminals))]));
         }
-        if op == "open" {
-            return opened(&msg, checkout).map_err(Failed::said);
-        }
-        let tid = msg.get("terminal").unwrap_or(&Value::Null);
-        if !crate::state::truthy(tid) {
-            return Err(format!("{op} needs a terminal (list_terminals' id)"));
-        }
-        let wait = if matches!(op, "wait" | "type" | "key") {
-            let asked = match msg.get("timeout").unwrap_or(&Value::Null) {
-                Value::Number(n) => n.as_f64().unwrap_or(30.0),
-                Value::String(s) => s.parse().unwrap_or(30.0),
-                _ => 30.0,
-            };
-            let asked = if asked == 0.0 { 30.0 } else { asked };
-            asked.min(WAIT_MOST_S)
-        } else {
-            0.0
+        return Ok(Free::from([("terminals".to_owned(), Value::Array(terminals))]));
+    }
+    if op == "open" {
+        return opened(&msg, checkout).map_err(Failed::said);
+    }
+    let tid = msg.get("terminal").unwrap_or(&Value::Null);
+    if !crate::state::truthy(tid) {
+        return Err(format!("{op} needs a terminal (list_terminals' id)"));
+    }
+    let wait = if matches!(op, "wait" | "type" | "key") {
+        let asked = match msg.get("timeout").unwrap_or(&Value::Null) {
+            Value::Number(n) => n.as_f64().unwrap_or(30.0),
+            Value::String(s) => s.parse().unwrap_or(30.0),
+            _ => 30.0,
         };
-        let pid = tid
-            .as_str()
-            .map(|t| t.split('.').next().unwrap_or_default())
-            .unwrap_or_default();
-        if pid.is_empty() || !pid.bytes().all(|c| c.is_ascii_digit()) {
-            return Err(format!(
-                "no terminal {}: an id is list_terminals'",
-                crate::text::json_str(tid)
-            ));
-        }
-        let path = folder().map_err(Failed::said)?.join(format!("{pid}.sock"));
-        match ask(&path, &msg, Duration::from_secs_f64(15.0 + wait)) {
-            Err(Failed::Gone(_)) => Err(format!(
-                "no terminal {}: its process has gone (list_terminals: the ones there are)",
-                tid.as_str().unwrap_or_default()
-            )),
-            other => other.map_err(Failed::said),
-        }
+        let asked = if asked == 0.0 { 30.0 } else { asked };
+        asked.min(WAIT_MOST_S)
+    } else {
+        0.0
+    };
+    let pid = tid
+        .as_str()
+        .map(|t| t.split('.').next().unwrap_or_default())
+        .unwrap_or_default();
+    let pid: u32 = pid
+        .parse()
+        .map_err(|_| format!("no terminal {}: an id is list_terminals'", crate::text::json_str(tid)))?;
+    let path = baude_pipe::terminals_socket(&crate::state::apps_runtime(), pid).map_err(|e| say(&e))?;
+    match ask(&path, &msg, Duration::from_secs_f64(15.0 + wait)) {
+        Err(Failed::Gone(_)) => Err(format!(
+            "no terminal {}: its process has gone (list_terminals: the ones there are)",
+            tid.as_str().unwrap_or_default()
+        )),
+        other => other.map_err(Failed::said),
     }
 }
 
@@ -242,31 +207,9 @@ fn opened(msg: &Free, checkout: &Path) -> Result<Free, Failed> {
     if let Some((path, _)) = found(processes()) {
         return ask(&path, msg, Duration::from_secs(30));
     }
-    let base = folder()?;
-    let log_path = base.join("start.log");
-    let log = fs::OpenOptions::new()
-        .append(true)
-        .create(true)
-        .open(&log_path)
+    let log_path = crate::state::runtime_dir().join("multiplex/start.log");
+    let mut proc = crate::state::start_companion("multiplex", "Multiplex", &["--empty"], checkout, &log_path)
         .map_err(|e| Failed::Os(say(&e)))?;
-    let Some(exe) = crate::state::companion("multiplex") else {
-        return Err(Failed::Value(
-            "Multiplex isn't installed here (it comes with Baude's desktop: rust/BUILDING.md)"
-                .to_owned(),
-        ));
-    };
-    let mut command = Command::new(exe);
-    command
-        .arg("--empty")
-        .current_dir(checkout)
-        .stdin(Stdio::null())
-        .stdout(log.try_clone().map_err(|e| Failed::Os(say(&e)))?)
-        .stderr(log);
-    crate::platform::detach_std(&mut command);
-    if let Some(dir) = std::env::var_os("BAUDE_RUNTIME_DIR").filter(|d| !d.is_empty()) {
-        command.env("BAUDE_RUNTIME_DIR", crate::state::real(Path::new(&dir)));
-    }
-    let mut proc = command.spawn().map_err(|e| Failed::Os(say(&e)))?;
     let end = Instant::now() + START;
     while Instant::now() < end {
         if let Some((path, _)) = found(processes()) {

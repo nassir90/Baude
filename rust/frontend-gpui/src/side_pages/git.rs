@@ -164,6 +164,7 @@ impl GitPage {
         if self.chat.target != chat.target {
             // (a list open, or a branch searched for, was another chat's)
             (self.state.menu, self.state.search) = (None, None);
+            self.state.branches = Default::default();
         }
         let asks = self.state.view.show_requested(chat.target.as_ref(), chat.went_on, chat.revision.take());
         self.read_shares();

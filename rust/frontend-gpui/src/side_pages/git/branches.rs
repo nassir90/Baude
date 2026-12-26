@@ -75,6 +75,8 @@ pub fn picker(page: &mut GitPage, look: &Look, window: &mut Window, cx: &mut Con
                     return cx.notify();
                 }
                 page.state.menu = Some(Menu::Branches);
+                // (from its top)
+                page.state.branches = Default::default();
                 host_list::opened(&search, &say("git.search_branches", &[]), window, cx);
                 cx.notify();
             }

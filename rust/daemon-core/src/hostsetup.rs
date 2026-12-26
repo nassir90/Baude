@@ -307,7 +307,8 @@ fn refresh_providers(host: &Host) {
         if published(&found) != published(&server.setup.providers) {
             server.setup.providers = found;
             server.info_dirty.set();
-            crate::mesh::Mesh::publish(&mut server);
+            let providers = providers_published(&server);
+            server.mesh.state().say(|own| own.providers = providers);
         } else {
             server.setup.providers = found;
         }

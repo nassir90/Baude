@@ -510,7 +510,7 @@ pub(crate) fn blockers(server: &Server) -> Vec<wire::RestartBlocker> {
         .values()
         .map(|run| {
             let host = run.member.as_deref().map_or("?".to_owned(), |m| {
-                server.mesh.name(server.id(), server.name(), m)
+                server.mesh.state().name(server.id(), server.name(), m)
             });
             wire::RestartBlocker {
                 kind: wire::RestartBlockerKind::Agent,

@@ -232,11 +232,11 @@ async fn met(
     }
     let nonce = new_id();
     let (answer, key, own) = {
-        let server = host.lock().unwrap();
-        let key = server.mesh.welcome(&server, &meet.meet)?;
-        let own = server.id().to_owned();
-        let sig = server.mesh.sign(&signed("listener", &own, &meet.meet, (&meet.nonce, &nonce)));
-        (Meeting { host: Some(server.hello()), nonce: nonce.clone(), sig, error: None }, key, own)
+        let mesh = host.fixed.mesh.state();
+        let key = mesh.welcome(&meet.meet)?;
+        let own = host.fixed.id.clone();
+        let sig = mesh.sign(&signed("listener", &own, &meet.meet, (&meet.nonce, &nonce)));
+        (Meeting { host: Some(mesh.hello()), nonce: nonce.clone(), sig, error: None }, key, own)
     };
     say(write, &answer).await.map_err(|e| e.to_string())?;
     let proof: Met = hear(&mut read).await.ok_or_else(no)?;
@@ -278,12 +278,11 @@ pub(crate) async fn dial(
     let nonces = (nonce.as_str(), answer.nonce.as_str());
     let hello = answer.host.filter(|h| h.id == member);
     let sig = {
-        let server = host.lock().unwrap();
-        let known = server
-            .mesh
+        let mesh = host.fixed.mesh.state();
+        let known = mesh
             .pinned(member)
             .is_some_and(|key| crate::mesh::signed_by(key, &signed("listener", member, &own, nonces), &answer.sig));
-        known.then(|| server.mesh.sign(&signed("dialer", member, &own, nonces)))
+        known.then(|| mesh.sign(&signed("dialer", member, &own, nonces)))
     };
     let (Some(hello), Some(sig)) = (hello, sig) else {
         return Err((format!("{at}: another host is there"), false));

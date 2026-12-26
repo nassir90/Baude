@@ -1,0 +1,7 @@
+{
+  "id": "618-mesh-without-the-lock",
+  "rows": [],
+  "feature": "A host's links to other hosts, and what's opened over them, don't wait on its chats, nor its chats on them",
+  "check": "Given two linked hosts, one with agents answering in several chats, when an app there opens chats of the other host's over and over, then each opens as quickly as with no agents working, and the first host's own chats are answered as quickly as with nothing opened on the other. And given an app connected to one host, a model provider found on it or a decider added there, then the other host's record of it says so within a few seconds.",
+  "gpui": ""
+}

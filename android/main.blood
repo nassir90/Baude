@@ -67,6 +67,8 @@ const KEY_BACK: i32 = 4
 
 extern service Bridge { fn register(vm: u64) -> i32 = "blood_android_register_view"; }
 extern service Chance { fn draw() -> u32 = "arc4random"; }
+/// Where a frame's time went in the host's own code (c/host/frame_marks.h), and what this thread has had of a processor.
+extern service Marks { fn mark(i: u32) -> u64 = "blood_frame_mark"; fn clear() -> u64 = "blood_frame_marks_clear"; fn cpu() -> u64 = "blood_thread_cpu_ns"; }
 
 @export("JNI_OnLoad")
 pub fn load(vm: u64, reserved: u64) -> i32 needs { Bridge } {
@@ -362,13 +364,13 @@ priv fn sample_scroll(s: views.Model, scale: f32, mut travel: kit.page.Travel) n
 @export("blood_android_event")
 pub fn event(
     handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8],
-) -> u32 needs { ui.WindowHost, Scroll } {
+) -> u32 needs { ui.WindowHost, Scroll, Marks } {
     let .Some(owned) = std.hot.try_box_take<Vec<App>>(handle) else { return 0 }
     defer { std.hot.box_put<Vec<App>>(handle, move owned) }
     run_event(mut owned[0], handle, kind, mods, a, b, now_ns, reduce_motion, text)
 }
 
-priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost, Scroll } {
+priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32, now_ns: u64, reduce_motion: bool, text: [u8]) -> u32 needs { ui.WindowHost, Scroll, Marks } {
     let _ = reduce_motion
     let ev = ui.engine.HostEvent { kind, mods, a, b, t_ns: now_ns }
     s.model.step_ms = now_ns / 1000000
@@ -472,9 +474,11 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
     if kind == ui.engine.EV_TICK {
         // Apply pending chat travel to the known viewport before drawing, as on desktop.
         let started = if s.bench.profile != "" { std.perf.now_ns() } else { 0u64 }
+        let cpu = if started != 0 { let _ = Marks.clear(); Marks.cpu() } else { 0u64 }
         let upload = 0u64
         if started != 0 && s.bench.advance(mut s.model, mut s.surface.inner.window, now_ns) { s.surface.inner.window.invalidate() }
         if views.ready(mut s.model, views.FIRST, now_ns) { s.surface.inner.window.invalidate() }
+        let readied = if started != 0 { std.perf.now_ns() } else { 0u64 }
         faces(mut s, handle)
         if s.model.kit.pictures.pending() {
             let since = if started != 0 { std.perf.now_ns() } else { 0u64 }
@@ -483,7 +487,9 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         }
         let recording = Scroll.mark(0)
         let passes = 1u32
+        let before_step = if started != 0 { std.perf.now_ns() } else { 0u64 }
         s.surface.step(s.model, handle)
+        let stepped = if started != 0 { std.perf.now_ns() } else { 0u64 }
         let scale = density(handle)
         // (again at once while what it showed moved something, as the desktop's `paint`: nothing half done is seen)
         for _ in 0..3 {
@@ -510,6 +516,7 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         follow_box(mut s)
         s.editing = s.typing is .Some(_) || s.surface.overlay(s.field)
         let laid = if started != 0 { std.perf.now_ns() } else { 0u64 }
+        let measured = if started != 0 { Marks.mark(14) } else { 0u64 }
         if recording { let _ = Scroll.mark(2) }
         s.surface.show(handle)
         if recording {
@@ -519,7 +526,10 @@ priv fn run_event(mut s: App, handle: u64, kind: u32, mods: u32, a: i32, b: i32,
         }
         if started != 0 {
             let shown = std.perf.now_ns()
-            s.bench.sample(s.model, s.surface.inner.window, shown, scale, passes, laid - started, shown - laid, upload)
+            let more = " cpu_ns=${Marks.cpu() - cpu} ready_ns=${readied - started} step_ns=${stepped - before_step} after_ns=${laid - stepped} show_ns=${shown - laid} measured_laid=${measured} nodes=${s.surface.inner.window.slab.v.decl.len()}"
+            let names = ["fence_ns", "pack_ns", "text_ns", "acquire_ns", "record_ns", "submit_ns", "present_ns", "drawn", "drawing_ns", "wiped", "rows", "quads", "runs", "text_quads", "measured", "measuring_ns"]
+            for i in 0..names.len() { more.push(" ${names[i]}=${Marks.mark(i.to_u32())}") }
+            s.bench.sample(s.model, s.surface.inner.window, shown, scale, passes, laid - started, shown - laid, upload, more)
         }
         views.sidebar.drawn(mut s.model, views.FIRST)
     }

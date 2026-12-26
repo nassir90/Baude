@@ -286,7 +286,14 @@ pub fn Page.insert(mut p: Page, i: u64, move rows: Vec<Row>) {
 pub fn Page.remove(mut p: Page, i: u64, n: u64 = 1) {
     if i >= p.rows.len() || n == 0 { return }
     let gone = std.num.min<u64>(n, p.rows.len() - i)
-    for _ in 0..gone { let _ = p.rows.try_remove(i) }
+    if gone == 1 { let _ = p.rows.try_remove(i) }
+    else {
+        // (in one pass: taking them out one at a time moves every row after them each time)
+        let kept: Vec<Row> = []
+        let k: u64 = 0
+        for r in move std.mem.replace(mut p.rows, []) { if k < i || k >= i + gone { kept.push(move r) }; k += 1 }
+        p.rows = move kept
+    }
     p.sum_up()
     if p.top >= i + gone { p.top -= gone } else if p.top >= i { p.top = i; p.into = 0.0 }
     p.shift(i, 0, gone)

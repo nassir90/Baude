@@ -34,6 +34,8 @@ final class Scroll {
     private long finger;
     private volatile long rateCost;
     private volatile float rate = 60;
+    // Main-thread callbacks passed over while the worker was still drawing.
+    volatile int skipped;
 
     void refresh(android.view.Display display) {
         long now = System.nanoTime();
@@ -51,6 +53,7 @@ final class Scroll {
             current = t;
             t.busy = true;
             t.down = ns;
+            t.before = skipped;
             t.at = System.currentTimeMillis();
             t.total = t.screen = 0;
             t.vertical = t.timing = false;
@@ -92,9 +95,11 @@ final class Scroll {
         overhead += System.nanoTime() - now;
     }
 
-    void begin(long ns, boolean glide) {
-        if (current == null) return;
+    long period() { return Math.round(1e9 / Math.max(1, rate)); }
+
+    long begin(long ns, boolean glide) {
         long start = System.nanoTime();
+        if (current == null) return start;
         inFrame = true;
         long[] f = current.data;
         int i = current.index(current.total);
@@ -102,18 +107,24 @@ final class Scroll {
         f[i+START] = start;
         f[i+CPU] = Debug.threadCpuTimeNanos();
         f[i+GLIDE] = glide ? 1 : 0;
-        f[i+PERIOD] = Math.round(1e9 / Math.max(1, rate));
+        f[i+PERIOD] = period();
         f[i+SHOWN] = 0;
         BloodView.scrollFrame(null, 0);
         overhead += System.nanoTime() - start;
+        // Count events processed since the last frame, excluding idle time.
+        return start - events;
     }
 
-    void end(long token, boolean done) {
+    void end(long token, boolean done, FrameHints hints) {
         if (!inFrame) return;
         long now = System.nanoTime();
         inFrame = false;
         Tape t = current;
         long[] f = t.data;
+        t.priority = hints.priority;
+        t.mainPriority = hints.mainPriority;
+        t.reports = hints.reports;
+        t.target = hints.target;
         int i = t.index(t.total++);
         f[i+END] = now;
         f[i+CPU_END] = Debug.threadCpuTimeNanos();
@@ -154,6 +165,7 @@ final class Scroll {
         current = null;
         if (t == null) return;
         if (!t.vertical || t.screen == 0 || t.total == 0) { t.busy = false; return; }
+        t.skips = skipped - t.before;
         if (t.timing) {
             t.pending = true;
             worker.postDelayed(t.drain, 180);
@@ -165,7 +177,8 @@ final class Scroll {
         volatile boolean busy;
         boolean vertical, timing, pending;
         long down, at, token;
-        int total, screen;
+        int total, screen, before, skips, priority, mainPriority, reports;
+        long target;
         final Runnable drain = () -> {
             poll(token);
             pending = false;
@@ -192,7 +205,9 @@ final class Scroll {
         JSONObject report() throws JSONException {
             int first = Math.max(0, total-CAP), n = total-first;
             JSONObject o = new JSONObject().put("scroll",1).put("at",at).put("screen",screen)
-                .put("frames",total).put("omitted",first).put("timing",timing ? 1 : 0);
+                .put("hint",reports).put("hintUs",target/1000)
+                .put("priority",priority).put("mainPriority",mainPriority)
+                .put("skipped",skips).put("frames",total).put("omitted",first).put("timing",timing ? 1 : 0);
             String[] keys = {"work","cpu","events","eventsCpu","state","stateCpu","layout","layoutCpu",
                 "paint","paintCpu","wait","waitCpu","queue","hooks","input","display","dragError","glideError","trail"};
             long[][] a = new long[keys.length][n];
@@ -201,11 +216,13 @@ final class Scroll {
             long missed=0, shownMiss=0, shown=0, presented=0, lines=0, bytes=0, laid=0, pages=0, changes=0, glide=0;
             long[] ranks = new long[5];
             JSONObject[] worst = new JSONObject[5];
-            long travel = 0, cost = 0;
+            long travel = 0, cost = 0, fastest = Long.MAX_VALUE, slowest = 0;
             for (int j=first; j<total; j++) {
                 int i=index(j), last=index(Math.max(first,j-1)), k=j-first;
                 long wall=f[i+END]-f[i+START];
                 long period=f[i+PERIOD], gap=f[i+VSYNC]-f[last+VSYNC];
+                fastest=Math.min(fastest,period);
+                slowest=Math.max(slowest,period);
                 long skips=Math.max(0,(gap+period/2)/period-1);
                 long step=f[i+Y]-f[last+Y];
                 long rows=Math.max(0,f[i+LAID]-f[last+LAID]);
@@ -266,6 +283,7 @@ final class Scroll {
             }
             int end=index(total-1);
             return o.put("hookMeanNs",cost/n).put("worst",slow).put("rows",f[end+ROWS]).put("hz",Math.round(1e9/f[end+PERIOD]))
+                .put("hzMin",Math.round(1e9/slowest)).put("hzMax",Math.round(1e9/fastest))
                 .put("missed",missed).put("shown",shown).put("shownMiss",shownMiss).put("presented",presented)
                 .put("lines",lines).put("bytes",bytes).put("laid",laid).put("pages",pages).put("changes",changes)
                 .put("glide",glide).put("travel",travel).put("duration",(f[end+END]-down)/1000);

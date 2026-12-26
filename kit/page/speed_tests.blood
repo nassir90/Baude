@@ -86,3 +86,18 @@ test "ten thousand turns open, scroll and are looked through without a long fram
         assert p.found_at().1 == 111 && middle(mut found) < 60000000
     }
 }
+
+test "ten thousand turns are taken out at once, as when another chat's take their place" {
+    provide { std.sys.Clock.Live, std.sys.SystemStdio } {
+        let p = filled(10000)
+        step(mut p, 700.0, 800.0)
+        let t = now()
+        p.remove(1, 9998)
+        let took = now() - t
+        std.sys.Stdio.eprintln("10,000 turns: 9,998 taken out in ${us(took)} us")
+        assert p.rows.len() == 2 && p.rows[0].key == 1000 && p.rows[1].key == 10999
+        assert took < 20000000
+        step(mut p, 700.0, 800.0)
+        assert p.tall() < 800.0
+    }
+}

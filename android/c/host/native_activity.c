@@ -57,6 +57,8 @@
 #define AKEY_EVENT_FLAG_CANCELED 0x20
 #endif
 
+#include "frame_marks.h"
+
 #ifndef BLOOD_ANDROID_EXPORT
 #if defined(__GNUC__) || defined(__clang__)
 #define BLOOD_ANDROID_EXPORT __attribute__((visibility("default")))
@@ -1211,8 +1213,11 @@ BLOOD_ANDROID_EXPORT float blood_ui_measure_text(
         (family_len == 0uLL || family_ptr != NULL)) {
         BloodAndroidRenderer *r = s->renderer;
         BloodAndroidRendererOps r_ops = s->renderer_ops;
+        uint64_t since = mark_now();
         width = r_ops.measure_text(
             r, text_ptr, text_len, size_pt, (uint32_t)weight, family_ptr, family_len);
+        blood_frame_marks[MARK_MEASURED] += 1u;
+        blood_frame_marks[MARK_MEASURING] += mark_now() - since;
     }
     (void)blood_android_unpin(s);
     return width;

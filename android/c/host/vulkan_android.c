@@ -56,6 +56,7 @@
 #include "text_atlas_android.h"
 #include "shaders_spv.h"
 #include "vulkan_text_android.h"
+#include "frame_marks.h"
 
 #define BLOOD_VK_FRAMES                     2u
 #define BLOOD_VK_INITIAL_QUADS              256u
@@ -196,6 +197,19 @@ _Static_assert(BLOOD_VK_FRAMES == BLOOD_VK_TEXT_FRAMES, "frame slot count mismat
 static pthread_mutex_t g_vk_jvm_mu = PTHREAD_MUTEX_INITIALIZER;
 static JavaVM *g_vk_jvm = NULL;
 static bool g_vk_jvm_explicit = false;
+
+uint64_t blood_frame_marks[MARKS];
+
+BLOOD_ANDROID_EXPORT uint64_t blood_frame_mark(uint32_t i) { return i < MARKS ? blood_frame_marks[i] : 0u; }
+
+BLOOD_ANDROID_EXPORT uint64_t blood_frame_marks_clear(void) { memset(blood_frame_marks, 0, sizeof(blood_frame_marks)); return 0u; }
+
+// What the thread that asks has had of a processor, in nanoseconds.
+BLOOD_ANDROID_EXPORT uint64_t blood_thread_cpu_ns(void) {
+    struct timespec t = { 0 };
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+    return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec;
+}
 
 BLOOD_ANDROID_EXPORT void blood_android_vulkan_set_jvm(JavaVM *vm) {
     pthread_mutex_lock(&g_vk_jvm_mu);
@@ -1162,7 +1176,7 @@ static bool vk_record_frame(
     rc = r->vk.BeginCommandBuffer(f->cmd_buf, &bi);
     if (rc != VK_SUCCESS) { vk_note_err(r, rc); return false; }
     if (tprep->has_upload) {
-        blood_vk_text_record_upload(r->text_pass, f->cmd_buf, frame_idx, tprep->upload_y0, tprep->upload_y1);
+        blood_vk_text_record_upload(r->text_pass, f->cmd_buf, frame_idx);
     }
     const VkClearValue clear = { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 1.0f } } };
     const VkRenderPassBeginInfo rp = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = r->render_pass, .framebuffer = r->framebuffers[img_idx], .renderArea = { .extent = r->extent }, .clearValueCount = 1u, .pClearValues = &clear };
@@ -1589,9 +1603,12 @@ static uint64_t blood_vk_present(
         r->device_lost = true;
         return 0uLL;
     }
+    uint64_t m0 = mark_now();
     scroll_wait(-1);
     VkResult rc = r->vk.WaitForFences(r->device, 1u, &f->in_flight, VK_TRUE, UINT64_MAX);
     scroll_wait(1);
+    uint64_t m1 = mark_now();
+    blood_frame_marks[MARK_FENCE] += m1 - m0;
     if (rc != VK_SUCCESS) { vk_note_err(r, rc); goto drop; }
     if ((r->surface_lost || r->surface == VK_NULL_HANDLE || r->swapchain == VK_NULL_HANDLE || r->swapchain_dirty) &&
         !vk_recreate_swapchain(r)) goto drop;
@@ -1610,6 +1627,10 @@ static uint64_t blood_vk_present(
         if (nm) vk_upload_images(f, r->images);
         draw_nq = vk_pack_scene(r, f, &draws, q, nq, tri, nt, images, nm, lines, nl, clips, fb_cn);
     }
+    uint64_t m2 = mark_now();
+    blood_frame_marks[MARK_PACK] += m2 - m1;
+    blood_frame_marks[MARK_QUADS] += total;
+    blood_frame_marks[MARK_RUNS] += nr;
     BloodVkTextFramePrep tprep = { 0 };
     if (r->text_pass != NULL && !r->text_disabled) {
         bool text_ok = vk_prepare_text(r, icons, ni, runs, nr, bytes, nb, clips, fb_cn, &tprep);
@@ -1635,6 +1656,9 @@ static uint64_t blood_vk_present(
         }
     }
 
+    uint64_t m3 = mark_now();
+    blood_frame_marks[MARK_TEXT] += m3 - m2;
+    blood_frame_marks[MARK_TEXT_QUADS] += tprep.total_quads;
     if (f->acquire_fence_pending) {
         rc = r->vk.WaitForFences(r->device, 1u, &f->acquire_fence, VK_TRUE, UINT64_MAX);
         if (rc != VK_SUCCESS) { vk_note_err(r, rc); goto drop; }
@@ -1669,6 +1693,8 @@ static uint64_t blood_vk_present(
         }
     }
     r->images_in_flight[img_idx] = f->in_flight;
+    uint64_t m4 = mark_now();
+    blood_frame_marks[MARK_ACQUIRE] += m4 - m3;
 
     if (!vk_record_frame(r, f, r->frame_index, img_idx, draw_nq, &draws, &tprep)) {
         (void)vk_recover_sync(r, f, false);
@@ -1682,6 +1708,8 @@ static uint64_t blood_vk_present(
         if (!r->device_lost) r->swapchain_dirty = true;
         goto drop;
     }
+    uint64_t m5 = mark_now();
+    blood_frame_marks[MARK_RECORD] += m5 - m4;
     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
     const VkSubmitInfo submit = {
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
@@ -1697,6 +1725,9 @@ static uint64_t blood_vk_present(
         goto drop;
     }
     if (r->text_pass != NULL && !r->text_disabled && tprep.has_upload) blood_vk_text_commit_submit(r->text_pass, true);
+    uint64_t m6 = mark_now();
+    blood_frame_marks[MARK_SUBMIT] += m6 - m5;
+    if (tprep.has_upload) blood_frame_marks[MARK_ROWS] += tprep.upload_rows;
     static _Thread_local uint32_t sequence;
     VkPresentTimeGOOGLE stamp = { .presentID = ++sequence, .desiredPresentTime = 0 };
     VkPresentTimesInfoGOOGLE times = { .sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
@@ -1714,6 +1745,7 @@ static uint64_t blood_vk_present(
         scroll_frame[6] = stamp.presentID;
         scroll_frame[13] = r->past != NULL;
     }
+    blood_frame_marks[MARK_PRESENT] += mark_now() - m6;
     r->frame_index = (r->frame_index + 1u) % BLOOD_VK_FRAMES;
     if (pres != VK_SUCCESS && pres != VK_SUBOPTIMAL_KHR) {
         vk_note_err(r, pres);

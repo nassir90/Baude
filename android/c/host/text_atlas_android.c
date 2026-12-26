@@ -1,5 +1,13 @@
 // C23 shelf-packed RGBA8 text-run atlas, collision-free run cache, and `TextRun` quad emitter.
+//
+// The shelves are a ring: when the rows run out, the next shelf starts at the top again and takes the place of
+// what's there, unless that was drawn in this frame or the last, which is stepped over (the last frame's only
+// while there's room without them). So scrolling drops the lines that went out of sight longest ago, and
+// nothing is drawn twice unless one frame alone is more than the atlas holds: then the rest of that frame's
+// new lines are left out. Rows no shelf has are zero. Only a shelf's rows and the row above and under it are
+// uploaded: nothing else is ever sampled.
 #include "text_atlas_android.h"
+#include "frame_marks.h"
 
 #include <math.h>
 #include <stdbool.h>
@@ -71,11 +79,20 @@ struct BloodAndroidTextAtlas {
 
     uint8_t *pixels;
     float linear[256];
+    // The open shelf, which runs go into at `cursor_x` while they fit, and the row the next one starts at.
     uint32_t cursor_x;
     uint32_t shelf_y;
     uint32_t shelf_h;
-    uint32_t dirty_top;
-    uint32_t dirty_bot;
+    uint32_t hand;
+    // By a shelf's first row: how tall it is (0: none starts there), and the frame its runs were last asked for in.
+    uint16_t *tall;
+    uint64_t *seen;
+    uint64_t frame;
+    // How many frames back a shelf's last use still holds it, and the frame in which this one's own lines filled it.
+    uint64_t hold;
+    uint64_t full;
+    uint32_t spans[BLOOD_ANDROID_ATLAS_SPANS][2];
+    uint32_t span_n;
     uint64_t generation;
 
     AtlasEntry entries[BLOOD_ATLAS_HASH_CAP];
@@ -129,38 +146,193 @@ static uint64_t hash_run_key(uint8_t face, uint16_t size_milli, uint32_t scale_b
     return h == 0uLL ? 1uLL : h;
 }
 
+// Rows `[y0, y1)` are to be uploaded.
+static void mark_rows(BloodAndroidTextAtlas *a, uint32_t y0, uint32_t y1) {
+    if (y1 > a->height) y1 = a->height;
+    if (y1 <= y0) return;
+    uint32_t n = a->span_n;
+    // Every span it touches becomes part of it.
+    for (uint32_t i = 0u; i < n;) {
+        if (y0 <= a->spans[i][1] && y1 >= a->spans[i][0]) {
+            if (a->spans[i][0] < y0) y0 = a->spans[i][0];
+            if (a->spans[i][1] > y1) y1 = a->spans[i][1];
+            a->spans[i][0] = a->spans[n - 1u][0];
+            a->spans[i][1] = a->spans[n - 1u][1];
+            n--;
+            i = 0u;
+            continue;
+        }
+        ++i;
+    }
+    if (n == BLOOD_ANDROID_ATLAS_SPANS) {
+        // No room for another: the nearest one and it become one, with the rows between.
+        uint32_t best = 0u, least = UINT32_MAX;
+        for (uint32_t i = 0u; i < n; ++i) {
+            uint32_t gap = y0 > a->spans[i][1] ? y0 - a->spans[i][1] : a->spans[i][0] - y1;
+            if (gap < least) { least = gap; best = i; }
+        }
+        if (a->spans[best][0] < y0) y0 = a->spans[best][0];
+        if (a->spans[best][1] > y1) y1 = a->spans[best][1];
+        a->spans[best][0] = a->spans[n - 1u][0];
+        a->spans[best][1] = a->spans[n - 1u][1];
+        a->span_n = n - 1u;
+        mark_rows(a, y0, y1);
+        return;
+    }
+    a->spans[n][0] = y0;
+    a->spans[n][1] = y1;
+    a->span_n = n + 1u;
+}
+
+// The slot at `i` is emptied, and what was put past it for want of its own place moves back.
+static void forget_at(BloodAndroidTextAtlas *a, uint32_t i) {
+    uint32_t j = i;
+    for (;;) {
+        j = (j + 1u) & BLOOD_ATLAS_HASH_MASK;
+        AtlasEntry *e = &a->entries[j];
+        if (!e->used) break;
+        uint32_t home = (uint32_t)e->hash & BLOOD_ATLAS_HASH_MASK;
+        // It stays where it is if its own place is after `i` on the way to `j`.
+        bool stays = i <= j ? (home > i && home <= j) : (home > i || home <= j);
+        if (stays) continue;
+        a->entries[i] = *e;
+        i = j;
+    }
+    a->entries[i] = (AtlasEntry){0};
+    a->entry_count--;
+}
+
+// A shelf was drawn in this frame or the last: what's on it is likely needed again.
+static bool shelf_held(const BloodAndroidTextAtlas *a, uint32_t y) {
+    return a->frame - a->seen[y] <= a->hold;
+}
+
+// The first shelf starting in rows `[y0, y1)` that's held, or `UINT32_MAX`.
+static uint32_t held_in(const BloodAndroidTextAtlas *a, uint32_t y0, uint32_t y1) {
+    if (y1 > a->height) y1 = a->height;
+    for (uint32_t y = y0; y < y1; ++y) {
+        if (a->tall[y] != 0u && shelf_held(a, y)) return y;
+    }
+    return UINT32_MAX;
+}
+
+// Every shelf starting in rows `[y0, y1)` goes, with its runs: all its rows are zero and free again.
+static void drop_shelves(BloodAndroidTextAtlas *a, uint32_t y0, uint32_t y1) {
+    if (y1 > a->height) y1 = a->height;
+    uint32_t lo = UINT32_MAX, hi = 0u;
+    for (uint32_t y = y0; y < y1; ++y) {
+        if (a->tall[y] == 0u) continue;
+        if (y < lo) lo = y;
+        if (y + a->tall[y] > hi) hi = y + a->tall[y];
+        a->tall[y] = 0u;
+    }
+    if (hi == 0u) return;
+    for (uint32_t i = 0u; i < BLOOD_ATLAS_HASH_CAP;) {
+        const AtlasEntry *e = &a->entries[i];
+        if (e->used && e->y >= lo && e->y < hi) { forget_at(a, i); continue; }
+        ++i;
+    }
+    memset(a->pixels + (size_t)lo * a->dim * a->stride, 0, (size_t)(hi - lo) * a->dim * a->stride);
+    if (a->shelf_h != 0u && a->shelf_y >= lo && a->shelf_y < hi) a->shelf_h = 0u;
+}
+
+// The keys of the runs still held, moved to the start of their arena.
+static bool pack_keys(BloodAndroidTextAtlas *a) {
+    uint8_t *fresh = (uint8_t *)malloc(a->key_cap);
+    if (fresh == NULL) return false;
+    uint32_t used = 0u;
+    uint32_t more = a->stride == 4u ? (uint32_t)sizeof(uint32_t) : 0u;
+    for (uint32_t i = 0u; i < BLOOD_ATLAS_HASH_CAP; ++i) {
+        AtlasEntry *e = &a->entries[i];
+        if (!e->used) continue;
+        memcpy(fresh + used, a->key_arena + e->key_off, (size_t)e->key_len + more);
+        e->key_off = used;
+        used += e->key_len + more;
+    }
+    free(a->key_arena);
+    a->key_arena = fresh;
+    a->key_used = used;
+    return true;
+}
+
+// A new shelf `h` rows tall where the hand is, over whatever isn't held there. False when everything is.
+static bool open_shelf(BloodAndroidTextAtlas *a, uint32_t h) {
+    uint32_t y = a->hand;
+    uint32_t laps = 0u;
+    for (;;) {
+        if (y < 1u || h > a->height - 1u || y > a->height - 1u - h) {
+            if (++laps > 1u) return false;
+            y = 1u;
+            if (h > a->height - 2u) return false;
+        }
+        uint32_t held = held_in(a, y, y + h + 1u);
+        if (held != UINT32_MAX) { y = held + a->tall[held] + 1u; continue; }
+        break;
+    }
+    drop_shelves(a, y, y + h + 1u);
+    a->tall[y] = (uint16_t)h;
+    a->seen[y] = a->frame;
+    a->shelf_y = y;
+    a->shelf_h = h;
+    a->cursor_x = 1u;
+    a->hand = y + h + 1u;
+    return true;
+}
+
+// The first shelf from the hand on that isn't held goes, to make room in the table or for keys. False when all are.
+static bool drop_one(BloodAndroidTextAtlas *a) {
+    for (uint32_t pass = 0u; pass < 2u; ++pass) {
+        uint32_t y = a->hand >= a->height ? 1u : a->hand;
+        for (uint32_t n = 0u; n < a->height; ++n, y = (y + 1u >= a->height) ? 1u : y + 1u) {
+            if (a->tall[y] == 0u || shelf_held(a, y)) continue;
+            drop_shelves(a, y, y + 1u);
+            a->hold = 1uLL;
+            return true;
+        }
+        // (the last frame's give way too, when this frame's own need the room)
+        a->hold = 0uLL;
+    }
+    a->hold = 1uLL;
+    return false;
+}
+
 static bool shelf_alloc(BloodAndroidTextAtlas *a, uint32_t w, uint32_t h,
                         uint32_t *out_x, uint32_t *out_y) {
     uint32_t limit = a->dim - 1u; // Reserve 1 px zero-alpha outer border on all 4 sides.
     uint32_t max_item = a->dim - 2u;
-    if (w == 0u || h == 0u || w > max_item || h > max_item) return false;
+    if (w == 0u || h == 0u || w > max_item || h > a->height - 2u) return false;
 
-    uint32_t cur_x = a->cursor_x;
-    uint32_t row_y = a->shelf_y;
-    uint32_t row_h = a->shelf_h;
-    if (w > limit - cur_x) {
-        uint32_t step = row_h + (row_h > 0u ? 1u : 0u);
-        if (step > a->height - 1u - row_y) return false;
-        row_y += step;
-        cur_x = 1u;
-        row_h = 0u;
+    bool fits = a->shelf_h != 0u && w <= limit - a->cursor_x;
+    if (fits && h > a->shelf_h) {
+        // The open shelf grows while the rows under it aren't held.
+        uint32_t under = a->shelf_y + a->shelf_h;
+        fits = a->shelf_y + h <= a->height - 1u && held_in(a, under, a->shelf_y + h + 1u) == UINT32_MAX;
+        if (fits) {
+            drop_shelves(a, under, a->shelf_y + h + 1u);
+            a->shelf_h = h;
+            a->tall[a->shelf_y] = (uint16_t)h;
+            a->hand = a->shelf_y + h + 1u;
+        }
     }
-    if (h > a->height - 1u - row_y) return false;
+    if (!fits && !open_shelf(a, h)) {
+        // The last frame's lines give way too, when this frame's own need the room.
+        a->hold = 0uLL;
+        bool opened = open_shelf(a, h);
+        a->hold = 1uLL;
+        if (!opened) return false;
+    }
 
-    // Commit only after both dimensions fit so a failed probe never wastes the current shelf.
-    a->cursor_x = (w < limit - cur_x) ? (cur_x + w + 1u) : limit;
-    a->shelf_y = row_y;
-    a->shelf_h = (h > row_h) ? h : row_h;
-    if (row_y < a->dirty_top) a->dirty_top = row_y;
-    // Upload one transparent row under color runs for bilinear filtering.
-    uint32_t bottom = row_y + h + (a->stride == 4u);
-    if (bottom > a->dirty_bot) a->dirty_bot = bottom;
-    *out_x = cur_x;
-    *out_y = row_y;
+    uint32_t x = a->cursor_x;
+    a->cursor_x = (w < limit - x) ? (x + w + 1u) : limit;
+    a->seen[a->shelf_y] = a->frame;
+    // (with the row above and under, which linear filtering reads at the edges)
+    mark_rows(a, a->shelf_y - 1u, a->shelf_y + a->shelf_h + 1u);
+    *out_x = x;
+    *out_y = a->shelf_y;
     return true;
 }
 
-static BloodAndroidTextAtlas *create_atlas(uint32_t dim, float scale,
+static BloodAndroidTextAtlas *create_atlas(uint32_t dim, uint32_t rows, float scale,
                                            const BloodAndroidTextSource *src, bool color);
 
 // Return either a matching entry or the insertion slot in this plane.
@@ -187,6 +359,7 @@ static LookupStatus atlas_get_or_insert(BloodAndroidTextAtlas *a, uint8_t face, 
     uint32_t ink = 0xff000000u | ((uint32_t)rgba[0] << 16) | ((uint32_t)rgba[1] << 8) | rgba[2];
     AtlasEntry *empty = find_slot(a, h, face, size_milli, text, byte_len, 0);
     if (empty && empty->used) {
+        a->seen[empty->y] = a->frame;
         *out_entry = empty;
         return LOOKUP_OK;
     }
@@ -194,33 +367,36 @@ static LookupStatus atlas_get_or_insert(BloodAndroidTextAtlas *a, uint8_t face, 
     if (a->color) {
         colored = find_slot(a->color, h, face, size_milli, text, byte_len, ink);
         if (colored && colored->used) {
+            a->color->seen[colored->y] = a->color->frame;
             *out_entry = colored;
             *plane = a->color;
             return LOOKUP_OK;
         }
     }
 
+    // (this frame's own lines fill it already: no other fits, so none is drawn to find that out)
+    if (a->full == a->frame) return LOOKUP_SKIP;
     BloodAndroidTextBitmap bmp = {0};
     float size_pt = (float)size_milli / 16.0f;
-    if (!a->src.rasterize(a->src.ctx, text, byte_len, size_pt, face, a->scale, UINT32_MAX, &bmp)) {
-        return LOOKUP_SKIP;
-    }
+    uint64_t since = mark_now();
+    bool drawn = a->src.rasterize(a->src.ctx, text, byte_len, size_pt, face, a->scale, UINT32_MAX, &bmp);
+    blood_frame_marks[MARK_DRAWN] += 1u;
+    blood_frame_marks[MARK_DRAWING] += mark_now() - since;
+    if (!drawn) return LOOKUP_SKIP;
     // Keep Android's clusters intact. Only a line with intrinsic color needs
     // a second pass to apply the requested foreground to its ordinary letters.
     float probe_scale = a->scale;
     bool color = bmp.argb != NULL;
     if (color) {
         if (!a->color) {
-            a->color = create_atlas(a->dim, a->scale, &a->src, true);
+            a->color = create_atlas(a->dim, 0u, a->scale, &a->src, true);
             if (!a->color) {
                 a->src.free_bitmap(&bmp);
                 return LOOKUP_SKIP;
             }
-            colored = find_slot(a->color, h, face, size_milli, text, byte_len, ink);
         }
         a = a->color;
         *plane = a;
-        empty = colored;
         if (ink != UINT32_MAX || a->scale != probe_scale) {
             a->src.free_bitmap(&bmp);
             if (!a->src.rasterize(a->src.ctx, text, byte_len, size_pt, face, a->scale, ink, &bmp)) {
@@ -239,11 +415,13 @@ static LookupStatus atlas_get_or_insert(BloodAndroidTextAtlas *a, uint8_t face, 
 
     // Only color keys store the foreground. Keep the ordinary cache entry layout.
     uint32_t key_size = byte_len + (color ? sizeof(ink) : 0u);
-    if (empty == NULL
-        || a->entry_count >= BLOOD_ATLAS_MAX_LOAD
-        || key_size > a->key_cap - a->key_used) {
-        a->src.free_bitmap(&bmp);
-        return LOOKUP_FULL;
+    // Room in the table and for its key first, at the cost of what was drawn longest ago.
+    while (a->entry_count >= BLOOD_ATLAS_MAX_LOAD) {
+        if (!drop_one(a)) { a->src.free_bitmap(&bmp); return LOOKUP_FULL; }
+    }
+    if (key_size > a->key_cap - a->key_used) (void)pack_keys(a);
+    while (key_size > a->key_cap - a->key_used) {
+        if (!drop_one(a) || !pack_keys(a)) { a->src.free_bitmap(&bmp); return LOOKUP_FULL; }
     }
 
     uint32_t ax = 0u;
@@ -251,6 +429,12 @@ static LookupStatus atlas_get_or_insert(BloodAndroidTextAtlas *a, uint8_t face, 
     if (!shelf_alloc(a, bmp.width, bmp.height, &ax, &ay)) {
         a->src.free_bitmap(&bmp);
         return LOOKUP_FULL;
+    }
+    // (what made room moved others in the table)
+    empty = find_slot(a, h, face, size_milli, text, byte_len, color ? ink : 0);
+    if (empty == NULL || empty->used) {
+        a->src.free_bitmap(&bmp);
+        return LOOKUP_SKIP;
     }
 
     for (uint32_t row = 0u; row < bmp.height; ++row) {
@@ -428,9 +612,10 @@ static bool resolve_run_clip(const TextRun *tr, const ClipRect *clips, uint32_t 
     return true;
 }
 
-BloodAndroidTextAtlas *blood_android_text_atlas_create(uint32_t dim, float scale,
+BloodAndroidTextAtlas *blood_android_text_atlas_create(uint32_t dim, uint32_t height, float scale,
                                                        const BloodAndroidTextSource *src) {
-    return create_atlas(dim, scale, src, false);
+    if (height != 0u && (height < dim || height > BLOOD_ANDROID_ATLAS_MAX_DIM)) return NULL;
+    return create_atlas(dim, height, scale, src, false);
 }
 
 BloodAndroidTextAtlas *blood_android_text_atlas_color(BloodAndroidTextAtlas *a, uint32_t *height) {
@@ -439,7 +624,7 @@ BloodAndroidTextAtlas *blood_android_text_atlas_color(BloodAndroidTextAtlas *a, 
     return color;
 }
 
-static BloodAndroidTextAtlas *create_atlas(uint32_t dim, float scale,
+static BloodAndroidTextAtlas *create_atlas(uint32_t dim, uint32_t rows, float scale,
                                            const BloodAndroidTextSource *src, bool color) {
     if (dim == 0u) dim = BLOOD_ANDROID_ATLAS_DEFAULT_DIM;
     if (!dim_valid(dim) || !scale_valid(scale)
@@ -451,12 +636,14 @@ static BloodAndroidTextAtlas *create_atlas(uint32_t dim, float scale,
     if (a == NULL) return NULL;
 
     // Preserve the maximum shaped line width, even on wide displays.
-    a->height = color && dim > 1024u ? 1024u : dim;
+    a->height = color ? (dim > 1024u ? 1024u : dim) : (rows != 0u ? rows : dim);
     a->stride = color ? 4u : 1u;
     a->pixels = calloc((size_t)dim * a->height, a->stride);
     for (unsigned c = 0; c < 256; ++c) a->linear[c] = srgb_u8_to_lin((uint8_t)c);
     a->key_arena = (uint8_t *)malloc(BLOOD_ATLAS_KEY_ARENA_CAP);
-    if (a->pixels == NULL || a->key_arena == NULL) {
+    a->tall = (uint16_t *)calloc(a->height, sizeof(uint16_t));
+    a->seen = (uint64_t *)calloc(a->height, sizeof(uint64_t));
+    if (a->pixels == NULL || a->key_arena == NULL || a->tall == NULL || a->seen == NULL) {
         blood_android_text_atlas_destroy(a);
         return NULL;
     }
@@ -467,10 +654,10 @@ static BloodAndroidTextAtlas *create_atlas(uint32_t dim, float scale,
     a->src = *src;
     a->cursor_x = 1u;
     a->shelf_y = 1u;
+    a->hand = 1u;
+    a->frame = 2uLL;
+    a->hold = 1uLL;
     a->key_cap = BLOOD_ATLAS_KEY_ARENA_CAP;
-    a->dirty_top = 0u;
-    // The lazy color plane only needs rows touched by a run, even on first upload.
-    a->dirty_bot = color ? 0u : a->height;
     a->generation = 1uLL;
     return a;
 }
@@ -480,6 +667,8 @@ void blood_android_text_atlas_destroy(BloodAndroidTextAtlas *a) {
     blood_android_text_atlas_destroy(a->color);
     free(a->pixels);
     free(a->key_arena);
+    free(a->tall);
+    free(a->seen);
     free(a->order);
     free(a);
 }
@@ -490,8 +679,10 @@ static void clear_plane(BloodAndroidTextAtlas *a) {
     a->cursor_x = 1u;
     a->shelf_y = 1u;
     a->shelf_h = 0u;
-    a->dirty_top = 0u;
-    a->dirty_bot = a->stride == 4u ? 0u : a->height;
+    a->hand = 1u;
+    memset(a->tall, 0, (size_t)a->height * sizeof(uint16_t));
+    memset(a->seen, 0, (size_t)a->height * sizeof(uint64_t));
+    a->span_n = 0u;
     memset(a->entries, 0, sizeof(a->entries));
     a->entry_count = 0u;
     a->key_used = 0u;
@@ -544,8 +735,8 @@ bool blood_android_text_atlas_shape(
     uint32_t fb_cn = (clips == NULL) ? 0u : (clip_count > UI_CLIP_CAP ? UI_CLIP_CAP : clip_count);
     float sc = a->scale;
     float inv_dim = 1.0f / (float)a->dim;
-    bool reset_mask = a->entry_count > 0u;
-    bool reset_color = a->color && a->color->entry_count > 0u;
+    a->frame++;
+    if (a->color) a->color->frame++;
 
     uint32_t emitted = 0u;
     uint32_t base_n = 0u;
@@ -593,19 +784,18 @@ restart:
         LookupStatus st = atlas_get_or_insert(
             a, face_slot, size_milli, text_bytes + byte_off, byte_len, tr->rgba, &entry, &plane);
         if (st == LOOKUP_FULL) {
-            bool *allow_reset = plane == a ? &reset_mask : &reset_color;
-            // If the visible lines alone fill a fresh color plane, repack at
-            // half density. Keep the mask and the original layout untouched.
-            bool compact = plane != a && !reset_color && plane->scale == sc;
-            if (*allow_reset || compact) {
-                if (compact) plane->scale = sc * 0.5f;
+            // This frame's own lines fill the plane. If they fill the color plane, repack it at
+            // half density. Keep the mask and the original layout untouched: its other new lines are left out.
+            if (plane != a && plane->scale == sc) {
+                plane->scale = sc * 0.5f;
                 clear_plane(plane);
-                *allow_reset = false;
+                blood_frame_marks[MARK_WIPED] += 1u;
                 emitted = 0u;
                 base_n = 0u;
                 ov_n = 0u;
                 goto restart;
             }
+            if (plane == a) a->full = a->frame;
             continue;
         }
         if (st != LOOKUP_OK) continue;
@@ -686,18 +876,17 @@ restart:
     return true;
 }
 
-bool blood_android_text_atlas_take_dirty(BloodAndroidTextAtlas *a,
-                                         uint32_t *out_y0, uint32_t *out_y1) {
-    if (out_y0 != NULL) *out_y0 = 0u;
-    if (out_y1 != NULL) *out_y1 = 0u;
-    if (a == NULL || a->dirty_bot <= a->dirty_top) return false;
-    uint32_t top = a->dirty_top;
-    uint32_t bot = a->dirty_bot > a->dim ? a->dim : a->dirty_bot;
-    a->dirty_top = a->dim;
-    a->dirty_bot = 0u;
-    if (out_y0 != NULL) *out_y0 = top;
-    if (out_y1 != NULL) *out_y1 = bot;
-    return true;
+uint32_t blood_android_text_atlas_take_dirty(BloodAndroidTextAtlas *a,
+                                             uint32_t out[BLOOD_ANDROID_ATLAS_SPANS][2]) {
+    if (a == NULL || out == NULL) return 0u;
+    uint32_t n = a->span_n;
+    memcpy(out, a->spans, sizeof(a->spans));
+    a->span_n = 0u;
+    return n;
+}
+
+uint32_t blood_android_text_atlas_height(const BloodAndroidTextAtlas *a) {
+    return (a != NULL) ? a->height : 0u;
 }
 
 const uint8_t *blood_android_text_atlas_pixels(const BloodAndroidTextAtlas *a, uint32_t *out_dim) {

@@ -53,7 +53,10 @@ typedef struct VtFrame {
 } VtFrame;
 
 typedef struct VtPlane {
-    uint32_t height, pending_y0, pending_y1;
+    uint32_t height;
+    // Row spans of the atlas still to be uploaded, none touching another, and how many rows they are.
+    uint32_t pending[BLOOD_ANDROID_ATLAS_SPANS][2];
+    uint32_t pending_n, pending_rows;
     bool atlas_initialized;
     VkImage atlas_img;
     VkDeviceMemory atlas_mem;
@@ -442,14 +445,14 @@ BLOOD_VK_INTERNAL BloodVkText *blood_vk_text_create(
 
     uint32_t dim = BLOOD_ANDROID_ATLAS_DEFAULT_DIM;
     while (dim > max_image_dim_2d) dim >>= 1u;
+    // Twice as tall as wide where the GPU takes it: a window's lines and as many again, so those just out of sight are kept.
+    uint32_t tall = dim * 2u <= max_image_dim_2d && dim * 2u <= BLOOD_ANDROID_ATLAS_MAX_DIM ? dim * 2u : dim;
 
     BloodVkText *vt = calloc(1u, sizeof(*vt));
     if (vt == NULL) return NULL;
     vt->vk = *vk;
     vt->dim = dim;
-    vt->mask.height = dim;
-    vt->mask.pending_y0 = dim;
-    vt->mask.pending_y1 = 0u;
+    vt->mask.height = tall;
 
     vt->text = blood_android_text_create(vm);
     if (vt->text == NULL) goto fail;
@@ -458,7 +461,7 @@ BLOOD_VK_INTERNAL BloodVkText *blood_vk_text_create(
         .ctx = vt->text, .rasterize = vt_src_rasterize,
         .font_metrics = vt_src_font_metrics, .free_bitmap = blood_android_text_free_bitmap,
     };
-    vt->atlas = blood_android_text_atlas_create(dim, scale, &src);
+    vt->atlas = blood_android_text_atlas_create(dim, tall, scale, &src);
     if (vt->atlas == NULL) goto fail;
 
     if (!vt_create_atlas_gpu(vt, &vt->mask, VK_FORMAT_R8_UNORM, out_device_lost) ||
@@ -513,31 +516,63 @@ BLOOD_VK_INTERNAL void blood_vk_text_set_scale(BloodVkText *vt, float scale) {
     if (vt != NULL && vt->atlas != NULL) (void)blood_android_text_atlas_set_scale(vt->atlas, scale);
 }
 
+// Rows `[y0, y1)` of a plane are to be uploaded: with those waiting already, as spans that don't touch.
+static void vt_pend(VtPlane *p, uint32_t y0, uint32_t y1) {
+    if (y1 > p->height) y1 = p->height;
+    if (y1 <= y0) return;
+    uint32_t n = p->pending_n;
+    for (uint32_t i = 0u; i < n;) {
+        if (y0 <= p->pending[i][1] && y1 >= p->pending[i][0]) {
+            if (p->pending[i][0] < y0) y0 = p->pending[i][0];
+            if (p->pending[i][1] > y1) y1 = p->pending[i][1];
+            p->pending[i][0] = p->pending[n - 1u][0];
+            p->pending[i][1] = p->pending[n - 1u][1];
+            n--;
+            i = 0u;
+            continue;
+        }
+        ++i;
+    }
+    if (n == BLOOD_ANDROID_ATLAS_SPANS) {
+        // (what waited over a frame that was dropped, and more now: all of it as one)
+        for (uint32_t i = 0u; i < n; ++i) {
+            if (p->pending[i][0] < y0) y0 = p->pending[i][0];
+            if (p->pending[i][1] > y1) y1 = p->pending[i][1];
+        }
+        n = 0u;
+    }
+    p->pending[n][0] = y0;
+    p->pending[n][1] = y1;
+    p->pending_n = n + 1u;
+    p->pending_rows = 0u;
+    for (uint32_t i = 0u; i < p->pending_n; ++i) p->pending_rows += p->pending[i][1] - p->pending[i][0];
+}
+
 static bool vt_stage(BloodVkText *vt, VtPlane *p, BloodAndroidTextAtlas *atlas,
                      uint32_t stride, uint32_t frame_idx, bool *lost) {
-    uint32_t dy0 = 0u, dy1 = 0u;
-    if (blood_android_text_atlas_take_dirty(atlas, &dy0, &dy1)) {
-        if (dy0 < p->pending_y0) p->pending_y0 = dy0;
-        if (dy1 > p->pending_y1) p->pending_y1 = dy1;
-    }
-    if (p->pending_y1 > p->height) p->pending_y1 = p->height;
+    uint32_t spans[BLOOD_ANDROID_ATLAS_SPANS][2];
+    uint32_t n = blood_android_text_atlas_take_dirty(atlas, spans);
+    for (uint32_t i = 0u; i < n; ++i) vt_pend(p, spans[i][0], spans[i][1]);
 
-    bool need_upload = p->pending_y1 > p->pending_y0;
+    bool need_upload = p->pending_n > 0u;
     if (!p->atlas_initialized && !need_upload) return false;
 
-    const uint8_t *pixels = NULL;
     size_t row_bytes = (size_t)vt->dim * stride;
-    size_t upload_bytes = 0u;
     if (need_upload) {
-        pixels = blood_android_text_atlas_pixels(atlas, NULL);
+        const uint8_t *pixels = blood_android_text_atlas_pixels(atlas, NULL);
         if (pixels == NULL) return false;
-        upload_bytes = (size_t)(p->pending_y1 - p->pending_y0) * row_bytes;
         if (!vt_ensure_buf(
-                &vt->vk, &p->staging[frame_idx], upload_bytes, BLOOD_VK_TEXT_INITIAL_STAGING,
+                &vt->vk, &p->staging[frame_idx], (size_t)p->pending_rows * row_bytes, BLOOD_VK_TEXT_INITIAL_STAGING,
                 row_bytes * p->height, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, lost)) {
             return false;
         }
-        memcpy(p->staging[frame_idx].mapped, pixels + (size_t)p->pending_y0 * row_bytes, upload_bytes);
+        // One span after another in the staging buffer, as `vt_upload` reads them.
+        uint8_t *to = (uint8_t *)p->staging[frame_idx].mapped;
+        for (uint32_t i = 0u; i < p->pending_n; ++i) {
+            size_t bytes = (size_t)(p->pending[i][1] - p->pending[i][0]) * row_bytes;
+            memcpy(to, pixels + (size_t)p->pending[i][0] * row_bytes, bytes);
+            to += bytes;
+        }
     }
     return true;
 }
@@ -585,7 +620,6 @@ BLOOD_VK_INTERNAL bool blood_vk_text_prepare(
     if (color) {
         if (!vt->mixed_set) {
             vt->color.height = height;
-            vt->color.pending_y0 = height;
             if (!vt_create_atlas_gpu(vt, &vt->color, VK_FORMAT_R8G8B8A8_UNORM, &out->device_lost)
                 || !vt_allocate_set(vt, vt->color.atlas_view, &vt->mixed_set, &out->device_lost)) {
                 vt_destroy_plane(&vt->vk, &vt->color);
@@ -605,12 +639,8 @@ BLOOD_VK_INTERNAL bool blood_vk_text_prepare(
         return false;
     }
 
-    out->has_upload = vt->mask.pending_y1 > vt->mask.pending_y0 ||
-                      (vt->color_ready && vt->color.pending_y1 > vt->color.pending_y0);
-    if (vt->mask.pending_y1 > vt->mask.pending_y0) {
-        out->upload_y0 = vt->mask.pending_y0;
-        out->upload_y1 = vt->mask.pending_y1;
-    }
+    out->has_upload = vt->mask.pending_n > 0u || (vt->color_ready && vt->color.pending_n > 0u);
+    out->upload_rows = vt->mask.pending_rows + (vt->color_ready ? vt->color.pending_rows : 0u);
 
     VkTextQuadGpu *dst = (VkTextQuadGpu *)f->vb.mapped;
     for (uint32_t i = 0u; i < total; i++) {
@@ -634,13 +664,8 @@ BLOOD_VK_INTERNAL bool blood_vk_text_prepare(
     return true;
 }
 
-static void vt_upload(const VtPlane *p,
-    const BloodVkText *vt, VkCommandBuffer cmd, uint32_t frame_idx,
-    uint32_t row_y0, uint32_t row_y1) {
-    if (vt == NULL || cmd == VK_NULL_HANDLE || frame_idx >= BLOOD_VK_TEXT_FRAMES ||
-        row_y1 <= row_y0 || row_y1 > p->height) {
-        return;
-    }
+static void vt_upload(const VtPlane *p, const BloodVkText *vt, VkCommandBuffer cmd, uint32_t frame_idx) {
+    if (vt == NULL || cmd == VK_NULL_HANDLE || frame_idx >= BLOOD_VK_TEXT_FRAMES || p->pending_n == 0u) return;
     VkBuffer staging = p->staging[frame_idx].buf;
     if (staging == VK_NULL_HANDLE || p->atlas_img == VK_NULL_HANDLE) return;
 
@@ -657,11 +682,19 @@ static void vt_upload(const VtPlane *p,
     VkPipelineStageFlags src_stage = p->atlas_initialized
         ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     vk->CmdPipelineBarrier(cmd, src_stage, VK_PIPELINE_STAGE_TRANSFER_BIT, 0u, 0u, NULL, 0u, NULL, 1u, &bar);
-    const VkBufferImageCopy region = {
-        .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u },
-        .imageOffset = { 0, (int32_t)row_y0, 0 }, .imageExtent = { vt->dim, row_y1 - row_y0, 1u },
-    };
-    vk->CmdCopyBufferToImage(cmd, staging, p->atlas_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1u, &region);
+    VkBufferImageCopy regions[BLOOD_ANDROID_ATLAS_SPANS];
+    VkDeviceSize at = 0u;
+    VkDeviceSize row_bytes = (VkDeviceSize)vt->dim * (p == &vt->color ? 4u : 1u);
+    for (uint32_t i = 0u; i < p->pending_n; ++i) {
+        uint32_t rows = p->pending[i][1] - p->pending[i][0];
+        regions[i] = (VkBufferImageCopy){
+            .bufferOffset = at,
+            .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0u, 0u, 1u },
+            .imageOffset = { 0, (int32_t)p->pending[i][0], 0 }, .imageExtent = { vt->dim, rows, 1u },
+        };
+        at += (VkDeviceSize)rows * row_bytes;
+    }
+    vk->CmdCopyBufferToImage(cmd, staging, p->atlas_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, p->pending_n, regions);
     bar.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     bar.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
     bar.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
@@ -669,12 +702,10 @@ static void vt_upload(const VtPlane *p,
     vk->CmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0u, 0u, NULL, 0u, NULL, 1u, &bar);
 }
 
-BLOOD_VK_INTERNAL void blood_vk_text_record_upload(
-    const BloodVkText *vt, VkCommandBuffer cmd, uint32_t frame_idx,
-    uint32_t row_y0, uint32_t row_y1) {
+BLOOD_VK_INTERNAL void blood_vk_text_record_upload(const BloodVkText *vt, VkCommandBuffer cmd, uint32_t frame_idx) {
     if (!vt) return;
-    vt_upload(&vt->mask, vt, cmd, frame_idx, row_y0, row_y1);
-    if (vt->color_ready) vt_upload(&vt->color, vt, cmd, frame_idx, vt->color.pending_y0, vt->color.pending_y1);
+    vt_upload(&vt->mask, vt, cmd, frame_idx);
+    if (vt->color_ready) vt_upload(&vt->color, vt, cmd, frame_idx);
 }
 
 BLOOD_VK_INTERNAL void blood_vk_text_bind(
@@ -697,14 +728,16 @@ BLOOD_VK_INTERNAL void blood_vk_text_bind(
 
 BLOOD_VK_INTERNAL void blood_vk_text_commit_submit(BloodVkText *vt, bool had_upload) {
     if (vt != NULL && had_upload) {
-        if (vt->color_ready && vt->color.pending_y1 > vt->color.pending_y0) {
+        if (vt->color_ready && vt->color.pending_n > 0u) {
             vt->color.atlas_initialized = true;
-            vt->color.pending_y0 = vt->color.height;
-            vt->color.pending_y1 = 0u;
+            vt->color.pending_n = 0u;
+            vt->color.pending_rows = 0u;
         }
-        vt->mask.atlas_initialized = true;
-        vt->mask.pending_y0 = vt->dim;
-        vt->mask.pending_y1 = 0u;
+        if (vt->mask.pending_n > 0u) {
+            vt->mask.atlas_initialized = true;
+            vt->mask.pending_n = 0u;
+            vt->mask.pending_rows = 0u;
+        }
     }
 }
 

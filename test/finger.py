@@ -11,7 +11,10 @@ class Finger {
     float density=3.15f, x, y, fromX, fromY, fingerX, fingerY;
     int ns, totalX, totalY, calls;
     boolean dragging, scrolling, scrubbing, interruptedGlide;
-    Finger config=this, e=this;
+    Finger config=this, e=this, scroll=this;
+    void move(long time,float dy,float dx){
+        assert dy==fingerY-fromY && dx==fingerX-fromX;
+    }
     float getX(){return fingerX;}
     float getY(){return fingerY;}
     int getScaledTouchSlop(){return 21;}

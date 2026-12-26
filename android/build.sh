@@ -3,6 +3,7 @@
 #   ./android/build.sh              CODE=n (else how many landings there are) and NAME=x: its version
 #   CODE=n ./android/build.sh --again FILE    what's built already, under another version, in FILE (test/phone.py updates)
 #   LTO=off sh android/build.sh    for trying things: the library is linked in seconds, not optimized as a whole by the linker for minutes (as big)
+#   SYMBOLS=1 sh android/build.sh  with the names of its functions, for a profiler (simpleperf)
 set -eu
 cd "$(dirname "$0")"
 SDK=${ANDROID_HOME:-$HOME/Library/Android/sdk}
@@ -31,7 +32,7 @@ rm -rf out; mkdir -p out/gen out/classes out/apk/lib/arm64-v8a
   # with two other builds, 12 beat both 4 and 8 with byte-identical output.
   # Keep the ordinary limit for trials and honour an explicit JOBSET.
   if [ "$(uname)" = Darwin ] && [ "${LTO:-thin}" = thin ]; then export JOBSET=${JOBSET:-12}; fi
-  ./sandboxed-blood build android --emit cdylib --target android-arm64 -o android/out/apk/lib/arm64-v8a/libapp.so
+  ./sandboxed-blood build android --emit cdylib --target android-arm64 ${SYMBOLS:+--symbols} -o android/out/apk/lib/arm64-v8a/libapp.so
 )
 mkdir -p out/assets/fonts
 cp fonts/inter.ttf fonts/inter-italic.ttf ../look/icons.ttf out/assets/fonts/

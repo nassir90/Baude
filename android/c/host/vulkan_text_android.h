@@ -76,8 +76,7 @@ static_assert(offsetof(BloodVkTextPush, flags) == 12u, "BloodVkTextPush.flags");
 typedef struct BloodVkTextFramePrep {
     uint32_t total_quads;
     uint32_t band_counts[BLOOD_VK_TEXT_BUCKETS];
-    uint32_t upload_y0;
-    uint32_t upload_y1;
+    uint32_t upload_rows;
     bool has_upload;
     bool device_lost;
 } BloodVkTextFramePrep;
@@ -132,14 +131,12 @@ BLOOD_VK_INTERNAL bool blood_vk_text_prepare(
     uint32_t nc,
     BloodVkTextFramePrep *out);
 
-// Record layout barriers and `vkCmdCopyBufferToImage` for rows `[row_y0, row_y1)`.
+// Record layout barriers and `vkCmdCopyBufferToImage` for the rows `blood_vk_text_prepare` staged.
 // Must be called before `vkCmdBeginRenderPass`.
 BLOOD_VK_INTERNAL void blood_vk_text_record_upload(
     const BloodVkText *vt,
     VkCommandBuffer cmd,
-    uint32_t frame_idx,
-    uint32_t row_y0,
-    uint32_t row_y1);
+    uint32_t frame_idx);
 
 // Bind the text pipeline, push constants, atlas descriptor set, and per-frame vertex buffer.
 BLOOD_VK_INTERNAL void blood_vk_text_bind(

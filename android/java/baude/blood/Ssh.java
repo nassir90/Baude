@@ -156,8 +156,7 @@ final class Ssh {
             s.setConfig("kex", KEX);
             s.setConfig("server_host_key", HOST_KEYS);
             s.setConfig("PubkeyAcceptedAlgorithms", "ecdsa-sha2-nistp256");
-            // (nothing's packed: with zlib@openssh.com, by either of JSch's two, a long line that packs well ended the connection)
-            for (String way : new String[] {"compression.s2c", "compression.c2s"}) s.setConfig(way, "none");
+            SshCompression.offer(s);
             s.setServerAliveInterval(WAIT);
             s.setServerAliveCountMax(3);
             // (one of our own, so that one still being connected can be let go of)

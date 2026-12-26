@@ -30,6 +30,8 @@ extern "C" {
 #define BLOOD_ANDROID_ATLAS_MAX_DIM     4096u
 #define BLOOD_ANDROID_ATLAS_MAX_RUNS    262144u
 #define BLOOD_ANDROID_ATLAS_MAX_KEY_BYTES 65536u
+// How many separate spans of rows one frame's uploads may be in.
+#define BLOOD_ANDROID_ATLAS_SPANS       4u
 
 typedef struct BloodAndroidTextAtlas BloodAndroidTextAtlas;
 
@@ -67,14 +69,16 @@ typedef struct BloodAndroidTextQuad {
     bool colored;        // Sample the lazy RGBA plane instead of the R8 mask.
 } BloodAndroidTextQuad;
 
-// Create a square `dim x dim` R8 atlas at display `scale` (px/dp). `dim == 0` selects
+// Create a `dim` wide, `height` tall R8 atlas at display `scale` (px/dp). `dim == 0` selects
 // `BLOOD_ANDROID_ATLAS_DEFAULT_DIM`; otherwise `dim` must be a power of two in
-// `[BLOOD_ANDROID_ATLAS_MIN_DIM, BLOOD_ANDROID_ATLAS_MAX_DIM]`. `scale` must be finite
+// `[BLOOD_ANDROID_ATLAS_MIN_DIM, BLOOD_ANDROID_ATLAS_MAX_DIM]`. `height == 0` is `dim`; otherwise it's
+// from `dim` to `BLOOD_ANDROID_ATLAS_MAX_DIM`. `scale` must be finite
 // and `> 0`. `src`, `src->rasterize`, and `src->free_bitmap` are required; `*src` is
-// copied. The initial pixel buffer is zeroed, marked dirty over `[0, dim)`, and assigned
+// copied. The initial pixel buffer is zeroed, with nothing to upload, and assigned
 // generation 1. Returns `NULL` on invalid arguments or allocation failure.
 BLOOD_ANDROID_EXPORT BloodAndroidTextAtlas *blood_android_text_atlas_create(
     uint32_t dim,
+    uint32_t height,
     float scale,
     const BloodAndroidTextSource *src);
 
@@ -82,7 +86,7 @@ BLOOD_ANDROID_EXPORT BloodAndroidTextAtlas *blood_android_text_atlas_create(
 BLOOD_ANDROID_EXPORT void blood_android_text_atlas_destroy(BloodAndroidTextAtlas *a);
 
 // Zero the pixel buffer, reset shelf packing, evict all cached runs and font metrics,
-// mark `[0, dim)` dirty, and increment the atlas generation. Safe to call with `NULL`.
+// and increment the atlas generation. Safe to call with `NULL`.
 BLOOD_ANDROID_EXPORT void blood_android_text_atlas_clear(BloodAndroidTextAtlas *a);
 
 // Update the display scale (px/dp). If `scale` differs from the current scale (and is
@@ -100,9 +104,10 @@ BLOOD_ANDROID_EXPORT bool blood_android_text_atlas_set_scale(
 // (overlay, ascending `band`, stable within band); truncation at `out_cap` keeps the
 // leading prefix of that final paint order.
 //
-// Each plane that held entries from an earlier frame can clear once when full.
-// Restart emission to avoid stale UVs; leave the other plane intact. If one frame
-// exceeds a plane's capacity, skip its remaining misses. A bitmap must fit inside
+// A full plane drops the shelves drawn longest ago, never one drawn in this frame, and one
+// of the last frame's only when nothing older is left. If one frame exceeds the mask's capacity,
+// skip its remaining misses; if it exceeds the color plane's, that plane clears once and is packed
+// again at half density, and emission restarts to avoid stale UVs. A bitmap must fit inside
 // the plane's one-pixel border, and its key must fit BLOOD_ANDROID_ATLAS_MAX_KEY_BYTES.
 // `text_bytes` may be `NULL` when `text_len == 0`.
 //
@@ -126,13 +131,14 @@ BLOOD_ANDROID_EXPORT bool blood_android_text_atlas_shape(
 BLOOD_ANDROID_EXPORT BloodAndroidTextAtlas *blood_android_text_atlas_color(
     BloodAndroidTextAtlas *a, uint32_t *height);
 
-// Consume and return the pending dirty row span `[out_y0, out_y1)` in pixels. Returns
-// `false` if `a` is `NULL` or nothing is dirty. Either output pointer may be `NULL` to
-// discard that bound.
-BLOOD_ANDROID_EXPORT bool blood_android_text_atlas_take_dirty(
+// Consume the row spans `[y0, y1)` whose pixels changed, into `out`: how many there are. They
+// don't overlap. A span is whole shelves with the row above and under each.
+BLOOD_ANDROID_EXPORT uint32_t blood_android_text_atlas_take_dirty(
     BloodAndroidTextAtlas *a,
-    uint32_t *out_y0,
-    uint32_t *out_y1);
+    uint32_t out[BLOOD_ANDROID_ATLAS_SPANS][2]);
+
+// How many rows it has.
+BLOOD_ANDROID_EXPORT uint32_t blood_android_text_atlas_height(const BloodAndroidTextAtlas *a);
 
 // Return a read-only pointer to the tightly packed R8 or RGBA8 pixel buffer (or
 // `NULL` when `a` is `NULL`). Writes `dim` (or `0`) to `*out_dim` when non-`NULL`.

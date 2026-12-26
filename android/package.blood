@@ -29,6 +29,9 @@ Package {
             "blood_android_register_view",
             "JNI_OnLoad",
             "arc4random", "scroll_mark", "scroll_sample",
+            "blood_frame_mark",
+            "blood_frame_marks_clear",
+            "blood_thread_cpu_ns",
         ]
         common: Link {
             c_sources: [

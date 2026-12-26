@@ -199,13 +199,24 @@ fn terminals_are_opened_typed_in_read_and_closed() {
     });
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let endpoint = Endpoint::Unix(socket);
+    // (a host just started on a busy machine may be slow to its first answer)
+    let connection = runtime.block_on(async {
+        let began = Instant::now();
+        loop {
+            match Connection::connect(&endpoint, &Identity::default()).await {
+                Ok(connection) => {
+                    println!("the host's first answer: {} ms", began.elapsed().as_millis());
+                    break connection;
+                }
+                Err(why) => assert!(began.elapsed() < Duration::from_secs(60), "{why}"),
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    });
     runtime.block_on(a_hosts_terminals(&endpoint));
     let Some(multiplex) = multiplex else {
         return println!("the rest skipped: BAUDE_TEST_MULTIPLEX names no Multiplex");
     };
     let _left = Ended(home.join("run"));
-    runtime.block_on(async {
-        let connection = Connection::connect(&endpoint, &Identity::default()).await.unwrap();
-        a_bots_terminals(&connection.client, home, &multiplex).await;
-    });
+    runtime.block_on(a_bots_terminals(&connection.client, home, &multiplex));
 }

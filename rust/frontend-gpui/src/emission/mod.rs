@@ -437,26 +437,8 @@ pub fn run(launch: Launch) -> ExitCode {
                     if lock_profile(&pid) {
                         listen(&model, &control, &pid, cx);
                         // (the tabs made once the app's running, outside any update: a page is set into the window through it)
-                        let (m, url, agent) = (Rc::clone(&model), launch.url.clone(), launch.agent);
-                        cx.spawn(async move |_| {
-                            let (urls, selected, why) = open_pages(&pid);
-                            m.told_reopened(&pid, &urls, why.as_deref());
-                            for u in &urls {
-                                m.open_tab(Some(u));
-                            }
-                            if let Some(url) = &url {
-                                m.open_tab(Some(url));
-                            } else if let Some(id) = urls
-                                .get(selected)
-                                .and(m.tabs.borrow().get(selected).map(|t| t.id.clone()))
-                            {
-                                m.select(&id);
-                            } else if urls.is_empty() {
-                                m.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
-                            }
-                            m.kept.set(true);
-                        })
-                        .detach();
+                        let (m, url) = (Rc::clone(&model), launch.url.clone());
+                        cx.spawn(async move |_| m.reopen(url.as_deref())).detach();
                     }
                     let m = Rc::clone(&model);
                     cx.spawn(async move |cx| {
@@ -947,6 +929,30 @@ impl Model {
         }
     }
 
+    /// The profile's pages as they were left, then the one asked for (in a pane, unless it's the one in front already).
+    fn reopen(self: &Rc<Self>, url: Option<&str>) {
+        let pid = self.profile_id.borrow().clone();
+        let (urls, selected, why) = open_pages(&pid);
+        self.told_reopened(&pid, &urls, why.as_deref());
+        let url = url.filter(|u| !self.hosted || urls.get(selected).is_none_or(|at| at != u));
+        let opened: Vec<String> = urls.iter().map(String::as_str).chain(url).map(|u| self.open_tab(Some(u)).id.clone()).collect();
+        // (closed while they were being made: what was kept stays as it was)
+        if self.done.get() {
+            return;
+        }
+        if opened.is_empty() {
+            self.open_tab(Some(if self.agent { "about:blank" } else { HOME_PAGE }));
+        } else if url.is_none()
+            && let Some(id) = opened.get(selected)
+            && self.tabs.borrow().iter().any(|t| t.id == *id)
+            // (unless another was picked meanwhile)
+            && self.selected.borrow().as_ref() == opened.last()
+        {
+            self.select(id);
+        }
+        self.kept.set(true);
+    }
+
     fn open_tab(self: &Rc<Self>, url: Option<&str>) -> Rc<Tab> {
         self.made.set(self.made.get() + 1);
         let id = format!("tab{}{}", self.made.get(), self.run);
@@ -957,6 +963,10 @@ impl Model {
             last: RefCell::new(PageState::default()),
             noted: RefCell::new((String::new(), String::new())),
         });
+        // (its window or pane closed as another's page was made)
+        if self.done.get() {
+            return tab;
+        }
         let pid = self.profile_id.borrow().clone();
         let url = url.map(address);
         let asked = Arc::clone(&self.asked_open);
@@ -967,6 +977,7 @@ impl Model {
         let tab_id = id.clone();
         // (in the strip before its page is made: on Windows that runs the window's messages, more tabs asked for among them)
         self.tabs.borrow_mut().push(Rc::clone(&tab));
+        let front = self.selected.borrow().clone();
         let build = move |window: &PageWindow| {
             #[cfg(not(target_os = "macos"))]
             let mut contexts = me.upgrade().map(|m| m.contexts.borrow_mut().remove(&pid));
@@ -1191,7 +1202,9 @@ impl Model {
             None => {}
         }
         if there {
-            self.select(&id);
+            // (in front, unless another was picked meanwhile)
+            let now = self.selected.borrow().clone().filter(|now| front.as_ref() != Some(now));
+            self.select(now.as_deref().unwrap_or(&id));
         }
         tab
     }
@@ -2527,22 +2540,7 @@ impl EmissionView {
             if model.done.get() {
                 return;
             }
-            let (urls, index, why) = open_pages(&pid);
-            model.told_reopened(&pid, &urls, why.as_deref());
-            for u in &urls {
-                model.open_tab(Some(u));
-            }
-            if let Some(url) = url.filter(|u| urls.get(index) != Some(u)) {
-                model.open_tab(Some(&url));
-            } else if urls.is_empty() {
-                model.open_tab(Some(if agent { "about:blank" } else { HOME_PAGE }));
-            } else {
-                let restored = model.tabs.borrow().get(index).map(|t| t.id.clone());
-                if let Some(id) = restored {
-                    model.select(&id);
-                }
-            }
-            model.kept.set(true);
+            model.reopen(url.as_deref());
             while !model.done.get() {
                 if model.clicked.replace(false) {
                     let _ = weak.update(cx, |_, cx| cx.emit(Selected));

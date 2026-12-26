@@ -132,13 +132,13 @@ jobs:
         run: |
           export BAUDE_TEST_MULTIPLEX="$(cygpath -w "$PWD/target/debug/multiplex-gpui.exe")"
           cargo test --locked -p baude-daemon --test bots_terminals -- --nocapture
-      # (its window as it opens, to be looked at)
+      # (its window, to be looked at)
       - name: Multiplex's window
         if: ${{ !cancelled() }}
         run: |
           mkdir -p "$RUNNER_TEMP/pictures"
-          target/debug/multiplex-gpui.exe --size 900x420 --snapshot "$(cygpath -w "$RUNNER_TEMP/pictures/multiplex.png")"
-          MSYS_NO_PATHCONV=1 target/debug/multiplex-gpui.exe --size 900x420 --snapshot "$(cygpath -w "$RUNNER_TEMP/pictures/before.png")" -- /bin/sh -l
+          COMPUTERNAME=example target/debug/multiplex-gpui.exe --size 900x420 --snapshot "$(cygpath -w "$RUNNER_TEMP/pictures/multiplex.png")" \
+            -- pwsh.exe -NoLogo -NoExit -Command "Get-ChildItem -Name | Select-Object -First 6; Get-Date -Format yyyy"
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:

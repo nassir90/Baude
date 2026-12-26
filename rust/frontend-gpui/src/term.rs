@@ -150,7 +150,13 @@ pub fn glow_tokens() -> GlowTokens {
 
 pub fn font() -> Font {
     Font {
-        family: if cfg!(target_os = "macos") { "Menlo".into() } else { "DejaVu Sans Mono".into() },
+        family: if cfg!(target_os = "macos") {
+            "Menlo".into()
+        } else if cfg!(windows) {
+            "Consolas".into()
+        } else {
+            "DejaVu Sans Mono".into()
+        },
         features: Default::default(),
         fallbacks: Some(FontFallbacks::from_fonts(vec!["Symbols Nerd Font Mono".into()])),
         weight: FontWeight::NORMAL,

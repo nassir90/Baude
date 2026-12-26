@@ -627,8 +627,9 @@ impl DialogKeys {
             }
             return nobody;
         }
-        self.last = seen.filter(|at| open == 0 || dialog.contains(at, window));
-        if open > 0 && self.last.is_none() && focused.is_none_or(|at| drawn(&at, window)) {
+        // (a dialog's, or not what's under it as far as can be seen yet)
+        self.last = focused.filter(|at| open == 0 || dialog.contains(at, window) || !drawn(at, window));
+        if open > 0 && self.last.is_none() {
             window.focus(dialog, cx);
         }
         false

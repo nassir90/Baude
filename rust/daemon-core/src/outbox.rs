@@ -126,8 +126,13 @@ pub(crate) struct Answerer {
 
 impl Answerer {
     pub fn send(&self, answer: impl Into<Outgoing>) -> Result<(), Gone> {
+        self.queue(answer.into().to_json())
+    }
+
+    /// The same for one whose JSON's made already.
+    pub fn queue(&self, answer: Value) -> Result<(), Gone> {
         let tx = self.tx.upgrade().filter(|tx| !tx.is_closed()).ok_or(Gone)?;
-        Sender { tx, newest: self.newest.clone() }.send(answer.into().to_json())
+        Sender { tx, newest: self.newest.clone() }.send(answer)
     }
 }
 

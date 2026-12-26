@@ -1038,8 +1038,8 @@ struct Shell {
     root_focus: gpui::FocusHandle,
     /// Whether what has the focus is still drawn (focus_drawn).
     drawn_focus: frontend_gpui::prefs_kit::DrawnFocus,
-    /// What an update's dialog took the keys from, given them back as it closes.
-    dialog_took: Option<gpui::FocusHandle>,
+    /// What the dialogs open took the keys from, given them back as they close.
+    dialog_keys: frontend_gpui::prefs_kit::DialogKeys,
     /// Bot profile pictures fetched from their host over the mesh, cached by (host, session, mtime).
     bot_pictures: BTreeMap<(String, String, String), Arc<gpui::RenderImage>>,
     /// In-flight `bot_picture` requests.
@@ -1576,7 +1576,7 @@ impl Shell {
             overlay_focus: cx.focus_handle(),
             root_focus: cx.focus_handle(),
             drawn_focus: Default::default(),
-            dialog_took: None,
+            dialog_keys: Default::default(),
             bot_pictures: BTreeMap::new(),
             bot_fetching: BTreeSet::new(),
             dots: Default::default(),

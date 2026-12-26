@@ -15,9 +15,9 @@ use std::{
 
 use regex::Regex;
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::{
+    given,
     hostkube::kubeconfig::{KubeContext, kube_contexts},
     lookupgit::output,
     patterns::re,
@@ -612,6 +612,20 @@ pub(crate) fn docker(args: &[&str], timeout: u64) -> Result<String, String> {
     Ok(out)
 }
 
+/// A container's ports ("6443/tcp"), each with where it's bound on this machine.
+type Bindings = HashMap<String, given::Each<Binding>>;
+
+#[derive(Deserialize)]
+struct Binding {
+    #[serde(rename = "HostPort", default, deserialize_with = "given::string")]
+    host_port: Option<String>,
+}
+
+/// The ports of this machine a container's port is bound to.
+fn bound(bindings: &Bindings, port: &str) -> impl Iterator<Item = u16> {
+    bindings.get(port).into_iter().flat_map(|b| b.iter()).filter_map(|b| b.host_port.as_deref()?.parse().ok())
+}
+
 /// The clusters k3d, kind and minikube made here, by their API server's host port: {port: (tool, name)}.
 fn made_clusters() -> HashMap<u16, (String, String)> {
     static MADE: Mutex<Option<(Instant, HashMap<u16, (String, String)>)>> = Mutex::new(None);
@@ -637,18 +651,15 @@ fn made_clusters() -> HashMap<u16, (String, String)> {
                 let Some((bindings, names)) = parts.split_last() else {
                     continue;
                 };
-                let Ok(bindings) = serde_json::from_str::<Value>(bindings) else {
+                let Some(bindings) = given::parse::<Bindings>(bindings.as_bytes()) else {
                     continue;
                 };
                 for ((tool, _, port), name) in MADE_BY.iter().zip(names) {
                     if name.is_empty() {
                         continue;
                     }
-                    for b in bindings[*port].as_array().into_iter().flatten() {
-                        if let Some(p) = b["HostPort"].as_str().and_then(|p| p.parse::<u16>().ok())
-                        {
-                            ports.insert(p, ((*tool).to_owned(), (*name).to_owned()));
-                        }
+                    for p in bound(&bindings, port) {
+                        ports.insert(p, ((*tool).to_owned(), (*name).to_owned()));
                     }
                 }
             }
@@ -959,5 +970,13 @@ mod tests {
         );
         assert_eq!(name_pattern("{{ .Release.Name }}-x").1, 2);
         assert_eq!(fmt_age(Some(185.0)), "3m05s");
+    }
+
+    #[test]
+    fn a_ports_bindings_are_read_past_one_that_has_none() {
+        let read = r#"{"80/tcp": null, "6443/tcp": [{"HostIp": "", "HostPort": "4001"}, {"HostPort": ""}, 5, {"HostPort": "4002"}]}"#;
+        let bindings: Bindings = given::parse(read.as_bytes()).unwrap();
+        assert_eq!(bound(&bindings, "6443/tcp").collect::<Vec<_>>(), [4001, 4002]);
+        assert_eq!(bound(&bindings, "80/tcp").count() + bound(&bindings, "22/tcp").count(), 0);
     }
 }

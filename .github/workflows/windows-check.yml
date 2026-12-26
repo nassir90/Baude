@@ -18,6 +18,8 @@ on:
       - rust/frontend-gpui/src/emission/**
       - rust/frontend-gpui/src/term_bots.rs
       - rust/client-core/src/emission/**
+      - rust/frontend-gpui/src/outside.rs
+      - rust/frontend-gpui/tests/opened_outside.rs
       - rust/client-core/src/lines.rs
       - rust/client-core/src/folders.rs
       - rust/client-core/src/restart.rs
@@ -116,6 +118,10 @@ jobs:
           cargo test --locked -p baude-daemon --test one_record -- --nocapture
       - run: "cargo test --locked -p daemon-core --lib -- notes::"
         if: ${{ !cancelled() }}
+      # (in the job that has the apps' windows built already)
+      - name: Files, folders and pages opened in the person's own programs
+        if: ${{ !cancelled() }}
+        run: cargo test --locked -p frontend-gpui --features gpui --test opened_outside
 
   terminals:
     name: Terminals on Windows

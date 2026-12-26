@@ -4383,7 +4383,7 @@ impl Render for Record {
         if let Some((path, line)) = self.code_wanted.take()
             && !self.show_code(&path, line, window, cx)
         {
-            client_core::side_panel::files::launch(&path, false);
+            frontend_gpui::outside::open(&path, cx);
         }
         // (toasts over the bottom of the window, centred: B-58; the Root that
         // draws them is there once the window's drawn)

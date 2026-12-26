@@ -52,6 +52,11 @@ rodio = { version = "0.21", default-features = false, features = ["playback", "f
 # (a PDF's pages drawn, the same on every system: media::pdf)
 hayro = { version = "0.10", optional = true }
 
+[[test]]
+name = "opened_outside"
+harness = false
+required-features = ["gpui"]
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 baude-bundled-themes = { path = "../bundled-themes" }

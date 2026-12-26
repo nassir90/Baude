@@ -39,7 +39,7 @@ impl Launch {
                 "--cwd" => {
                     let cwd = value()?;
                     let cwd = match cwd.strip_prefix("~") {
-                        Some(rest) => client_core::terminal::pty::home().join(rest.trim_start_matches('/')),
+                        Some(rest) => client_core::terminal::pty::home().join(rest.trim_start_matches(std::path::is_separator)),
                         None => PathBuf::from(cwd),
                     };
                     launch.cwd = std::path::absolute(&cwd).unwrap_or(cwd);
@@ -103,7 +103,6 @@ fn main() -> ExitCode {
     }
     #[cfg(target_os = "linux")]
     client_core::startup::graphics_can_draw();
-    #[cfg(unix)]
     if !launch.empty && launch.snapshot.is_none() {
         let argv = (!launch.command.is_empty()).then_some(launch.command.as_slice());
         if client_core::terminal::link::hand_over(argv, &launch.cwd, launch.title.as_deref()) {

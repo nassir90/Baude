@@ -1,6 +1,5 @@
-//! The small pictures a skin's CSS puts on cards, drawn once at 2× into a folder: the postcard's
-//! stamp (and postmarked), the tag's hole and twine, the perforated rule, the ticket's stub, and a Bot card's bow,
-//! bauble, holly and star in gold and in the stamp's red.
+//! The small pictures a skin puts on cards, drawn once at 2× into a folder: the postcard's postmarked stamp, the
+//! perforated rule, and a Bot card's bow, bauble, holly and star in gold and in the stamp's red.
 
 use std::path::Path;
 
@@ -9,17 +8,13 @@ use resvg::tiny_skia::{
     self, Color as SkColor, FillRule, GradientStop, Paint, PathBuilder, Pixmap, Point,
     RadialGradient, Shader, SpreadMode, Stroke, Transform,
 };
-use serde_json::{Map, Value};
 
-use crate::{Color, Look};
+use crate::{Color, Skin, skinfile::Paper};
 
 type Rgba = [f32; 4];
 
-fn skin_color(value: &Value, fallback: Rgba) -> Rgba {
-    value
-        .as_str()
-        .and_then(Color::from_skin)
-        .map_or(fallback, |c| c.0.map(|v| f32::from(v) / 255.0))
+fn or(given: Option<Color>, or: Rgba) -> Rgba {
+    given.map_or(or, |c| c.0.map(|v| f32::from(v) / 255.0))
 }
 
 fn paint(c: Rgba) -> Paint<'static> {
@@ -117,23 +112,35 @@ fn star(cx: f32, cy: f32, r: f32) -> Option<tiny_skia::Path> {
     b.finish()
 }
 
+/// The colours a skin's pictures are drawn in.
+#[derive(Debug)]
+pub struct Inks {
+    stamp: Rgba,
+    stamp_ink: Rgba,
+    paper: Rgba,
+    postmark: Rgba,
+    divider: Rgba,
+    gold: Rgba,
+}
+
+impl Inks {
+    pub fn of(skin: &Skin) -> Self {
+        let of = |ink: fn(&Paper) -> Option<Color>| skin.postcard.as_ref().and_then(ink);
+        Self {
+            stamp: or(of(|p| p.stamp), [0.78, 0.15, 0.11, 1.0]),
+            stamp_ink: or(of(|p| p.stamp_ink), [1.0, 0.91, 0.69, 1.0]),
+            paper: or(of(|p| p.paper), [0.96, 0.93, 0.86, 1.0]),
+            postmark: or(of(|p| p.postmark), [0.16, 0.16, 0.63, 0.4]),
+            divider: or(of(|p| p.divider), [0.24, 0.12, 0.35, 0.28]),
+            gold: or(skin.gold, [1.0, 0.83, 0.42, 1.0]),
+        }
+    }
+}
+
 /// Every picture drawn into dir, those not drawn yet.
-pub fn draw(look: &Look, sk: &Map<String, Value>, dir: &Path) -> std::io::Result<()> {
+pub fn draw(inks: &Inks, dir: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(dir)?;
-    let null = Value::Null;
-    let pc = sk.get("postcard").unwrap_or(&null);
-    let stamp = skin_color(&pc["stamp"], [0.78, 0.15, 0.11, 1.0]);
-    let ink = skin_color(&pc["stampInk"], [1.0, 0.91, 0.69, 1.0]);
-    let paper = skin_color(&pc["paper"], [0.96, 0.93, 0.86, 1.0]);
-    let postmark = skin_color(&pc["postmark"], [0.16, 0.16, 0.63, 0.4]);
-    let twine = skin_color(
-        &sk.get("kraft").unwrap_or(&null)["twine"],
-        [0.89, 0.79, 0.6, 1.0],
-    );
-    let divider = skin_color(&pc["divider"], [0.24, 0.12, 0.35, 0.28]);
-    let gold = look
-        .gold
-        .map_or([1.0, 0.83, 0.42, 1.0], |c| c.0.map(|v| f32::from(v) / 255.0));
+    let Inks { stamp, stamp_ink: ink, paper, postmark, divider, gold } = *inks;
 
     let make = |name: &str, w: u32, h: u32, draw: &dyn Fn(&mut Canvas)| -> std::io::Result<()> {
         let path = dir.join(format!("{name}.png"));
@@ -145,7 +152,7 @@ pub fn draw(look: &Look, sk: &Map<String, Value>, dir: &Path) -> std::io::Result
         canvas.save(&path)
     };
 
-    let draw_stamp = |c: &mut Canvas, postmarked: bool| {
+    make("stamp-postmarked", 34, 34, &|c| {
         let (x, y, sw, sh) = (6.0f32, 4.0f32, 22.0f32, 26.0f32);
         c.fill(rect(x - 3., y - 3., sw + 6., sh + 6.), [1., 1., 1., 0.92]);
         c.fill(rect(x, y, sw, sh), stamp);
@@ -165,24 +172,11 @@ pub fn draw(look: &Look, sk: &Map<String, Value>, dir: &Path) -> std::io::Result
             t += step;
         }
         c.fill(star(x + sw / 2., y + sh / 2., sw * 0.26), ink);
-        if postmarked {
-            let (cx, cy, r) = (x - 1., y + sh * 0.72, 10.0);
-            c.stroke(circle(cx, cy, r), postmark, 1.4);
-            c.stroke(circle(cx, cy, r * 0.72), postmark, 0.9);
-        }
-    };
-    make("stamp", 34, 34, &|c| draw_stamp(c, false))?;
-    make("stamp-postmarked", 34, 34, &|c| draw_stamp(c, true))?;
-    make("tag-hole", 20, 24, &|c| {
-        c.fill(circle(12.5, 13., 4.), [0., 0., 0., 0.4]);
-        c.stroke(circle(12., 12., 4.5), twine, 1.6);
-        let mut b = PathBuilder::new();
-        b.move_to(8., 12.);
-        b.line_to(0., 6.);
-        c.stroke(b.finish(), twine, 1.6);
+        let (cx, cy, r) = (x - 1., y + sh * 0.72, 10.0);
+        c.stroke(circle(cx, cy, r), postmark, 1.4);
+        c.stroke(circle(cx, cy, r * 0.72), postmark, 0.9);
     })?;
     make("perforation", 2, 6, &|c| c.fill(rect(0., 0., 1.2, 3.), divider))?;
-    make("stub", 10, 10, &|c| c.fill(circle(5., 5., 3.5), stamp))?;
 
     for (tone, a) in [("gold", gold), ("red", stamp)] {
         let dk = [a[0] * 0.7, a[1] * 0.7, a[2] * 0.7, 1.0];

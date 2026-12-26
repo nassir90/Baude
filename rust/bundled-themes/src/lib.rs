@@ -76,7 +76,7 @@ mod tests {
                     assert!(look.classic_scrollbars);
                     assert_eq!(look.shapes["control"], 0.);
                     let skin = theme.artwork().unwrap().skin.as_ref().unwrap();
-                    assert_eq!(skin.properties["header"]["height"], 30);
+                    assert_eq!(skin.header_height(), Some(30.));
                 }
                 "XP" => {
                     use baude_theme::Mode;

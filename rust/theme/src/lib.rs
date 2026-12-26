@@ -12,6 +12,7 @@ pub use image;
 #[cfg(feature = "pictures")]
 pub mod pictures;
 pub mod skin;
+mod skinfile;
 pub mod stylesheet;
 
 use std::path::Path;
@@ -21,9 +22,11 @@ pub use look::{
     Backdrop, Blob, Face, Foil, Glass, LEAF, Look, Orbs, Paper, Picture, Shelf, Working, pick,
 };
 pub use package::{
-    Artwork, Font, Image, Manifest, Scene, Skin, ThemeChoice, ThemeOption, ThreeSlice, WireCompatibility,
+    Artwork, Font, Image, Manifest, Scene, ThemeChoice, ThemeOption, ThreeSlice, WireCompatibility,
 };
 pub use palette::{Color, Palette, css_template};
+pub use presentation::{GpuiTheme, GpuiThemes};
+pub use skinfile::Skin;
 
 const MAX_TEXT: u64 = 256 * 1024;
 

@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::{Color, Theme};
 
@@ -151,8 +151,8 @@ pub struct Look {
     /// control, card and composer corner radii.
     pub shapes: BTreeMap<String, f32>,
     pub backdrop: Option<Backdrop>,
-    /// The skin dresses something (surfaces, cards, the address bar or the tabs): one that doesn't is of the window's
-    /// chrome only (scrollbars), its theme.css drawing the rest.
+    /// The skin has surfaces or cards: one without is of the window's chrome only (scrollbars, the address bar, the
+    /// tabs), its theme.css drawing the rest.
     pub drawn: bool,
 }
 
@@ -232,226 +232,128 @@ impl Theme {
         let Some(skin) = &artwork.skin else {
             return look;
         };
-        let sk = &skin.properties;
-        look.drawn = crate::skin::DRESSES.iter().any(|k| {
-            sk.get(*k)
-                .is_some_and(|v| !v.is_null())
-        });
-        let color = |value: &Value, fallback: &str| {
-            value
-                .as_str()
-                .and_then(Color::from_skin)
-                .or_else(|| Color::from_skin(fallback))
-                .unwrap()
-        };
-        let opt = |value: &Value| value.as_str().and_then(Color::from_skin);
-        let number = |value: &Value, fallback: f32| {
-            value
-                .as_f64()
-                .map(|v| v.max(0.0) as f32)
-                .unwrap_or(fallback)
-        };
-        let asset = |value: &Value| {
-            value
-                .as_str()
-                .and_then(|path| artwork.asset(path))
-                .map(<[u8]>::to_vec)
-        };
-        let pair = |value: &Value, fallback: [&str; 2]| {
-            let items = value.as_array();
-            let first = items.and_then(|a| a.first()).unwrap_or(&Value::Null);
-            let last = items.and_then(|a| a.last()).unwrap_or(&Value::Null);
-            [color(first, fallback[0]), color(last, fallback[1])]
-        };
-        let list = |value: &Value| -> Vec<Color> {
-            value
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| c.as_str().and_then(Color::from_skin))
-                .collect()
-        };
+        look.drawn = skin.surfaces.given || skin.cards.given;
+        let colour = |hex: &str| Color::from_skin(hex).unwrap();
+        let number = |given: Option<f64>, or: f32| given.map_or(or, |v| v.max(0.0) as f32);
+        let asset = |path: &Option<String>| artwork.asset(path.as_deref()?).map(<[u8]>::to_vec);
 
-        for (role, _) in sk
-            .get("fonts")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
+        for role in skin.fonts.keys() {
             if let Some(family) = artwork.font(role).and_then(|font| font.families.first()) {
                 look.fonts.insert(role.clone(), family.clone());
             }
         }
-        let header = &sk.get("header").cloned().unwrap_or(Value::Null);
-        look.header_ink = opt(&header["ink"]);
-        look.header_shadow = opt(&header["shadow"]);
-        look.gold = sk.get("gold").and_then(opt_value);
-        if let Some(glass) = sk.get("glass") {
-            look.glass = Some(Glass {
-                fill: color(&glass["fill"], "#94091430"),
-                edge: color(&glass["edge"], "#24ffffff"),
-                radius: number(&glass["radius"], 14.0),
-                pane: number(&glass["pane"], 0.55).min(1.0),
-            });
+        if let Some(header) = &skin.header {
+            look.header_ink = header.ink;
+            look.header_shadow = header.shadow;
         }
-        for (key, paper, ink) in [
-            ("postcard", "#f6eedb", "#2a1d14"),
-            ("kraft", "#c4a074", "#3a2614"),
-            ("evergreen", "#1e4634", "#f6eedb"),
-            ("greeting", "#8e1520", "#fbefd5"),
+        look.gold = skin.gold;
+        look.glass = skin.glass.as_ref().map(|glass| Glass {
+            fill: glass.fill.unwrap_or_else(|| colour("#94091430")),
+            edge: glass.edge.unwrap_or_else(|| colour("#24ffffff")),
+            radius: number(glass.radius, 14.0),
+            pane: number(glass.pane, 0.55).min(1.0),
+        });
+        for (key, given, paper, ink) in [
+            ("postcard", &skin.postcard, "#f6eedb", "#2a1d14"),
+            ("kraft", &skin.kraft, "#c4a074", "#3a2614"),
+            ("evergreen", &skin.evergreen, "#1e4634", "#f6eedb"),
+            ("greeting", &skin.greeting, "#8e1520", "#fbefd5"),
         ] {
-            let p = sk.get(key).cloned().unwrap_or(Value::Null);
+            let given = given.as_ref();
             look.papers.insert(
                 key.into(),
                 Paper {
-                    paper: color(&p["paper"], paper),
-                    ink: color(&p["ink"], ink),
-                    dim: opt(&p["dim"]),
-                    texture: asset(&p["texture"]),
-                    radius: number(&p["radius"], 4.0),
+                    paper: given.and_then(|p| p.paper).unwrap_or_else(|| colour(paper)),
+                    ink: given.and_then(|p| p.ink).unwrap_or_else(|| colour(ink)),
+                    dim: given.and_then(|p| p.dim),
+                    texture: given.and_then(|p| asset(&p.texture)),
+                    radius: number(given.and_then(|p| p.radius), 4.0),
                 },
             );
         }
-        if let Some(foil) = sk.get("foil") {
-            look.foil = Some(Foil {
-                from: color(&foil["from"], "#a3141c"),
-                to: color(&foil["to"], "#5e0b10"),
-                ink: color(&foil["ink"], "#f7dc8a"),
-                rule: color(&foil["rule"], "#e6bd5a"),
-                radius: number(&foil["radius"], 6.0),
-            });
-        }
-        if let Some(blob) = sk.get("blob") {
-            let fill = pair(&blob["fill"], ["#e0ffffff", "#bfe9f8ff"]);
-            let ink = color(&blob["ink"], "#0b2a57");
-            look.blob = Some(Blob {
+        look.foil = skin.foil.as_ref().map(|foil| Foil {
+            from: foil.from.unwrap_or_else(|| colour("#a3141c")),
+            to: foil.to.unwrap_or_else(|| colour("#5e0b10")),
+            ink: foil.ink.unwrap_or_else(|| colour("#f7dc8a")),
+            rule: foil.rule.unwrap_or_else(|| colour("#e6bd5a")),
+            radius: number(foil.radius, 6.0),
+        });
+        look.blob = skin.blob.as_ref().map(|blob| {
+            let glass = ["#e0ffffff", "#bfe9f8ff"].map(colour);
+            let fill = blob.fill.ends(glass);
+            let ink = blob.ink.unwrap_or_else(|| colour("#0b2a57"));
+            Blob {
                 fill,
-                tints: list(&blob["tints"]).into_iter().take(8).collect(),
-                inbox: if blob["inbox"].is_array() {
-                    pair(&blob["inbox"], ["#e0ffffff", "#bfe9f8ff"])
-                } else {
-                    fill
-                },
-                inbox_ink: opt(&blob["inboxInk"]).unwrap_or(ink),
-                bar: pair(&blob["bar"], ["#8cffffff", "#66d2f1ff"]),
-                rim: color(&blob["rim"], "#f2ffffff"),
-                gloss: color(&blob["gloss"], "#bfffffff"),
-                shadow: color(&blob["shadow"], "#2e063d70"),
-                radius: number(&blob["radius"], 20.0),
+                tints: blob.tints.all().into_iter().take(8).collect(),
+                inbox: if blob.inbox.is_list() { blob.inbox.ends(glass) } else { fill },
+                inbox_ink: blob.inbox_ink.unwrap_or(ink),
+                bar: blob.bar.ends(["#8cffffff", "#66d2f1ff"].map(colour)),
+                rim: blob.rim.unwrap_or_else(|| colour("#f2ffffff")),
+                gloss: blob.gloss.unwrap_or_else(|| colour("#bfffffff")),
+                shadow: blob.shadow.unwrap_or_else(|| colour("#2e063d70")),
+                radius: number(blob.radius, 20.0),
                 ink,
-                dim: color(&blob["dim"], "#46658a"),
-            });
-        }
-        if let Some(orbs) = sk.get("orbs") {
-            let colors = list(&orbs["colors"]);
-            let colors = if colors.is_empty() {
-                list(&serde_json::json!(["#0a4fc0", "#2a9be8", "#9debff"]))
-            } else {
-                colors
-            };
-            let idle = list(&orbs["idle"]);
-            look.orbs = Some(Orbs {
-                idle: if idle.is_empty() {
-                    colors.clone()
-                } else {
-                    idle
-                },
+                dim: blob.dim.unwrap_or_else(|| colour("#46658a")),
+            }
+        });
+        look.orbs = skin.orbs.as_ref().map(|orbs| {
+            let some = |list: Vec<Color>| Some(list).filter(|l| !l.is_empty());
+            let colors = some(orbs.colors.all()).unwrap_or_else(|| ["#0a4fc0", "#2a9be8", "#9debff"].map(colour).into());
+            Orbs {
+                idle: some(orbs.idle.all()).unwrap_or_else(|| colors.clone()),
                 colors,
-                ink: color(&orbs["ink"], "#0b2a57"),
-                icon: color(&orbs["icon"], "#ffffff"),
-                shadow: color(&orbs["shadow"], "#55003c8c"),
-            });
-        }
-        if let Some(shelf) = sk.get("shelf") {
-            let presents: Vec<_> = shelf["presents"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(asset)
-                .collect();
+                ink: orbs.ink.unwrap_or_else(|| colour("#0b2a57")),
+                icon: orbs.icon.unwrap_or_else(|| colour("#ffffff")),
+                shadow: orbs.shadow.unwrap_or_else(|| colour("#55003c8c")),
+            }
+        });
+        if let Some(shelf) = &skin.shelf {
+            let presents: Vec<_> =
+                shelf.presents.iter().filter_map(|path| artwork.asset(path)).map(<[u8]>::to_vec).collect();
             if !presents.is_empty() {
-                let pair = |value: &Value| -> Option<[f32; 2]> {
-                    Some([value[0].as_f64()? as f32, value[1].as_f64()? as f32])
-                };
-                let faces = shelf["faces"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|face| {
-                        let corners: Vec<_> = face["plate"]
-                            .as_array()?
-                            .iter()
-                            .map(pair)
-                            .collect::<Option<_>>()?;
-                        Some(Face {
-                            plate: corners.try_into().ok()?,
-                            out: pair(&face["out"]).unwrap_or([0.0, 0.0]),
-                        })
-                    })
-                    .collect();
                 look.shelf = Some(Shelf {
-                    wood: asset(&shelf["wood"]),
+                    wood: asset(&shelf.wood),
                     presents,
-                    faces,
-                    snow: color(&shelf["snow"], "#f2f6ff"),
-                    tag: color(&shelf["tag"], "#fbf5e6"),
-                    tag_ink: color(&shelf["tagInk"], "#a3141c"),
-                    twine: color(&shelf["twine"], "#d8c08a"),
+                    faces: shelf.faces.clone(),
+                    snow: shelf.snow.unwrap_or_else(|| colour("#f2f6ff")),
+                    tag: shelf.tag.unwrap_or_else(|| colour("#fbf5e6")),
+                    tag_ink: shelf.tag_ink.unwrap_or_else(|| colour("#a3141c")),
+                    twine: shelf.twine.unwrap_or_else(|| colour("#d8c08a")),
                 });
             }
         }
-        look.surfaces = strings(sk.get("surfaces"));
-        let cards = sk.get("cards").and_then(Value::as_object);
-        look.cards = strings(sk.get("cards"));
-        look.leaf = cards
-            .and_then(|cards| cards.get("leaf"))
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|kind| kind.as_str().map(str::to_owned))
-            .collect();
-        look.classic_scrollbars = sk.get("scrollbars").and_then(Value::as_str) == Some("classic");
-        look.gutterless = sk.get("gutters").and_then(Value::as_bool) == Some(false);
-        let sidebar = sk.get("sidebar");
-        look.sidebar_full = sidebar.and_then(|s| s.get("height")).and_then(Value::as_str) == Some("full");
-        look.search_row = sidebar.and_then(|s| s.get("search")).and_then(Value::as_str) == Some("row");
-        look.status = sk.get("status").and_then(Value::as_str).filter(|s| matches!(*s, "quiet" | "accent")).map(str::to_owned);
-        if let Some(avatars) = sk.get("avatars") {
-            let colors = list(&avatars["colors"]);
+        look.surfaces = skin.surfaces.looks.clone();
+        look.cards = skin.cards.looks.clone();
+        look.leaf = skin.cards.leaf.clone();
+        look.classic_scrollbars = skin.scrollbars.as_deref() == Some("classic");
+        look.gutterless = skin.gutters == Some(false);
+        if let Some(sidebar) = &skin.sidebar {
+            look.sidebar_full = sidebar.height.as_deref() == Some("full");
+            look.search_row = sidebar.search.as_deref() == Some("row");
+        }
+        look.status = skin.status.clone().filter(|s| matches!(s.as_str(), "quiet" | "accent"));
+        if let Some(avatars) = &skin.avatars {
+            let colors = avatars.colors.all();
             if !colors.is_empty() {
-                look.avatars = Some((colors, color(&avatars["ink"], "#ffffff")));
+                look.avatars = Some((colors, avatars.ink.unwrap_or_else(|| colour("#ffffff"))));
             }
         }
-        if let Some(welcome) = sk.get("welcome").filter(|w| w.is_object()) {
+        if let Some(welcome) = &skin.welcome {
             look.greets = true;
-            look.welcome = asset(&welcome["picture"]).map(|bytes| Picture {
-                bytes,
-                size: number(&welcome["size"], 40.0),
-            });
+            look.welcome = asset(&welcome.picture).map(|bytes| Picture { bytes, size: number(welcome.size, 40.0) });
         }
-        if let Some(working) = sk.get("working")
-            && let Some(picture) = asset(&working["picture"])
+        if let Some(working) = &skin.working
+            && let Some(picture) = asset(&working.picture)
         {
-            let motion = working["motion"].as_str().unwrap_or("spin");
+            let motion = working.motion.as_deref().unwrap_or("spin");
             look.working = Some(Working {
                 picture,
                 spins: motion.split_whitespace().any(|m| m == "spin"),
                 pulses: motion.split_whitespace().any(|m| m == "pulse"),
-                period: Some(number(&working["period"], 2.4))
-                    .filter(|p| *p > 0.0)
-                    .unwrap_or(2.4),
+                period: Some(number(working.period, 2.4)).filter(|p| *p > 0.0).unwrap_or(2.4),
             });
         }
-        for (key, value) in sk
-            .get("shapes")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-        {
-            if let Some(radius) = value.as_f64().filter(|r| *r >= 0.0) {
-                look.shapes.insert(key.clone(), radius as f32);
-            }
-        }
+        look.shapes = skin.shapes.iter().filter(|(_, r)| **r >= 0.0).map(|(k, r)| (k.clone(), *r as f32)).collect();
         look
     }
 }
@@ -473,18 +375,4 @@ fn scene_color(value: &Value) -> Option<Color> {
         (s * 255.0).round() as u8
     };
     Some(Color([srgb(r), srgb(g), srgb(b), 255]))
-}
-
-fn opt_value(value: &Value) -> Option<Color> {
-    value.as_str().and_then(Color::from_skin)
-}
-
-fn strings(value: Option<&Value>) -> BTreeMap<String, String> {
-    value
-        .and_then(Value::as_object)
-        .map(Map::iter)
-        .into_iter()
-        .flatten()
-        .filter_map(|(key, value)| Some((key.clone(), value.as_str()?.to_owned())))
-        .collect()
 }

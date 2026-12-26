@@ -82,30 +82,26 @@ impl Skin {
             .iter()
             .filter_map(|(name, paper)| Some((name.clone(), decode_edged(paper.texture.as_deref()?)?)))
             .collect();
-        // (a Bot card's trims: drawn as GTK's skin draws them, once, into a folder of this skin's own)
-        let sk = theme.artwork().and_then(|a| a.skin.as_ref()).map(|s| s.properties.clone()).unwrap_or_default();
-        let dir = {
-            use std::hash::{Hash, Hasher};
-            let mut h = std::collections::hash_map::DefaultHasher::new();
-            serde_json::to_string(&sk).unwrap_or_default().hash(&mut h);
-            format!("{:?}", look.gold).hash(&mut h);
-            std::env::temp_dir().join(format!("baude-skin-pictures-{:x}", h.finish()))
-        };
-        let trims = if look.dressed() && baude_theme::pictures::draw(&look, &sk, &dir).is_ok() {
-            ["bow-gold", "bow-red", "stamp-postmarked", "perforation", "bauble-gold", "bauble-red", "holly-gold", "holly-red", "star-gold", "star-red"]
-                .iter()
-                .filter_map(|n| Some(((*n).to_owned(), decode(&std::fs::read(dir.join(format!("{n}.png"))).ok()?)?)))
-                .collect()
-        } else {
-            Default::default()
-        };
-        // (as the skin's colours are read: #AARRGGBB too)
-        let stamp = sk
-            .get("postcard")
-            .and_then(|p| p.get("stamp"))
-            .and_then(|v| v.as_str())
-            .and_then(baude_theme::Color::from_skin)
-            .map_or_else(|| gpui::rgb(0xc8261d).into(), hsla);
+        // (a Bot card's trims: drawn once, into a folder of these colours')
+        let skin = theme.artwork().and_then(|a| a.skin.as_ref());
+        let trims = skin
+            .filter(|_| look.dressed())
+            .map(baude_theme::pictures::Inks::of)
+            .and_then(|inks| {
+                use std::hash::{Hash, Hasher};
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                format!("{inks:?}").hash(&mut h);
+                let dir = std::env::temp_dir().join(format!("baude-skin-pictures-{:x}", h.finish()));
+                baude_theme::pictures::draw(&inks, &dir).ok()?;
+                Some(
+                    ["bow-gold", "bow-red", "stamp-postmarked", "perforation", "bauble-gold", "bauble-red", "holly-gold", "holly-red", "star-gold", "star-red"]
+                        .iter()
+                        .filter_map(|n| Some(((*n).to_owned(), decode(&std::fs::read(dir.join(format!("{n}.png"))).ok()?)?)))
+                        .collect(),
+                )
+            })
+            .unwrap_or_default();
+        let stamp = skin.and_then(baude_theme::Skin::stamp).map_or_else(|| gpui::rgb(0xc8261d).into(), hsla);
         let shelf = look.shelf.as_ref();
         // a present for each page, in turn, its icon on a label on its front (presents.rs)
         let presents = shelf

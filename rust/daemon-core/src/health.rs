@@ -5,9 +5,9 @@
 use std::{fs, path::Path, time::Duration};
 
 use baude_wire::types as wire;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
 
-use crate::state::{now, output, read_json, write_atomic};
+use crate::{given, state::{now, output, read_kept, write_atomic}};
 
 pub(crate) const LOOK: Duration = Duration::from_secs(15);
 /// Bytes free where the host keeps its state, below which: disk pressure.
@@ -30,7 +30,7 @@ pub(crate) struct Look(wire::Health);
 impl Health {
     /// The run before's heartbeat read, this run's written, and a first look taken.
     pub fn start(dir: &Path, agents: &[u32]) -> Self {
-        let was = read_json(&dir.join(BEAT)).and_then(|beat| Some((beat["pid"].as_u64()?, beat["at"].as_f64()?)));
+        let was = read_kept::<Beat>(&dir.join(BEAT)).map(|beat| (beat.pid, beat.at));
         beat(dir);
         let oom = was
             .filter(|(pid, _)| *pid != u64::from(std::process::id()))
@@ -70,11 +70,43 @@ impl Health {
     }
 }
 
+/// A run's heartbeat, as it's kept.
+#[derive(Deserialize, Serialize)]
+struct Beat {
+    pid: u64,
+    at: f64,
+}
+
+/// macOS's report of what it killed for memory, as far as it's read.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Killed {
+    #[serde(deserialize_with = "given::each")]
+    processes: Vec<KilledProcess>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct KilledProcess {
+    #[serde(deserialize_with = "given::whole")]
+    pid: Option<i64>,
+    /// Why it was killed (the others are only listed).
+    #[serde(deserialize_with = "given::truthy")]
+    reason: bool,
+}
+
+/// Whether macOS's report says it killed this process.
+fn names_killed(report: &str, pid: u64) -> bool {
+    given::parse(report.as_bytes()).is_some_and(|given::Object(Killed { processes })| {
+        processes.iter().any(|p| p.reason && p.pid.and_then(|p| u64::try_from(p).ok()) == Some(pid))
+    })
+}
+
 /// The heartbeat written: this run's pid and the time.
 pub(crate) fn beat(dir: &Path) {
     let _ = write_atomic(
         &dir.join(BEAT),
-        &crate::atomic::dumps(&json!({"pid": std::process::id(), "at": now()}), None),
+        &crate::atomic::dumps(&Beat { pid: std::process::id().into(), at: now() }, None),
     );
 }
 
@@ -230,14 +262,7 @@ fn oom_killed(pid: u64, since: f64) -> bool {
                 let Some((_, body)) = text.split_once('\n') else {
                     continue;
                 };
-                let Ok(body) = serde_json::from_str::<Value>(body) else {
-                    continue;
-                };
-                if fresh
-                    && body["processes"].as_array().into_iter().flatten().any(|p| {
-                        p["pid"].as_u64() == Some(pid) && crate::state::truthy(&p["reason"])
-                    })
-                {
+                if fresh && names_killed(body, pid) {
                     return true;
                 }
             }
@@ -270,4 +295,16 @@ fn oom_killed(pid: u64, since: f64) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_process_is_killed_only_with_a_reason_beside_it() {
+        let report = r#"{"processes": [7, {"pid": 1}, {"pid": 2, "reason": "per-process-limit"}, {"pid": 3, "reason": ""}]}"#;
+        assert_eq!([1, 2, 3, 7].map(|pid| names_killed(report, pid)), [false, true, false, false]);
+        assert!(!names_killed(r#"[[{"pid": 2, "reason": "x"}]]"#, 2) && !names_killed("cut sho", 2));
+    }
 }

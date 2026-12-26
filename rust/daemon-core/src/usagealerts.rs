@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 
 use baude_wire::types as wire;
-use serde_json::json;
 
 use crate::{server::Server, state::now};
 
@@ -94,7 +93,7 @@ impl UsageAlerts {
     fn write(&self, dir: &std::path::Path) {
         let mut all = self.dismissed.clone();
         all.sort();
-        let _ = crate::atomic::write_json(&dir.join(FILE), &json!(all), None, crate::atomic::Options::default());
+        let _ = crate::atomic::write_json(&dir.join(FILE), &all, None, crate::atomic::Options::default());
     }
 }
 
